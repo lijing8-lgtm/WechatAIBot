@@ -1,0 +1,10 @@
+{
+  "ai": {
+    "endpoint": "https://dingdang.asia/cs-api",
+    "username": "admin",
+    "password": "TestTauri24h_2026",
+    "reply_style": "warm",
+    "ai_name": "小智",
+    "kb_enabled": true
+  }
+}

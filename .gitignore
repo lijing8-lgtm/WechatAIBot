@@ -1,0 +1,53 @@
+# Rust
+target/
+**/*.rs.bk
+Cargo.lock.bak
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+src-tauri/Cargo.lock
+
+# Node (frontend)
+node_modules/
+dist/
+.vite/
+package-lock.json.bak
+
+# Data (runtime generated)
+data/context/
+data/uploads/
+data/cache/
+data/.onboarded
+data/*.log
+
+# Models (rebuild from F:\dingdong-v5\engine\models\ocr)
+data/models/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+*.exe.bak
+*.pdb
+
+# Temp
+*.tmp
+*.bak
+!data/kb_seed.json
+!data/whitelist.json
+!data/persona.json
+!data/config.json
+
+# User secret
+data/config.local.json
+*.pem
+*.key
+
+# OS
+$RECYCLE.BIN/

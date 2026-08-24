@@ -1,0 +1,112 @@
+// H22-24+: SendInput 完整化 (老板 8/14 16:41+ 拍板"必须真实键盘动作")
+// 24h WechatAIBot-Rust - 跟 v5 audio_detector.cpp pressCtrlUp 同模式
+// 老板 8/14 16:41+ 拍板: "你必须使用真实键盘动作, 否则客户端不识别"
+// 老板 8/17 18:21+ 拍板 A: Down + Enter 选第一项 (Qt context menu 标准行为)
+// 24h: SetClipboardData + SendInput Ctrl+V + SendInput Enter
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    keybd_event, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_RETURN, VK_V, VIRTUAL_KEY,
+};
+use windows::Win32::System::DataExchange::{OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+// 1) 文本 → 剪贴板 (CF_UNICODETEXT)
+pub fn set_clipboard_text(text: &str) -> Result<(), String> {
+    unsafe {
+        // 1.1 编码: UTF-16 + null terminator
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes_needed = wide.len() * std::mem::size_of::<u16>();
+        // 1.2 GlobalAlloc GMEM_MOVEABLE
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes_needed)
+            .map_err(|e| format!("GlobalAlloc: {}", e))?;
+        if hmem.is_invalid() { return Err("GlobalAlloc invalid".to_string()); }
+        // 1.3 GlobalLock + 复制
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() { return Err("GlobalLock null".to_string()); }
+        std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes_needed);
+        let _ = GlobalUnlock(hmem);
+        // 1.4 OpenClipboard + EmptyClipboard + SetClipboardData
+        if OpenClipboard(HWND(std::ptr::null_mut())).is_err() {
+            return Err("OpenClipboard failed".to_string());
+        }
+        let _ = EmptyClipboard();
+        // CF_UNICODETEXT = 13
+        // windows 0.58 没 impl From<HGLOBAL> for HANDLE, 走 raw cast
+        let handle = HANDLE(std::mem::transmute_copy(&hmem));
+        if SetClipboardData::<HANDLE>(13, handle).is_err() {
+            let _ = CloseClipboard();
+            return Err("SetClipboardData failed".to_string());
+        }
+        let _ = CloseClipboard();
+        Ok(())
+    }
+}
+
+// 2) 真实键盘 Ctrl+V 粘贴 (SendInput)
+pub fn send_paste() -> Result<u32, String> {
+    unsafe {
+        let mut inputs: [INPUT; 4] = std::mem::zeroed();
+        // Ctrl down
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_CONTROL.0),
+            dwFlags: Default::default(),
+            ..Default::default()
+        };
+        // V down
+        inputs[1].r#type = INPUT_KEYBOARD;
+        inputs[1].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_V.0),
+            dwFlags: Default::default(),
+            ..Default::default()
+        };
+        // V up
+        inputs[2].r#type = INPUT_KEYBOARD;
+        inputs[2].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_V.0),
+            dwFlags: KEYEVENTF_KEYUP,
+            ..Default::default()
+        };
+        // Ctrl up
+        inputs[3].r#type = INPUT_KEYBOARD;
+        inputs[3].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_CONTROL.0),
+            dwFlags: KEYEVENTF_KEYUP,
+            ..Default::default()
+        };
+        let sent = SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
+        Ok(sent)
+    }
+}
+
+// 3) 真实键盘 Enter
+pub fn send_enter() -> Result<u32, String> {
+    unsafe {
+        let mut inputs: [INPUT; 2] = std::mem::zeroed();
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_RETURN.0),
+            dwFlags: Default::default(),
+            ..Default::default()
+        };
+        inputs[1].r#type = INPUT_KEYBOARD;
+        inputs[1].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_RETURN.0),
+            dwFlags: KEYEVENTF_KEYUP,
+            ..Default::default()
+        };
+        Ok(SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32))
+    }
+}
+
+// 一站式: 写剪贴板 + Ctrl+V + Enter
+pub fn paste_and_send(text: &str) -> Result<(), String> {
+    set_clipboard_text(text)?;
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    send_paste()?;
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    send_enter()?;
+    Ok(())
+}
