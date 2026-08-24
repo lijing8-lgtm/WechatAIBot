@@ -211,6 +211,30 @@ fn wl_check(chat_title: String) -> bool {
     whitelist::is_in_whitelist(&chat_title)
 }
 
+// 批 D: P1 补齐 - KB 导入/列出 + 白名单读写
+#[tauri::command]
+fn kb_import_json(json_str: String) -> Result<usize, String> {
+    kb::kb_import_json(json_str)
+}
+
+#[tauri::command]
+fn kb_list() -> Vec<kb::KbEntry> {
+    kb::kb_list()
+}
+
+#[tauri::command]
+fn wl_get() -> Vec<String> {
+    whitelist::get_whitelist()
+}
+
+#[tauri::command]
+fn wl_save(list: Vec<String>) -> Result<String, String> {
+    let path = screenshot::data_path("whitelist.json");
+    let p = path.to_string_lossy().to_string();
+    whitelist::wl_save(p.clone(), list)?;
+    Ok(p)
+}
+
 #[tauri::command]
 fn updater_check(url: String) -> Result<serde_json::Value, String> {
     let info = updater::check_update(&url)?;
@@ -220,6 +244,7 @@ fn updater_check(url: String) -> Result<serde_json::Value, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // 老板 8/18 11:00+ 拍板 4 大需求 #1: 第二实例通知老实例, 老实例 show + 退
             if let Some(window) = app.get_webview_window("main") {
@@ -244,6 +269,8 @@ pub fn run() {
             kb_load,
             kb_count,
             kb_search,
+            kb_import_json,
+            kb_list,
             ai_call,
             ai_login,
             ai_login_status,
@@ -255,7 +282,11 @@ pub fn run() {
             send_image,
             send_file,
             wl_load,
+            wl_get,
+            wl_save,
             wl_check,
+            kb_import_json,
+            kb_list,
             updater_check,
         ])
         .setup(|app| {

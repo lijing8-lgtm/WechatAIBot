@@ -1,5 +1,6 @@
 <script>
   import { invoke } from "@tauri-apps/api/core";
+  import { open } from "@tauri-apps/plugin-dialog";
 
   // ── 状态 (Svelte 5 runes) ──
   let status = $state("初始化中...");
@@ -29,8 +30,10 @@
   let testFilePath = $state("");
   let testFileResult = $state("");
 
-  // ── 批 C: KB 导入 (P1: 走 tauri command 接 JSON 字符串, 暂 hint 手改) ──
-  // let importJson = $state("");
+  // ── 批 D: P1 补齐 ──
+  let importJson = $state("");
+  const importPlaceholder = '[{"q":"在吗","a":"在的","keywords":["在吗"],"category":"greeting","priority":10}]';
+  let whitelistSaveBusy = $state(false);
 
   async function pingBackend() { status = await invoke("hello"); }
 
@@ -75,10 +78,7 @@
   }
 
   async function loadWhitelist() {
-    try { await invoke("wl_load", { path: "data/whitelist.json" });
-      whitelist = ["李女士", "李先生"];  // demo
-      fireLog = ["[wl] loaded (demo: 李女士, 李先生)", ...fireLog]; }
-    catch (e) { fireLog = [`[wl-error] ${e}`, ...fireLog]; }
+    await loadWhitelistAsync();
   }
 
   // ── 批 A v2: 登录 / persona ──
@@ -227,8 +227,9 @@
         </tbody>
       </table>
 
-      <h3>📥 批量导入 (P1: 走 tauri command 接 JSON 字符串, 当前: 手改 data/kb_seed.json 然后点加载)</h3>
-      <p style="color:#666">JSON 格式: <code>[&#123;"q":"...","a":"...","keywords":[...],"category":"...","priority":10&#125;]</code></p>
+      <h3>📥 批量导入 (D2: 走 tauri command kb_import_json 接 JSON 字符串)</h3>
+      <textarea bind:value={importJson} rows="6" placeholder={importPlaceholder}></textarea>
+      <button onclick={importKb}>导入</button>
     </section>
 
   <!-- 批 B: 多模态测试 -->
@@ -238,16 +239,20 @@
       <p>⚠ 需在 <code>data/config.json</code> 填 <code>ai.glm_key</code> (智谱 API key, 8/13+ 老板拍"AI key 用户自填")</p>
       <input bind:value={testImagePath} placeholder="图片本地路径, 例 D:\\test.png" style="width:100%" />
       <div class="row">
+        <button onclick={pickImage}>📂 选图 (D1 dialog)</button>
         <button onclick={testSendImage}>📤 发图 (CF_HDROP + Ctrl+V + Enter)</button>
-        <button onclick={() => { testImageResult = "P1: 加 tauri-plugin-dialog 选图后调 vision_describe"; }}>🔍 收图 (P1)</button>
+        <button onclick={() => { testImageResult = "P1: vision_describe 需 tauri-plugin-fs 读 base64 (B 已就绪)"; }}>🔍 收图 (P1 收图 vision 链路上, 选图后走 vision_describe)</button>
       </div>
       <p>结果: <code>{testImageResult}</code></p>
     </section>
 
     <section>
-      <h2>📁 发文件 (CF_HDROP, 一行一个路径)</h2>
+      <h2>📁 发文件 (CF_HDROP, 一行一个路径 / D1 选文件)</h2>
       <textarea bind:value={testFilePath} rows="3" placeholder="D:\\file1.pdf&#10;D:\\file2.docx"></textarea>
-      <button onclick={testSendFile}>📤 发文件</button>
+      <div class="row">
+        <button onclick={pickFiles}>📂 选文件 (D1 dialog)</button>
+        <button onclick={testSendFile}>📤 发文件</button>
+      </div>
       <p>结果: <code>{testFileResult}</code></p>
     </section>
 
@@ -259,6 +264,7 @@
         <button onclick={loadWhitelist}>加载白名单</button>
         <input bind:value={whitelistInput} placeholder="新增 chat title" />
         <button onclick={() => { if (whitelistInput) { whitelist = [...whitelist, whitelistInput]; whitelistInput = ""; } }}>添加</button>
+        <button onclick={saveWhitelist} disabled={whitelistSaveBusy}>💾 保存 (D3 写回 data/whitelist.json)</button>
       </div>
       <ul>
         {#each whitelist as w}
