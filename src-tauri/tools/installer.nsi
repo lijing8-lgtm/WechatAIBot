@@ -1,0 +1,100 @@
+; installer.nsi - WechatAIBot-Rust custom installer
+; 老板 8/24 20:12+ P0 拍 B: 手写 NSIS, 强制打包 data\ 整树
+; 不走 Tauri 默认 NSIS (资源路径坑), 走 Tauri 自带 makensis.exe
+
+Unicode True
+!include "MUI.nsh"
+!include "MUI2.nsh"
+
+; ==== 配置 ====
+!define APP_NAME "WechatAIBot-Rust"
+!define APP_VERSION "0.1.0"
+!define APP_PUBLISHER "Mavis"
+!define APP_EXE "wechat-ai-bot.exe"
+
+; staging 相对 .nsi 目录: tools/installer.nsi -> ../build_installer/staging
+!define STAGING_DIR "..\build_installer\staging"
+
+; 输出到: tools/installer.nsi -> ../src-tauri/target/release/bundle/nsis/
+!define OUTPUT_DIR "..\target\release\bundle\nsis"
+!define OUTPUT_EXE "${OUTPUT_DIR}\WechatAIBot-Rust_${APP_VERSION}_x64-setup.exe"
+
+Name "${APP_NAME} ${APP_VERSION}"
+OutFile "${OUTPUT_EXE}"
+InstallDir "$PROGRAMFILES\WechatAIBot-Rust"
+InstallDirRegKey HKLM "Software\WechatAIBot-Rust" "InstallDir"
+RequestExecutionLevel admin
+ShowInstDetails show
+ShowUninstDetails show
+
+; ==== 现代 UI ====
+!define MUI_ABORTWARNING
+!define MUI_ICON "..\icons\icon.ico"
+!define MUI_UNICON "..\icons\icon.ico"
+
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "${APP_NAME} 安装完成"
+!define MUI_FINISHPAGE_TEXT "已安装到 $INSTDIR$\r$\n如需卸载, 控制面板 → 程序与功能 → WechatAIBot-Rust"
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "SimpChinese"
+
+; ==== 安装 Section ====
+Section "${APP_NAME} (必须)" SecMain
+  SectionIn RO
+
+  ; 写安装日志 (调试用)
+  SetOutPath "$INSTDIR"
+
+  ; === 主 EXE + DLLs ===
+  File "${STAGING_DIR}\${APP_EXE}"
+  File "${STAGING_DIR}\WechatAIBot.Trigger.Cpp.dll"
+  File "${STAGING_DIR}\onnxruntime.dll"
+  File "${STAGING_DIR}\onnxruntime_providers_shared.dll"
+  File "${STAGING_DIR}\WebView2Loader.dll"
+
+  ; === data\ 整树 (强制包含 OCR 模组 + config + persona + whitelist + kb_seed + 模板) ===
+  SetOutPath "$INSTDIR\data"
+  File /r "${STAGING_DIR}\data\*.*"
+
+  ; === 写注册表 (卸载用) ===
+  WriteRegStr HKLM "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
+  WriteRegStr HKLM "Software\${APP_NAME}" "Version" "${APP_VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "Publisher" "${APP_PUBLISHER}"
+
+  ; === 生成 Uninstall.exe ===
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+
+  ; === 桌面 + 开始菜单快捷方式 (老板 8/24 21:13+ 反馈"桌面没有快捷方式" P0) ===
+  CreateDirectory "$SMPROGRAMS\${APP_NAME}"
+  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL
+SectionEnd
+
+; ==== 卸载 Section ====
+Section "Uninstall"
+  ; 删 data\ 整树 (含 models det/rec + chars.txt + config + persona + whitelist + kb_seed + templates + context)
+  RMDir /r "$INSTDIR\data"
+  ; 删主目录所有文件 (EXE + DLLs + Uninstall.exe)
+  Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\WechatAIBot.Trigger.Cpp.dll"
+  Delete "$INSTDIR\onnxruntime.dll"
+  Delete "$INSTDIR\onnxruntime_providers_shared.dll"
+  Delete "$INSTDIR\WebView2Loader.dll"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
+  ; 删注册表
+  DeleteRegKey HKLM "Software\${APP_NAME}"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+  ; 删快捷方式
+  Delete "$DESKTOP\${APP_NAME}.lnk"
+  RMDir /r "$SMPROGRAMS\${APP_NAME}"
+SectionEnd

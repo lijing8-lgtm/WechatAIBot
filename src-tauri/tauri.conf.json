@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "WechatAIBot",
+  "productName": "WechatAIBot-Rust",
   "version": "0.1.0",
-  "identifier": "com.mavis.wechataibot",
+  "identifier": "com.mavis.wechataibot-rust",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
@@ -12,9 +12,12 @@
   "app": {
     "windows": [
       {
-        "title": "WechatAIBot - 24h",
-        "width": 800,
+        "title": "微客AI助手",
+        "width": 760,
         "height": 600,
+        "minWidth": 640,
+        "minHeight": 480,
+        "center": true,
         "resizable": true
       }
     ],
@@ -24,9 +27,19 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "icon": [
       "icons/icon.ico"
+    ],
+    "resources": [
+      "data/models/det/model.dat",
+      "data/models/rec/model.dat",
+      "data/models/chars.txt",
+      "data/config.json",
+      "data/persona.json",
+      "data/whitelist.json",
+      "data/kb_seed.json",
+      "data/templates/wechat_voice_icon.png"
     ]
   }
 }

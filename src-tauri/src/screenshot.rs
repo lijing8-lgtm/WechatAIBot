@@ -16,6 +16,11 @@ pub struct ScreenCapture {
     pub width: u32,
     pub height: u32,
     pub bgr: Vec<u8>,
+    /// 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR"):
+    ///   imageproc match_template 需要灰度图, 在 capture_primary 里一次性算好缓存到 gray
+    ///   避免主循环重复 bgr→gray 转换 (1024x768 ≈ 800K 像素, 1s 延迟会破坏 alpha18 8.91MB 性能)
+    ///   OCR 仍然走 bgr (PaddleOCR 输入是 3 通道)
+    pub gray: Vec<u8>,
 }
 
 pub fn capture_primary() -> Result<ScreenCapture, String> {
@@ -30,12 +35,18 @@ pub fn capture_primary() -> Result<ScreenCapture, String> {
     let (w, h) = (img.width(), img.height());
     // xcap 返 RGBA, 我们要 BGR
     let rgba = img.as_raw();
-    let mut bgr = vec![0u8; rgba.len()];
+    let mut bgr = vec![0u8; w as usize * h as usize * 3];
+    let mut gray = vec![0u8; w as usize * h as usize];
     for i in 0..(w as usize * h as usize) {
         let o = i * 4;
-        bgr[i * 3] = rgba[o + 2];     // B <- R
+        let r = rgba[o] as f32;
+        let g = rgba[o + 1] as f32;
+        let b = rgba[o + 2] as f32;
+        bgr[i * 3] = rgba[o + 2];     // B
         bgr[i * 3 + 1] = rgba[o + 1]; // G
-        bgr[i * 3 + 2] = rgba[o];     // R <- B
+        bgr[i * 3 + 2] = rgba[o];     // R
+        // BT.601 luma: 0.299 R + 0.587 G + 0.114 B (imageproc match_template 用)
+        gray[i] = (0.299 * r + 0.587 * g + 0.114 * b) as u8;
     }
-    Ok(ScreenCapture { width: w, height: h, bgr })
+    Ok(ScreenCapture { width: w, height: h, bgr, gray })
 }

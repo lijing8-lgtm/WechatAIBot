@@ -74,8 +74,11 @@ pub fn describe_image(image_bytes: &[u8], prompt: &str, max_tokens: u32) -> Resu
     Ok(content.trim().to_string())
 }
 
-/// 收语音转文字: P1 待实现 (智谱 audio 端点 glm-4-voice 不在 LlmProxy 自动检测范围, 需后端扩展)
-// 暂 fallback: 提示用户 P1
+/// 收语音转文字: P1 推后
+/// 8/24 16:30+ 老板 P0 拍: 撤回智谱 GLM-4-Voice 方案, 改用微信内置 STT + OCR
+/// (老板 P0 拍: 微信内置准确率 98%+, 0 体积, 0 成本, 不用 API 按时长收费)
+/// 实施在 main_loop.rs: OCR 检测"语音"行 → click 触发微信转文字 → 等 1.5s → 再 OCR 拿转文字结果
+/// 这里保留占位 API (App.svelte UI 按钮也撤了, 后续可重启用)
 pub fn transcribe_audio(_audio_bytes: &[u8], _mime: &str, _prompt: &str) -> Result<String, String> {
-    Err("audio transcription 暂未实现 (P1: 老板 8/19 v2.5.7.121 没做, 等 v3 商业化补)".into())
+    Err("D4 v2: 走微信内置 + OCR (在 main_loop.rs 集成), P1 后续支持文件 API".into())
 }

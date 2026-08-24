@@ -1,353 +1,526 @@
 <script>
+  // 生产版 UI v5.2 - 极简 + 全中文 + 状态提示 + 屏幕校准 + 立即回复
+  // 老板 8/24 23:16+ 拍执行
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
+  import Icon from "./icons.svelte";
+  import "./styles/tokens.css";
 
-  // ── 状态 (Svelte 5 runes) ──
-  let status = $state("初始化中...");
-  let audioStatus = $state("未启动");
-  let pollCount = $state(0);
-  let fireCount = $state(0);
-  let fireLog = $state([]);
+  // ── 核心状态 ──
+  let running = $state(false);          // 音频监听是否运行
+  let statusKind = $state("idle");      // working/success/warn/error/idle
+  let statusText = $state("正在启动...");
+  let wechatOk = $state(false);         // 微信已检测
+  let calibText = $state("屏幕校准中...");
   let wechatPids = $state([]);
-  let ocrStatus = $state("not loaded");
-  let kbCount = $state(0);
-  let screenshotInfo = $state("");
 
-  // ── 批 C: 业务状态 ──
-  let activeTab = $state("dashboard");  // dashboard / persona / kb / settings / log
+  // ── 最近回复 ──
+  let recent = $state([]);              // [{time, chat, text}]
+
+  // ── 功能页 ──
+  let page = $state("home");            // home / persona / kb / media / whitelist / settings
   let personas = $state([]);
   let activePersona = $state(null);
-  let kbEntries = $state([]);
-  let kbFilter = $state("");
+  let kbGeneral = $state([]);
+  let kbAuto = $state([]);
+  let mediaItems = $state([]);
   let whitelist = $state([]);
   let whitelistInput = $state("");
-  let loginStatus = $state("未登录");
-  let loginBusy = $state(false);
+  let uploadBusy = $state(false);
+  let uploadNote = $state("");
 
-  // ── 批 B: 多模态测试 ──
-  let testImagePath = $state("");
-  let testImageResult = $state("");
-  let testFilePath = $state("");
-  let testFileResult = $state("");
+  // ── 设置 ──
+  let autoSend = $state(true);
+  let settingNote = $state("");
 
-  // ── 批 D: P1 补齐 ──
-  let importJson = $state("");
-  const importPlaceholder = '[{"q":"在吗","a":"在的","keywords":["在吗"],"category":"greeting","priority":10}]';
-  let whitelistSaveBusy = $state(false);
+  // 状态事件监听 (后端 emit "bot-status")
+  async function initStatus() {
+    await listen("bot-status", (e) => {
+      const ev = e.payload;
+      statusKind = (ev.kind || "idle").toLowerCase();
+      statusText = ev.text || "";
+      // 已回复 → 记入最近回复 (但需要 chat, 后端没带, 简单加时间戳)
+    });
+  }
 
-  async function pingBackend() { status = await invoke("hello"); }
+  async function refreshWechat() {
+    wechatPids = await invoke("find_wechat_pids");
+    wechatOk = wechatPids.length > 0;
+  }
 
-  async function refreshPids() { wechatPids = await invoke("find_wechat_pids"); }
+  async function calibrate() {
+    calibText = "正在校准屏幕...";
+    try {
+      const r = await invoke("calibrate_screen");
+      calibText = `屏幕校准成功 · 微信窗口 ${r.width}×${r.height}`;
+    } catch (e) {
+      calibText = "未检测到微信，请先打开微信";
+    }
+    await refreshWechat();
+  }
 
   async function startAudio() {
     try {
-      const ver = await invoke("audio_start_pids", { pids: wechatPids });
-      audioStatus = "running";
-      fireLog = [`[start] pids=${JSON.stringify(wechatPids)} ver=${ver}`, ...fireLog];
-    } catch (e) { audioStatus = "error: " + e; fireLog = [`[error] ${e}`, ...fireLog]; }
+      await invoke("audio_start_pids", { pids: wechatPids });
+      running = true;
+      statusKind = "idle";
+      statusText = "正在等待消息...";
+    } catch (e) {
+      statusKind = "error";
+      statusText = "启动失败: " + e;
+    }
   }
+
   async function stopAudio() {
-    try { await invoke("audio_stop"); audioStatus = "stopped"; fireLog = ["[stop]", ...fireLog]; }
-    catch (e) { audioStatus = "error: " + e; }
-  }
-  async function getStats() {
-    const stats = await invoke("audio_stats");
-    pollCount = stats.polls; fireCount = stats.fires;
-  }
-  async function checkAudio() { audioStatus = await invoke("audio_status"); }
-  async function checkOcr() { ocrStatus = await invoke("ocr_status"); }
-
-  async function initOcr() {
-    try { const r = await invoke("ocr_init", { modelsDir: "data/models" });
-      ocrStatus = "ready"; fireLog = [`[ocr] ${r}`, ...fireLog]; }
-    catch (e) { ocrStatus = "error: " + e; fireLog = [`[ocr-error] ${e}`, ...fireLog]; }
+    try {
+      await invoke("audio_stop");
+      running = false;
+      statusKind = "idle";
+      statusText = "已停止运行";
+    } catch (e) {
+      statusKind = "error";
+      statusText = "停止失败: " + e;
+    }
   }
 
-  async function loadKb() {
-    try { const r = await invoke("kb_load", { path: "data/kb_seed.json" });
-      kbCount = await invoke("kb_count");
-      await refreshKbList();
-      fireLog = [`[kb] ${r}`, ...fireLog]; }
-    catch (e) { fireLog = [`[kb-error] ${e}`, ...fireLog]; }
-  }
-
-  // 批 C: 列出 KB 全部 (从内存)
-  async function refreshKbList() {
-    const all = await invoke("kb_search", { query: "" });
-    if (Array.isArray(all)) kbEntries = all;
-  }
-
-  async function loadWhitelist() {
-    await loadWhitelistAsync();
-  }
-
-  // ── 批 A v2: 登录 / persona ──
-  async function aiLogin() {
-    loginBusy = true; loginStatus = "登录中...";
-    try { const tok = await invoke("ai_login");
-      loginStatus = "✅ 已登录 (" + tok.slice(0, 20) + "...)";
-      fireLog = ["[login] OK", ...fireLog]; }
-    catch (e) { loginStatus = "❌ " + e; fireLog = [`[login-err] ${e}`, ...fireLog]; }
-    finally { loginBusy = false; }
+  async function runNow() {
+    try {
+      const r = await invoke("run_now");
+      statusKind = "working";
+      statusText = "正在立即回复...";
+      recent = [{ time: new Date().toLocaleTimeString("zh-CN", { hour12: false }), chat: "手动", text: "已触发" }, ...recent].slice(0, 5);
+    } catch (e) {
+      statusKind = "error";
+      statusText = "立即回复失败: " + e;
+    }
   }
 
   async function loadPersonas() {
-    try {
-      personas = await invoke("persona_list");
-      activePersona = await invoke("persona_active");
-      fireLog = [`[persona] ${personas.length} presets loaded`, ...fireLog];
-    } catch (e) { fireLog = [`[persona-err] ${e}`, ...fireLog]; }
+    personas = await invoke("persona_list");
+    activePersona = await invoke("persona_active");
   }
 
-  async function setActivePersona(id) {
-    try {
-      await invoke("persona_set_active", { id });
-      activePersona = await invoke("persona_active");
-      fireLog = [`[persona] active → ${id}`, ...fireLog];
-    } catch (e) { fireLog = [`[persona-err] ${e}`, ...fireLog]; }
+  async function setPersona(id) {
+    await invoke("persona_set_active", { id });
+    activePersona = await invoke("persona_active");
   }
 
-  // ── 批 C: KB 导入 (P1: 走 tauri command 接 JSON 字符串) ──
-  // async function importKb() { ... }
-
-  // ── 批 B: 多模态测试 (P1: 加 tauri command read_file_b64 走 file dialog) ──
-  async function testSendImage() {
-    if (!testImagePath) { testImageResult = "请填图片路径"; return; }
-    try {
-      const r = await invoke("send_image", { path: testImagePath });
-      testImageResult = r; fireLog = [`[send-img] ${r}`, ...fireLog];
-    } catch (e) { testImageResult = "error: " + e; fireLog = [`[send-img-err] ${e}`, ...fireLog]; }
-  }
-  async function testSendFile() {
-    if (!testFilePath) { testFileResult = "请填文件路径 (一行一个)"; return; }
-    try {
-      const paths = testFilePath.split("\n").map(s => s.trim()).filter(Boolean);
-      const r = await invoke("send_file", { paths });
-      testFileResult = r; fireLog = [`[send-file] ${r}`, ...fireLog];
-    } catch (e) { testFileResult = "error: " + e; fireLog = [`[send-file-err] ${e}`, ...fireLog]; }
+  async function refreshKb() {
+    kbGeneral = await invoke("kb_list");
+    kbAuto = await invoke("kb_auto_list");
   }
 
-  // ── 自动循环 ──
+  async function loadKb() {
+    try { await invoke("kb_load", { path: "data/kb_general.json" }); } catch (e) { console.log(e); }
+    await refreshKb();
+  }
+
+  async function refreshMedia() {
+    mediaItems = await invoke("media_list");
+  }
+
+  async function uploadMedia() {
+    try {
+      const sel = await open({ multiple: true });
+      if (!sel) return;
+      const files = Array.isArray(sel) ? sel : [sel];
+      uploadBusy = true;
+      uploadNote = "正在学习素材...";
+      let ok = 0, errs = [];
+      for (const f of files) {
+        try {
+          await invoke("media_upload", { srcPath: f });
+          ok++;
+        } catch (e) { errs.push(e); }
+      }
+      uploadNote = `已学习 ${ok} 个素材` + (errs.length ? `，${errs.length} 个失败` : "");
+      uploadBusy = false;
+      await refreshMedia();
+      await refreshKb();
+    } catch (e) { uploadBusy = false; uploadNote = "上传失败: " + e; }
+  }
+
+  async function deleteMedia(ref) {
+    try { await invoke("media_delete", { sourceRef: ref }); } catch (e) { console.log(e); }
+    await refreshMedia();
+    await refreshKb();
+  }
+
+  async function loadWhitelist() {
+    whitelist = await invoke("wl_get");
+  }
+
+  async function addWhitelist() {
+    if (!whitelistInput.trim()) return;
+    whitelist = [...whitelist, whitelistInput.trim()];
+    whitelistInput = "";
+  }
+
+  async function removeWhitelist(name) {
+    whitelist = whitelist.filter((w) => w !== name);
+  }
+
+  async function saveWhitelist() {
+    try {
+      await invoke("wl_save", { list: whitelist });
+      settingNote = "名单已保存";
+    } catch (e) { settingNote = "保存失败: " + e; }
+  }
+
+  async function testConnect() {
+    try {
+      await invoke("hello");
+      settingNote = "服务已连接";
+    } catch (e) { settingNote = "连接失败: " + e; }
+  }
+
+  // ── 启动初始化 ──
   $effect(() => {
-    pingBackend();
-    refreshPids();
+    initStatus();
     loadPersonas();
-    setInterval(() => { checkAudio(); getStats(); checkOcr(); }, 1000);
+    loadKb();
+    refreshMedia();
+    loadWhitelist();
+    // 启动自动校准 (静默)
+    calibrate();
+    // 轮询微信检测 + 尺寸变化提示
+    setInterval(async () => {
+      await refreshWechat();
+      const changed = await invoke("check_rect_changed");
+      if (changed && running) {
+        statusKind = "warn";
+        statusText = "微信窗口已变化，建议重新校准";
+      }
+    }, 5000);
   });
 </script>
 
 <main>
-  <h1>🤖 WechatAIBot-Rust v3.0.0</h1>
+  <!-- 顶栏: V LOGO + 名称 + 运行状态 -->
+  <header class="topbar">
+    <div class="brand">
+      <Icon name="logo" size={22} />
+      <span class="brand-name">微客AI助手</span>
+    </div>
+    <div class="top-status">
+      <span class="dot" class:ok={running} class:off={!running}></span>
+      <span>{running ? "运行中" : "已停止"}</span>
+    </div>
+  </header>
 
-  <!-- 批 C: 顶部 tab 导航 -->
-  <nav class="tabs">
-    <button class:active={activeTab === "dashboard"} onclick={() => activeTab = "dashboard"}>📊 仪表盘</button>
-    <button class:active={activeTab === "persona"} onclick={() => activeTab = "persona"}>🎭 人设 (8 预设)</button>
-    <button class:active={activeTab === "kb"} onclick={() => activeTab = "kb"}>📚 资料库</button>
-    <button class:active={activeTab === "multimodal"} onclick={() => activeTab = "multimodal"}>🖼️ 多模态</button>
-    <button class:active={activeTab === "whitelist"} onclick={() => activeTab = "whitelist"}>🛡️ 白名单</button>
-    <button class:active={activeTab === "settings"} onclick={() => activeTab = "settings"}>⚙️ 设置</button>
-    <button class:active={activeTab === "log"} onclick={() => activeTab = "log"}>📋 日志</button>
-  </nav>
-
-  <!-- 仪表盘 -->
-  {#if activeTab === "dashboard"}
-    <section>
-      <h2>状态</h2>
-      <p>后端: <b>{status}</b> | AI: <b>{loginStatus}</b></p>
-      <div class="row">
-        <button onclick={aiLogin} disabled={loginBusy}>🔑 AI 登录</button>
-        <button onclick={pingBackend}>Ping</button>
-        <button onclick={refreshPids}>刷新微信进程</button>
+  {#if page === "home"}
+    <!-- 工作台: 状态 + 主操作 -->
+    <section class="home">
+      <!-- 当前状态 (大字) -->
+      <div class="status-banner" class:kind={statusKind}>
+        <span class="status-dot" class:kind={statusKind}></span>
+        <span class="status-text">{statusText}</span>
       </div>
-      <p>微信 PIDs: {JSON.stringify(wechatPids)} ({wechatPids.length} 个)</p>
+
+      <!-- 主操作按钮 -->
+      <div class="actions">
+        {#if running}
+          <button class="btn btn-danger" onclick={stopAudio}><Icon name="stop" size={16} /> 停止运行</button>
+        {:else}
+          <button class="btn btn-primary" onclick={startAudio}><Icon name="play" size={16} /> 开始运行</button>
+        {/if}
+        <button class="btn btn-secondary" onclick={runNow}><Icon name="send" size={16} /> 立即回复</button>
+        <button class="btn btn-secondary" onclick={calibrate}><Icon name="refresh" size={16} /> 屏幕校准</button>
+      </div>
+
+      <!-- 运行信息 (轻量) -->
+      <div class="info-grid">
+        <div class="info-item">
+          <span class="dot" class:ok={wechatOk} class:off={!wechatOk}></span>
+          <span>微信 {wechatOk ? `已检测 (${wechatPids.length} 个)` : "未检测到"}</span>
+        </div>
+        <div class="info-item">
+          <span class="dot ok"></span>
+          <span>屏幕识别 已就绪</span>
+        </div>
+        <div class="info-item">
+          <span class="dot" class:ok={true} class:off={false}></span>
+          <span>名单 {whitelist.length} 人</span>
+        </div>
+        <div class="info-item">
+          <span class="dot" class:ok={false} class:off={true}></span>
+          <span>{calibText}</span>
+        </div>
+      </div>
+
+      <!-- 最近回复 -->
+      <div class="recent">
+        <div class="section-title">最近回复</div>
+        {#if recent.length === 0}
+          <div class="empty">暂无记录，收到消息后自动回复会显示在这里</div>
+        {:else}
+          {#each recent as r}
+            <div class="recent-item">
+              <span class="recent-time">{r.time}</span>
+              <span class="recent-chat">{r.chat}</span>
+              <span class="recent-text">{r.text}</span>
+            </div>
+          {/each}
+        {/if}
+      </div>
     </section>
 
+  {:else if page === "persona"}
     <section>
-      <h2>📞 音频触发</h2>
-      <p>状态: <b>{audioStatus}</b> | Polls: <b>{pollCount}</b> | Fires: <b style="color:#07c160">{fireCount}</b></p>
-      <div class="row">
-        <button onclick={startAudio} disabled={audioStatus === "running"}>启动</button>
-        <button onclick={stopAudio} disabled={audioStatus !== "running"}>停止</button>
-        <button onclick={getStats}>刷新</button>
-      </div>
-    </section>
-
-    <section>
-      <h2>📷 OCR</h2>
-      <p>状态: <b>{ocrStatus}</b></p>
-      <div class="row">
-        <button onclick={initOcr}>加载 OCR 模型</button>
-        <button onclick={checkOcr}>检查</button>
-      </div>
-    </section>
-
-  <!-- 批 C: 8 预设人设 -->
-  {:else if activeTab === "persona"}
-    <section>
-      <h2>🎭 选择人设 (老板 8/17 22:28+ 拍: 用户不需写提示词, 6-10 预设)</h2>
-      <p>当前: <b>{activePersona?.name || "无"}</b> ({activePersona?.id || "-"})</p>
-      <div class="persona-grid">
+      <div class="section-title">人设</div>
+      <p class="hint">选择 AI 的说话风格</p>
+      <div class="card-grid">
         {#each personas as p}
-          <button type="button" class="persona-card" class:active={p.id === activePersona?.id} onclick={() => setActivePersona(p.id)}>
-            <div class="icon">{p.icon}</div>
-            <h3>{p.name}</h3>
-            <p class="scene">{p.scene}</p>
-            <p class="desc">{p.description}</p>
+          <button class="card card-select {p.id === activePersona?.id ? 'active' : ''}" onclick={() => setPersona(p.id)}>
+            <div class="card-icon"><Icon name="persona" size={20} /></div>
+            <div class="card-title">{p.name}</div>
+            <div class="card-desc">{p.scene}</div>
           </button>
         {/each}
       </div>
-      <p style="margin-top:1rem;color:#666">
-        ⚙ 高级用户: 编辑 <code>data/custom_persona.txt</code> 覆盖 (8/17 22:39+ 老板拍底栏入口)
-      </p>
     </section>
 
-  <!-- 批 C: KB 管理 -->
-  {:else if activeTab === "kb"}
+  {:else if page === "kb"}
     <section>
-      <h2>📚 资料库 (KB 简化 BM25, {kbCount} 条)</h2>
+      <div class="section-title">资料</div>
       <div class="row">
-        <button onclick={loadKb}>加载 kb_seed.json</button>
-        <button onclick={refreshKbList}>刷新</button>
-        <input bind:value={kbFilter} placeholder="过滤关键词..." />
+        <button class="btn btn-secondary" onclick={loadKb}>刷新</button>
       </div>
-      <table class="kb-table">
-        <thead>
-          <tr><th>Q</th><th>A</th><th>类别</th><th>关键词</th></tr>
-        </thead>
-        <tbody>
-          {#each kbEntries.filter(e => !kbFilter || e.q.includes(kbFilter) || (e.keywords||[]).some(k => k.includes(kbFilter))) as e}
-            <tr>
-              <td>{e.q}</td>
-              <td>{e.a}</td>
-              <td><code>{e.category}</code></td>
-              <td>{(e.keywords || []).join(', ')}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-
-      <h3>📥 批量导入 (D2: 走 tauri command kb_import_json 接 JSON 字符串)</h3>
-      <textarea bind:value={importJson} rows="6" placeholder={importPlaceholder}></textarea>
-      <button onclick={importKb}>导入</button>
+      <div class="sub-title">已学习 ({kbGeneral.length + kbAuto.length})</div>
+      {#each [...kbGeneral, ...kbAuto] as e}
+        <div class="kb-item">
+          <div class="kb-q">{e.q}</div>
+          <div class="kb-a">{e.a}</div>
+          <div class="kb-tag">{e.source === "manual" ? "手动" : "自动学习"}</div>
+        </div>
+      {/each}
+      {#if kbGeneral.length + kbAuto.length === 0}
+        <div class="empty">暂无资料，可在素材库上传图片/文件自动学习</div>
+      {/if}
     </section>
 
-  <!-- 批 B: 多模态测试 -->
-  {:else if activeTab === "multimodal"}
+  {:else if page === "media"}
     <section>
-      <h2>🖼️ 收图 (GLM-4V-Flash, 客户端直连智谱)</h2>
-      <p>⚠ 需在 <code>data/config.json</code> 填 <code>ai.glm_key</code> (智谱 API key, 8/13+ 老板拍"AI key 用户自填")</p>
-      <input bind:value={testImagePath} placeholder="图片本地路径, 例 D:\\test.png" style="width:100%" />
+      <div class="section-title">素材</div>
+      <p class="hint">上传图片/文件，AI 自动学习并可按需发送</p>
       <div class="row">
-        <button onclick={pickImage}>📂 选图 (D1 dialog)</button>
-        <button onclick={testSendImage}>📤 发图 (CF_HDROP + Ctrl+V + Enter)</button>
-        <button onclick={() => { testImageResult = "P1: vision_describe 需 tauri-plugin-fs 读 base64 (B 已就绪)"; }}>🔍 收图 (P1 收图 vision 链路上, 选图后走 vision_describe)</button>
+        <button class="btn btn-primary" onclick={uploadMedia} disabled={uploadBusy}>
+          {uploadBusy ? "学习中..." : "上传素材"}
+        </button>
       </div>
-      <p>结果: <code>{testImageResult}</code></p>
+      {#if uploadNote}<div class="note">{uploadNote}</div>{/if}
+      <div class="card-grid">
+        {#each mediaItems as m}
+          <div class="card">
+            <div class="card-icon"><Icon name="folder" size={20} /></div>
+            <div class="card-title">{m.filename}</div>
+            <div class="card-desc">{m.kb_q || "学习中..."}</div>
+            <button class="btn btn-danger btn-sm" onclick={() => deleteMedia(m.source_ref)}>删除</button>
+          </div>
+        {/each}
+      </div>
+      {#if mediaItems.length === 0}
+        <div class="empty">暂无素材</div>
+      {/if}
     </section>
 
+  {:else if page === "whitelist"}
     <section>
-      <h2>📁 发文件 (CF_HDROP, 一行一个路径 / D1 选文件)</h2>
-      <textarea bind:value={testFilePath} rows="3" placeholder="D:\\file1.pdf&#10;D:\\file2.docx"></textarea>
+      <div class="section-title">自动回复名单</div>
+      <p class="hint">只有名单内的联系人才会收到自动回复</p>
       <div class="row">
-        <button onclick={pickFiles}>📂 选文件 (D1 dialog)</button>
-        <button onclick={testSendFile}>📤 发文件</button>
+        <input bind:value={whitelistInput} placeholder="输入联系人名称" />
+        <button class="btn btn-primary" onclick={addWhitelist}>添加</button>
       </div>
-      <p>结果: <code>{testFileResult}</code></p>
-    </section>
-
-  <!-- 白名单 -->
-  {:else if activeTab === "whitelist"}
-    <section>
-      <h2>🛡️ AI 误发白名单 (老板 8/15 13:33+ 拍"严格匹配")</h2>
-      <div class="row">
-        <button onclick={loadWhitelist}>加载白名单</button>
-        <input bind:value={whitelistInput} placeholder="新增 chat title" />
-        <button onclick={() => { if (whitelistInput) { whitelist = [...whitelist, whitelistInput]; whitelistInput = ""; } }}>添加</button>
-        <button onclick={saveWhitelist} disabled={whitelistSaveBusy}>💾 保存 (D3 写回 data/whitelist.json)</button>
-      </div>
-      <ul>
+      <div class="list">
         {#each whitelist as w}
-          <li>{w} <button onclick={() => whitelist = whitelist.filter(x => x !== w)}>删除</button></li>
-        {/each}
-      </ul>
-      <p style="color:#666">⚠ 简化: 当前只 UI 显示, 未真正写回 data/whitelist.json (P1 实现 save)</p>
-    </section>
-
-  <!-- 设置 -->
-  {:else if activeTab === "settings"}
-    <section>
-      <h2>⚙️ 配置 (data/config.json)</h2>
-      <pre>{`{
-  "ai": {
-    "endpoint": "https://dingdang.asia/cs-api",
-    "username": "admin",
-    "password": "...",
-    "reply_style": "warm",
-    "ai_name": "小智",
-    "glm_key": "填智谱 API key (vision/audio 用)"
-  }
-}`}</pre>
-      <p>用户名/密码 (AI 登录): <code>data/config.json</code> → ai.username/password</p>
-      <p>智谱 Key (vision/audio 直连): <code>data/config.json</code> → ai.glm_key</p>
-      <p>人设: <code>data/persona.json</code> (8 预设, 可编辑 active 切换)</p>
-      <p>白名单: <code>data/whitelist.json</code></p>
-      <p>上下文: <code>data/context/{sha1(chat_id)}.json</code> (批 C 持久化)</p>
-    </section>
-
-  <!-- 日志 -->
-  {:else if activeTab === "log"}
-    <section>
-      <h2>📋 事件日志</h2>
-      <div class="log">
-        {#each fireLog as line}
-          <div class="line">{line}</div>
+          <div class="list-item">
+            <span>{w}</span>
+            <button class="btn btn-danger btn-sm" onclick={() => removeWhitelist(w)}>删除</button>
+          </div>
         {/each}
       </div>
-      <button onclick={() => fireLog = []}>清空</button>
+      <div class="row">
+        <button class="btn btn-secondary" onclick={saveWhitelist}>保存</button>
+      </div>
+    </section>
+
+  {:else if page === "settings"}
+    <section>
+      <div class="section-title">设置</div>
+      <div class="card">
+        <div class="setting-row">
+          <span>自动发送</span>
+          <span class="hint">开启后 AI 回复自动发送，关闭后需要手动确认</span>
+          <button class="toggle {autoSend ? 'on' : ''}" onclick={() => autoSend = !autoSend}>
+            {autoSend ? "开" : "关"}
+          </button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="setting-row">
+          <span>服务连接</span>
+          <button class="btn btn-secondary" onclick={testConnect}>测试连接</button>
+        </div>
+      </div>
+      {#if settingNote}<div class="note">{settingNote}</div>{/if}
+      <div class="card">
+        <div class="setting-row">
+          <span>关于</span>
+          <span class="hint">微客AI助手 v0.1.0</span>
+        </div>
+      </div>
     </section>
   {/if}
+
+  <!-- 底部功能入口 (5 个) -->
+  <nav class="bottom-nav">
+    <button class:active={page === "home"} onclick={() => page = "home"}><Icon name="home" size={18} />工作台</button>
+    <button class:active={page === "persona"} onclick={() => page = "persona"}><Icon name="persona" size={18} />人设</button>
+    <button class:active={page === "kb"} onclick={() => page = "kb"}><Icon name="book" size={18} />资料</button>
+    <button class:active={page === "media"} onclick={() => page = "media"}><Icon name="folder" size={18} />素材</button>
+    <button class:active={page === "whitelist"} onclick={() => page = "whitelist"}><Icon name="shield" size={18} />名单</button>
+    <button class:active={page === "settings"} onclick={() => page = "settings"}><Icon name="gear" size={18} />设置</button>
+  </nav>
 </main>
 
 <style>
-  :global(body) { font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; padding: 0; background: #f5f5f5; color: #333; }
-  main { max-width: 1100px; margin: 0 auto; padding: 1rem; }
-  h1 { color: #07c160; margin: 0 0 1rem 0; font-size: 1.4rem; }
-  h2 { color: #333; font-size: 1.05rem; margin: 0 0 0.5rem 0; }
-  section { margin: 1rem 0; padding: 1rem; background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
-  /* Tabs */
-  .tabs { display: flex; gap: 0.4rem; padding: 0.5rem 0; flex-wrap: wrap; }
-  .tabs button { padding: 0.5rem 0.9rem; border: 1px solid #ddd; background: white; border-radius: 6px; cursor: pointer; font-size: 0.9rem; }
-  .tabs button.active { background: #07c160; color: white; border-color: #07c160; }
-  /* Buttons */
-  button { padding: 0.4rem 0.8rem; margin: 0.2rem; cursor: pointer; background: #07c160; color: white; border: none; border-radius: 4px; font-size: 0.9rem; }
-  button:disabled { background: #ccc; cursor: not-allowed; }
-  button:hover:not(:disabled) { background: #06a050; }
-  /* Inputs */
-  input, textarea { padding: 0.4rem 0.6rem; margin: 0.2rem; border: 1px solid #ccc; border-radius: 4px; font-family: inherit; font-size: 0.9rem; }
-  textarea { width: 100%; font-family: monospace; }
-  /* Rows */
-  .row { display: flex; gap: 0.3rem; align-items: center; flex-wrap: wrap; margin: 0.5rem 0; }
-  /* Persona grid (8 卡) */
-  .persona-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 0.8rem; margin-top: 0.5rem; }
-  .persona-card { background: #f9f9f9; border: 2px solid transparent; border-radius: 8px; padding: 0.8rem; cursor: pointer; transition: all .15s; }
-  .persona-card:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,.08); }
-  .persona-card.active { border-color: #07c160; background: #e8f8ef; }
-  .persona-card .icon { font-size: 1.8rem; margin-bottom: 0.3rem; }
-  .persona-card h3 { margin: 0.2rem 0; font-size: 0.95rem; }
-  .persona-card .scene { color: #888; font-size: 0.75rem; margin: 0.1rem 0; }
-  .persona-card .desc { font-size: 0.8rem; color: #555; line-height: 1.4; margin: 0.3rem 0 0 0; }
-  /* KB table */
-  .kb-table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.85rem; }
-  .kb-table th, .kb-table td { padding: 0.4rem; border: 1px solid #eee; text-align: left; }
-  .kb-table th { background: #f5f5f5; }
-  .kb-table td code { background: #f0f0f0; padding: 1px 4px; border-radius: 3px; font-size: 0.8rem; }
-  /* Log */
-  .log { max-height: 320px; overflow-y: auto; background: #1e1e1e; color: #d4d4d4; padding: 0.5rem; border-radius: 4px; font-family: monospace; font-size: 0.8rem; }
-  .line { padding: 2px 0; }
-  code { background: #f0f0f0; padding: 2px 4px; border-radius: 3px; font-family: monospace; font-size: 0.85rem; }
-  pre { background: #f0f0f0; padding: 0.5rem; border-radius: 4px; font-size: 0.8rem; max-height: 300px; overflow: auto; }
-  ul { padding-left: 1.2rem; }
-  li { padding: 0.2rem 0; }
-  li button { background: #ef4444; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
+  :global(body) {
+    font-family: var(--font);
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  main { max-width: 760px; margin: 0 auto; height: 100vh; display: flex; flex-direction: column; }
+  section { flex: 1; padding: 16px 20px; overflow-y: auto; }
+
+  /* 顶栏 */
+  .topbar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 20px; background: var(--card); border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; }
+  .brand-name { font-size: 15px; font-weight: 600; }
+  .top-status { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+
+  /* 状态点 */
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .dot.ok { background: var(--status-ok); }
+  .dot.off { background: var(--status-idle); }
+  .dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+  .dot.kind-success { background: var(--status-ok); }
+  .dot.kind-warn { background: var(--status-warn); }
+  .dot.kind-error { background: var(--status-err); }
+  .dot.kind-idle { background: var(--status-idle); }
+  @keyframes pulse { 50% { opacity: .4; } }
+
+  /* 状态横幅 */
+  .status-banner {
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 16px; background: var(--card); border-radius: var(--radius);
+    box-shadow: var(--shadow); margin-bottom: 16px;
+  }
+  .status-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .status-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+  .status-dot.kind-success { background: var(--status-ok); }
+  .status-dot.kind-warn { background: var(--status-warn); }
+  .status-dot.kind-error { background: var(--status-err); }
+  .status-dot.kind-idle { background: var(--status-idle); }
+  .status-text { font-size: 15px; font-weight: 500; }
+
+  /* 主操作 */
+  .actions { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+  .home { display: flex; flex-direction: column; }
+
+  /* 按钮 */
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; justify-content: center;
+    padding: 9px 18px; border-radius: var(--radius); border: none;
+    font-size: 14px; font-weight: 500; cursor: pointer; font-family: var(--font);
+    transition: background .15s;
+  }
+  .btn:active { transform: scale(.97); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-primary { background: var(--wx-green); color: #fff; }
+  .btn-primary:hover:not(:disabled) { background: var(--wx-green-hover); }
+  .btn-secondary { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+  .btn-secondary:hover { background: var(--bg); }
+  .btn-danger { background: var(--wx-red); color: #fff; }
+  .btn-danger:hover { background: #e04545; }
+  .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+  /* 运行信息 */
+  .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+  .info-item {
+    display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+    background: var(--card); border-radius: var(--radius-sm); font-size: 13px; color: var(--text-2);
+  }
+
+  /* 最近回复 */
+  .recent { background: var(--card); border-radius: var(--radius); padding: 14px 16px; }
+  .section-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+  .sub-title { font-size: 13px; color: var(--text-2); margin: 10px 0 6px; }
+  .hint { font-size: 12px; color: var(--text-3); margin: 0 0 12px; }
+  .empty { color: var(--text-3); font-size: 13px; padding: 20px 0; text-align: center; }
+  .note { font-size: 13px; color: var(--wx-green); margin: 8px 0; }
+  .recent-item { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .recent-item:last-child { border-bottom: none; }
+  .recent-time { color: var(--text-3); font-size: 12px; flex-shrink: 0; }
+  .recent-chat { font-weight: 500; color: var(--brand); flex-shrink: 0; }
+  .recent-text { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* 卡片 */
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 14px; cursor: pointer; transition: box-shadow .15s;
+  }
+  .card:hover { box-shadow: 0 2px 8px rgba(26,26,26,.08); }
+  .card.active { border-color: var(--wx-green); }
+  .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .card-icon { color: var(--brand); margin-bottom: 6px; }
+  .card-title { font-weight: 500; font-size: 14px; }
+  .card-desc { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+
+  /* 资料条目 */
+  .kb-item { background: var(--card); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 8px; position: relative; }
+  .kb-q { font-weight: 500; font-size: 13px; }
+  .kb-a { font-size: 13px; color: var(--text-2); margin-top: 2px; }
+  .kb-tag { position: absolute; top: 8px; right: 10px; font-size: 11px; color: var(--text-3); }
+
+  /* 名单 */
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  input {
+    flex: 1; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 14px; font-family: var(--font); outline: none;
+  }
+  input:focus { border-color: var(--wx-green); }
+  .list-item {
+    display: flex; justify-content: space-between; align-items: center;
+    background: var(--card); padding: 10px 14px; border-radius: var(--radius-sm); margin-bottom: 8px;
+  }
+
+  /* 设置 */
+  .setting-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 8px 0; }
+  .setting-row span:first-child { font-weight: 500; }
+  .toggle {
+    padding: 4px 14px; border-radius: 20px; border: none; cursor: pointer; font-size: 12px;
+    background: var(--status-idle); color: #fff;
+  }
+  .toggle.on { background: var(--wx-green); }
+
+  /* 底部导航 */
+  .bottom-nav {
+    display: flex; background: var(--card); border-top: 1px solid var(--border); padding: 6px 0 8px;
+  }
+  .bottom-nav button {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    background: none; border: none; cursor: pointer; font-family: var(--font);
+    font-size: 11px; color: var(--text-3); padding: 6px 0;
+  }
+  .bottom-nav button.active { color: var(--wx-green); }
+  .bottom-nav button:hover { color: var(--text-2); }
 </style>

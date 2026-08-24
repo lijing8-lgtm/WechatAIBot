@@ -1,0 +1,40 @@
+/* design tokens - 生产版 v5.2 (老板 8/24 23:16+ 拍执行)
+   配色: V 字 LOGO 青蓝 #00A0C0 (品牌锚点) + 微信绿 #07C160 (主操作) + 现代极简
+   参考: 微信配色 (绿 #07C160 / 红 #FA5151 / 列表底 #F7F7F7 / 分割 #EDEDED) */
+:root {
+  /* 品牌 (V 字 LOGO) */
+  --brand: #00A0C0;
+  --brand-hover: #0088A3;
+  --brand-soft: #E6F7FA;
+
+  /* 微信绿 (主操作) */
+  --wx-green: #07C160;
+  --wx-green-hover: #06AD56;
+  --wx-green-soft: #E8F7EF;
+
+  /* 微信红 (危险) */
+  --wx-red: #FA5151;
+  --wx-red-soft: #FEECEC;
+
+  /* 中性 (微信风格) */
+  --bg: #F7F7F7;
+  --card: #FFFFFF;
+  --text: #1A1A1A;
+  --text-2: #666666;
+  --text-3: #999999;
+  --border: #EDEDED;
+
+  /* 状态 */
+  --status-ok: #07C160;
+  --status-warn: #FA9D3B;
+  --status-err: #FA5151;
+  --status-idle: #C0C4CC;
+
+  /* 圆角 / 阴影 (克制) */
+  --radius: 8px;
+  --radius-sm: 6px;
+  --shadow: 0 1px 2px rgba(26,26,26,.04);
+
+  /* 字体 */
+  --font: -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}

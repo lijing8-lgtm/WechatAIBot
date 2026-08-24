@@ -6,16 +6,24 @@
 mod ai;
 mod auth;
 mod audio;
+mod calibrate;
 mod context;
 mod input;
 mod kb;
 mod main_loop;
+mod media;
 mod ocr;
 mod pipeline;
+mod profile;
 mod screenshot;
+mod status;
 mod updater;
 mod vision;
 mod whitelist;
+
+/// 全局 AppHandle (status.rs 转发线程用, 避免传参)
+static APP_HANDLE: once_cell::sync::Lazy<std::sync::Mutex<Option<tauri::AppHandle>>> =
+    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(None));
 
 use std::sync::mpsc;
 use tauri::Manager;
@@ -100,6 +108,39 @@ fn ocr_run_now() -> Result<serde_json::Value, String> {
         "lines": lines,
         "count": lines.len(),
     }))
+}
+
+// 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR"):
+//   整图倒序扫声波图标 (跟老 .NET alpha22 FindLatestUnreadVoice 同模式, debug 验证用)
+#[tauri::command]
+fn voice_scan() -> Result<serde_json::Value, String> {
+    let cap = screenshot::capture_primary()?;
+    let tmpl_path = screenshot::data_path("templates/wechat_voice_icon.png");
+    if !tmpl_path.exists() {
+        return Err(format!("template not found: {}", tmpl_path.display()));
+    }
+    let tmpl = image::open(&tmpl_path).map_err(|e| format!("open tmpl: {}", e))?.to_luma8();
+    match pipeline::find_voice_icon_inverted_y(&tmpl, &cap.gray, cap.width, cap.height) {
+        Some((x, y)) => Ok(serde_json::json!({
+            "found": true,
+            "icon_x": x,
+            "icon_y": y,
+            "screen_w": cap.width,
+            "screen_h": cap.height,
+        })),
+        None => Ok(serde_json::json!({
+            "found": false,
+            "screen_w": cap.width,
+            "screen_h": cap.height,
+        })),
+    }
+}
+
+// 批 D4 v2: 触发微信内置"语音转文字" (右键声波图标 + Down + Enter)
+#[tauri::command]
+fn voice_convert(icon_x: i32, icon_y: i32) -> Result<String, String> {
+    crate::input::convert_voice_to_text(icon_x, icon_y)?;
+    Ok(format!("右键 + Down + Enter 已发, 声波图标 ({},{})", icon_x, icon_y))
 }
 
 #[tauri::command]
@@ -241,6 +282,154 @@ fn updater_check(url: String) -> Result<serde_json::Value, String> {
     Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
 }
 
+// ====== Phase A: 双 KB (通用 + 自动) ======
+
+/// 统一检索 KB (通用 + 自动), 返回合并结果
+#[tauri::command]
+fn kb_search_unified(query: String, max_results: usize) -> Vec<crate::kb::UnifiedKbHit> {
+    crate::kb::kb_search_unified(&query, max_results)
+}
+
+/// 列出自动 KB 条目
+#[tauri::command]
+fn kb_auto_list() -> Vec<crate::kb::KbEntry> {
+    crate::kb::kb_auto_list()
+}
+
+/// 自动 KB 条目数
+#[tauri::command]
+fn kb_auto_count() -> usize {
+    crate::kb::kb_auto_count()
+}
+
+/// 加载自动 KB 文件
+#[tauri::command]
+fn kb_auto_load(path: String) -> Result<usize, String> {
+    crate::kb::kb_auto_load(&path)
+}
+
+/// 保存自动 KB 文件
+#[tauri::command]
+fn kb_auto_save(path: String) -> Result<(), String> {
+    crate::kb::kb_auto_save(&path)
+}
+
+/// 删除自动 KB 条目 (按 source_ref)
+#[tauri::command]
+fn kb_auto_remove(source_ref: String) -> Result<usize, String> {
+    crate::kb::kb_auto_remove(&source_ref)
+}
+
+/// 清空自动 KB
+#[tauri::command]
+fn kb_auto_clear() -> Result<usize, String> {
+    crate::kb::kb_auto_clear()
+}
+
+// ====== Phase B: LLM 总结为结构化 KB ======
+
+/// 调 LLM 总结文本 → 结构化 KbEntry → 写入自动 KB
+#[tauri::command]
+fn llm_summarize_to_kb(text: String, source: String, source_ref: String) -> Result<crate::kb::KbEntry, String> {
+    crate::ai::llm_summarize_to_kb(&text, &source, &source_ref)
+}
+
+// ====== Phase C: 媒体素材库 ======
+
+/// 加载素材索引
+#[tauri::command]
+fn media_load() -> Result<usize, String> {
+    crate::media::media_load()
+}
+
+/// 列出素材
+#[tauri::command]
+fn media_list() -> Vec<crate::media::MediaItem> {
+    crate::media::media_list()
+}
+
+/// 上传素材 (OCR/extract → LLM 总结 → auto KB)
+#[tauri::command]
+fn media_upload(src_path: String) -> Result<crate::media::MediaItem, String> {
+    crate::media::media_upload(&src_path)
+}
+
+/// 删除素材
+#[tauri::command]
+fn media_delete(source_ref: String) -> Result<(), String> {
+    crate::media::media_delete(&source_ref)
+}
+
+// ====== Phase E: CRM 会话画像 ======
+
+/// 列出所有画像
+#[tauri::command]
+fn profiles_list() -> Vec<crate::profile::Profile> {
+    crate::profile::profiles_list()
+}
+
+/// 获取单会话画像
+#[tauri::command]
+fn profile_get(chat_id: String) -> crate::profile::Profile {
+    crate::profile::profile_get(&chat_id)
+}
+
+/// 老板手动补充/修改画像
+#[tauri::command]
+fn profile_set_user(chat_id: String, user_profile: String) -> Result<crate::profile::Profile, String> {
+    crate::profile::profile_set_user(&chat_id, user_profile)
+}
+
+/// AI 自动生成画像 (异步)
+#[tauri::command]
+fn profile_generate_ai(chat_id: String) {
+    crate::profile::profile_generate_ai(&chat_id);
+}
+
+// ====== v5.2: 屏幕校准 + 立即回复 + 状态 (老板 8/24 23:16+ 拍执行) ======
+
+/// 屏幕校准: 找微信窗口 → 存 config → emit 状态
+#[tauri::command]
+fn calibrate_screen() -> Result<serde_json::Value, String> {
+    let (rect, first) = crate::calibrate::calibrate_now()?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "first": first,
+        "width": rect.width,
+        "height": rect.height,
+        "left": rect.left,
+        "top": rect.top,
+    }))
+}
+
+/// 检测微信窗口尺寸是否变化 (前端轮询, 变化 → 提示重校准)
+#[tauri::command]
+fn check_rect_changed() -> bool {
+    crate::calibrate::check_rect_changed()
+}
+
+/// 立即回复: 手动触发一次完整链路 (对标老款 RunNow)
+#[tauri::command]
+fn run_now() -> Result<String, String> {
+    std::thread::spawn(move || {
+        match crate::main_loop::process_once() {
+            Ok((chat, reply)) => {
+                eprintln!("[run_now] 立即回复完成: {} → {}", chat, reply);
+                // 写最近记录 (Phase E 画像 touch + 记录)
+                crate::profile::profile_touch(&format!("wechat:{}", chat));
+            }
+            Err(e) => eprintln!("[run_now] 立即回复结束: {}", e),
+        }
+    });
+    Ok("已触发立即回复".into())
+}
+
+/// 当前状态 (前端启动时拿一次)
+#[tauri::command]
+fn bot_status() -> String {
+    "ready".to_string()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -265,6 +454,8 @@ pub fn run() {
             ocr_init,
             ocr_status,
             ocr_run_now,
+            voice_scan,
+            voice_convert,
             screenshot,
             kb_load,
             kb_count,
@@ -288,12 +479,33 @@ pub fn run() {
             kb_import_json,
             kb_list,
             updater_check,
+            // Phase A-E 新命令
+            kb_search_unified,
+            kb_auto_list,
+            kb_auto_count,
+            kb_auto_load,
+            kb_auto_save,
+            kb_auto_remove,
+            kb_auto_clear,
+            llm_summarize_to_kb,
+            media_load,
+            media_list,
+            media_upload,
+            media_delete,
+            profiles_list,
+            profile_get,
+            profile_set_user,
+            profile_generate_ai,
+            calibrate_screen,
+            check_rect_changed,
+            run_now,
+            bot_status,
         ])
         .setup(|app| {
+            // v5.2: 存 AppHandle 给 status 转发线程
+            *APP_HANDLE.lock().unwrap() = Some(app.handle().clone());
             let main_window = app.get_webview_window("main").unwrap();
-            let _ = main_window.set_title("WechatAIBot-Rust - 24h H22-24+ 4大需求+主循环");
-            // 老板 8/18 11:00+ 拍板 4 大需求 #2 退出杀后台: 抽 cleanup_all 串行清理
-            // Tauri 2.0: 注册 RunEvent::ExitRequested handler + App.on_window_event
+            let _ = main_window.set_title("微客AI助手");
             Ok(())
         })
         .build(tauri::generate_context!())

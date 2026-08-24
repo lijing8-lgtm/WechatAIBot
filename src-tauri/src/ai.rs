@@ -23,6 +23,40 @@ pub struct AiRequest {
     pub ai_name: String,
 }
 
+/// Phase D: AI 回复 + 要发送的文件/图片列表
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct AiReply {
+    pub text: String,
+    /// 相对 data/ 的路径, 如 "data/media/images/foo.png"
+    pub media_refs: Vec<String>,
+}
+
+/// 解析 AI 回复中的 [SEND_FILE:path] / [SEND_IMAGE:path] 标记, 从文本剥离
+/// 返回 (干净文本, media_refs)
+fn extract_media_refs(reply: &str) -> (String, Vec<String>) {
+    let mut refs = Vec::new();
+    let mut clean_lines = Vec::new();
+    for line in reply.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("[SEND_FILE:") {
+            let path = rest.trim_end_matches(']').trim();
+            if !path.is_empty() {
+                refs.push(path.to_string());
+                continue;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("[SEND_IMAGE:") {
+            let path = rest.trim_end_matches(']').trim();
+            if !path.is_empty() {
+                refs.push(path.to_string());
+                continue;
+            }
+        }
+        clean_lines.push(line.to_string());
+    }
+    (clean_lines.join("\n").trim().to_string(), refs)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct OpenAiChoice {
     message: Option<OpenAiMessage>,
@@ -136,11 +170,33 @@ impl AiClient {
     /// 调 /license-server/api/llm/chat (OpenAI 兼容), 失败 fallback KB answer
     /// 老板 8/19 10:38+ 拍 vision 自动: body 含 image_url → glm-4v-flash, 否则 glm-4-flash (后端自动检测)
     pub fn ai_call(&self, req: AiRequest) -> Result<String, String> {
-        // 1. 构造 messages (persona system + context history + user)
+        Ok(self.ai_call_media(req)?.text)
+    }
+
+    /// Phase D: 返回 text + media_refs (AI 按联系人要求发文件/图片)
+    /// 解析 AI 回复中的 [SEND_FILE:相对路径] / [SEND_IMAGE:相对路径] 标记
+    pub fn ai_call_media(&self, req: AiRequest) -> Result<AiReply, String> {
+        // 1. 构造 messages (persona system + context history + user + media 可用清单)
         let persona = self.active_persona();
+        let mut system = persona.system_prompt.clone();
+
+        // 1.1 附加素材库清单 (Phase D: AI 知道有哪些文件/图片可发)
+        let media_hint = crate::media::media_list();
+        if !media_hint.is_empty() {
+            let mut hint = String::from("\n\n[可用素材库, 客户要求发资料时按需选择]:\n");
+            for m in media_hint {
+                hint.push_str(&format!("- {} ({}): {}\n", m.filename, m.kind, m.kb_q));
+            }
+            hint.push_str("[发送规则]: 若客户明确要求发送文件/图片/资料, 且素材库有匹配,\n\
+                           回复末尾追加标记 [SEND_FILE:data/media/files/文件名] 或 [SEND_IMAGE:data/media/images/文件名]。\n\
+                           若没找到匹配, 回复: 目前没有这份资料, 我让老板补上。不追加标记。\n\
+                           标记一行一个, 不要写在正文里。");
+            system.push_str(&hint);
+        }
+
         let messages = crate::context::CONTEXT.build_messages(
             &req.chat_id,
-            &persona.system_prompt,
+            &system,
             &req.query,
         );
 
@@ -167,34 +223,40 @@ impl AiClient {
         if !status.is_success() {
             return Err(format!("ai HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
         }
-        self.parse_and_fallback(text, &req)
+        self.parse_and_fallback_media(text, &req)
     }
 
-    fn parse_and_fallback(&self, body: String, req: &AiRequest) -> Result<String, String> {
+    fn parse_and_fallback_media(&self, body: String, req: &AiRequest) -> Result<AiReply, String> {
         let parsed: OpenAiResp = serde_json::from_str(&body)
             .map_err(|e| format!("ai parse: {} body={}", e, &body.chars().take(200).collect::<String>()))?;
         if let Some(err) = parsed.error {
             eprintln!("[WechatAIBot-Rust] ai biz error: {:?}", err);
-            return Ok(req.kb_answer.clone().unwrap_or_else(|| {
+            let text = req.kb_answer.clone().unwrap_or_else(|| {
                 format!("[AI 暂不可用, 已切换本地知识库] {}", req.query)
-            }));
+            });
+            return Ok(AiReply { text, media_refs: vec![] });
         }
         let content = parsed.choices.into_iter().flatten()
             .filter_map(|c| c.message)
             .filter_map(|m| m.content)
             .next()
             .unwrap_or_default();
-        let reply = content.trim().to_string();
-        if reply.is_empty() {
-            return Ok(req.kb_answer.clone().unwrap_or_else(|| "亲, 我先帮您看一下~".to_string()));
+        let raw = content.trim().to_string();
+        if raw.is_empty() {
+            let text = req.kb_answer.clone().unwrap_or_else(|| "亲, 我先帮您看一下~".to_string());
+            return Ok(AiReply { text, media_refs: vec![] });
         }
-        // 5. 写入上下文 (user + assistant 两条)
+
+        // 解析 [SEND_FILE:path] / [SEND_IMAGE:path] 标记, 从回复中剥离
+        let (text, media_refs) = extract_media_refs(&raw);
+
+        // 5. 写入上下文 (user + assistant 两条, 不含标记)
         let chat_id = req.chat_id.clone();
         let user_msg = crate::context::ChatMessage { role: "user".into(), content: req.query.clone() };
-        let asst_msg = crate::context::ChatMessage { role: "assistant".into(), content: reply.clone() };
+        let asst_msg = crate::context::ChatMessage { role: "assistant".into(), content: text.clone() };
         crate::context::CONTEXT.push(&chat_id, user_msg);
         crate::context::CONTEXT.push(&chat_id, asst_msg);
-        Ok(reply)
+        Ok(AiReply { text, media_refs })
     }
 }
 
@@ -212,6 +274,232 @@ pub static AI_CLIENT: once_cell::sync::Lazy<AiClient> =
         c.load_personas();
         c
     });
+
+// ====== Phase B: LLM 总结为结构化 KB ======
+// 老板 8/24 21:36+ 拍"图片 OCR LLM 总结为结构化 KB"
+// 输入: OCR 文本 / 文档段落 / 长文本 (≤ 2000 字)
+// 输出: KbEntry { q, a, keywords, category, priority }
+// 失败 fallback: q/a 用原文前 30/200 字, keywords 留空
+
+/// 从 LLM 回复解析为 KbEntry (纯函数, 可单测)
+pub fn parse_llm_kb_reply(reply: &str, fallback_text: &str) -> Result<crate::kb::KbEntry, String> {
+    let cleaned = strip_markdown_fence(reply);
+
+    // 尝试解析严格 JSON
+    let parsed: Result<crate::kb::KbEntry, _> = serde_json::from_str(&cleaned);
+    let mut entry = match parsed {
+        Ok(e) => e,
+        Err(e) => {
+            // 失败: 用原文前 30/200 字作为 q/a
+            let q: String = fallback_text.chars().take(30).collect();
+            let a: String = fallback_text.chars().take(200).collect();
+            crate::kb::KbEntry {
+                q: if q.is_empty() { "(无内容)".into() } else { q },
+                a: if a.is_empty() { fallback_text.to_string() } else { a },
+                keywords: vec![],
+                category: "未分类".into(),
+                priority: 3,
+                source: "auto_raw".into(),
+                created_at: now_unix(),
+                source_ref: "".into(),
+            }
+        }
+    };
+
+    // 兜底: q/a/keywords/category/priority 缺失/越界
+    if entry.q.trim().is_empty() {
+        entry.q = fallback_text.chars().take(30).collect::<String>().trim().to_string();
+        if entry.q.is_empty() { entry.q = "(无问题)".into(); }
+    }
+    if entry.a.trim().is_empty() {
+        entry.a = fallback_text.chars().take(200).collect::<String>().trim().to_string();
+    }
+    if entry.keywords.is_empty() {
+        entry.keywords = extract_keywords_fallback(fallback_text);
+    }
+    if entry.category.is_empty() { entry.category = "未分类".into(); }
+    if !(1..=5).contains(&entry.priority) { entry.priority = 3; }
+
+    Ok(entry)
+}
+
+fn strip_markdown_fence(s: &str) -> String {
+    let s = s.trim();
+    if s.starts_with("```") {
+        // 去掉 ```json ... ``` 包裹
+        let body = s.trim_start_matches("```").trim_start_matches("json").trim_start_matches("JSON");
+        body.trim_end_matches("```").trim().to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn extract_keywords_fallback(text: &str) -> Vec<String> {
+    // 简化: 提取前 5 个 >= 2 字的独特词
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for w in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if w.chars().count() >= 2 && !seen.contains(w) {
+            seen.insert(w.to_string());
+            out.push(w.to_string());
+            if out.len() >= 5 { break; }
+        }
+    }
+    out
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 调 LLM 总结文本为 KbEntry, 并写入自动 KB
+/// source: "auto_image" / "auto_doc" / "auto_text"
+/// source_ref: "image:相对路径" / "doc:相对路径" 等
+pub fn llm_summarize_to_kb(text: &str, source: &str, source_ref: &str) -> Result<crate::kb::KbEntry, String> {
+    if text.trim().is_empty() {
+        return Err("empty text".into());
+    }
+
+    // 1. 限 2000 字 (LLM context)
+    let text_trim = text.chars().take(2000).collect::<String>();
+
+    // 2. Prompt (中文, 要求严格 JSON)
+    let prompt = format!(
+        "你是知识库提取专家。从以下文本提取 1 条结构化 KB 条目。\n\
+         必须返回严格 JSON (不要 markdown 代码块):\n\
+         {{\n\
+           \"q\": \"客户可能问的问题 (10-30 字)\",\n\
+           \"a\": \"答案 (50-200 字, 直接准确)\",\n\
+           \"keywords\": [\"关键词1\", \"关键词2\", \"关键词3\"],\n\
+           \"category\": \"产品|价格|服务|政策|其他\",\n\
+           \"priority\": 1-5\n\
+         }}\n\
+         \n文本:\n{}",
+        text_trim
+    );
+
+    // 3. 调 AI (复用 AI_CLIENT)
+    let reply = AI_CLIENT.ai_call(AiRequest {
+        query: prompt,
+        kb_answer: None,
+        persona: "default".into(),
+        chat_id: format!("kb_summarize:{}", now_unix()),
+        reply_style: "json".into(),
+        ai_name: "KB".into(),
+    })?;
+
+    // 4. 解析
+    let mut entry = parse_llm_kb_reply(&reply, &text_trim)?;
+
+    // 5. 填入 source/source_ref/created_at
+    entry.source = source.to_string();
+    entry.source_ref = source_ref.to_string();
+    entry.created_at = now_unix();
+
+    // 6. 写入自动 KB
+    crate::kb::kb_auto_add(entry.clone())?;
+
+    // 7. 自动保存 (防止 EXE 退出丢失)
+    let save_path = crate::screenshot::data_path("kb_auto.json");
+    let _ = crate::kb::kb_auto_save(&save_path.to_string_lossy());
+
+    Ok(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kb::KbEntry;
+
+    #[test]
+    fn parse_strict_json() {
+        let reply = r#"{"q":"Model 3 续航","a":"约 600km","keywords":["model3","续航"],"category":"产品","priority":4}"#;
+        let e = parse_llm_kb_reply(reply, "fallback").unwrap();
+        assert_eq!(e.q, "Model 3 续航");
+        assert_eq!(e.a, "约 600km");
+        assert_eq!(e.keywords, vec!["model3", "续航"]);
+        assert_eq!(e.category, "产品");
+        assert_eq!(e.priority, 4);
+    }
+
+    #[test]
+    fn parse_markdown_fenced_json() {
+        let reply = "```json\n{\"q\":\"价格\",\"a\":\"面议\",\"keywords\":[\"价格\"],\"category\":\"价格\",\"priority\":3}\n```";
+        let e = parse_llm_kb_reply(reply, "fallback").unwrap();
+        assert_eq!(e.q, "价格");
+        assert_eq!(e.priority, 3);
+    }
+
+    #[test]
+    fn parse_invalid_json_uses_fallback() {
+        let reply = "not json at all";
+        let fb = "这是 fallback 文本, 用于兜底";
+        let e = parse_llm_kb_reply(reply, fb).unwrap();
+        assert_eq!(e.source, "auto_raw");
+        assert!(e.q.contains("fallback"));
+        assert!(e.a.contains("fallback"));
+    }
+
+    #[test]
+    fn parse_priority_out_of_range_clamped() {
+        let reply = r#"{"q":"x","a":"y","keywords":[],"category":"","priority":99}"#;
+        let e = parse_llm_kb_reply(reply, "fb").unwrap();
+        assert_eq!(e.priority, 3);
+    }
+
+    #[test]
+    fn parse_empty_fields_filled() {
+        let reply = r#"{"q":"","a":"","keywords":[],"category":"","priority":0}"#;
+        let e = parse_llm_kb_reply(reply, "fb text 内容").unwrap();
+        assert!(!e.q.is_empty());
+        assert!(!e.a.is_empty());
+        assert!(!e.keywords.is_empty());
+    }
+
+    #[test]
+    fn kb_entry_serialization() {
+        let e = KbEntry {
+            q: "test".into(), a: "test a".into(),
+            keywords: vec!["k1".into()],
+            category: "test".into(),
+            priority: 3,
+            source: "auto_image".into(),
+            created_at: 1234567890,
+            source_ref: "image:foo.png".into(),
+        };
+        let json = serde_json::to_string(&e).unwrap();
+        let e2: KbEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(e.q, e2.q);
+        assert_eq!(e.source, e2.source);
+        assert_eq!(e.source_ref, e2.source_ref);
+    }
+
+    #[test]
+    fn extract_media_refs_parses_file_and_image() {
+        let reply = "好的，这是资料\n[SEND_FILE:data/media/files/价格表.pdf]\n[SEND_IMAGE:data/media/images/model4.png]";
+        let (text, refs) = extract_media_refs(reply);
+        assert_eq!(text, "好的，这是资料");
+        assert_eq!(refs, vec!["data/media/files/价格表.pdf", "data/media/images/model4.png"]);
+    }
+
+    #[test]
+    fn extract_media_refs_keeps_plain_reply() {
+        let (text, refs) = extract_media_refs("普通回复");
+        assert_eq!(text, "普通回复");
+        assert!(refs.is_empty());
+    }
+
+    #[test]
+    fn extract_media_refs_handles_inline_bracket() {
+        // 标记独立一行是规范 (AI prompt 已要求), inline 场景剥离后正文保留
+        let (text, refs) = extract_media_refs("[SEND_FILE:data/a.txt]\n正文继续");
+        assert_eq!(text, "正文继续");
+        assert_eq!(refs, vec!["data/a.txt"]);
+    }
+}
 
 // 保留旧 build_prompt 兼容 (主循环可能还在用)
 pub fn build_prompt(query: &str, kb_answer: Option<&str>) -> String {

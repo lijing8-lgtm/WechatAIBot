@@ -4,12 +4,17 @@
 // 老板 8/17 18:21+ 拍板 A: Down + Enter 选第一项 (Qt context menu 标准行为)
 // 24h: SetClipboardData + SendInput Ctrl+V + SendInput Enter
 // 批 B: 加 send_image (CF_BITMAP) + send_file (CF_HDROP), 老板 8/24 12:54+ 拍"按 ABC 全部干完"
+// 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR"):
+//   加 send_down + set_cursor_pos + right_click_at (老 .NET alpha22 ConvertVoiceToText 模式)
+//   走 mouse_event 真实鼠标 (老板 8/14 16:41+ 拍"必须真实键盘动作", 鼠标也算真实动作)
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_RETURN, VK_V, VIRTUAL_KEY,
+    keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_RETURN, VK_V, VIRTUAL_KEY,
 };
+// 批 D4 v2: SetCursorPos 在 WindowsAndMessaging (不是 KeyboardAndMouse), 跟 user32 SetCursorPos 一致
+use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
 use windows::Win32::System::DataExchange::{OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
@@ -180,6 +185,83 @@ pub fn send_file(paths: &[&str]) -> Result<(), String> {
     std::thread::sleep(std::time::Duration::from_millis(80));
     send_paste()?;
     std::thread::sleep(std::time::Duration::from_millis(150));
+    send_enter()?;
+    Ok(())
+}
+
+// 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR")
+// 抄老 .NET alpha22 ConvertVoiceToText (8/17 18:21+ 老板拍板 A):
+//   1) SetCursorPos 真实坐标 (屏幕坐标系, 跟 capture_primary() 同空间)
+//   2) mouse_event 右键单击 (MOUSEEVENTF_RIGHTDOWN + MOUSEEVENTF_RIGHTUP, 老 API)
+//   3) 等 200ms 弹菜单 (alpha18 砍 500→200)
+//   4) SendInput VK_DOWN 1 次 (老板 18:21+ 拍板 A: Qt context menu 第一项 = 语音转文字)
+//   5) 等 80ms
+//   6) SendInput VK_RETURN 1 次
+//   7) 等 2s 让客户端把语音转成文字
+// 老板 8/14 16:41+ 拍板"必须真实键盘动作, 否则客户端不识别" — 鼠标右键也走 mouse_event 真实
+// mouse_event constants (老 API, 跟老 .NET 一致)
+const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+
+/// 移动鼠标到屏幕坐标 (真实光标, 跟老 .NET SetCursorPos 一致)
+pub fn set_cursor_pos(x: i32, y: i32) -> Result<(), String> {
+    unsafe {
+        if let Err(e) = SetCursorPos(x, y) {
+            return Err(format!("SetCursorPos failed: ({},{}) {}", x, y, e));
+        }
+        Ok(())
+    }
+}
+
+/// 真实鼠标右键单击 (mouse_event 老 API, 老板 8/14 16:41+ 拍板"必须真实鼠标")
+/// 调用前必须先 SetCursorPos 到目标位置
+pub fn right_click_at(x: i32, y: i32) -> Result<(), String> {
+    unsafe {
+        if let Err(e) = SetCursorPos(x, y) {
+            return Err(format!("SetCursorPos failed: ({},{}) {}", x, y, e));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // windows crate 0.58 mouse_event 签名: (MOUSE_EVENT_FLAGS, i32 dx, i32 dy, i32 dwdata, usize dwextrainfo)
+        mouse_event(MOUSE_EVENT_FLAGS(MOUSEEVENTF_RIGHTDOWN), 0, 0, 0, 0);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        mouse_event(MOUSE_EVENT_FLAGS(MOUSEEVENTF_RIGHTUP), 0, 0, 0, 0);
+        Ok(())
+    }
+}
+
+/// SendInput VK_DOWN 1 次 (老板 8/17 18:21+ 拍板 A: 选 Qt context menu 第一项 = 语音转文字)
+/// 跟 send_enter 一样的 SendInput 真实键盘模式
+pub fn send_down() -> Result<u32, String> {
+    unsafe {
+        let mut inputs: [INPUT; 2] = std::mem::zeroed();
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_DOWN.0),
+            dwFlags: Default::default(),
+            ..Default::default()
+        };
+        inputs[1].r#type = INPUT_KEYBOARD;
+        inputs[1].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_DOWN.0),
+            dwFlags: KEYEVENTF_KEYUP,
+            ..Default::default()
+        };
+        Ok(SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32))
+    }
+}
+
+/// 触发微信内置"语音转文字" (完整流程, 老板 8/24 16:30+ P0 拍)
+/// 输入: (iconX, iconY) = 声波图标中心在屏幕坐标
+/// 流程: SetCursorPos → 右键单击 → 等 200ms → Down → 等 80ms → Enter
+pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
+    eprintln!("[input] convert_voice_to_text: 声波图标屏幕 ({},{})", icon_x, icon_y);
+    right_click_at(icon_x, icon_y)?;
+    // 等菜单显示 (8/23 16:13+ 老板 P0 批 alpha18 砍 500→200)
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    // Down 1 次选中第一项
+    send_down()?;
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    // Enter 确认
     send_enter()?;
     Ok(())
 }

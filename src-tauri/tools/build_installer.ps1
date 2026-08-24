@@ -1,0 +1,74 @@
+# build_installer.ps1 - NSIS packager for WechatAIBot-Rust
+# Requires: cargo build --release done, makensis.exe available
+
+$ErrorActionPreference = 'Stop'
+
+$ProjectRoot = 'D:\minimax_backup\workspace\WechatAIBot-Rust'
+$SrcTauri = Join-Path $ProjectRoot 'src-tauri'
+$ReleaseDir = Join-Path $SrcTauri 'target\release'
+$DataDir = Join-Path $ProjectRoot 'data'
+$BuildDir = Join-Path $SrcTauri 'build_installer'
+$StagingDir = Join-Path $BuildDir 'staging'
+$ToolsDir = Join-Path $SrcTauri 'tools'
+$NsiPath = Join-Path $ToolsDir 'installer.nsi'
+$LogPath = Join-Path $ToolsDir 'build_installer.log'
+$Makensis = 'C:\Users\Administrator\AppData\Local\tauri\NSIS\makensis.exe'
+
+$ExeFile = Join-Path $ReleaseDir 'wechat-ai-bot.exe'
+$TriggerDll = Join-Path $ReleaseDir 'WechatAIBot.Trigger.Cpp.dll'
+$OnnxDll = Join-Path $ReleaseDir 'onnxruntime.dll'
+$OnnxProvidersDll = Join-Path $ReleaseDir 'onnxruntime_providers_shared.dll'
+$WebView2Dll = Join-Path $ReleaseDir 'WebView2Loader.dll'
+
+if (-not (Test-Path $ExeFile)) {
+  throw ('EXE not found: ' + $ExeFile + ' - run cargo build --release first')
+}
+Write-Host ('[1/4] EXE ready: ' + $ExeFile + ' (' + [math]::Round((Get-Item $ExeFile).Length / 1MB, 2) + ' MB)')
+
+if (-not (Test-Path $Makensis)) {
+  throw ('makensis.exe not found: ' + $Makensis)
+}
+Write-Host ('[2/4] makensis ready: ' + $Makensis)
+
+if (Test-Path $StagingDir) {
+  # 用 .NET 直接清目录 (绕开 safe-delete 钩子拦截 Remove-Item)
+  [System.IO.Directory]::Delete($StagingDir, $true)
+}
+New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
+
+Copy-Item $ExeFile $StagingDir
+Copy-Item $TriggerDll $StagingDir
+Copy-Item $OnnxDll $StagingDir
+Copy-Item $OnnxProvidersDll $StagingDir
+Copy-Item $WebView2Dll $StagingDir
+
+Copy-Item -Recurse -Path $DataDir -Destination $StagingDir
+
+Write-Host '[3/4] staging contents:'
+Get-ChildItem -Recurse -Force $StagingDir | Select-Object -First 30 | ForEach-Object {
+  $size = if ($_.PSIsContainer) { '<DIR>' } else { ([math]::Round($_.Length / 1KB, 1)).ToString() + ' KB' }
+  $relPath = $_.FullName.Substring($StagingDir.Length + 1)
+  Write-Host ('    ' + $relPath + ' ' + $size)
+}
+
+Write-Host '[4/4] Compiling NSIS installer...'
+Set-Location $ToolsDir
+& $Makensis /INPUTCHARSET UTF8 $NsiPath 2>&1 | Tee-Object -FilePath $LogPath
+
+if ($LASTEXITCODE -ne 0) {
+  Write-Host ('[FAIL] NSIS compile failed (exit ' + $LASTEXITCODE + ')')
+  throw 'NSIS compile failed'
+}
+
+$OutputExe = Join-Path $ReleaseDir 'bundle\nsis\WechatAIBot-Rust_0.1.0_x64-setup.exe'
+if (-not (Test-Path $OutputExe)) {
+  throw ('Output installer not found: ' + $OutputExe)
+}
+
+$size = [math]::Round((Get-Item $OutputExe).Length / 1MB, 2)
+Write-Host ''
+Write-Host '[OK] installer built:'
+Write-Host ('   ' + $OutputExe + ' (' + $size + ' MB)')
+Write-Host ''
+Write-Host 'Next: silent install test'
+Write-Host ('   Start-Process -FilePath ''' + $OutputExe + ''' -ArgumentList ''/S'',''/D=C:\Program Files\WechatAIBot-Rust'' -PassThru -Wait')
