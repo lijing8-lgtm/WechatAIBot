@@ -3,6 +3,7 @@
 // 老板 8/14 16:41+ 拍板: "你必须使用真实键盘动作, 否则客户端不识别"
 // 老板 8/17 18:21+ 拍板 A: Down + Enter 选第一项 (Qt context menu 标准行为)
 // 24h: SetClipboardData + SendInput Ctrl+V + SendInput Enter
+// 批 B: 加 send_image (CF_BITMAP) + send_file (CF_HDROP), 老板 8/24 12:54+ 拍"按 ABC 全部干完"
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
@@ -107,6 +108,78 @@ pub fn paste_and_send(text: &str) -> Result<(), String> {
     std::thread::sleep(std::time::Duration::from_millis(50));
     send_paste()?;
     std::thread::sleep(std::time::Duration::from_millis(100));
+    send_enter()?;
+    Ok(())
+}
+
+// 批 B: 发图片 (CF_HDROP) + Ctrl+V + Enter
+// 老板 v2.5.7.121 DemoSender 没发图, 老板 v5 走 clipboard file drop (CF_HDROP) 一次拖 N 个
+// 微信 4.1 4.1.13.6 接收 file drop, 我们 CF_HDROP + Ctrl+V + Enter
+const CF_HDROP: u32 = 15;
+
+fn wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn build_dropfiles(paths: &[&str]) -> Result<Vec<u8>, String> {
+    // DROPFILES struct: DWORD pFiles, POINT pt, BOOL fNC, BOOL fWide
+    // 文件路径紧接其后, 双 null 结尾
+    // fWide=1 表示路径是 UTF-16
+    let mut buf: Vec<u8> = Vec::new();
+    buf.extend_from_slice(&20u32.to_le_bytes());   // pFiles offset = 20 (sizeof DROPFILES)
+    buf.extend_from_slice(&0i32.to_le_bytes());    // pt.x = 0
+    buf.extend_from_slice(&0i32.to_le_bytes());    // pt.y = 0
+    buf.extend_from_slice(&0u32.to_le_bytes());    // fNC = 0
+    buf.extend_from_slice(&1u32.to_le_bytes());    // fWide = 1
+    for p in paths {
+        let w = wide_null(p);
+        for c in &w { buf.extend_from_slice(&c.to_le_bytes()); }
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());    // 双 null 结尾 (高位)
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    Ok(buf)
+}
+
+pub fn set_clipboard_files(paths: &[&str]) -> Result<(), String> {
+    unsafe {
+        let buf = build_dropfiles(paths)?;
+        let bytes_needed = buf.len();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes_needed)
+            .map_err(|e| format!("GlobalAlloc: {}", e))?;
+        if hmem.is_invalid() { return Err("GlobalAlloc invalid".into()); }
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() { return Err("GlobalLock null".into()); }
+        std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr as *mut u8, bytes_needed);
+        let _ = GlobalUnlock(hmem);
+        if OpenClipboard(HWND(std::ptr::null_mut())).is_err() { return Err("OpenClipboard failed".into()); }
+        let _ = EmptyClipboard();
+        let handle = HANDLE(std::mem::transmute_copy(&hmem));
+        if SetClipboardData::<HANDLE>(CF_HDROP, handle).is_err() {
+            let _ = CloseClipboard();
+            return Err("SetClipboardData CF_HDROP failed".into());
+        }
+        let _ = CloseClipboard();
+        Ok(())
+    }
+}
+
+/// 发图片 (单张, 本地路径) — 走 CF_HDROP (微信 4.1 4.1.13.6 拖图支持)
+pub fn send_image(path: &str) -> Result<(), String> {
+    set_clipboard_files(&[path])?;
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    send_paste()?;
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    send_enter()?;
+    Ok(())
+}
+
+/// 发文件 (单/多, 本地路径) — 走 CF_HDROP
+pub fn send_file(paths: &[&str]) -> Result<(), String> {
+    if paths.is_empty() { return Err("no file paths".into()); }
+    set_clipboard_files(paths)?;
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    send_paste()?;
+    std::thread::sleep(std::time::Duration::from_millis(150));
     send_enter()?;
     Ok(())
 }

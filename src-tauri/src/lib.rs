@@ -1,6 +1,8 @@
 // 24h WechatAIBot-Rust - Tauri 2.0 + Svelte 5
 // H22-24+: 主循环 + 4 大需求
 // 批 A v2: AI 端点接通 (dingdong-server 5 key 池) + JWT 鉴权 + persona + 上下文
+// 批 B: 多模态 (收图 vision + 收语音 + 发图 + 发文件)
+// 批 C: 业务 UI (Svelte 5 7 tabs: dashboard/persona/kb/multimodal/whitelist/settings/log)
 mod ai;
 mod auth;
 mod audio;
@@ -12,6 +14,7 @@ mod ocr;
 mod pipeline;
 mod screenshot;
 mod updater;
+mod vision;
 mod whitelist;
 
 use std::sync::mpsc;
@@ -167,6 +170,36 @@ fn persona_set_active(id: String) -> Result<String, String> {
     Ok(id)
 }
 
+// 批 B: 多模态 4 子项 (老板 8/24 12:54+ 拍"按 ABC 全部干完")
+#[tauri::command]
+fn vision_describe(image_b64: String, prompt: String, max_tokens: u32) -> Result<String, String> {
+    use base64::{engine::general_purpose, Engine as _};
+    let bytes = general_purpose::STANDARD.decode(image_b64.as_bytes())
+        .map_err(|e| format!("base64 decode: {}", e))?;
+    crate::vision::describe_image(&bytes, &prompt, max_tokens)
+}
+
+#[tauri::command]
+fn audio_transcribe(audio_b64: String, mime: String, prompt: String) -> Result<String, String> {
+    use base64::{engine::general_purpose, Engine as _};
+    let bytes = general_purpose::STANDARD.decode(audio_b64.as_bytes())
+        .map_err(|e| format!("base64 decode: {}", e))?;
+    crate::vision::transcribe_audio(&bytes, &mime, &prompt)
+}
+
+#[tauri::command]
+fn send_image(path: String) -> Result<String, String> {
+    crate::input::send_image(&path)?;
+    Ok(format!("image sent: {}", path))
+}
+
+#[tauri::command]
+fn send_file(paths: Vec<String>) -> Result<String, String> {
+    let p: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+    crate::input::send_file(&p)?;
+    Ok(format!("{} file(s) sent", p.len()))
+}
+
 #[tauri::command]
 fn wl_load(path: String) -> Result<String, String> {
     whitelist::wl_load(&path)?;
@@ -217,6 +250,10 @@ pub fn run() {
             persona_list,
             persona_active,
             persona_set_active,
+            vision_describe,
+            audio_transcribe,
+            send_image,
+            send_file,
             wl_load,
             wl_check,
             updater_check,

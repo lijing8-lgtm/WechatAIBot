@@ -1,10 +1,12 @@
-// 批 A v2: AI 端点接通
-// 老板 8/24 P0: 走 dingdong-server 真实 AI 5 key 池, 不要 mock
-// 路径: POST {endpoint}/ai/reply
-//   请求: {buyer_msg, kb_context, reply_style, ai_name, is_new_buyer, ...}
-//   响应: {code, message, data: {reply, blocked, blocked_reason, from_kb, from_fallback, ...}}
-// 后端: Qwen 优先 3s 超时切 GLM, 5 key 池自动轮询
-// 鉴权: Bearer JWT (从 auth.rs 拿, 过期自动重登)
+// 批 A v3: AI 端点接通 (走 wechatbot 自建云端, 跟 dingdong 解耦)
+// 老板 8/24 14:22+ 拍: 走 /license-server/api/llm/chat (WechatAIBot.Server :5000, systemd weikeai-llm-proxy)
+// 老板 8/18 13:33+ 拍"自建 LLM key 池" 真实是这: ECS :5000 appsettings.json 配 5 智谱 key (bb888dcc/85ddfee5/93509eb6/22d9fd33/eed1dc17)
+// 路径: POST https://dingdang.asia/license-server/api/llm/chat
+//   请求: {model, messages, max_tokens}  (OpenAI 兼容)
+//   响应: {choices:[{message:{content:"..."}},...]}  (OpenAI 兼容)
+// 后端: 5 智谱 key 池 round-robin, 失败/429 切下一个 cooldown 30s, vision 自动 (body 含 image_url → glm-4v-flash, 否则 glm-4-flash)
+// 鉴权: 客户端零 key (老板 8/18 13:33+ 拍) — license 走 JwtAddon 6001 (license_key + hwid → JWT), 但 ai_call 端点本身不要 JWT
+// 错误 fallback: 网络/超时/限流 → 返 KB answer 或本地默认 (不抛)
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,28 +24,18 @@ pub struct AiRequest {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct ApiReply {
-    code: i32,
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    data: Option<ApiReplyData>,
+struct OpenAiChoice {
+    message: Option<OpenAiMessage>,
 }
-
 #[derive(Clone, Debug, Deserialize)]
-struct ApiReplyData {
+struct OpenAiMessage {
+    content: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
+struct OpenAiResp {
+    choices: Option<Vec<OpenAiChoice>>,
     #[serde(default)]
-    reply: String,
-    #[serde(default)]
-    blocked: bool,
-    #[serde(default)]
-    blocked_reason: String,
-    #[serde(default)]
-    from_kb: bool,
-    #[serde(default)]
-    from_fallback: bool,
-    #[serde(default)]
-    welcome_added: bool,
+    error: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -134,7 +126,6 @@ impl AiClient {
         let mut s = self.state.lock();
         if let Some(p) = s.personas.as_mut() {
             p.active = id.to_string();
-            // 写回 persona.json
             let path = crate::screenshot::data_path("persona.json");
             if let Ok(s_json) = serde_json::to_string_pretty(p) {
                 let _ = std::fs::write(path, s_json);
@@ -142,110 +133,62 @@ impl AiClient {
         }
     }
 
-    /// 调 /cs-api/ai/reply, 失败 fallback KB answer
+    /// 调 /license-server/api/llm/chat (OpenAI 兼容), 失败 fallback KB answer
+    /// 老板 8/19 10:38+ 拍 vision 自动: body 含 image_url → glm-4v-flash, 否则 glm-4-flash (后端自动检测)
     pub fn ai_call(&self, req: AiRequest) -> Result<String, String> {
-        // 1. 拿 JWT (过期自动重登)
-        let token = crate::auth::AUTH_CLIENT.ensure_token()?;
-
-        // 2. 构造 persona + context messages
+        // 1. 构造 messages (persona system + context history + user)
         let persona = self.active_persona();
-        let kb = req.kb_answer.clone().unwrap_or_default();
         let messages = crate::context::CONTEXT.build_messages(
             &req.chat_id,
             &persona.system_prompt,
             &req.query,
         );
 
-        // 3. 构造后端请求 (注意: 后端 ai_reply 期望 buyer_msg + kb_context + reply_style + ai_name)
-        //    我们把 messages 拼成 buyer_msg (含 system + history), kb_context 单独传
-        let _buyer_msg = messages.iter()
-            .filter_map(|m| {
-                let role = m.get("role")?.as_str()?;
-                let content = m.get("content")?.as_str()?;
-                if role == "system" {
-                    Some(format!("[SYSTEM]\n{}\n", content))
-                } else if role == "user" {
-                    Some(format!("[USER]\n{}\n", content))
-                } else if role == "assistant" {
-                    Some(format!("[ASSISTANT]\n{}\n", content))
-                } else { None }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        // 末条 user 单独提取 (后端期望纯 user msg)
-        let last_user = messages.iter().rev()
-            .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
-            .and_then(|m| m.get("content")?.as_str())
-            .unwrap_or(&req.query)
-            .to_string();
-
+        // 2. 构造 OpenAI 兼容 req
         let body = serde_json::json!({
-            "buyer_msg": last_user,
-            "kb_context": if kb.is_empty() { Value::String(String::new()) } else { Value::String(kb.clone()) },
-            "reply_style": req.reply_style,
-            "ai_name": req.ai_name,
-            "assist_reply": true,         // 老板 demo 模式: 跳过进线提示
-            "first_message_enabled": false,
-            "is_new_buyer": false,
+            "model": "glm-4-flash",  // 后端 vision 自动切换 glm-4v-flash
+            "messages": messages,
+            "max_tokens": 256,
+            "temperature": 0.7,
         });
 
-        // 4. 拿 endpoint
-        let endpoint = crate::auth::AuthConfig::from_config_json()
-            .map(|c| c.endpoint)
+        // 3. 拿 endpoint (从 config.json, 走 license-server)
+        let endpoint = read_config_endpoint()
             .ok_or("config.json ai.endpoint missing")?;
-        let url = format!("{}/ai/reply", endpoint.trim_end_matches('/'));
+        let url = format!("{}/api/llm/chat", endpoint.trim_end_matches('/'));
 
-        // 5. 调
+        // 4. 调
         let resp = self.http.post(&url)
-            .header("Authorization", format!("Bearer {}", token))
             .json(&body)
             .send()
             .map_err(|e| format!("ai send: {}", e))?;
         let status = resp.status();
         let text = resp.text().map_err(|e| format!("ai read: {}", e))?;
-        if status.as_u16() == 401 {
-            // JWT 失效, 重登重试一次
-            crate::auth::AUTH_CLIENT.invalidate();
-            let token2 = crate::auth::AUTH_CLIENT.ensure_token()?;
-            let resp2 = self.http.post(&url)
-                .header("Authorization", format!("Bearer {}", token2))
-                .json(&body)
-                .send()
-                .map_err(|e| format!("ai retry send: {}", e))?;
-            let status2 = resp2.status();
-            let text2 = resp2.text().map_err(|e| format!("ai retry read: {}", e))?;
-            if !status2.is_success() {
-                return Err(format!("ai HTTP {} (after re-login): {}", status2.as_u16(),
-                    &text2.chars().take(200).collect::<String>()));
-            }
-            return self.parse_and_fallback(text2, &req, &persona, &messages);
-        }
         if !status.is_success() {
             return Err(format!("ai HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
         }
-        self.parse_and_fallback(text, &req, &persona, &messages)
+        self.parse_and_fallback(text, &req)
     }
 
-    fn parse_and_fallback(&self, body: String, req: &AiRequest, _persona: &PersonaPreset, _messages: &[Value]) -> Result<String, String> {
-        let parsed: ApiReply = serde_json::from_str(&body)
+    fn parse_and_fallback(&self, body: String, req: &AiRequest) -> Result<String, String> {
+        let parsed: OpenAiResp = serde_json::from_str(&body)
             .map_err(|e| format!("ai parse: {} body={}", e, &body.chars().take(200).collect::<String>()))?;
-        if parsed.code != 0 {
-            // 后端业务错误, fallback KB
-            eprintln!("[WechatAIBot-Rust] ai biz code {} msg={:?}, fallback KB", parsed.code, parsed.message);
+        if let Some(err) = parsed.error {
+            eprintln!("[WechatAIBot-Rust] ai biz error: {:?}", err);
             return Ok(req.kb_answer.clone().unwrap_or_else(|| {
                 format!("[AI 暂不可用, 已切换本地知识库] {}", req.query)
             }));
         }
-        let data = parsed.data.ok_or("ai no data")?;
-        if data.blocked {
-            // 风控拦截, 也算 OK (后端已经返 fallback 文本)
-            eprintln!("[WechatAIBot-Rust] ai blocked: {}", data.blocked_reason);
-        }
-        let reply = data.reply;
+        let content = parsed.choices.into_iter().flatten()
+            .filter_map(|c| c.message)
+            .filter_map(|m| m.content)
+            .next()
+            .unwrap_or_default();
+        let reply = content.trim().to_string();
         if reply.is_empty() {
             return Ok(req.kb_answer.clone().unwrap_or_else(|| "亲, 我先帮您看一下~".to_string()));
         }
-        // 6. 写入上下文 (user + assistant 两条)
+        // 5. 写入上下文 (user + assistant 两条)
         let chat_id = req.chat_id.clone();
         let user_msg = crate::context::ChatMessage { role: "user".into(), content: req.query.clone() };
         let asst_msg = crate::context::ChatMessage { role: "assistant".into(), content: reply.clone() };
@@ -253,6 +196,14 @@ impl AiClient {
         crate::context::CONTEXT.push(&chat_id, asst_msg);
         Ok(reply)
     }
+}
+
+/// 读 config.json 的 ai.endpoint (跟 v3 铁律"用户自填 endpoint")
+fn read_config_endpoint() -> Option<String> {
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).ok()?;
+    let v: Value = serde_json::from_str(&s).ok()?;
+    v.get("ai")?.get("endpoint")?.as_str().map(|s| s.to_string())
 }
 
 pub static AI_CLIENT: once_cell::sync::Lazy<AiClient> =

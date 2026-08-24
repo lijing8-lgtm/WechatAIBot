@@ -1,10 +1,11 @@
 {
   "ai": {
-    "endpoint": "https://dingdang.asia/cs-api",
-    "username": "admin",
-    "password": "TestTauri24h_2026",
+    "endpoint": "https://dingdang.asia/license-server",
+    "license_key": "d89d2c1a-98b3-11f1-a641-00163e556df1",
+    "hwid": "BOSS-HWID-NEW-001",
     "reply_style": "warm",
     "ai_name": "小智",
-    "kb_enabled": true
+    "kb_enabled": true,
+    "glm_key": ""
   }
 }
