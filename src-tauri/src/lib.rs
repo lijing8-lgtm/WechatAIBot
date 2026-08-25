@@ -262,8 +262,13 @@ fn auth_status() -> serde_json::Value {
 }
 
 #[tauri::command]
-fn auth_save_credentials(phone: String) -> Result<(), String> {
-    auth::save_credentials(&phone)
+fn auth_save_credentials(phone: String, password: Option<String>) -> Result<(), String> {
+    auth::save_credentials(&phone, password.as_deref())
+}
+
+#[tauri::command]
+fn auth_remember_login() -> Result<serde_json::Value, String> {
+    auth::remember_login()
 }
 
 #[tauri::command]
@@ -754,6 +759,7 @@ pub fn run() {
             auth_logout,
             auth_status,
             auth_save_credentials,
+            auth_remember_login,
             auth_logout_full,
             pay_get_plans,
             pay_create_order,

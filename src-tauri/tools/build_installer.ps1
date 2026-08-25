@@ -15,9 +15,9 @@ $LogPath = Join-Path $ToolsDir 'build_installer.log'
 $Makensis = 'C:\Users\Administrator\AppData\Local\tauri\NSIS\makensis.exe'
 
 $ExeFile = Join-Path $ReleaseDir 'wechat-ai-bot.exe'
-$TriggerDll = Join-Path $ReleaseDir 'WechatAIBot.Trigger.Cpp.dll'
-$OnnxDll = Join-Path $ReleaseDir 'onnxruntime.dll'
-$OnnxProvidersDll = Join-Path $ReleaseDir 'onnxruntime_providers_shared.dll'
+$TriggerDll = Join-Path $SrcTauri 'WechatAIBot.Trigger.Cpp.dll'
+$OnnxDll = 'D:\WechatAIBot-Rust\onnxruntime.dll'
+$OnnxProvidersDll = 'D:\WechatAIBot-Rust\onnxruntime_providers_shared.dll'
 $WebView2Dll = Join-Path $ReleaseDir 'WebView2Loader.dll'
 
 if (-not (Test-Path $ExeFile)) {
@@ -60,7 +60,7 @@ if ($LASTEXITCODE -ne 0) {
   throw 'NSIS compile failed'
 }
 
-$OutputExe = Join-Path $ReleaseDir 'bundle\nsis\WechatAIBot-Rust_0.1.0_x64-setup.exe'
+$OutputExe = Join-Path $ReleaseDir 'bundle\nsis\WechatAIBot-Rust_5.3.1_x64-setup.exe'
 if (-not (Test-Path $OutputExe)) {
   throw ('Output installer not found: ' + $OutputExe)
 }

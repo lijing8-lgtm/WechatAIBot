@@ -138,6 +138,8 @@
   let authErr = $state("");
   let authNote = $state("");
   let smsCooldown = $state(0);             // 倒计时秒
+  let rememberLogin = $state(true);        // 老板 8/26 拍板: 记住账号密码 30天 (默认勾选)
+  let rememberDaysLeft = $state(0);        // 距到期天数 (仅显示用)
 
   // 套餐
   let plans = $state([]);
@@ -196,6 +198,8 @@
     try {
       const r = await invoke("auth_register", { phone: authPhoneInput, smsCode: authSmsCode, password: authPwdInput });
       authNote = "注册成功! 自动登录中...";
+      // v5.3.1 老板 8/26 拍板: 记住账号密码 30天
+      await invoke("auth_save_credentials", { phone: authPhoneInput, password: rememberLogin ? authPwdInput : null });
       await refreshAccount();
     } catch (e) {
       authErr = "注册失败: " + e;
@@ -213,6 +217,8 @@
     try {
       await invoke("auth_login", { phone: authPhoneInput, password: authPwdInput });
       authNote = "登录成功!";
+      // v5.3.1 老板 8/26 拍板: 记住账号密码 30天
+      await invoke("auth_save_credentials", { phone: authPhoneInput, password: rememberLogin ? authPwdInput : null });
       await refreshAccount();
     } catch (e) {
       authErr = "登录失败: " + e;
@@ -276,12 +282,39 @@
     (async () => {
       try {
         const s = await invoke("auth_status");
-        // s = { logged_in, has_phone, has_jwt, jwt_valid, jwt_age_hours, phone }
+        // s = { logged_in, has_phone, has_jwt, jwt_valid, jwt_age_hours, phone, remember_until, remember_active }
         if (s?.logged_in) {
           // 已登录 → 直接 refresh account 拿套餐
           authed = true;
           authPhone = s.phone || "";
+          if (s?.remember_until) {
+            rememberDaysLeft = Math.max(0, Math.round((s.remember_until - Date.now() / 1000) / 86400));
+          }
           await refreshAccount();
+        } else if (s?.remember_active) {
+          // v5.3.1 老板 8/26 拍板: 记住密码有效 → 自动登录
+          authPhone = s.phone || "";
+          authPhoneInput = s.phone || "";
+          authPwdInput = "";  // 密码由 Rust 端从 config.json 读取
+          if (s?.remember_until) {
+            rememberDaysLeft = Math.max(0, Math.round((s.remember_until - Date.now() / 1000) / 86400));
+          }
+          authNote = `已记住账号 (${rememberDaysLeft} 天后过期), 自动登录中...`;
+          authView = "login";
+          try {
+            // auth_remember_login 让 Rust 读 config.json 里的 phone+password 自动 login
+            await invoke("auth_remember_login");
+            const s2 = await invoke("auth_status");
+            if (s2?.logged_in) {
+              authed = true;
+              authPhone = s2.phone || "";
+              await refreshAccount();
+              return;
+            }
+          } catch (e) {
+            console.error("[remember_login] fail:", e);
+            authNote = "自动登录失败, 请手动登录";
+          }
         } else {
           // 未登录或 JWT 失效 → 让用户登录
           authed = false;
@@ -536,6 +569,14 @@
             <label>密码</label>
             <input type="password" placeholder="请输入密码" bind:value={authPwdInput} />
           </div>
+          <!-- v5.3.1 老板 8/26 拍板: 记住账号密码 30天 -->
+          <label class="auth-remember">
+            <input type="checkbox" bind:checked={rememberLogin} />
+            <span>记住账号和密码 30 天</span>
+          </label>
+          {#if rememberDaysLeft > 0}
+            <div class="auth-note subtle">当前已记住, 还剩 {rememberDaysLeft} 天</div>
+          {/if}
           {#if authErr}<div class="auth-err">{authErr}</div>{/if}
           {#if authNote}<div class="auth-note">{authNote}</div>{/if}
           <button class="auth-btn primary" disabled={authBusy} onclick={doLogin}>
@@ -564,6 +605,11 @@
             <label>密码 (至少 6 位, 含字母数字)</label>
             <input type="password" placeholder="请设置密码" bind:value={authPwdInput} />
           </div>
+          <!-- v5.3.1 老板 8/26 拍板: 记住账号密码 30天 -->
+          <label class="auth-remember">
+            <input type="checkbox" bind:checked={rememberLogin} />
+            <span>注册后记住账号和密码 30 天</span>
+          </label>
           {#if authErr}<div class="auth-err">{authErr}</div>{/if}
           {#if authNote}<div class="auth-note">{authNote}</div>{/if}
           <button class="auth-btn primary" disabled={authBusy} onclick={doRegister}>
@@ -1010,6 +1056,19 @@
 }
 .auth-note {
   font-size: 13px; color: #059669; margin: 8px 0;
+}
+.auth-note.subtle {
+  color: #6b7280;
+  font-size: 12px;
+}
+.auth-remember {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; color: #4b5563;
+  margin: 8px 0; cursor: pointer; user-select: none;
+}
+.auth-remember input[type="checkbox"] {
+  width: 16px; height: 16px; cursor: pointer;
+  accent-color: var(--brand-500, #06b6d4);
 }
 .auth-btn {
   width: 100%; padding: 12px; font-size: 15px; font-weight: 500;

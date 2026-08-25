@@ -35,6 +35,8 @@ pub struct AuthConfig {
     pub auth_jwt: String,           // HS256 JWT 缓存 (24h)
     #[serde(default)]
     pub auth_jwt_at: i64,           // JWT 获取 unix 时间戳
+    #[serde(default)]
+    pub remember_until: i64,        // 老板 8/26 拍板: 记住账号密码到期 unix ts (0=不记)
 }
 
 impl AuthConfig {
@@ -52,6 +54,7 @@ impl AuthConfig {
             hwid: ai.get("hwid").and_then(|x| x.as_str()).unwrap_or("").to_string(),
             auth_jwt: ai.get("auth_jwt").and_then(|x| x.as_str()).unwrap_or("").to_string(),
             auth_jwt_at: ai.get("auth_jwt_at").and_then(|x| x.as_i64()).unwrap_or(0),
+            remember_until: ai.get("remember_until").and_then(|x| x.as_i64()).unwrap_or(0),
         })
     }
 
@@ -222,14 +225,18 @@ impl AuthClient {
     }
 
     /// 拿到套餐状态 (供 UI 显示)
+    /// 修复 2026-08-26 老板拍板: 拆分嵌套锁 — 先复制 auth_url → drop 锁 → ensure_token() 内部可安全 lock
     pub fn account_info(&self) -> Result<Value, String> {
-        let cfg_lock = self.config.lock();
-        let cfg = cfg_lock.as_ref().ok_or("auth config missing")?;
-        if cfg.phone.is_empty() {
-            return Err("未登录".into());
-        }
+        let auth_url = {
+            let cfg_lock = self.config.lock();
+            let cfg = cfg_lock.as_ref().ok_or("auth config missing")?;
+            if cfg.phone.is_empty() {
+                return Err("未登录".into());
+            }
+            cfg.auth_url.clone()
+        }; // cfg_lock drop here, 锁已释放
         let token = self.ensure_token()?;
-        let url = format!("{}/api/auth/verify", cfg.auth_url.trim_end_matches('/'));
+        let url = format!("{}/api/auth/verify", auth_url.trim_end_matches('/'));
         let resp = self.client.get(&url).bearer_auth(&token).send().map_err(|e| format!("verify send: {}", e))?;
         let text = resp.text().map_err(|e| format!("verify read: {}", e))?;
         let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("verify parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
@@ -324,11 +331,30 @@ pub fn register(phone: &str, sms_code: &str, password: &str) -> Result<Value, St
         let _ = write_field_to_config("auth_jwt", token);
         let _ = write_field_to_config("auth_jwt_at", &now_unix().to_string());
 
-        // 重置内存 config 以让后续读取生效
-        AUTH_CLIENT.state.lock().token = Some(CachedToken {
-            access: token.to_string(),
-            obtained_at: Instant::now(),
-        });
+        // 修复 2026-08-26 老板拍板: state.lock() 改为独立 scope, 避免与其他锁嵌套
+        {
+            let mut s = AUTH_CLIENT.state.lock();
+            s.token = Some(CachedToken {
+                access: token.to_string(),
+                obtained_at: Instant::now(),
+            });
+        } // state 锁 drop
+
+        // 同步内存 config: 先取出 cfg → drop → 写回 (拆分嵌套锁)
+        let new_cfg = {
+            let cfg_lock = AUTH_CLIENT.config.lock();
+            cfg_lock.as_ref().map(|c| {
+                let mut cfg = c.clone();
+                cfg.phone = phone.to_string();
+                cfg.password = password.to_string();
+                cfg.auth_jwt = token.to_string();
+                cfg.auth_jwt_at = now_unix();
+                cfg
+            })
+        };
+        if let Some(cfg) = new_cfg {
+            *AUTH_CLIENT.config.lock() = Some(cfg);
+        }
     }
     Ok(r)
 }
@@ -347,16 +373,30 @@ pub fn login(phone: &str, password: &str) -> Result<Value, String> {
         let _ = write_field_to_config("auth_jwt", token);
         let _ = write_field_to_config("auth_jwt_at", &now_unix().to_string());
 
-        AUTH_CLIENT.state.lock().token = Some(CachedToken {
-            access: token.to_string(),
-            obtained_at: Instant::now(),
-        });
-        AUTH_CLIENT.config.lock().as_ref().map(|c| {
-            // 同步内存中 password 为空 (避免下次 ensure_token 触发重登)
-            let mut cfg = c.clone();
-            cfg.password = "".to_string();
+        // 修复 2026-08-26 老板拍板: state.lock() 独立 scope
+        {
+            let mut s = AUTH_CLIENT.state.lock();
+            s.token = Some(CachedToken {
+                access: token.to_string(),
+                obtained_at: Instant::now(),
+            });
+        }
+
+        // 拆分嵌套锁: 先取出 cfg → drop → 修改 password 为空 → 写回
+        let new_cfg = {
+            let cfg_lock = AUTH_CLIENT.config.lock();
+            cfg_lock.as_ref().map(|c| {
+                let mut cfg = c.clone();
+                cfg.phone = phone.to_string();
+                cfg.password = "".to_string();
+                cfg.auth_jwt = token.to_string();
+                cfg.auth_jwt_at = now_unix();
+                cfg
+            })
+        };
+        if let Some(cfg) = new_cfg {
             *AUTH_CLIENT.config.lock() = Some(cfg);
-        });
+        }
     }
     Ok(r)
 }
@@ -369,20 +409,25 @@ pub fn login(phone: &str, password: &str) -> Result<Value, String> {
 // ===========================================================================
 
 /// 检查当前登录状态
+/// 修复 2026-08-26 老板拍板: parking_lot::Mutex 不可重入, 连续 4 次 lock 会 panic; 改为一次性 lock 复制所有字段
 pub fn auth_status() -> Value {
-    let has_phone = AUTH_CLIENT.config.lock().as_ref()
-        .map(|c| !c.phone.is_empty())
-        .unwrap_or(false);
-    let has_jwt = AUTH_CLIENT.config.lock().as_ref()
-        .map(|c| !c.auth_jwt.is_empty())
-        .unwrap_or(false);
-    let jwt_age_hours = AUTH_CLIENT.config.lock().as_ref()
-        .map(|c| {
-            if c.auth_jwt.is_empty() { -1.0 } else {
-                (now_unix() - c.auth_jwt_at) as f64 / 3600.0
+    let (has_phone, has_jwt, jwt_age_hours, phone, remember_until, remember_active) = {
+        let cfg_lock = AUTH_CLIENT.config.lock();
+        match cfg_lock.as_ref() {
+            Some(c) => {
+                let has_phone = !c.phone.is_empty();
+                let has_jwt = !c.auth_jwt.is_empty();
+                let jwt_age_hours = if c.auth_jwt.is_empty() {
+                    -1.0
+                } else {
+                    (now_unix() - c.auth_jwt_at) as f64 / 3600.0
+                };
+                let remember_active = c.remember_until > now_unix() && !c.password.is_empty();
+                (has_phone, has_jwt, jwt_age_hours, c.phone.clone(), c.remember_until, remember_active)
             }
-        })
-        .unwrap_or(-1.0);
+            None => (false, false, -1.0, String::new(), 0, false),
+        }
+    }; // cfg_lock drop here
     // JWT < 23h 视为有效 (wechatbot-auth 颁发 24h, 留 1h buffer)
     let jwt_valid = jwt_age_hours >= 0.0 && jwt_age_hours < 23.0;
     let logged_in = has_phone && has_jwt && jwt_valid;
@@ -393,38 +438,96 @@ pub fn auth_status() -> Value {
         "has_jwt": has_jwt,
         "jwt_valid": jwt_valid,
         "jwt_age_hours": jwt_age_hours,
-        "phone": AUTH_CLIENT.config.lock().as_ref().map(|c| c.phone.clone()).unwrap_or_default(),
+        "phone": phone,
+        "remember_until": remember_until,
+        "remember_active": remember_active,
     })
 }
 
-/// 保存登录凭证 (仅 phone, 不存 password)
-pub fn save_credentials(phone: &str) -> Result<(), String> {
+/// 保存登录凭证 (老板 8/26 拍板: 可选记住账号密码 30天)
+/// 修复 2026-08-26 老板拍板: 拆分嵌套锁 — 闭包内 lock 会 deadlock
+pub fn save_credentials(phone: &str, password: Option<&str>) -> Result<(), String> {
     let _ = write_field_to_config("phone", phone);
-    let _ = write_field_to_config("password", "");
-    // 同步内存 config
-    AUTH_CLIENT.config.lock().as_ref().map(|c| {
-        let mut cfg = c.clone();
-        cfg.phone = phone.to_string();
-        cfg.password = "".to_string();
+    let (stored_pwd, remember_until) = match password {
+        Some(p) if !p.is_empty() => {
+            let until = now_unix() + 30 * 24 * 3600; // 30 天后过期
+            let _ = write_field_to_config("password", p);
+            let _ = write_field_to_config_int("remember_until", until);
+            (p.to_string(), until)
+        }
+        _ => {
+            let _ = write_field_to_config("password", "");
+            let _ = write_field_to_config_int("remember_until", 0);
+            (String::new(), 0)
+        }
+    };
+    // 同步内存 config: 先取出当前 cfg, 立刻 drop 锁, 再写回
+    let new_cfg = {
+        let cfg_lock = AUTH_CLIENT.config.lock();
+        cfg_lock.as_ref().map(|c| {
+            let mut cfg = c.clone();
+            cfg.phone = phone.to_string();
+            cfg.password = stored_pwd;
+            cfg.remember_until = remember_until;
+            cfg
+        })
+    }; // cfg_lock drop
+    if let Some(cfg) = new_cfg {
         *AUTH_CLIENT.config.lock() = Some(cfg);
-    });
+    }
     Ok(())
 }
 
+fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path)?;
+    let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    if let Some(ai) = v.get_mut("ai") {
+        if let Some(obj) = ai.as_object_mut() {
+            obj.insert(field.to_string(), Value::Number(value.into()));
+        }
+    }
+    let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    std::fs::write(path, out)
+}
+
+/// v5.3.1 老板 8/26 拍板: 用 config.json 里的 phone + password 自动登录 (remember_login)
+pub fn remember_login() -> Result<Value, String> {
+    let (phone, password) = {
+        let cfg_lock = AUTH_CLIENT.config.lock();
+        let cfg = cfg_lock.as_ref().ok_or("auth config missing")?;
+        if cfg.phone.is_empty() || cfg.password.is_empty() {
+            return Err("没有记住的账号或密码".into());
+        }
+        if cfg.remember_until <= now_unix() {
+            return Err("记住的账号密码已过期".into());
+        }
+        (cfg.phone.clone(), cfg.password.clone())
+    }; // cfg_lock drop
+    login(&phone, &password)
+}
+
 /// 注销 (清 phone + jwt + 内存 token)
+/// 修复 2026-08-26 老板拍板: 拆分嵌套锁
 pub fn auth_logout_full() -> Result<(), String> {
     AUTH_CLIENT.invalidate();
     let _ = write_field_to_config("phone", "");
     let _ = write_field_to_config("auth_jwt", "");
     let _ = write_field_to_config("auth_jwt_at", "0");
-    AUTH_CLIENT.config.lock().as_ref().map(|c| {
-        let mut cfg = c.clone();
-        cfg.phone = "".to_string();
-        cfg.password = "".to_string();
-        cfg.auth_jwt = "".to_string();
-        cfg.auth_jwt_at = 0;
+    let new_cfg = {
+        let cfg_lock = AUTH_CLIENT.config.lock();
+        cfg_lock.as_ref().map(|c| {
+            let mut cfg = c.clone();
+            cfg.phone = "".to_string();
+            cfg.password = "".to_string();
+            cfg.auth_jwt = "".to_string();
+            cfg.auth_jwt_at = 0;
+            cfg
+        })
+    }; // cfg_lock drop
+    if let Some(cfg) = new_cfg {
         *AUTH_CLIENT.config.lock() = Some(cfg);
-    });
+    }
     Ok(())
 }
 

@@ -8,7 +8,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "WechatAIBot-Rust"
-!define APP_VERSION "0.1.0"
+!define APP_VERSION "5.3.1"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
