@@ -44,10 +44,13 @@ static LAST_PID: AtomicI32 = AtomicI32::new(0);
 
 // Peak callback (Cdecl) - 静态函数避免被回收
 unsafe extern "C" fn peak_callback(peak: f32, duration_ms: i32) {
-    POLL_COUNT.fetch_add(1, Ordering::Relaxed);
-    FIRE_COUNT.fetch_add(1, Ordering::Relaxed);
+    let polls = POLL_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let fires = FIRE_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     LAST_PID.store(LAST_PID.load(Ordering::Relaxed), Ordering::Relaxed);
-    eprintln!("[audio] FIRE peak={:.3} dur={}ms", peak, duration_ms);
+    crate::runtime_log::info(&format!(
+        "[audio] FIRE #{} (total polls={} fires={}) peak={:.3} dur={}ms",
+        fires, polls, fires, peak, duration_ms
+    ));
     let state = STATE.lock();
     if let Some(tx) = &state.tx {
         let _ = tx.send(AudioEvent {
@@ -57,6 +60,8 @@ unsafe extern "C" fn peak_callback(peak: f32, duration_ms: i32) {
             pid: LAST_PID.load(Ordering::Relaxed),
             msg: format!("peak={:.3} dur={}ms", peak, duration_ms),
         });
+    } else {
+        crate::runtime_log::warn("[audio] FIRE but STATE.tx is None, no consumer");
     }
 }
 
@@ -68,16 +73,22 @@ fn dll_path() -> std::path::PathBuf {
 }
 
 pub fn try_start(tx: Sender<AudioEvent>, target_pid: i32) -> Result<String, String> {
+    crate::runtime_log::info(&format!("[audio] try_start pid={}", target_pid));
     let mut state = STATE.lock();
     if state.lib.is_some() {
+        crate::runtime_log::warn("[audio] try_start: already loaded");
         return Err("already loaded".to_string());
     }
     let path = dll_path();
     if !path.exists() {
+        crate::runtime_log::err(&format!("[audio] DLL not found: {}", path.display()));
         return Err(format!("DLL not found: {}", path.display()));
     }
     let lib = unsafe { Library::new(&path) }
-        .map_err(|e| format!("load DLL: {}", e))?;
+        .map_err(|e| {
+            crate::runtime_log::err(&format!("[audio] load DLL failed: {}", e));
+            format!("load DLL: {}", e)
+        })?;
     state.lib = Some(lib);
     state.tx = Some(tx);
 
@@ -91,12 +102,15 @@ pub fn try_start(tx: Sender<AudioEvent>, target_pid: i32) -> Result<String, Stri
 
         // 设置 callback
         set_cb(Some(peak_callback));
+        crate::runtime_log::info("[audio] WAT_SetPeakCallback OK");
 
         // 启动监控
         let r = start(target_pid);
         if r == 0 {
+            crate::runtime_log::err("[audio] WAT_Start returned 0");
             return Err("WAT_Start returned 0".to_string());
         }
+        crate::runtime_log::info(&format!("[audio] WAT_Start({}) OK", target_pid));
 
         // 拿版本
         let ver_ptr = get_ver();
@@ -106,7 +120,7 @@ pub fn try_start(tx: Sender<AudioEvent>, target_pid: i32) -> Result<String, Stri
             "(null)".to_string()
         };
 
-        eprintln!("[audio] started, pid={}, ver={}", target_pid, ver);
+        crate::runtime_log::info(&format!("[audio] started, pid={}, ver={}", target_pid, ver));
         let _ = state.tx.as_ref().unwrap().send(AudioEvent {
             kind: "start".to_string(),
             peak: 0.0,
@@ -156,16 +170,22 @@ pub fn stats() -> (i64, i64) {
 }
 
 pub fn try_start_pids(pids: Vec<i32>, tx: Sender<AudioEvent>) -> Result<String, String> {
+    crate::runtime_log::info(&format!("[audio] try_start_pids pids={:?}", pids));
     let mut state = STATE.lock();
     if state.lib.is_some() {
+        crate::runtime_log::warn("[audio] try_start_pids: already loaded");
         return Err("already loaded".to_string());
     }
     let path = dll_path();
     if !path.exists() {
+        crate::runtime_log::err(&format!("[audio] DLL not found: {}", path.display()));
         return Err(format!("DLL not found: {}", path.display()));
     }
     let lib = unsafe { Library::new(&path) }
-        .map_err(|e| format!("load DLL: {}", e))?;
+        .map_err(|e| {
+            crate::runtime_log::err(&format!("[audio] load DLL failed: {}", e));
+            format!("load DLL: {}", e)
+        })?;
     state.lib = Some(lib);
     state.tx = Some(tx);
 
@@ -176,6 +196,7 @@ pub fn try_start_pids(pids: Vec<i32>, tx: Sender<AudioEvent>) -> Result<String, 
             .map_err(|e| format!("WAT_GetVersion not found: {}", e))?;
 
         set_cb(Some(peak_callback));
+        crate::runtime_log::info("[audio] WAT_SetPeakCallback OK");
 
         if pids.is_empty() {
             return Err("pids empty".to_string());
@@ -184,8 +205,10 @@ pub fn try_start_pids(pids: Vec<i32>, tx: Sender<AudioEvent>) -> Result<String, 
             .map_err(|e| format!("WAT_StartPids not found: {}", e))?;
         let r = start_pids(pids.as_ptr(), pids.len() as i32);
         if r == 0 {
+            crate::runtime_log::err("[audio] WAT_StartPids returned 0");
             return Err("WAT_StartPids returned 0".to_string());
         }
+        crate::runtime_log::info(&format!("[audio] WAT_StartPids({:?}) OK", pids));
 
         let ver_ptr = get_ver();
         let ver = if !ver_ptr.is_null() {
@@ -194,7 +217,7 @@ pub fn try_start_pids(pids: Vec<i32>, tx: Sender<AudioEvent>) -> Result<String, 
             "(null)".to_string()
         };
 
-        eprintln!("[audio] started pids={:?}, ver={}", pids, ver);
+        crate::runtime_log::info(&format!("[audio] started pids={:?}, ver={}", pids, ver));
         let _ = state.tx.as_ref().unwrap().send(AudioEvent {
             kind: "start".to_string(),
             peak: 0.0,

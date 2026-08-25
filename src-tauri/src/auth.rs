@@ -1,20 +1,40 @@
-// 批 A v3: 鉴权 + license_key + hwid → JWT (wechatbot 自建云端, 跟 dingdong 解耦)
-// 老板 8/24 14:22+ 拍: 走 wechatbot 自建 (JwtAddon :6001 /api/license/jwt-issue), 不用 dingdong-auth
-// 老板 8/16 20:38+ 拍 C2: license + hwid 鉴权, 查 Licenses 表 (MySQL weikeai_license)
-// 端点: POST https://dingdang.asia/jwt/api/license/jwt-issue
-//   请求: {license_key, hwid}
-//   响应: {success, message, token, plan, expires_at, token_expiry}
-// 客户端无 key, hwid 第一次启动自动生成并写 config.json (HWID 跟机器绑定, 防多设备)
+// auth.rs - 批 A v4: 手机号+密码 → JWT (走 wechatbot-auth 4460, 跟 dingdang-auth 完全解耦)
+// 老板 8/25 拍板: 不用 dingdang-auth, 不用 license_key + hwid 老路, 改用手机号注册登录
+// 端点: POST https://dingdang.asia/wechatbot/auth/api/auth/login {phone, password} → {token (HS256), user, account}
+// 桌面端存: HS256 JWT (24h) + PhoneNumber, 定期调 /api/auth/verify 校验套餐
+// AI 调用仍走 wechat-ai-jwt 6001 /api/license/jwt-issue (用历史 license_key, 待 Step 3 改 Hupijiao 后统一)
+// 配置 schema (config.json ai 节):
+//   {
+//     "ai": {
+//       "phone": "13800001111",          // 手机号 (新)
+//       "password": "abc123",             // 密码 (新, 桌面不存, 仅登录用一次拿 JWT)
+//       "endpoint": "https://dingdang.asia/license-server",  // AI 端点 (不变)
+//       "hwid": "BOSS-HWID-NEW-001",     // hwid (保留, wechat-ai-jwt 还要)
+//       "license_key": "d89d...",        // 历史 license_key (保留兼容)
+//       "auth_jwt": "eyJ...",             // HS256 JWT (登录后缓存, 24h)
+//       "auth_url": "https://dingdang.asia/wechatbot/auth"  // wechatbot-auth 网关
+//     }
+//   }
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthConfig {
-    pub endpoint: String,
-    pub license_key: String,
-    pub hwid: String,
+    pub endpoint: String,           // AI endpoint (e.g. https://dingdang.asia/license-server)
+    pub auth_url: String,           // wechatbot-auth 网关 (e.g. https://dingdang.asia/wechatbot/auth)
+    pub phone: String,              // 手机号
+    pub password: String,           // 密码 (登录一次拿 JWT 后, 可清空)
+    #[serde(default)]
+    pub license_key: String,        // 历史 license_key (兼容, wechat-ai-jwt 还要)
+    #[serde(default)]
+    pub hwid: String,               // hwid (wechat-ai-jwt 用)
+    #[serde(default)]
+    pub auth_jwt: String,           // HS256 JWT 缓存 (24h)
+    #[serde(default)]
+    pub auth_jwt_at: i64,           // JWT 获取 unix 时间戳
 }
 
 impl AuthConfig {
@@ -25,40 +45,30 @@ impl AuthConfig {
         let ai = v.get("ai")?;
         Some(Self {
             endpoint: ai.get("endpoint")?.as_str()?.to_string(),
+            auth_url: ai.get("auth_url").and_then(|x| x.as_str()).unwrap_or("https://dingdang.asia/wechatbot/auth").to_string(),
+            phone: ai.get("phone").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            password: ai.get("password").and_then(|x| x.as_str()).unwrap_or("").to_string(),
             license_key: ai.get("license_key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
             hwid: ai.get("hwid").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            auth_jwt: ai.get("auth_jwt").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            auth_jwt_at: ai.get("auth_jwt_at").and_then(|x| x.as_i64()).unwrap_or(0),
         })
     }
 
-    /// 第一次启动自动生成 hwid (CPU + hostname 拼一个稳定串), 写回 config.json
+    /// 第一次启动自动生成 hwid (CPU + hostname), 写回 config.json
     pub fn ensure_hwid(cfg: &mut Self) {
         if !cfg.hwid.is_empty() { return; }
         cfg.hwid = generate_hwid();
-        // 写回 config.json
-        let path = crate::screenshot::data_path("config.json");
-        if let Ok(s) = std::fs::read_to_string(&path) {
-            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&s) {
-                if let Some(ai) = v.get_mut("ai") {
-                    if let Some(obj) = ai.as_object_mut() {
-                        obj.insert("hwid".to_string(), serde_json::Value::String(cfg.hwid.clone()));
-                    }
-                }
-                if let Ok(out) = serde_json::to_string_pretty(&v) {
-                    let _ = std::fs::write(path, out);
-                }
-            }
-        }
+        let _ = write_field_to_config("hwid", &cfg.hwid);
     }
 }
 
 fn generate_hwid() -> String {
-    // Windows: 用 COMPUTERNAME + PROCESSOR_IDENTIFIER 拼一个稳定串
     #[cfg(windows)]
     {
         let computer = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into());
         let processor = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "unknown".into());
         let raw = format!("WIN:{}:{}", computer, processor);
-        // 简单 hash
         let h: u64 = raw.bytes().fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
         return format!("{:016x}", h);
     }
@@ -71,37 +81,57 @@ fn generate_hwid() -> String {
     }
 }
 
+fn write_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path)?;
+    let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    if let Some(ai) = v.get_mut("ai") {
+        if let Some(obj) = ai.as_object_mut() {
+            obj.insert(field.to_string(), Value::String(value.to_string()));
+        }
+    }
+    let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    std::fs::write(path, out)
+}
+
+// ========================================================================
+// wechatbot-auth 响应
+// ========================================================================
 #[derive(Clone, Debug, Deserialize)]
-struct JwtIssueResp {
-    success: bool,
+struct LoginResp {
+    code: i32,
     #[serde(default)]
     message: Option<String>,
     #[serde(default)]
     token: Option<String>,
     #[serde(default)]
-    plan: Option<String>,
+    user: Option<LoginUser>,
     #[serde(default)]
-    expires_at: Option<String>,
+    account: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct LoginUser {
+    id: i64,
     #[serde(default)]
-    token_expiry: Option<String>,
+    phone: Option<String>,
 }
 
 #[derive(Clone, Debug)]
-struct CachedToken {
-    access: String,
-    obtained_at: Instant,
-    expires_in: Duration,
+pub struct CachedToken {
+    pub access: String,
+    pub obtained_at: Instant,
 }
 
 #[derive(Default)]
-struct AuthState {
-    token: Option<CachedToken>,
+pub struct AuthState {
+    pub token: Option<CachedToken>,
 }
 
 #[derive(Clone)]
 pub struct AuthClient {
-    state: Arc<Mutex<AuthState>>,
-    config: Option<AuthConfig>,
+    pub state: Arc<Mutex<AuthState>>,
+    config: Arc<Mutex<Option<AuthConfig>>>,
     client: reqwest::blocking::Client,
 }
 
@@ -114,34 +144,56 @@ impl AuthClient {
             .timeout(Duration::from_secs(10))
             .build()
             .expect("auth http client build");
-        Self { state: Arc::new(Mutex::new(AuthState::default())), config, client }
+        Self {
+            state: Arc::new(Mutex::new(AuthState::default())),
+            config: Arc::new(Mutex::new(config)),
+            client,
+        }
     }
 
+    /// 确保有 HS256 JWT, 没有或过期就去登录
     pub fn ensure_token(&self) -> Result<String, String> {
+        // 1. 检查内存缓存 (24h 内有效)
         {
             let s = self.state.lock();
             if let Some(tok) = &s.token {
-                let elapsed = tok.obtained_at.elapsed();
-                if elapsed + Duration::from_secs(60) < tok.expires_in {
+                if tok.obtained_at.elapsed() < Duration::from_secs(23 * 3600) {
                     return Ok(tok.access.clone());
                 }
             }
         }
+        // 2. 检查 config.json 缓存
+        if let Some(cfg) = self.config.lock().as_ref() {
+            if !cfg.auth_jwt.is_empty() {
+                let age = now_unix() - cfg.auth_jwt_at;
+                if age < 23 * 3600 {
+                    let mut s = self.state.lock();
+                    s.token = Some(CachedToken {
+                        access: cfg.auth_jwt.clone(),
+                        obtained_at: Instant::now(),
+                    });
+                    return Ok(cfg.auth_jwt.clone());
+                }
+            }
+        }
+        // 3. 重新登录
         self.login()
     }
 
+    /// 用 phone + password 登录 wechatbot-auth 拿 HS256 JWT
     pub fn login(&self) -> Result<String, String> {
-        let cfg = self.config.as_ref().ok_or("auth config missing (config.json ai.endpoint/license_key/hwid)")?;
-        if cfg.license_key.is_empty() {
-            return Err("config.json ai.license_key 为空, 请填 license_key".into());
+        let cfg_lock = self.config.lock();
+        let cfg = cfg_lock.as_ref().ok_or("auth config missing (config.json ai.endpoint/auth_url/phone)")?;
+        if cfg.phone.is_empty() {
+            return Err("config.json ai.phone 为空, 请先注册/登录".into());
         }
-        if cfg.hwid.is_empty() {
-            return Err("config.json ai.hwid 为空 (启动时自动生成, 失败请手动填)".into());
+        if cfg.password.is_empty() {
+            return Err("config.json ai.password 为空, 请先注册/登录".into());
         }
-        let url = format!("{}/api/license/jwt-issue", cfg.endpoint.trim_end_matches('/'));
+        let url = format!("{}/api/auth/login", cfg.auth_url.trim_end_matches('/'));
         let body = serde_json::json!({
-            "license_key": cfg.license_key,
-            "hwid": cfg.hwid,
+            "phone": cfg.phone,
+            "password": cfg.password,
         });
         let resp = self.client.post(&url).json(&body).send().map_err(|e| format!("login send: {}", e))?;
         let status = resp.status();
@@ -149,28 +201,240 @@ impl AuthClient {
         if !status.is_success() {
             return Err(format!("login HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
         }
-        let parsed: JwtIssueResp = serde_json::from_str(&text).map_err(|e| format!("login parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
-        if !parsed.success {
+        let parsed: LoginResp = serde_json::from_str(&text).map_err(|e| format!("login parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
+        if parsed.code != 0 {
             return Err(format!("login biz failed: {:?}", parsed.message));
         }
-        let access = parsed.token.ok_or("login no token")?;
-        // token_expiry 默认 24h (JwtAddon 源码: tokenExpiry = min(expiresAt, now+24h))
-        let expires_in = Duration::from_secs(24 * 3600);
-        let now = Instant::now();
+        let token = parsed.token.ok_or("login no token")?;
+
+        // 缓存到内存
         let mut s = self.state.lock();
         s.token = Some(CachedToken {
-            access: access.clone(),
-            obtained_at: now,
-            expires_in,
+            access: token.clone(),
+            obtained_at: Instant::now(),
         });
-        Ok(access)
+
+        // 缓存到 config.json (auth_jwt + auth_jwt_at), 下次免登录 24h
+        let _ = write_field_to_config("auth_jwt", &token);
+        let _ = write_field_to_config("auth_jwt_at", &now_unix().to_string());
+
+        Ok(token)
+    }
+
+    /// 拿到套餐状态 (供 UI 显示)
+    pub fn account_info(&self) -> Result<Value, String> {
+        let cfg_lock = self.config.lock();
+        let cfg = cfg_lock.as_ref().ok_or("auth config missing")?;
+        if cfg.phone.is_empty() {
+            return Err("未登录".into());
+        }
+        let token = self.ensure_token()?;
+        let url = format!("{}/api/auth/verify", cfg.auth_url.trim_end_matches('/'));
+        let resp = self.client.get(&url).bearer_auth(&token).send().map_err(|e| format!("verify send: {}", e))?;
+        let text = resp.text().map_err(|e| format!("verify read: {}", e))?;
+        let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("verify parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
+        Ok(parsed)
     }
 
     pub fn invalidate(&self) {
         let mut s = self.state.lock();
         s.token = None;
+        // 也清 config.json
+        let _ = write_field_to_config("auth_jwt", "");
+        let _ = write_field_to_config("auth_jwt_at", "0");
     }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 pub static AUTH_CLIENT: once_cell::sync::Lazy<AuthClient> =
     once_cell::sync::Lazy::new(|| AuthClient::new(AuthConfig::from_config_json()));
+
+// ===========================================================================
+// 批 A v4: 走 wechatbot-auth 4460 的快捷方法 (供 tauri commands 调用)
+// ===========================================================================
+
+fn read_auth_url() -> String {
+    let path = crate::screenshot::data_path("config.json");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<Value>(&s) {
+            if let Some(ai) = v.get("ai") {
+                if let Some(url) = ai.get("auth_url").and_then(|x| x.as_str()) {
+                    return url.to_string();
+                }
+            }
+        }
+    }
+    "https://dingdang.asia/wechatbot/auth".to_string()
+}
+
+fn call_wechatbot_auth(method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value, String> {
+    let base = read_auth_url();
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("http client: {}", e))?;
+    let mut req = match method {
+        "GET" => client.get(&url),
+        "POST" => client.post(&url),
+        _ => return Err(format!("unsupported method: {}", method)),
+    };
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let resp = req.send().map_err(|e| format!("send: {}", e))?;
+    let status = resp.status();
+    let text = resp.text().map_err(|e| format!("read: {}", e))?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
+    if !status.is_success() {
+        return Err(format!("HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
+    }
+    Ok(parsed)
+}
+
+pub fn send_sms(phone: &str, purpose: &str) -> Result<Value, String> {
+    let body = serde_json::json!({
+        "phone": phone,
+        "purpose": purpose,
+    });
+    call_wechatbot_auth("POST", "/api/auth/send-sms", Some(&body), None)
+}
+
+pub fn register(phone: &str, sms_code: &str, password: &str) -> Result<Value, String> {
+    let body = serde_json::json!({
+        "phone": phone,
+        "smsCode": sms_code,
+        "password": password,
+    });
+    let r = call_wechatbot_auth("POST", "/api/auth/register", Some(&body), None)?;
+
+    // 注册成功 → 自动写 phone/password 到 config.json, 缓存 JWT
+    if let Some(token) = r.get("token").and_then(|x| x.as_str()) {
+        let _ = write_field_to_config("phone", phone);
+        let _ = write_field_to_config("password", password);
+        let _ = write_field_to_config("auth_jwt", token);
+        let _ = write_field_to_config("auth_jwt_at", &now_unix().to_string());
+
+        // 重置内存 config 以让后续读取生效
+        AUTH_CLIENT.state.lock().token = Some(CachedToken {
+            access: token.to_string(),
+            obtained_at: Instant::now(),
+        });
+    }
+    Ok(r)
+}
+
+pub fn login(phone: &str, password: &str) -> Result<Value, String> {
+    let body = serde_json::json!({
+        "phone": phone,
+        "password": password,
+    });
+    let r = call_wechatbot_auth("POST", "/api/auth/login", Some(&body), None)?;
+
+    // 登录成功 → 缓存 (8/25 老板拍板: phone 持久化, password 不持久化, JWT 缓存 24h)
+    if let Some(token) = r.get("token").and_then(|x| x.as_str()) {
+        let _ = write_field_to_config("phone", phone);
+        let _ = write_field_to_config("password", "");  // 关键: 清掉明文密码
+        let _ = write_field_to_config("auth_jwt", token);
+        let _ = write_field_to_config("auth_jwt_at", &now_unix().to_string());
+
+        AUTH_CLIENT.state.lock().token = Some(CachedToken {
+            access: token.to_string(),
+            obtained_at: Instant::now(),
+        });
+        AUTH_CLIENT.config.lock().as_ref().map(|c| {
+            // 同步内存中 password 为空 (避免下次 ensure_token 触发重登)
+            let mut cfg = c.clone();
+            cfg.password = "".to_string();
+            *AUTH_CLIENT.config.lock() = Some(cfg);
+        });
+    }
+    Ok(r)
+}
+
+// ===========================================================================
+// 批 A v4 (8/25 老板拍): auth_status / save_credentials
+//   - 启动时 UI 调 auth_status → 没 phone 或 JWT 失效 → 弹登录页
+//   - 登录页注册/登录成功 → 调 save_credentials 写 phone 到 config.json
+//   - 不持久化 password (安全考虑, 明文密码不存盘)
+// ===========================================================================
+
+/// 检查当前登录状态
+pub fn auth_status() -> Value {
+    let has_phone = AUTH_CLIENT.config.lock().as_ref()
+        .map(|c| !c.phone.is_empty())
+        .unwrap_or(false);
+    let has_jwt = AUTH_CLIENT.config.lock().as_ref()
+        .map(|c| !c.auth_jwt.is_empty())
+        .unwrap_or(false);
+    let jwt_age_hours = AUTH_CLIENT.config.lock().as_ref()
+        .map(|c| {
+            if c.auth_jwt.is_empty() { -1.0 } else {
+                (now_unix() - c.auth_jwt_at) as f64 / 3600.0
+            }
+        })
+        .unwrap_or(-1.0);
+    // JWT < 23h 视为有效 (wechatbot-auth 颁发 24h, 留 1h buffer)
+    let jwt_valid = jwt_age_hours >= 0.0 && jwt_age_hours < 23.0;
+    let logged_in = has_phone && has_jwt && jwt_valid;
+
+    serde_json::json!({
+        "logged_in": logged_in,
+        "has_phone": has_phone,
+        "has_jwt": has_jwt,
+        "jwt_valid": jwt_valid,
+        "jwt_age_hours": jwt_age_hours,
+        "phone": AUTH_CLIENT.config.lock().as_ref().map(|c| c.phone.clone()).unwrap_or_default(),
+    })
+}
+
+/// 保存登录凭证 (仅 phone, 不存 password)
+pub fn save_credentials(phone: &str) -> Result<(), String> {
+    let _ = write_field_to_config("phone", phone);
+    let _ = write_field_to_config("password", "");
+    // 同步内存 config
+    AUTH_CLIENT.config.lock().as_ref().map(|c| {
+        let mut cfg = c.clone();
+        cfg.phone = phone.to_string();
+        cfg.password = "".to_string();
+        *AUTH_CLIENT.config.lock() = Some(cfg);
+    });
+    Ok(())
+}
+
+/// 注销 (清 phone + jwt + 内存 token)
+pub fn auth_logout_full() -> Result<(), String> {
+    AUTH_CLIENT.invalidate();
+    let _ = write_field_to_config("phone", "");
+    let _ = write_field_to_config("auth_jwt", "");
+    let _ = write_field_to_config("auth_jwt_at", "0");
+    AUTH_CLIENT.config.lock().as_ref().map(|c| {
+        let mut cfg = c.clone();
+        cfg.phone = "".to_string();
+        cfg.password = "".to_string();
+        cfg.auth_jwt = "".to_string();
+        cfg.auth_jwt_at = 0;
+        *AUTH_CLIENT.config.lock() = Some(cfg);
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hwid_format() {
+        let h = generate_hwid();
+        assert_eq!(h.len(), 16);
+        assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}

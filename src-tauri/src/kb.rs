@@ -177,6 +177,36 @@ pub fn kb_auto_clear() -> Result<usize, String> {
 
 // ====== 统一检索 (Phase A 新) ======
 
+/// Phase 3: 全部 KB 条目快照 (通用 + 自动), 供 reply_pipeline 的 KbMatcher 使用
+/// 转换: kb.rs KbEntry (q/a/keywords: Vec<String>) → kb_matcher::KbEntry (question/answer/keywords: String)
+/// 对标 alpha9 KbStore.List() — pipeline 转换层, 不替代 kb.rs 现有 API
+pub fn kb_entries_snapshot() -> Vec<crate::kb_matcher::KbEntry> {
+    let mut out = Vec::new();
+    {
+        let k = KB_GENERAL.read();
+        for (i, e) in k.entries.iter().enumerate() {
+            out.push(to_matcher_entry(i as i64 + 1, e, "general"));
+        }
+    }
+    {
+        let k = KB_AUTO.read();
+        for (i, e) in k.entries.iter().enumerate() {
+            out.push(to_matcher_entry(10000 + i as i64 + 1, e, "auto"));
+        }
+    }
+    out
+}
+
+fn to_matcher_entry(id: i64, e: &KbEntry, source: &str) -> crate::kb_matcher::KbEntry {
+    crate::kb_matcher::KbEntry {
+        id,
+        question: e.q.clone(),
+        answer: e.a.clone(),
+        keywords: e.keywords.join(","),
+        hit_count: 0,
+    }
+}
+
 /// 统一检索通用 + 自动 KB, 按 score 排序, 返回前 max_results 条
 pub fn kb_search_unified(query: &str, max_results: usize) -> Vec<UnifiedKbHit> {
     let mut hits = Vec::new();

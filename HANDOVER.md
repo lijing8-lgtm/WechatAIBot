@@ -457,6 +457,48 @@ input::paste_and_send(&reply)?;
 - **必须**加 PATH: `$env:PATH = "$env:USERPROFILE\.cargo\bin;D:\dev\mingw64\bin;$env:PATH"`
 - 跨项目 Rust + Tauri + Windows: 必加 mingw bin 到 PATH
 
+### 11.3 v5.2 Phase 1 (8/25 02:38+) - 已 commit ac43a29
+- 6 模块对标搬运：trigger/capture/roi_detector/roi_cache/cropper/dedup
+- 严格逐字段映射 alpha9 (app-v3.0.0-alpha9-production-ready)
+- trigger = A1 (audio fire, Rust 当前架构)
+- 色差扫描 = B2 (imageproc + image, 不引 opencv-rust)
+- 前端 = C2 (保持极简生产版, 不恢复 7 tabs)
+- 节奏 = D2 (4 phase, 每 phase 单独 commit)
+- 老板铁律: 严禁自由发挥, 必须对标已跑通旧版, 逐字段映射
+
+### 11.4 v5.2 Phase 2 (8/25 08:58+ 批准) - cargo check 0 错
+- 3 模块 + ai.rs 扩写：kb_matcher / kb_context_builder / history_store / build_prompt_v2
+- 老板8/25 调整: **删除 intent.rs 和 safety.rs**（微信不是电商平台, 不需要检测敏感关键词/转人工, 本来就是模仿人）
+- KB 三档阈值（对标 alpha9 KbMatcher/KbContextBuilder）:
+  - KEYWORD 0.6 / 0.9 / 1.0, EXACT 1.0, FUZZY 0.5 + 0.3*ratio
+  - DirectThreshold 0.85, PromptThreshold 0.5, MaxPromptItems 3
+  - Q/A 截断100/200 字符
+- HistoryStore: SQLite (id, user_msg, bot_reply, source, created_at) + LIKE 检索
+- 新增 dep: rusqlite 0.31 bundled + chrono 0.4
+- 老板铁律: 8/15 02:56+ 拍 KB 检索顺序; 8/15 02:59+ 拍 KB 存本地不外传; 8/15 03:00+ 拍 Direct 跳 LLM
+- 集成到 main_loop 留 Phase 3/4 (本期按 HANDOVER 18 模板不集成主循环, 纯内部模块)
+- lib build: 27.78MB (Phase 1 27.7MB +100KB = rusqlite + chrono + 新模块)
+
+### 11.5 v5.2 Phase 3-4 (8/25 09:13+ 老板拍"一气呵成") - cargo check 0 错
+- 对标 alpha9 全部关键源码读完: WechatWatcher.cs(627) / WechatInputSimulator.cs(326) / WechatUnreadJumper.cs(774) / WechatDemoSender.cs(333) / ReplyPipeline.cs(295)
+- 完成模块:
+  - `reply_pipeline.rs` 9 步: 名单→dedup→KB三档→RAG→prompt→LLM(256)→300截断→dead-loop(10条)→history
+  - `watcher.rs` EnumWindows 找窗口 + 颜色判断 v3.1 提取对方最新一条 + 主流程
+  - kb.rs kb_entries_snapshot() 转换层 + roi_cache ROI_CACHE 静态 + input click_at/double_click_at
+  - main_loop.rs process_once 重写走 watcher + PIPELINE 静态
+- 关键行为对标:
+  - 找窗口: EnumWindows + process==Weixin + title=="微信" (不用 IsWindowVisible 过滤, 8/15 12:05+ 老板修)
+  - 颜色判断: 4 角外 3x3 采样, 绿底(G>R+30 & G>B+20 & G>200)=自己, 灰底=对方
+  - 时间戳排除: Y 差 > 25 = 孤立
+  - 发送: input box (LeftX+RightX)/2 + InputBoxBottomY-70 + click + 剪贴板 + Ctrl+V + Enter
+- 编译: cargo check 0 错, lib build 6m57s, warning 95→67
+- 测试 binary STATUS_ENTRYPOINT_NOT_FOUND 再现 (历史 P0, 老板未授权不深究)
+- Windows 0.58 教训:
+  - HWND 不是 Send → 静态存 i64 raw
+  - EnumWindows 需 unsafe extern "system" fn(HWND, LPARAM) -> BOOL
+  - QueryFullProcessImageNameW 需 PROCESS_NAME_FORMAT + PWSTR 直传
+  - GetSystemMetrics 需 SYSTEM_METRICS_INDEX(SM_CXSCREEN as i32)
+
 ### 11.3 tauri-bundler 走 HTTPS_PROXY (8/24 19:00+)
 - `tauri-bundler 2.9.4` 用 `ureq` 走 `HTTPS_PROXY` / `HTTP_PROXY` env var
 - **支持 SOCKS5** (`socks5://127.0.0.1:2080`)

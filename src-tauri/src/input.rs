@@ -20,6 +20,7 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 
 // 1) 文本 → 剪贴板 (CF_UNICODETEXT)
 pub fn set_clipboard_text(text: &str) -> Result<(), String> {
+    crate::runtime_log::info(&format!("[input] set_clipboard_text 长度={}", text.len()));
     unsafe {
         // 1.1 编码: UTF-16 + null terminator
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -34,7 +35,9 @@ pub fn set_clipboard_text(text: &str) -> Result<(), String> {
         std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes_needed);
         let _ = GlobalUnlock(hmem);
         // 1.4 OpenClipboard + EmptyClipboard + SetClipboardData
+        // 🔴 P0 bug (8/25 11:55 老板审): HWND::null_mut() 会被其他 app 抢, 应传 main_window hwnd
         if OpenClipboard(HWND(std::ptr::null_mut())).is_err() {
+            crate::runtime_log::err("[input] OpenClipboard failed (可能被其他 app 占用)");
             return Err("OpenClipboard failed".to_string());
         }
         let _ = EmptyClipboard();
@@ -42,10 +45,12 @@ pub fn set_clipboard_text(text: &str) -> Result<(), String> {
         // windows 0.58 没 impl From<HGLOBAL> for HANDLE, 走 raw cast
         let handle = HANDLE(std::mem::transmute_copy(&hmem));
         if SetClipboardData::<HANDLE>(13, handle).is_err() {
+            crate::runtime_log::err("[input] SetClipboardData failed");
             let _ = CloseClipboard();
             return Err("SetClipboardData failed".to_string());
         }
         let _ = CloseClipboard();
+        crate::runtime_log::info("[input] set_clipboard_text OK");
         Ok(())
     }
 }
@@ -229,6 +234,94 @@ pub fn right_click_at(x: i32, y: i32) -> Result<(), String> {
     }
 }
 
+// Phase 3-4: 左键单击 (对标 alpha9 WechatInputSimulator.ClickAt L97-125)
+// 老板 8/14 16:41+ 拍板: mouse_event 物理移动 + 真 click (跨 DPI 缩放稳定)
+const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+const MOUSEEVENTF_MOVE: u32 = 0x0001;
+const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+const SM_CXSCREEN: i32 = 0;
+const SM_CYSCREEN: i32 = 1;
+
+/// 真实鼠标左键单击 (鼠标物理移动 + 真 click, 对标 alpha9 L97-125)
+/// 输入: 屏幕坐标 (物理像素)
+pub fn click_at(x: i32, y: i32) -> Result<(), String> {
+    crate::runtime_log::info(&format!("[input] click_at ({},{})", x, y));
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SYSTEM_METRICS_INDEX,
+        };
+
+        let screen_w = GetSystemMetrics(SYSTEM_METRICS_INDEX(SM_CXSCREEN as i32));
+        let screen_h = GetSystemMetrics(SYSTEM_METRICS_INDEX(SM_CYSCREEN as i32));
+        if screen_w <= 0 || screen_h <= 0 {
+            crate::runtime_log::err("[input] GetSystemMetrics 失败");
+            return Err("GetSystemMetrics 失败".into());
+        }
+        // ABSOLUTE 坐标 (按 65535 比例, 跨 DPI 缩放稳定)
+        let abs_x = (x as i64 * 65535 / screen_w as i64) as i32;
+        let abs_y = (y as i64 * 65535 / screen_h as i64) as i32;
+
+        // 1) 物理移动光标
+        mouse_event(
+            MOUSE_EVENT_FLAGS(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE),
+            abs_x, abs_y, 0, 0,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        // 2) 真 click (DOWN + UP, 100% 真鼠标事件)
+        mouse_event(
+            MOUSE_EVENT_FLAGS(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE),
+            abs_x, abs_y, 0, 0,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        mouse_event(
+            MOUSE_EVENT_FLAGS(MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE),
+            abs_x, abs_y, 0, 0,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        crate::runtime_log::info("[input] click_at OK");
+        Ok(())
+    }
+}
+
+/// 真实鼠标双击 (对标 alpha9 WechatInputSimulator.DoubleClickAt L132-163)
+/// 微信 4.1 logo 按钮单击没反应, 必须双击才能切到带红点的下一个对话
+/// 双击 = 4 个事件: DOWN, UP, DOWN, UP
+pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SYSTEM_METRICS_INDEX,
+        };
+
+        let screen_w = GetSystemMetrics(SYSTEM_METRICS_INDEX(SM_CXSCREEN as i32));
+        let screen_h = GetSystemMetrics(SYSTEM_METRICS_INDEX(SM_CYSCREEN as i32));
+        if screen_w <= 0 || screen_h <= 0 {
+            return Err("GetSystemMetrics 失败".into());
+        }
+        let abs_x = (x as i64 * 65535 / screen_w as i64) as i32;
+        let abs_y = (y as i64 * 65535 / screen_h as i64) as i32;
+
+        // 1) 物理移动
+        mouse_event(
+            MOUSE_EVENT_FLAGS(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE),
+            abs_x, abs_y, 0, 0,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        // 2) 双击 (DOWN, UP, DOWN, UP)
+        for i in 0..4 {
+            let flag = if i % 2 == 0 { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP };
+            mouse_event(
+                MOUSE_EVENT_FLAGS(flag | MOUSEEVENTF_ABSOLUTE),
+                abs_x, abs_y, 0, 0,
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(())
+    }
+}
+
 /// SendInput VK_DOWN 1 次 (老板 8/17 18:21+ 拍板 A: 选 Qt context menu 第一项 = 语音转文字)
 /// 跟 send_enter 一样的 SendInput 真实键盘模式
 pub fn send_down() -> Result<u32, String> {
@@ -254,7 +347,7 @@ pub fn send_down() -> Result<u32, String> {
 /// 输入: (iconX, iconY) = 声波图标中心在屏幕坐标
 /// 流程: SetCursorPos → 右键单击 → 等 200ms → Down → 等 80ms → Enter
 pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
-    eprintln!("[input] convert_voice_to_text: 声波图标屏幕 ({},{})", icon_x, icon_y);
+    crate::runtime_log::info(&format!("[input] convert_voice_to_text: 声波图标屏幕 ({},{})", icon_x, icon_y));
     right_click_at(icon_x, icon_y)?;
     // 等菜单显示 (8/23 16:13+ 老板 P0 批 alpha18 砍 500→200)
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -263,5 +356,6 @@ pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
     std::thread::sleep(std::time::Duration::from_millis(80));
     // Enter 确认
     send_enter()?;
+    crate::runtime_log::info("[input] convert_voice_to_text OK");
     Ok(())
 }

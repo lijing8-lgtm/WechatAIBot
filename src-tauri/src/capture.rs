@@ -1,0 +1,146 @@
+// capture.rs - v5.2 Phase 1
+// 对标旧版 alpha9 production-ready WechatCapture.cs
+// 8/14 13:14 老板实测发现: PrintWindow 在微信 4.1 中 work
+// 关键是: 微信可能被最小化 (rect = (-32000,-32000) 160x28), 必须 IsIconic + SW_RESTORE
+// 然后 DwmFlush 等 DWM 提交, 再 PrintWindow(PW_RENDERFULLCONTENT)
+//
+// 完全合规: PrintWindow + DWM 都是 Windows 公开 API, 跟 Snipping Tool 同款
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetWindowDC,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
+};
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
+};
+
+// Win32 constants (老板拍板照搬 alpha9)
+const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(0x00000002);
+const SW_RESTORE: SHOW_WINDOW_CMD = SHOW_WINDOW_CMD(9);
+
+/// 截屏结果 (复用现有 screenshot::ScreenCapture 结构, 便于调用方无侵入切换)
+pub struct WindowCapture {
+    pub width: u32,
+    pub height: u32,
+    pub bgr: Vec<u8>,
+    /// OCR 灰度缓存 (v5.2 Phase 1 加, 跟现有 screenshot.rs 一致)
+    pub gray: Vec<u8>,
+}
+
+/// 截微信窗口 — 对齐 WechatCapture.CaptureWindow (alpha9 production-ready)
+///
+/// 流程 (老板 8/14 13:14+ 拍板):
+///   1) 校验 hwnd 有效
+///   2) IsIconic → SW_RESTORE (强制恢复最小化)
+///   3) DwmFlush (等 DWM 提交完成, PrintWindow 才能拿到完整帧)
+///   4) PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)
+///   5) GetDIBits 提取 BGR + gray
+///
+/// 失败返回 Err, 调用方 fallback 到 screenshot::capture_primary()
+pub fn capture_window(hwnd: HWND) -> Result<WindowCapture, String> {
+    crate::runtime_log::info(&format!("[capture] capture_window hwnd=0x{:X}", hwnd.0 as usize));
+    unsafe {
+        if IsWindow(hwnd) == false {
+            crate::runtime_log::err("[capture] IsWindow false");
+            return Err("微信窗口无效".into());
+        }
+
+        // 1) 最小化了 → 强制恢复 (老板 8/14 13:14+ 拍板)
+        if IsIconic(hwnd).as_bool() {
+            crate::runtime_log::info("[capture] 步骤1: 最小化中, SW_RESTORE");
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+
+        // 2) DWM 刷新 (老板拍板: PrintWindow 在最小化恢复后必须等 DWM 提交)
+        let _ = DwmFlush();
+        crate::runtime_log::debug("[capture] 步骤2: DwmFlush done");
+
+        // 3) 拿窗口尺寸
+        let mut rect = Default::default();
+        GetWindowRect(hwnd, &mut rect).map_err(|e| format!("GetWindowRect: {}", e))?;
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 0 || h <= 0 {
+            crate::runtime_log::err(&format!("[capture] 窗口尺寸异常 {}x{}", w, h));
+            return Err(format!("窗口尺寸异常: {}x{}", w, h));
+        }
+
+        // 4) PrintWindow
+        let hdc_screen = GetWindowDC(hwnd);
+        let mem_dc = CreateCompatibleDC(hdc_screen);
+        let bitmap = CreateCompatibleBitmap(hdc_screen, w, h);
+        let old_obj = SelectObject(mem_dc, bitmap);
+
+        let printed = PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT);
+        if !printed.as_bool() {
+            crate::runtime_log::err("[capture] PrintWindow 失败");
+            SelectObject(mem_dc, old_obj);
+            DeleteObject(bitmap);
+            DeleteDC(mem_dc);
+            ReleaseDC(hwnd, hdc_screen);
+            return Err("PrintWindow 失败".into());
+        }
+        crate::runtime_log::debug(&format!("[capture] PrintWindow OK {}x{}", w, h));
+
+        // 5) GetDIBits 提取像素 (跟现有 screenshot.rs 同款 BGR+gray)
+        // BITMAPINFO 必须是 packed 结构 (windows 0.58 类型)
+        let mut bmi = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0, // BI_RGB
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        };
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let scan_lines = GetDIBits(
+            mem_dc,
+            bitmap,
+            0,
+            h as u32,
+            Some(buf.as_mut_ptr() as *mut _),
+            &mut bmi as *mut _ as *mut BITMAPINFO,
+            DIB_RGB_COLORS,
+        );
+
+        // cleanup
+        SelectObject(mem_dc, old_obj);
+        DeleteObject(bitmap);
+        DeleteDC(mem_dc);
+        ReleaseDC(hwnd, hdc_screen);
+
+        if scan_lines == 0 {
+            return Err("GetDIBits 失败".into());
+        }
+
+        // 6) RGBA → BGR + BT.601 gray (跟现有 screenshot.rs 完全一致)
+        let mut bgr = vec![0u8; (w * h * 3) as usize];
+        let mut gray = vec![0u8; (w * h) as usize];
+        for i in 0..(w * h) as usize {
+            let o = i * 4;
+            let r = buf[o] as f32;
+            let g = buf[o + 1] as f32;
+            let b = buf[o + 2] as f32;
+            bgr[i * 3] = buf[o + 2];     // B
+            bgr[i * 3 + 1] = buf[o + 1]; // G
+            bgr[i * 3 + 2] = buf[o];     // R
+            gray[i] = (0.299 * r + 0.587 * g + 0.114 * b) as u8;
+        }
+
+        Ok(WindowCapture {
+            width: w as u32,
+            height: h as u32,
+            bgr,
+            gray,
+        })
+    }
+}

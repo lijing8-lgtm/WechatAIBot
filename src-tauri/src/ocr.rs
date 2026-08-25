@@ -84,7 +84,11 @@ fn letterbox(bgr: &[u8], w: i32, h: i32) -> (Vec<f32>, i32, i32) {
 }
 
 pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
-    if !ocr_ready() { return Err("OCR not initialized".to_string()); }
+    crate::runtime_log::info(&format!("[ocr] ocr_run {}x{}, bgr={} bytes", w, h, img_bgr.len()));
+    if !ocr_ready() {
+        crate::runtime_log::err("[ocr] OCR not initialized");
+        return Err("OCR not initialized".to_string());
+    }
     let mut det_sess = DET_SESSION.lock().unwrap();
     let mut rec_sess = REC_SESSION.lock().unwrap();
     let det_sess = det_sess.as_mut().unwrap();
@@ -208,5 +212,6 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
         });
     }
 
+    crate::runtime_log::info(&format!("[ocr] ocr_run OK: {} blocks (top {} boxes)", results.len(), boxes.len().min(20)));
     Ok(results)
 }

@@ -22,28 +22,36 @@ pub struct CalibState {
     pub calibrated_at: i64,
 }
 
-/// 找微信主窗口 (Win32 FindWindowW "WeChatMainWndForPC")
-/// 返回窗口 rect, 找不到返回 None
+/// 找微信主窗口 (复用 watcher.rs 的 find_wechat_main_window, 已验证能在 4.1 Qt 微信找到)
+/// 老板 8/25 11:50+ 拍板: 别再硬编码 FindWindowW("WeChatMainWndForPC"), 那个类名是 4.0 旧版
+/// Qt 4.1 微信主窗口类名是 Qt51514QWindowIcon, title=="微信", 进程名=="Weixin"
 pub fn find_wechat_window() -> Option<WindowRect> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowRect, IsWindowVisible,
-    };
-    use windows::core::PCWSTR;
+    crate::runtime_log::debug("[calibrate] find_wechat_window");
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, ShowWindow, SW_RESTORE};
 
-    // 微信 4.x 主窗口类名
-    let class = PCWSTR(windows::core::w!("WeChatMainWndForPC").as_ptr());
+    let hwnd = crate::watcher::find_wechat_main_window()?;
     unsafe {
-        // FindWindowW 返回 Result<HWND, Error> (windows crate 0.58)
-        let hwnd = match FindWindowW(class, PCWSTR::null()) {
-            Ok(h) if !h.is_invalid() => h,
-            _ => return None,
-        };
-        if IsWindowVisible(hwnd).as_bool() == false {
-            return None;
+        // 8/25 13:23 实测发现 bug: 微信最小化时 rect=(-32000,-32000) 160x28 (Windows 最小化标准坐标)
+        // 校准拿了最小化尺寸 → ROI 全错位。修: 先恢复再拿 rect
+        if IsIconic(hwnd).as_bool() {
+            crate::runtime_log::info("[calibrate] 微信最小化中, SW_RESTORE 后再拿 rect");
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            std::thread::sleep(std::time::Duration::from_millis(300));
         }
         let mut r = windows::Win32::Foundation::RECT::default();
         if GetWindowRect(hwnd, &mut r).is_ok() {
+            // 最小化坐标兜底检查 (SW_RESTORE 可能失败)
+            if r.left <= -30000 && r.top <= -30000 {
+                crate::runtime_log::err(&format!(
+                    "[calibrate] 窗口仍是最小化坐标 ({},{}), 校准数据无效",
+                    r.left, r.top
+                ));
+                return None;
+            }
+            crate::runtime_log::info(&format!(
+                "[calibrate] find_wechat_window OK: hwnd=0x{:X} rect=({},{}) {}x{}",
+                hwnd.0 as usize, r.left, r.top, r.right - r.left, r.bottom - r.top
+            ));
             Some(WindowRect {
                 left: r.left,
                 top: r.top,
@@ -53,6 +61,7 @@ pub fn find_wechat_window() -> Option<WindowRect> {
                 height: r.bottom - r.top,
             })
         } else {
+            crate::runtime_log::err("[calibrate] find_wechat_window: GetWindowRect failed");
             None
         }
     }
@@ -82,28 +91,93 @@ pub fn load_calib() -> Option<CalibState> {
     v.get("window_rect").and_then(|w| serde_json::from_value(w.clone()).ok())
 }
 
-/// 屏幕校准主流程: 找微信 → 存 rect → emit 状态
+/// 屏幕校准主流程: 激活微信 → 找窗口 → 拿 rect → 合理性检查 → 历史对比 → 存 config → emit 状态
+/// 老板 8/25 16:04+ 拍 B 方案 (全面优化一版):
+///   1. 先 activate_wechat_window (P0: 微信在托盘时拿错误 rect 的根因)
+///   2. find_wechat_window 拿 rect
+///   3. 合理性检查 (width/height/left/top 不超界)
+///   4. 跟历史 rect 对比, 尺寸变化提示
+///   5. 保存到 config.json
+///   6. emit STATUS 状态给前端
+/// 错误文案统一: "任务栏没有找到微信图标，点击失败"
 /// 返回 (rect, is_first) 或错误
 pub fn calibrate_now() -> Result<(WindowRect, bool), String> {
-    match find_wechat_window() {
-        Some(rect) => {
-            // 检查是否第一次校准 (无上次记录 → 首次)
-            let first = load_calib().is_none();
-            save_calib(&rect)?;
-            crate::status::STATUS.publish(
-                crate::status::BotStatusKind::Success,
-                format!("屏幕校准成功 · 微信窗口 {}x{}", rect.width, rect.height),
-            );
-            Ok((rect, first))
-        }
-        None => {
+    crate::runtime_log::info("[calibrate] calibrate_now START");
+
+    // 1) 先激活微信到前台 (老板 8/25 16:04+ 拍 B P0 #1)
+    //    微信在托盘/最小化时, 没有 activate 拿到的 rect 是错误窗口
+    //    activate_wechat_window 内部已经 emit "任务栏没有找到微信图标，点击失败"
+    activate_wechat_window().map_err(|e| {
+        crate::runtime_log::warn(&format!("[calibrate] calibrate_now FAIL: activate 失败: {}", e));
+        e
+    })?;
+
+    // 2) 拿窗口 rect (有兜底: 最小化坐标会 return None)
+    let rect = find_wechat_window().ok_or_else(|| {
+        crate::runtime_log::warn("[calibrate] calibrate_now FAIL: 未找到微信窗口");
+        crate::status::STATUS.publish(
+            crate::status::BotStatusKind::Warn,
+            "任务栏没有找到微信图标，点击失败",
+        );
+        "未找到微信窗口".to_string()
+    })?;
+
+    // 3) rect 合理性检查 (P2 #6: 不在屏幕外, 尺寸合理)
+    if rect.width < 400 || rect.height < 300 {
+        crate::runtime_log::warn(&format!(
+            "[calibrate] calibrate_now FAIL: 窗口尺寸异常 {}x{} (要求 >= 400x300)",
+            rect.width, rect.height
+        ));
+        crate::status::STATUS.publish(
+            crate::status::BotStatusKind::Warn,
+            &format!("微信窗口尺寸异常 ({}x{}), 请检查微信显示状态", rect.width, rect.height),
+        );
+        return Err(format!("窗口尺寸异常: {}x{}", rect.width, rect.height));
+    }
+    if rect.left < -10000 || rect.top < -10000 {
+        crate::runtime_log::warn(&format!(
+            "[calibrate] calibrate_now FAIL: 窗口在屏幕外 ({},{})",
+            rect.left, rect.top
+        ));
+        crate::status::STATUS.publish(
+            crate::status::BotStatusKind::Warn,
+            "微信窗口最小化在屏幕外，请打开微信主窗口",
+        );
+        return Err("窗口最小化在屏幕外".to_string());
+    }
+
+    // 4) 跟历史 rect 对比 (P1 #5: 尺寸变化提示)
+    let prev_rect = load_calib().and_then(|s| s.window_rect);
+    let first = prev_rect.is_none();
+    if let Some(p) = prev_rect.as_ref() {
+        if p.width != rect.width || p.height != rect.height {
+            crate::runtime_log::info(&format!(
+                "[calibrate] 窗口尺寸变化: {}x{} → {}x{}",
+                p.width, p.height, rect.width, rect.height
+            ));
             crate::status::STATUS.publish(
                 crate::status::BotStatusKind::Warn,
-                "未检测到微信，请先打开微信",
+                &format!(
+                    "微信窗口尺寸从 {}x{} 变为 {}x{}, 已更新校准",
+                    p.width, p.height, rect.width, rect.height
+                ),
             );
-            Err("微信未运行".into())
         }
     }
+
+    // 5) 保存到 config.json
+    save_calib(&rect)?;
+    crate::runtime_log::info(&format!(
+        "[calibrate] calibrate_now OK: {}x{} first={}",
+        rect.width, rect.height, first
+    ));
+
+    // 6) emit SUCCESS 状态给前端 (前端 App.svelte 监听 bot-status 事件统一显示)
+    crate::status::STATUS.publish(
+        crate::status::BotStatusKind::Success,
+        format!("屏幕校准成功 · 微信窗口 {}x{}", rect.width, rect.height),
+    );
+    Ok((rect, first))
 }
 
 /// 检测微信窗口尺寸是否变化 (跟上次校准比, 变化 → 提示重校准)
@@ -114,6 +188,84 @@ pub fn check_rect_changed() -> bool {
         Some(p) => cur.width != p.width || cur.height != p.height,
         None => false,
     }
+}
+
+// ── v5.2.1 (老板 8/25 02:02+ 拍"先激活微信窗口再走 pipeline") ──
+// 立即回复 / 音频触发 都先调这个, 把微信带到前台 (等效点击任务栏图标):
+//   1. 最小化 → SW_RESTORE
+//   2. 不在前台 → Alt trick 解前台锁 + SetForegroundWindow
+//   3. 还不行 → minimize + restore 强制切换 (经典 trick, 等效任务栏点击)
+//   4. 等 400ms 窗口重绘稳定再截图
+pub fn activate_wechat_window() -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        keybd_event, VK_MENU, KEYEVENTF_KEYUP,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsIconic, SetForegroundWindow,
+        ShowWindow, SW_MINIMIZE, SW_RESTORE,
+    };
+
+    // 老板 8/25 11:50+ 拍板: 别再硬编码 FindWindowW("WeChatMainWndForPC")
+    // 改用 watcher::find_wechat_main_window() (EnumWindows + 进程名 + title.contains("微信"))
+    let hwnd = crate::watcher::find_wechat_main_window()
+        .ok_or_else(|| {
+            crate::runtime_log::err("[calibrate] activate_wechat_window: 任务栏没有找到微信图标");
+            // 老板 8/25 16:04+ 拍 B 方案: 统一错误文案
+            crate::status::STATUS.publish(
+                crate::status::BotStatusKind::Warn,
+                "任务栏没有找到微信图标，点击失败",
+            );
+            "任务栏没有找到微信图标，点击失败".to_string()
+        })?;
+    crate::runtime_log::info(&format!("[calibrate] activate_wechat_window: hwnd=0x{:X}", hwnd.0 as usize));
+    unsafe {
+
+        // 1) 最小化了 → 恢复
+        if IsIconic(hwnd).as_bool() {
+            crate::runtime_log::info("[calibrate] 步骤1: 窗口最小化中, SW_RESTORE");
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        } else {
+            crate::runtime_log::info("[calibrate] 步骤1: 窗口未最小化, 跳过");
+        }
+
+        // 2) 不在前台 → 激活
+        if GetForegroundWindow() != hwnd {
+            crate::runtime_log::info("[calibrate] 步骤2: 窗口不在前台, 激活 (Alt trick + SetForegroundWindow)");
+            // Alt trick: 按住 Alt 让本进程获得 SetForegroundWindow 权限
+            keybd_event(VK_MENU.0 as u8, 0, Default::default(), 0);
+            let _ = SetForegroundWindow(hwnd);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+
+            // 3) 还不行 → minimize+restore 强制前台 (等效任务栏点击)
+            if GetForegroundWindow() != hwnd {
+                crate::runtime_log::warn("[calibrate] 步骤3: SetForegroundWindow 失败, 用 minimize+restore trick");
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                crate::runtime_log::info("[calibrate] 步骤3: Alt trick OK");
+            }
+
+            // 等前台切换生效 (最多 1s)
+            for _ in 0..10 {
+                if GetForegroundWindow() == hwnd { break; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if GetForegroundWindow() != hwnd {
+                crate::runtime_log::err("[calibrate] 无法把微信带到前台");
+                return Err("无法把微信带到前台".into());
+            }
+        } else {
+            crate::runtime_log::info("[calibrate] 步骤2: 窗口已在前台, 跳过");
+        }
+
+        // 4) 等窗口重绘稳定 (截图/OCR 需要)
+        crate::runtime_log::info("[calibrate] 步骤4: 等 400ms 重绘稳定");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    crate::runtime_log::info("[calibrate] activate_wechat_window OK");
+    Ok(())
 }
 
 fn now_unix() -> i64 {

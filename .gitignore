@@ -62,3 +62,8 @@ tools/frames2/
 tools/late_frames/
 tools/ui_verify*.png
 tools/v_logo_*.png
+
+# Tauri 2 build artifacts (从 data/ 复制用于打包, 不入库)
+src-tauri/data/models/
+src-tauri/data/templates/
+

@@ -1,7 +1,7 @@
-// 批 A v3: AI 端点接通 (走 wechatbot 自建云端, 跟 dingdong 解耦)
-// 老板 8/24 14:22+ 拍: 走 /license-server/api/llm/chat (WechatAIBot.Server :5000, systemd weikeai-llm-proxy)
-// 老板 8/18 13:33+ 拍"自建 LLM key 池" 真实是这: ECS :5000 appsettings.json 配 5 智谱 key (bb888dcc/85ddfee5/93509eb6/22d9fd33/eed1dc17)
-// 路径: POST https://dingdang.asia/license-server/api/llm/chat
+// 批 A v4: AI 端点切到 6000 wechatbot-ai (老板 8/25 21:01+ 拍)
+// 老板 8/25 20:58+ wechatbot-ai v1.1.0 上线 (5 key 池轮询 + cooldown 30s, Desktop/glm-4.txt)
+// 路径: POST https://dingdang.asia/ai-proxy/v1/chat/completions
+//   鉴权: Authorization: Bearer <wechatbot-auth JWT>(HS256, 24h)
 //   请求: {model, messages, max_tokens}  (OpenAI 兼容)
 //   响应: {choices:[{message:{content:"..."}},...]}  (OpenAI 兼容)
 // 后端: 5 智谱 key 池 round-robin, 失败/429 切下一个 cooldown 30s, vision 自动 (body 含 image_url → glm-4v-flash, 否则 glm-4-flash)
@@ -211,11 +211,14 @@ impl AiClient {
         // 3. 拿 endpoint (从 config.json, 走 license-server)
         let endpoint = read_config_endpoint()
             .ok_or("config.json ai.endpoint missing")?;
-        let url = format!("{}/api/llm/chat", endpoint.trim_end_matches('/'));
+        let url = format!("{}/v1/chat/completions", endpoint.trim_end_matches('/'));
 
-        // 4. 调
+        // 4. 调 (带 Authorization: Bearer <JWT>, 6000 wechatbot-ai 验签 HS256)
+        let token = crate::auth::AUTH_CLIENT.ensure_token()
+            .map_err(|e| format!("ai no token: {}", e))?;
         let resp = self.http.post(&url)
             .json(&body)
+            .bearer_auth(&token)
             .send()
             .map_err(|e| format!("ai send: {}", e))?;
         let status = resp.status();
@@ -261,11 +264,16 @@ impl AiClient {
 }
 
 /// 读 config.json 的 ai.endpoint (跟 v3 铁律"用户自填 endpoint")
+/// 8/25 老板拍板: 默认 https://dingdang.asia/ai-proxy (走 6000 wechatbot-ai + 5 key 池)
 fn read_config_endpoint() -> Option<String> {
     let path = crate::screenshot::data_path("config.json");
     let s = std::fs::read_to_string(&path).ok()?;
     let v: Value = serde_json::from_str(&s).ok()?;
-    v.get("ai")?.get("endpoint")?.as_str().map(|s| s.to_string())
+    if let Some(ep) = v.get("ai").and_then(|a| a.get("endpoint")).and_then(|e| e.as_str()) {
+        return Some(ep.to_string());
+    }
+    // 默认值: wechatbot-ai 通过 dingdang.asia/ai-proxy 443 subpath 暴露
+    Some("https://dingdang.asia/ai-proxy".to_string())
 }
 
 pub static AI_CLIENT: once_cell::sync::Lazy<AiClient> =
@@ -510,4 +518,152 @@ pub fn build_prompt(query: &str, kb_answer: Option<&str>) -> String {
     }
     p.push_str("回复:");
     p
+}
+
+// ────────────────────────────────────────────────────────────────────
+// Phase 2: 新版 build_prompt_v2 - 严格对标 alpha9 WechatAIBot.AI/PromptBuilder.cs
+// 8/15 02:56+ 老板拍板: KB 命中, 提示词 + KB 一起给 AI 作为上下文
+// 8/15 03:00+ 老板拍板: KB Direct 模式直接用 KB 答案, 不调 LLM
+// 8/15 03:00+ 老板拍板: RAG 历史相似条拼到 user message 后面
+// ────────────────────────────────────────────────────────────────────
+
+use crate::history_store::HistoryItem;
+use crate::kb_context_builder::KbContext;
+
+/// 单条 RAG 历史格式化（对齐 alpha9 PromptBuilder L72-77）
+fn format_rag_item(idx: usize, item: &HistoryItem) -> String {
+    let mut s = format!(
+        "{}. 用户: {}\n   我曾回复: {}",
+        idx,
+        item.user_msg,
+        item.bot_reply
+    );
+    if !item.source.is_empty() && item.source != "auto" {
+        s.push_str(&format!(" [来源:{}]", item.source));
+    }
+    s.push('\n');
+    s
+}
+
+/// Phase 2 新版 prompt 构建（对齐 alpha9 PromptBuilder.BuildAsync L48-81）
+/// 输入: persona (人设) + 用户消息 + KB 上下文 (Direct/InPrompt/None) + RAG 历史
+/// 输出: (system_prompt, user_prompt)
+/// 注意: Direct 模式 caller 应该不调 LLM, 直接用 kb_ctx.direct_answer
+pub fn build_prompt_v2(
+    persona: &str,
+    user_msg: &str,
+    kb_ctx: &KbContext,
+    rag_items: &[HistoryItem],
+) -> (String, String) {
+    // system prompt: 人设 + (可选) KB InPrompt 块
+    let mut sys = String::from(persona);
+    if kb_ctx.has_prompt_context() {
+        sys.push_str("\n\n");
+        sys.push_str(kb_ctx.prompt_block.as_deref().unwrap_or(""));
+    }
+
+    // user prompt: 用户消息 + (可选) RAG 历史
+    let mut user = format!("用户: {}\n", user_msg);
+    if !rag_items.is_empty() {
+        user.push_str("\n以下是我过去回答过的相似对话, 可参考语气和风格:\n");
+        for (i, item) in rag_items.iter().take(3).enumerate() {
+            user.push_str(&format_rag_item(i + 1, item));
+        }
+    }
+    user.push_str("\n回复:");
+
+    (sys, user)
+}
+
+/// Phase 2 helper: 根据 KB 模式决定是否需要调 LLM
+/// Direct 模式 → false (直接用 kb_ctx.direct_answer)
+/// InPrompt/None 模式 → true (调 LLM)
+pub fn kb_mode_skips_llm(kb_ctx: &KbContext) -> bool {
+    kb_ctx.mode == crate::kb_context_builder::KbMode::Direct
+        && kb_ctx.direct_answer.is_some()
+}
+
+#[cfg(test)]
+mod phase2_tests {
+    use super::*;
+    use crate::kb_context_builder::{KbContext, KbMode};
+    use crate::kb_matcher::{KbEntry, KbMatchReason, KbMatchResult};
+
+    fn entry(id: i64, q: &str, a: &str, kw: &str) -> KbEntry {
+        KbEntry {
+            id,
+            question: q.to_string(),
+            answer: a.to_string(),
+            keywords: kw.to_string(),
+            hit_count: 0,
+        }
+    }
+
+    #[test]
+    fn test_build_prompt_v2_no_kb_no_rag() {
+        let kb_ctx = KbContext::empty();
+        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[]);
+        assert_eq!(sys, "你是小助手");
+        assert!(user.contains("用户: 你好"));
+        assert!(user.contains("回复:"));
+        assert!(!user.contains("以下是我过去"));
+    }
+
+    #[test]
+    fn test_build_prompt_v2_with_kb_in_prompt() {
+        let mut kb_ctx = KbContext::empty();
+        kb_ctx.mode = KbMode::InPrompt;
+        kb_ctx.prompt_block = Some("知识库参考:\n1. Q: 价格\n   参考回答: 99元".to_string());
+        let (sys, _) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[]);
+        assert!(sys.contains("知识库参考"));
+        assert!(sys.contains("99元"));
+    }
+
+    #[test]
+    fn test_build_prompt_v2_with_rag() {
+        let kb_ctx = KbContext::empty();
+        let rag = vec![HistoryItem {
+            id: 1,
+            user_msg: "发货时间?".to_string(),
+            bot_reply: "3天内".to_string(),
+            source: "manual".to_string(),
+            created_at: "2026-08-25T00:00:00Z".to_string(),
+        }];
+        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag);
+        assert!(user.contains("以下是我过去"));
+        assert!(user.contains("发货时间"));
+        assert!(user.contains("3天内"));
+        assert!(user.contains("来源:manual"));
+    }
+
+    #[test]
+    fn test_kb_mode_skips_llm_direct() {
+        let mut kb_ctx = KbContext::empty();
+        kb_ctx.mode = KbMode::Direct;
+        kb_ctx.direct_answer = Some("99元".to_string());
+        assert!(kb_mode_skips_llm(&kb_ctx));
+    }
+
+    #[test]
+    fn test_kb_mode_skips_llm_inprompt() {
+        let mut kb_ctx = KbContext::empty();
+        kb_ctx.mode = KbMode::InPrompt;
+        kb_ctx.prompt_block = Some("block".to_string());
+        assert!(!kb_mode_skips_llm(&kb_ctx));
+    }
+
+    #[test]
+    fn test_kb_mode_skips_llm_none() {
+        let kb_ctx = KbContext::empty();
+        assert!(!kb_mode_skips_llm(&kb_ctx));
+    }
+
+    #[test]
+    fn test_direct_no_direct_answer() {
+        // Direct mode 但没有 direct_answer → 不能 skip
+        let mut kb_ctx = KbContext::empty();
+        kb_ctx.mode = KbMode::Direct;
+        // direct_answer is None
+        assert!(!kb_mode_skips_llm(&kb_ctx));
+    }
 }

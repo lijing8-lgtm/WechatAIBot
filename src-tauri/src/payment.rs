@@ -1,0 +1,96 @@
+// payment.rs - 虎皮椒支付客户端 (走 wechatbot-payment 4470)
+// 老板 8/25 拍板: 套餐 ¥39 / ¥99 / ¥299, 走虎皮椒微信支付
+// 所有调用都依赖 wechatbot-auth 4460 颁发的 HS256 JWT (auth_jwt)
+use serde_json::Value;
+use std::time::Duration;
+
+fn read_payment_url() -> String {
+    let path = crate::screenshot::data_path("config.json");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<Value>(&s) {
+            if let Some(p) = v.get("payment_url").and_then(|x| x.as_str()) {
+                return p.to_string();
+            }
+        }
+    }
+    "https://dingdang.asia/wechatbot/payment".to_string()
+}
+
+fn read_auth_jwt() -> Option<String> {
+    // 1) 内存缓存
+    if let Some(tok) = &crate::auth::AUTH_CLIENT.state.lock().token {
+        return Some(tok.access.clone());
+    }
+    // 2) config.json
+    let path = crate::screenshot::data_path("config.json");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<Value>(&s) {
+            if let Some(ai) = v.get("ai") {
+                if let Some(jwt) = ai.get("auth_jwt").and_then(|x| x.as_str()) {
+                    if !jwt.is_empty() {
+                        return Some(jwt.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn call_wechatbot_payment(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    let base = read_payment_url();
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let token = read_auth_jwt().ok_or_else(|| "未登录: 请先登录".to_string())?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("http client: {}", e))?;
+    let mut req = match method {
+        "GET" => client.get(&url),
+        "POST" => client.post(&url),
+        _ => return Err(format!("unsupported method: {}", method)),
+    };
+    req = req.bearer_auth(&token);
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let resp = req.send().map_err(|e| format!("send: {}", e))?;
+    let status = resp.status();
+    let text = resp.text().map_err(|e| format!("read: {}", e))?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
+    if !status.is_success() {
+        return Err(format!("HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
+    }
+    Ok(parsed)
+}
+
+pub fn get_plans() -> Result<Value, String> {
+    let base = read_payment_url();
+    let url = format!("{}/api/payment/plans", base.trim_end_matches('/'));
+    // plans 公开端点, 不需要 JWT
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("http client: {}", e))?;
+    let resp = client.get(&url).send().map_err(|e| format!("send: {}", e))?;
+    let status = resp.status();
+    let text = resp.text().map_err(|e| format!("read: {}", e))?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
+    if !status.is_success() {
+        return Err(format!("HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
+    }
+    Ok(parsed)
+}
+
+pub fn create_order(plan: &str) -> Result<Value, String> {
+    let body = serde_json::json!({ "plan": plan });
+    call_wechatbot_payment("POST", "/api/payment/create-order", Some(&body))
+}
+
+pub fn get_license() -> Result<Value, String> {
+    call_wechatbot_payment("GET", "/api/payment/license", None)
+}
+
+pub fn get_orders() -> Result<Value, String> {
+    call_wechatbot_payment("GET", "/api/payment/orders", None)
+}
