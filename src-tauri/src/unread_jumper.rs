@@ -16,22 +16,30 @@
 //   row1 = anchor + (+162, -41) = (200, 122)
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetCursorPos};
 
-/// 绿圆在窗口内的固定坐标 (老板 8/25 18:30+ 拍板: 截图实测 + 窗口放大 26% 验证不变)
-/// = sidebar 顶部 chat tab 按钮中心 (DPI 100% 物理像素)
-const GREEN_CIRCLE_DX: i32 = 31;
-const GREEN_CIRCLE_DY: i32 = 60;
+use image::GrayImage;
+use imageproc::template_matching::{match_template, MatchTemplateMethod};
 
-/// row1 在窗口内的固定坐标 (老板 8/25 18:30+ 拍板: 截图实测 + 窗口放大 26% 验证不变)
-/// = sidebar chat list 第一行头像/名字中心 (DPI 100% 物理像素)
-const ROW1_DX: i32 = 84;
-const ROW1_DY: i32 = 236;
+/// 绿圆在窗口内的固定坐标 (老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点)
+/// 实测值: 绿圆 = (30, 112)
+pub const GREEN_CIRCLE_DX: i32 = 30;
+pub const GREEN_CIRCLE_DY: i32 = 112;
+pub const GREEN_CIRCLE_DX_FOR_DEBUG: i32 = GREEN_CIRCLE_DX;
+pub const GREEN_CIRCLE_DY_FOR_DEBUG: i32 = GREEN_CIRCLE_DY;
 
-/// 绿圆无角标检查 ROI (对标 .NET L214: ROI=(23,96) 30x30, 模板 24x24, 阈值 0.95)
-const BADGE_ROI: (i32, i32, i32, i32) = (23, 96, 30, 30);
-/// 角标检查像素平均差阈值 (0-255, 每像素平均差 < 此值 = 匹配 = 角标消失)
-const BADGE_MATCH_TOLERANCE: f64 = 12.0;
+/// row1 在窗口内的固定坐标 (老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点)
+/// 实测值: row1 中心 = (165, 112)
+pub const ROW1_DX: i32 = 165;
+pub const ROW1_DY: i32 = 112;
+pub const ROW1_DX_FOR_DEBUG: i32 = ROW1_DX;
+pub const ROW1_DY_FOR_DEBUG: i32 = ROW1_DY;
+
+/// 绿圆无角标检查 ROI (对标 .NET L214: ROI=(23,96) 30x30, 模板 24x24)
+/// 8/26 15:33 老板实测绿圆 (30,112) → ROI 平移: 绿圆中心相对 ROI 左上 (15,17) → ROI=(15,95)
+const BADGE_ROI: (i32, i32, i32, i32) = (15, 95, 30, 30);
+/// 角标检查模板匹配阈值 (对标 .NET ChatTabNoBadgeThreshold=0.95, 老板 8/21 16:39+ 拍板: 角标判断要严)
+const BADGE_MATCH_THRESHOLD: f32 = 0.95;
 
 /// 切换结果
 #[derive(Debug, PartialEq)]
@@ -86,8 +94,25 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     // 2) 双击绿圆 (硬编码坐标, 无需模板匹配)
     let tab_x = win_left + GREEN_CIRCLE_DX;
     let tab_y = win_top + GREEN_CIRCLE_DY;
+    let row_x = win_left + ROW1_DX;
+    let row_y = win_top + ROW1_DY;
     crate::runtime_log::info(&format!("[jumper] 硬编码双击绿圆 屏幕 ({},{})", tab_x, tab_y));
     crate::input::double_click_at(tab_x, tab_y)?;
+
+    // 2.5) 老板 8/26 23:27+ 拍板: 双击绿圆后鼠标立刻移开
+    //   原因: cursor (白色箭头) 会出现在截图里, 盖在绿圆 (30,112) 上污染 no_badge 模板匹配
+    //   → 双模板分数翻转 → 误判有/无未读 → 后续行动错位
+    //   修复: 不管下一步是否要 click row1, 都先把鼠标移到 row1 位置 (win_left+165, win_top+112)
+    //         下一步要 click → 鼠标已就位, click_at 内部 SetCursorPos 重复无害
+    //         下一步不 click → 鼠标停在 row1 文字区, 绿圆区域恢复无光标状态
+    crate::runtime_log::info(&format!(
+        "[jumper] 鼠标立刻移开 (避免 cursor 污染绿圆截图), 目标 row1 屏幕 ({},{})",
+        row_x, row_y
+    ));
+    if let Err(e) = unsafe { SetCursorPos(row_x, row_y) } {
+        crate::runtime_log::warn(&format!("[jumper] SetCursorPos 失败 (非致命, 继续): {}", e));
+    }
+
     std::thread::sleep(std::time::Duration::from_millis(100));
 
     // 3) 角标检查 (保留 — 老板 8/25 15:36+ 拍板: 角标是下一步行动指引)
@@ -102,8 +127,7 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     crate::runtime_log::info("[jumper] 角标仍在 (有未读), 走硬编码点 row1");
 
     // 4) 点 row1 (硬编码坐标 — 老板 8/25 15:36+ 拍板: row1 位置也是固定的)
-    let row_x = win_left + ROW1_DX;
-    let row_y = win_top + ROW1_DY;
+    //    row_x / row_y 已在步骤 2 计算并用于步骤 2.5 移开鼠标, 这里复用
     crate::runtime_log::info(&format!("[jumper] 硬编码点 row1 屏幕 ({},{})", row_x, row_y));
     crate::input::click_at(row_x, row_y)?;
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -112,63 +136,73 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     Ok(SwitchResult::Switched)
 }
 
-/// 绿圆角标检查 (对标 .NET L211-224: ROI (23,96) 30x30 + wechat_tab_no_badge.png)
-/// true = 无角标 (角标消失, 已在最新消息)
+/// 绿圆角标检查 (老板 8/26 23:59+ 拍板: 单模板就够, 不需要带角标的绿圆头像模板)
+///   绿圆头像 (无角标版本) 匹配 ≥ 95% → 绿圆完整可见 → 没有红角标遮住 → 无未读 → skip row1
+///   绿圆头像匹配 < 95% → 红角标遮住绿圆一部分 → 有未读 → click row1
+///   不需要 has_badge 模板 (之前 _reddot_core_5x5.png 已被老板删, 我们chat_tab_circle.png = 无角标版本)
 fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
-    let tpl_path = tpl_path("wechat_tab_no_badge.png");
-    let tpl = match image::open(&tpl_path) {
-        Ok(t) => t.to_luma8(),
-        Err(e) => {
-            crate::runtime_log::warn(&format!("[jumper] 角标模板加载失败: {}", e));
-            return false; // 模板缺失 → 认为有角标 (走步骤 4)
-        }
-    };
-
     let (rx, ry, rw, rh) = BADGE_ROI;
     let w = cap.width as i32;
     let h = cap.height as i32;
 
-    // ROI 越界检查
     if rx + rw > w || ry + rh > h || rx < 0 || ry < 0 {
-        return false;
+        crate::runtime_log::warn(&format!("[jumper] 角标 ROI 越界 ({} {} {} {}), cap {}x{}", rx, ry, rw, rh, w, h));
+        return false; // 越界 → 保守按有角标 (走 row1 click)
     }
 
-    // 逐像素对比 (模板居中放 ROI: 模板 24x24 放在 30x30 ROI 中央)
-    let (tw, th) = (tpl.width() as i32, tpl.height() as i32);
-    let off_x = (rw - tw) / 2;
-    let off_y = (rh - th) / 2;
-
-    let mut total_diff = 0.0f64;
-    let mut count = 0usize;
-    for ty in 0..th {
-        for tx in 0..tw {
-            let cap_x = rx + off_x + tx;
-            let cap_y = ry + off_y + ty;
-            let cap_idx = (cap_y * w + cap_x) as usize;
-            let cap_v = cap.gray[cap_idx] as f64;
-            let tpl_v = tpl.get_pixel(tx as u32, ty as u32).0[0] as f64;
-            total_diff += (cap_v - tpl_v).abs();
-            count += 1;
+    // 裁 ROI 子图
+    let mut roi_buf = Vec::with_capacity((rw * rh) as usize);
+    for yy in ry..(ry + rh) {
+        for xx in rx..(rx + rw) {
+            roi_buf.push(cap.gray[(yy * w + xx) as usize]);
         }
     }
-    if count == 0 {
-        return false;
-    }
-    let avg_diff = total_diff / count as f64;
-    let matched = avg_diff < BADGE_MATCH_TOLERANCE;
+    let roi_img = match GrayImage::from_vec(rw as u32, rh as u32, roi_buf) {
+        Some(img) => img,
+        None => {
+            crate::runtime_log::warn("[jumper] ROI GrayImage 构造失败");
+            return false;
+        }
+    };
+
+    // 单模板: 绿圆头像 (无角标版本) 匹配分数
+    let score = |path: &str| -> f32 {
+        match image::open(path) {
+            Ok(t) => {
+                let tpl = t.to_luma8();
+                let result = match_template(&roi_img, &tpl, MatchTemplateMethod::CrossCorrelationNormalized);
+                let mut best = 0f32;
+                for yy in 0..result.height() {
+                    for xx in 0..result.width() {
+                        let v = result.get_pixel(xx, yy)[0];
+                        if v > best {
+                            best = v;
+                        }
+                    }
+                }
+                best
+            }
+            Err(_) => 0.0,
+        }
+    };
+
+    let no_badge_path = tpl_path("wechat_chat_tab_circle.png");
+    let score_no = score(no_badge_path.to_str().unwrap_or(""));
+
+    // 老板 8/26 23:59+ 拍板: 绿圆头像匹配 ≥ 95% = 完整绿圆可见 = 没有红角标遮住 = 无未读
+    let no_badge = score_no >= BADGE_MATCH_THRESHOLD;
     crate::runtime_log::info(&format!(
-        "[jumper] 角标检查: avg_diff={:.1} (阈值 {:.1}) → {}",
-        avg_diff,
-        BADGE_MATCH_TOLERANCE,
-        if matched { "无角标" } else { "有角标" }
+        "[jumper] 角标检查 (单模板): 绿圆头像 maxVal={:.4} (阈值 {:.2}) → {}",
+        score_no, BADGE_MATCH_THRESHOLD,
+        if no_badge { "无角标 → skip row1" } else { "有角标 (红角标遮住) → 点 row1" }
     ));
-    matched
+    no_badge
 }
 
-/// row1 区域截图 hash (对标 .NET IsRow1Repeated L310-330: (200,120) 60x60 SHA256)
+/// row1 区域截图 hash (对标 .NET IsRow1Repeated L310-330, 坐标用老板 8/26 15:14 实测 row1=(165,112))
 /// 多轮循环退出判定: 跟历史任一 hash 一样 = 双击循环回起点 = 全部未读处理完
 pub fn row1_hash(cap: &crate::capture::WindowCapture) -> Option<String> {
-    let (x, y, w, h) = (200i32, 120i32, 60i32, 60i32);
+    let (x, y, w, h) = (ROW1_DX - 30, ROW1_DY - 30, 60, 60); // row1 中心 (165,112) → ROI (135,82) 60x60
     let iw = cap.width as i32;
     let ih = cap.height as i32;
     if x + w > iw || y + h > ih {
@@ -188,22 +222,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn green_circle_matches_dotnet() {
-        // 老板 8/25 15:36+ 拍板: 绿圆位置 = anchor(38,163) + ANCHOR_TO_CHAT_TAB_DY(-50) = (38, 113)
-        assert_eq!(GREEN_CIRCLE_DX, 38);
-        assert_eq!(GREEN_CIRCLE_DY, 113);
+    fn green_circle_matches_boss_measure() {
+        // 老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点, 绿圆 = (30, 112)
+        assert_eq!(GREEN_CIRCLE_DX, 30);
+        assert_eq!(GREEN_CIRCLE_DY, 112);
     }
 
     #[test]
-    fn row1_matches_dotnet() {
-        // 老板 8/25 15:36+ 拍板: row1 位置 = anchor(38,163) + (162, -41) = (200, 122)
-        assert_eq!(ROW1_DX, 200);
-        assert_eq!(ROW1_DY, 122);
+    fn row1_matches_boss_measure() {
+        // 老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点, row1 中心 = (165, 112)
+        assert_eq!(ROW1_DX, 165);
+        assert_eq!(ROW1_DY, 112);
     }
 
     #[test]
-    fn badge_roi_matches_dotnet() {
-        // 对标 .NET L214: ROI=(23,96) 30x30
-        assert_eq!(BADGE_ROI, (23, 96, 30, 30));
+    fn badge_roi_matches_boss_measure() {
+        // 老板 8/26 15:33: 绿圆实测 (30,112) → ROI=(15,95) 30x30 (绿圆中心在 ROI 内 (15,17), 对标 .NET)
+        assert_eq!(BADGE_ROI, (15, 95, 30, 30));
     }
 }

@@ -11,7 +11,7 @@ use std::time::Instant;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct DayStats {
     pub date: String,                // "2026-08-25"
-    pub fires: u32,                  // 触发次数 (音频 fire)
+    pub fires: u32,                  // 触发次数 (消息 fire)
     pub replies: u32,                // 回复成功次数
     pub dedup_skips: u32,            // 防抖跳过
     pub kb_hits: u32,                // KB 命中

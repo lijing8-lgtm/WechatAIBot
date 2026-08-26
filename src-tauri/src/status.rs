@@ -1,41 +1,99 @@
-// 状态总线 - 生产版 UI v5.2 (老板 8/24 23:16+ 拍执行)
-// 对标老款 AiStatusBus: 后端流程状态 → tauri emit → 前端显示
-// 状态: 连接/校准/主流程/异常 4 类, 前端只显示用户需要知道的
+// 状态总线 - v5.4 (v5.3.9 基础上加老板 P5 拍板: 不暴露内部实现)
+// 老板约束:
+//   - 不暴露 OCR/事件驱动/校准 等术语 (核心商业机密)
+//   - 校准不通知用户 (除非失败)
+//   - 小窗口 (>800x600) 才提示用户拉大
+// E1: status.text 关联消息内容 (chat title + 消息片段)
+// E2: 节流 (同一 stage 5 秒内不重复 publish)
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use tauri::Emitter;
 
-/// 状态种类 (前端映射颜色)
+/// 状态种类 (前端映射颜色) — 颜色, 不变
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum BotStatusKind {
-    /// 进行中 (蓝)
-    Working,
-    /// 成功 (绿)
-    Success,
-    /// 警告 (橙)
-    Warn,
-    /// 错误 (红)
-    Error,
-    /// 空闲 (灰)
-    Idle,
+    Working,  // 蓝: 进行中
+    Success,  // 绿: 成功
+    Warn,     // 橙: 警告/跳过
+    Error,    // 红: 错误
+    Idle,     // 灰: 空闲
 }
 
-/// 状态事件 (emit 到前端 "bot-status")
+/// 阶段 (老板 8/27 02:25+ 拍板: 用户友好, 不暴露内部实现)
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum BotStage {
+    /// 等待消息中 (Idle, 不暴露内部机制)
+    Waiting,
+    /// 收到消息 (Working, 不暴露"fire/peak")
+    MessageReceived,
+    /// AI 正在识别屏幕 (老板指定, 不用"OCR")
+    ScreenReading,
+    /// AI 正在思考回复 (不暴露"LLM/KB")
+    AiThinking,
+    /// AI 已回复
+    Replied,
+    /// 跳过信息
+    Skipped,
+    /// 发送图片
+    ImageSent,
+    /// 发送文件
+    FileSent,
+    /// 发送语音 (未来支持)
+    VoiceSent,
+    /// 发送名片/收藏
+    CardSent,
+    /// 微信窗口太小 (老板 8/27 02:21+ 拍板: 必须提示用户把窗口拉大到 ≥800x600)
+    /// kind=Error, 不暴露校准/OCR/内部机制术语
+    WindowTooSmall,
+}
+
+impl BotStage {
+    /// 默认颜色 (kind)
+    pub fn default_kind(&self) -> BotStatusKind {
+        match self {
+            BotStage::Waiting => BotStatusKind::Idle,
+            BotStage::MessageReceived => BotStatusKind::Working,
+            BotStage::ScreenReading => BotStatusKind::Working,
+            BotStage::AiThinking => BotStatusKind::Working,
+            BotStage::Replied => BotStatusKind::Success,
+            BotStage::Skipped => BotStatusKind::Warn,
+            BotStage::ImageSent => BotStatusKind::Success,
+            BotStage::FileSent => BotStatusKind::Success,
+            BotStage::VoiceSent => BotStatusKind::Success,
+            BotStage::CardSent => BotStatusKind::Success,
+            BotStage::WindowTooSmall => BotStatusKind::Error,
+        }
+    }
+}
+
+/// 状态事件 (E1: 加 chat 字段关联消息内容)
 #[derive(Clone, Debug, Serialize)]
 pub struct BotStatusEvent {
     pub kind: BotStatusKind,
-    pub text: String,
-    pub ts: i64,
+    pub stage: BotStage,
+    pub chat: String,    // chat title ("李先生" / "飞虹北村") — 空 = 无上下文
+    pub text: String,    // 详细文本
+    pub ts: i64,         // unix timestamp (秒)
 }
 
-/// 全局状态 channel (main_loop → tauri emit)
+/// 信息流历史 (E2: 最近 100 条, 前端可滚动查看)
+const HISTORY_MAX: usize = 100;
+
+/// 节流 (E2: 同一 stage 5 秒内不重复 publish)
+const THROTTLE_MS: i64 = 5000;
+
+/// 全局状态总线: emit 实时最新 + 缓存历史
 pub struct StatusBus {
     tx: std::sync::mpsc::Sender<BotStatusEvent>,
+    history: Mutex<VecDeque<BotStatusEvent>>,
+    last_publish: Mutex<Option<(BotStage, i64)>>, // (stage, unix_ms)
 }
 
 impl StatusBus {
     pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<BotStatusEvent>();
-        // 转发线程: 监听 rx → 若 app handle 可用则 emit
+        // 转发线程: 监听 rx → emit 到前端 + 入历史
         std::thread::spawn(move || {
             while let Ok(ev) = rx.recv() {
                 if let Ok(guard) = crate::APP_HANDLE.lock() {
@@ -45,16 +103,60 @@ impl StatusBus {
                 }
             }
         });
-        Self { tx }
+        Self {
+            tx,
+            history: Mutex::new(VecDeque::with_capacity(HISTORY_MAX)),
+            last_publish: Mutex::new(None),
+        }
     }
 
-    pub fn publish(&self, kind: BotStatusKind, text: impl Into<String>) {
+    /// E2: 节流发布
+    /// 同 stage + 同 chat + 5 秒内 → 跳过 (避免刷屏)
+    pub fn publish(&self, stage: BotStage, chat: impl Into<String>, text: impl Into<String>) {
+        let chat = chat.into();
+        let text = text.into();
+        let now_ms = now_unix_ms();
+
+        // 节流: 同一 stage 5 秒内不重复 (避免主循环空闲时刷屏)
+        {
+            let mut last = self.last_publish.lock().unwrap();
+            if let Some((s, t)) = last.as_ref() {
+                if *s == stage && now_ms - *t < THROTTLE_MS {
+                    return; // 节流跳过
+                }
+            }
+            *last = Some((stage.clone(), now_ms));
+        }
+
         let ev = BotStatusEvent {
-            kind,
-            text: text.into(),
-            ts: now_unix(),
+            kind: stage.default_kind(),
+            stage,
+            chat,
+            text,
+            ts: now_ms / 1000,
         };
+
+        // 入历史缓冲
+        {
+            let mut h = self.history.lock().unwrap();
+            h.push_back(ev.clone());
+            if h.len() > HISTORY_MAX {
+                h.pop_front();
+            }
+        }
+
+        // 推最新到前端
         let _ = self.tx.send(ev);
+    }
+
+    /// 拿历史 (前端 dashboard 信息流展示用)
+    pub fn history_snapshot(&self) -> Vec<BotStatusEvent> {
+        self.history.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// 清空历史 (测试用)
+    pub fn clear_history(&self) {
+        self.history.lock().unwrap().clear();
     }
 }
 
@@ -62,6 +164,13 @@ fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
@@ -73,22 +182,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_kind_serialize() {
-        let ev = BotStatusEvent {
-            kind: BotStatusKind::Success,
-            text: "已回复".into(),
-            ts: 123,
-        };
-        let json = serde_json::to_string(&ev).unwrap();
-        assert!(json.contains("Success"));
-        assert!(json.contains("已回复"));
+    fn stage_default_kind_mapping() {
+        assert_eq!(BotStage::Waiting.default_kind(), BotStatusKind::Idle);
+        assert_eq!(BotStage::MessageReceived.default_kind(), BotStatusKind::Working);
+        assert_eq!(BotStage::ScreenReading.default_kind(), BotStatusKind::Working);
+        assert_eq!(BotStage::AiThinking.default_kind(), BotStatusKind::Working);
+        assert_eq!(BotStage::Replied.default_kind(), BotStatusKind::Success);
+        assert_eq!(BotStage::Skipped.default_kind(), BotStatusKind::Warn);
     }
 
     #[test]
     fn status_publish_no_panic() {
         // 无 app handle 时 publish 不应 panic (转发线程拿到 None 跳过)
-        STATUS.publish(BotStatusKind::Working, "正在等待消息...");
-        STATUS.publish(BotStatusKind::Error, "发送失败");
-        // 无断言, 能跑过即可
+        STATUS.publish(BotStage::Waiting, "", "等待消息中...");
+        STATUS.publish(BotStage::Replied, "李先生", "已回复: '好的'");
+    }
+
+    #[test]
+    fn throttle_skips_repeated_publish() {
+        // 同一 stage 5 秒内不重复 publish (E2)
+        STATUS.clear_history();
+        let before = STATUS.history_snapshot().len();
+        STATUS.publish(BotStage::Waiting, "", "test 1");
+        STATUS.publish(BotStage::Waiting, "", "test 2 (应被节流)");
+        let after = STATUS.history_snapshot().len();
+        assert_eq!(after - before, 1, "节流应只 publish 1 条");
+    }
+
+    #[test]
+    fn history_capacity_limit() {
+        STATUS.clear_history();
+        // 测试超过 100 条会丢最早的
+        for i in 0..105 {
+            STATUS.publish(BotStage::Replied, format!("chat{}", i), format!("msg{}", i));
+        }
+        let hist = STATUS.history_snapshot();
+        assert_eq!(hist.len(), HISTORY_MAX);
+        assert!(hist[0].text.contains("msg5")); // msg0-msg4 应被丢
     }
 }

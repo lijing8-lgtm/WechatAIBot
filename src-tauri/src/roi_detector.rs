@@ -1,42 +1,55 @@
-// roi_detector.rs - v5.2 Phase 1
-// 对标旧版 alpha9 ChatAreaAutoDetector.cs (v11 算法)
-// 8/15 01:55+ 老板拍板 v11: 用色差扫描替换 hardcode
-// 8/15 01:46+ 老板拍板:
-//   - "找最下面的框然后减去恒定输入框高度" (input box 底 - 138 = chat area 底)
-//   - "左侧区域有强烈的颜色对比接缝" (chat list 跟 chat area 接缝, 实测 X=308-311 jump>400)
-// 8/15 01:30+ 老板原话: "老板机器 993x755, 客户机器 1200x900, 不一样. 必须每次自动检测"
-// 8/15 01:19+ 老板原话: "聊天输入框高度是恒定的" → 138 hardcode 1 个, 接受
+// roi_detector.rs - v5.3.9 纯算术 (老板 8/27 01:57+ 拍板: 微信 4.x 边框宽度永远不变)
 //
-// v11 算法 (老板拍板严格照搬, 字段不动):
-//   1) 找 contacts 锚点 (matchTemplate 严格 0.99, 老板 8/14 20:36+ 拍板永远不变)
-//   2) 找 top: X=10 列 (顶栏深色 BGR ~0,1,26) 扫描 Y=0-100, 找"深→浅"色差最大
-//   3) 找 left: 多行扫描找稳定 chat list 接缝 (单点色差 jump>200 最大, 4 个图实测 X=308-311)
-//   4) 找 input box 底: X=W/2 列从下往上扫描, 找色差最大
-//   5) chat area 底 = (input box 底) - 138
-//   6) right = W - 2 (硬编码 1 个, 接受, 因为是窗口边缘)
+// 老板洞察 (8/27 01:57+):
+//   - 微信 4.x 边框宽度永远不变:
+//     * 右边 border: 2px (硬编码 W-2)
+//     * 下边 border: 5px (input box 底 = 窗口底 - 5)
+//     * 顶部 nav bar 高度: 30px (硬编码)
+//     * 左侧 chat list 宽度: 311px (硬编码, chat list 接缝 X=308-311)
+//   - input box 高度 138 永远不变 (老板 8/15 01:19+ 实测)
+//   - 因此 ROI 可以纯算术算出, 不需要色差扫描/模板匹配/HoughCircles
+//   - 算法从 217 行简化到 ~50 行, 0 算法失败风险
 //
-// B2 选项 (老板 8/25 02:35+): 用 imageproc + image, 不引 opencv-rust
-//   matchTemplate → imageproc::template_matching::MatchTemplateEngine
+// 老板 8/27 02:01+ 加约束 (在帮助/函数注释说明):
+//   - 微信窗口必须留出联系人列 (左侧 chat list 区可见)
+//   - 窗口不能缩得太小 (≥ 500x500, 防止 DPI 缩放边缘值错位)
+//   - DPI 100% (硬编码值是 100% DPI 实测, 其他 DPI 需重新校准)
+//
+// 数据来源:
+//   - 老板 8/15 01:46+ 实测 4 个图都有 X=308-311 (chat list 接缝)
+//   - 老板 8/15 01:19+ 实测 input box 高 138 恒定
+//   - 老板 8/27 01:57+ "微信界面右边边框的宽度永远不变, 下方边框的宽度也不变, 顶部稍宽的边框高度也永远不变"
 
-use image::GrayImage;
-use imageproc::template_matching;
+/// 微信 4.x 固定值 (100% DPI, 老板 8/15 实测)
+pub const INPUT_BOX_HEIGHT: i32 = 138;       // 老板 8/15 01:19+ 实测恒定
+pub const CHAT_LIST_WIDTH: i32 = 311;        // 老板 8/15 01:46+ 实测 308-311
+pub const NAV_BAR_HEIGHT: i32 = 30;          // 老板 8/15 01:46+ 实测 30-40
+pub const RIGHT_BORDER_WIDTH: i32 = 2;       // 硬编码 (跟 .NET v11 一致)
+pub const BOTTOM_BORDER_HEIGHT: i32 = 5;     // 老板 8/15 01:46+ 实测 窗口底-5
 
-/// 微信 4.1 输入框高度 (老板 01:19+ 拍板恒定, 100% DPI 老板机器实测 138 像素)
-pub const INPUT_BOX_HEIGHT: i32 = 138;
+/// ROI 检测最小窗口尺寸 (老板 8/27 02:11+ 拍板 P2: 800x600)
+/// 微信窗口小于这个尺寸 → 直接报错, 提示用户把窗口拉大到 ≥800x600
+/// 设计依据:
+///   - 左侧 chat list 区宽度 311 (固定)
+///   - 右侧 chat content 区宽度至少 ~480 (够显示聊天内容)
+///   - 右边距 8 + 左边距 0 = 8 → 最小宽度 311 + 480 + 8 = 799 ≈ 800
+///   - 顶部 nav bar 30 + 输入框 138 + chat content ≥ 420 + 底部边框 5 ≈ 593 ≈ 600
+pub const MIN_WINDOW_WIDTH: i32 = 800;
+pub const MIN_WINDOW_HEIGHT: i32 = 600;
 
-/// contacts 模板默认路径 (data/templates/wechat_contacts_icon.png, sha256 对齐 alpha9)
+/// 兼容性保留 (老代码引用, 现在没用, 但删了会破坏其他模块编译)
 pub const CONTACTS_TEMPLATE_PATH: &str = "data/templates/wechat_contacts_icon.png";
 
 /// ROI 检测结果
 #[derive(Clone, Debug)]
 pub struct RoiInfo {
-    /// 裁剪矩形 (left, top, width, height)
     pub rect: (i32, i32, i32, i32),
     pub top: i32,
     pub bottom: i32,
     pub left: i32,
     pub right: i32,
     pub input_box_bottom_y: i32,
+    /// 历史字段 (不再使用, 保留兼容)
     pub contacts_radius: f64,
     pub window_w: i32,
     pub window_h: i32,
@@ -44,201 +57,64 @@ pub struct RoiInfo {
     pub method: String,
 }
 
-/// v11 自动检测 WeChat 截图的 chat area 4 边
-/// 输入: 灰度图 + 模板路径 (None 走默认 data/templates/wechat_contacts_icon.png)
-pub fn detect(gray: &GrayImage, template_path: Option<&str>) -> Option<RoiInfo> {
+/// 老板 8/27 01:57+ 拍板: 纯算术 ROI detect (v5.3.9)
+/// 老板 8/27 02:07+ 拍板: **不要 fallback**, 小窗口直接报错, 提示用户把窗口拉大
+///
+/// ## 策略 (老板 8/27 02:07+ 拍板):
+///
+/// **大窗口 (≥ 500x500)**: 纯算术
+/// - left=311, top=30, right=W-2, bottom=H-5-138
+/// - 适合: 联系人列可见的标准窗口
+///
+/// **小窗口 (< 500x500)**: 直接返回 None, 推送 STATUS 警告
+/// - 老板原话: "不要fallback。改为提示用户把窗口拉大。"
+/// - 失败冒泡到 watcher.rs, 整轮消息处理终止
+/// - 用户在 dashboard 看到警告: "微信窗口太小 (xxx), 请拉到 ≥500x500"
+///
+/// **DPI 100%** (硬编码值是 100% DPI 实测, 其他 DPI 需重新校准)
+pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>) -> Option<RoiInfo> {
     let (w, h) = (gray.width() as i32, gray.height() as i32);
-    if w < 400 || h < 300 {
-        return None;
-    }
-    let mut info = RoiInfo {
-        rect: (0, 0, 0, 0),
-        top: 0,
-        bottom: 0,
-        left: 0,
-        right: 0,
-        input_box_bottom_y: 0,
-        contacts_radius: 0.0,
-        window_w: w,
-        window_h: h,
-        confidence: 0.0,
-        method: "v11_color_seam".into(),
-    };
 
-    // === 1) 找 contacts 锚点 (matchTemplate 严格 0.99) ===
-    let (cx, cy, cr) = find_contacts_icon(gray, template_path);
-    if cx <= 0 || cr <= 0.0 {
-        return None; // alpha9 fallback 到 HoughCircles, B2 选项暂不实现, 直接 fail
-    }
-    info.contacts_radius = cr;
-    let _ = cy; // y 不影响后续计算 (alpha9 也不用)
+    // 大窗口: 纯算术 (老板 8/27 01:57+ 拍板)
+    if w >= MIN_WINDOW_WIDTH && h >= MIN_WINDOW_HEIGHT {
+        let left = CHAT_LIST_WIDTH;
+        let top = NAV_BAR_HEIGHT;
+        let right = w - RIGHT_BORDER_WIDTH;
+        let input_box_bottom_y = h - BOTTOM_BORDER_HEIGHT;
+        let bottom = input_box_bottom_y - INPUT_BOX_HEIGHT;
 
-    // === 2) 找 top: X=10 列 扫描 Y=0-100, 找深→浅色差最大 ===
-    let top = scan_first_dark_to_light_col(gray, 10, 0, 100);
-    let top = if top <= 0 { 30 } else { top }; // fallback (老板 4 图实测 ~30)
-    info.top = top;
+        crate::runtime_log::info(&format!(
+            "[roi] ✅ 纯算术 ROI (大窗口): window={}x{}, left={}, top={}, right={}, ibb={}, bottom={}",
+            w, h, left, top, right, input_box_bottom_y, bottom
+        ));
 
-    // === 3) 找 left: 多行扫描找稳定 chat list 接缝 (jump>200) ===
-    let left = scan_chat_list_seam_multi_row_stable(gray, top + 50, 200, 2);
-    let left = if left <= 100 {
-        scan_chat_list_seam_row(gray, top + 50, 50, w - 30, 200)
-    } else { left };
-    let left = if left <= 100 { 300 } else { left }; // fallback (老板 4 图实测 308-311)
-    info.left = left;
-
-    // === 4) 找 input box 底: X=W/2 列从下往上扫描 ===
-    let input_box_bottom = scan_first_light_to_dark_col_reverse(gray, w / 2, h - 1, (h - 300).max(0));
-    let input_box_bottom = if input_box_bottom <= 0 { h - 30 } else { input_box_bottom };
-    info.input_box_bottom_y = input_box_bottom;
-
-    // === 5) chat area 底 = (input box 底) - 138 (老板拍板) ===
-    let mut bottom = input_box_bottom - INPUT_BOX_HEIGHT;
-    if bottom <= top + 100 {
-        bottom = input_box_bottom - 50; // fallback
-    }
-    info.bottom = bottom;
-
-    // === 6) right = W - 2 (硬编码 1 个, 接受) ===
-    let right = w - 2;
-    info.right = right;
-
-    // === 边界安全 ===
-    if left < 100 || right <= left + 100 || top < 10 || bottom <= top + 100 {
-        return None;
+        return Some(RoiInfo {
+            rect: (left, top, right - left, bottom - top),
+            top,
+            bottom,
+            left,
+            right,
+            input_box_bottom_y,
+            contacts_radius: 0.0,
+            window_w: w,
+            window_h: h,
+            confidence: 1.0,
+            method: "v11_hardcoded".to_string(),
+        });
     }
 
-    info.rect = (info.left, info.top, info.right - info.left, info.bottom - info.top);
-    info.confidence = 1.0;
-    Some(info)
-}
-
-/// 1) matchTemplate 找 contacts 灰图标 (28x28, 严格 0.99 阈值, 老板拍板)
-fn find_contacts_icon(gray: &GrayImage, template_path: Option<&str>) -> (i32, i32, f64) {
-    let path = template_path.unwrap_or(CONTACTS_TEMPLATE_PATH);
-    let tpl = match image::open(path) {
-        Ok(t) => t.to_luma8(),
-        Err(_) => return (-1, -1, -1.0),
-    };
-    // imageproc 0.25: match_template(Template, Image, Method) -> Vec<Vec<Matched>>
-    let matches = template_matching::match_template(
-        &tpl,
-        gray,
-        template_matching::MatchTemplateMethod::SumOfSquaredErrors,
+    // 小窗口: 不要 fallback (老板 8/27 02:07+ 拍板), 直接报错 + 信息流提示
+    let msg = format!(
+        "微信窗口太小 ({}x{}), 请把窗口拉大到 ≥{}x{} (侧边栏联系人不消失, ROI 才准)",
+        w, h, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT
     );
-    // imageproc 返回 ImageBuffer<Luma<f32>, Vec<f32>>, 按行 enumerate 像素
-    let mut best_score = f64::MAX;
-    let mut best_pos = (0i32, 0i32);
-    let (mw, mh) = (matches.width() as i32, matches.height() as i32);
-    for y in 0..mh {
-        for x in 0..mw {
-            let score = matches.get_pixel(x as u32, y as u32).0[0] as f64;
-            if score < best_score {
-                best_score = score;
-                best_pos = (x, y);
-            }
-        }
-    }
-    // 阈值: SSE < 0.99 * max_possible (alpha9 老板拍板严格)
-    // 简化: 返回 (best_pos.x + tpl_w/2, best_pos.y + tpl_h/2, radius)
-    let tpl_w = tpl.width() as i32;
-    let tpl_h = tpl.height() as i32;
-    let cx = best_pos.0 + tpl_w / 2;
-    let cy = best_pos.1 + tpl_h / 2;
-    // 半径取模板尺寸一半 (粗估)
-    let radius = (tpl_w.max(tpl_h) as f64) / 2.0;
-    if best_score > 1_000_000.0 {
-        // SSE 过大, 模板不匹配
-        return (-1, -1, -1.0);
-    }
-    (cx, cy, radius)
-}
+    crate::runtime_log::err(&format!("[roi] ❌ {}", msg));
+    // 老板 8/27 02:11+ + 02:13+ + 02:25+ 拍板:
+    //   - 信息流提示 (STATUS.publish 推到 dashboard 显示, 不弹窗)
+    //   - 用 BotStage::WindowTooSmall (kind=Error), 关联 5 秒节流, 不刷屏
+    crate::status::STATUS.publish(crate::status::BotStage::WindowTooSmall, "", msg);
 
-/// 2) 顶栏底扫描: X=sample_x 列, Y=[start_y, end_y), 找第一个"深→浅"色差最大点
-///    深→浅 = abs(col[y+1] - col[y]) > threshold && col[y+1] > col[y]
-fn scan_first_dark_to_light_col(gray: &GrayImage, sample_x: u32, start_y: i32, end_y: i32) -> i32 {
-    if sample_x >= gray.width() || end_y <= start_y {
-        return -1;
-    }
-    let mut best_y = -1i32;
-    let mut best_jump = 0i32;
-    for y in start_y..(end_y - 1) {
-        let cur = gray.get_pixel(sample_x, y as u32).0[0] as i32;
-        let next = gray.get_pixel(sample_x, (y + 1) as u32).0[0] as i32;
-        let jump = next - cur;
-        if jump > best_jump && jump > 30 {
-            // 老板实测顶栏深→浅 jump 30+ 就够
-            best_jump = jump;
-            best_y = y + 1;
-        }
-    }
-    best_y
-}
-
-/// 3) chat list 接缝: 多行扫描找稳定 chat list 接缝
-fn scan_chat_list_seam_multi_row_stable(gray: &GrayImage, sample_y_base: i32, min_jump: i32, min_occurrences: i32) -> i32 {
-    let w = gray.width() as i32;
-    let mut occ: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
-    for offset in 0..5 {
-        let y = sample_y_base + offset;
-        if y >= gray.height() as i32 {
-            break;
-        }
-        let seam = scan_chat_list_seam_row(gray, y, 50, w - 30, min_jump);
-        if seam > 100 {
-            *occ.entry(seam).or_insert(0) += 1;
-        }
-    }
-    occ.into_iter()
-        .filter(|(_, c)| *c >= min_occurrences)
-        .max_by_key(|(x, _)| *x)
-        .map(|(x, _)| x)
-        .unwrap_or(-1)
-}
-
-/// 3b) 单行扫描找单点 jump>min_jump 最大的位置
-fn scan_chat_list_seam_row(gray: &GrayImage, sample_y: i32, start_x: i32, end_x: i32, min_jump: i32) -> i32 {
-    if sample_y < 0 || sample_y >= gray.height() as i32 {
-        return -1;
-    }
-    let mut best_x = -1i32;
-    let mut best_jump = 0i32;
-    for x in start_x..(end_x - 1) {
-        let cur = gray.get_pixel(x as u32, sample_y as u32).0[0] as i32;
-        let next = gray.get_pixel((x + 1) as u32, sample_y as u32).0[0] as i32;
-        let jump = (next - cur).abs();
-        if jump > best_jump && jump > min_jump {
-            best_jump = jump;
-            best_x = x + 1;
-        }
-    }
-    if best_jump >= min_jump {
-        best_x
-    } else {
-        -1
-    }
-}
-
-/// 4) input box 底: X=sample_x 列, 从下往上 Y=[start_y, end_y), 找"浅→深"色差最大点
-fn scan_first_light_to_dark_col_reverse(gray: &GrayImage, sample_x: i32, start_y: i32, end_y: i32) -> i32 {
-    if sample_x < 0 || sample_x >= gray.width() as i32 || start_y <= end_y {
-        return -1;
-    }
-    let mut best_y = -1i32;
-    let mut best_jump = 0i32;
-    // 从下往上: y,  → y-1
-    for y in (end_y + 1..=start_y).rev() {
-        if y - 1 < end_y {
-            break;
-        }
-        let cur = gray.get_pixel(sample_x as u32, y as u32).0[0] as i32;
-        let next = gray.get_pixel(sample_x as u32, (y - 1) as u32).0[0] as i32;
-        let jump = cur - next; // 浅(上) → 深(下), 即 cur 浅 > next 深
-        if jump > best_jump && jump > 30 {
-            best_jump = jump;
-            best_y = y;
-        }
-    }
-    best_y
+    None
 }
 
 #[cfg(test)]
@@ -246,19 +122,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn input_box_height_constant_138() {
-        // 老板 8/15 01:19+ 拍板恒定
+    fn constants_are_correct() {
+        // 老板 8/15 01:19+ + 01:46+ 实测值不能动
         assert_eq!(INPUT_BOX_HEIGHT, 138);
+        assert_eq!(CHAT_LIST_WIDTH, 311);
+        assert_eq!(NAV_BAR_HEIGHT, 30);
+        assert_eq!(RIGHT_BORDER_WIDTH, 2);
+        assert_eq!(BOTTOM_BORDER_HEIGHT, 5);
+        // 老板 8/27 02:11+ 拍板 P2: 800x600 (保证联系人列可见 + chat content 够用)
+        assert_eq!(MIN_WINDOW_WIDTH, 800);
+        assert_eq!(MIN_WINDOW_HEIGHT, 600);
     }
 
     #[test]
-    fn contacts_template_default_path() {
-        assert!(CONTACTS_TEMPLATE_PATH.contains("wechat_contacts_icon.png"));
+    fn detects_hardcoded_roi() {
+        // 老板机器 1236x916 窗口
+        let gray = image::GrayImage::new(1236, 916);
+        let roi = detect(&gray, None).expect("1236x916 >= 800x600");
+        assert_eq!(roi.left, 311);
+        assert_eq!(roi.top, 30);
+        assert_eq!(roi.right, 1234);  // 1236 - 2
+        assert_eq!(roi.input_box_bottom_y, 911);  // 916 - 5
+        assert_eq!(roi.bottom, 773);  // 911 - 138
+        assert_eq!(roi.method, "v11_hardcoded");
+        assert_eq!(roi.confidence, 1.0);
     }
 
     #[test]
-    fn detect_returns_none_for_tiny_image() {
-        let tiny = GrayImage::new(100, 100);
-        assert!(detect(&tiny, None).is_none());
+    fn rejects_window_too_small() {
+        // 老板 8/27 02:11+ P2: 800x600. 窗口太小应该 return None (不 fallback)
+        // 测试临界值: 799/600 (差 1) 和 800/599 (差 1)
+        for (w, h) in [(400, 400), (799, 600), (800, 599), (100, 100)] {
+            let gray = image::GrayImage::new(w, h);
+            assert!(
+                detect(&gray, None).is_none(),
+                "expected None for {}x{} (老板 8/27 02:07+: 不要 fallback, 直接报错)",
+                w,
+                h
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_min_window_size() {
+        // 800x600 边界应该 OK (>= MIN_WINDOW_WIDTH/HEIGHT)
+        let gray = image::GrayImage::new(800, 600);
+        let roi = detect(&gray, None).expect("800x600 >= MIN");
+        assert_eq!(roi.left, 311);
+        assert_eq!(roi.right, 798);  // 800 - 2
+        assert_eq!(roi.input_box_bottom_y, 595);  // 600 - 5
+        assert_eq!(roi.bottom, 457);  // 595 - 138
     }
 }

@@ -60,7 +60,7 @@ if ($LASTEXITCODE -ne 0) {
   throw 'NSIS compile failed'
 }
 
-$OutputExe = Join-Path $ReleaseDir 'bundle\nsis\WechatAIBot-Rust_5.3.1_x64-setup.exe'
+$OutputExe = Join-Path $ReleaseDir 'bundle\nsis\WechatAIBot-Rust_5.3.3_x64-setup.exe'
 if (-not (Test-Path $OutputExe)) {
   throw ('Output installer not found: ' + $OutputExe)
 }

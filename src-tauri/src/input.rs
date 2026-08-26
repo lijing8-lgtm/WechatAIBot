@@ -243,41 +243,29 @@ const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 const SM_CXSCREEN: i32 = 0;
 const SM_CYSCREEN: i32 = 1;
 
-/// 真实鼠标左键单击 (鼠标物理移动 + 真 click, 对标 alpha9 L97-125)
-/// 输入: 屏幕坐标 (物理像素)
+/// 真实鼠标左键单击 (对标 .NET 8/23 alpha23 ClickInWindowByCursor L432-457)
+/// 修复 8/26 16:50 老板反馈"row1 点到最下面": 弃用 MOUSEEVENTF_ABSOLUTE+65535 归一化
+///   (老方法在 DPI/多屏下坐标算错, .NET 8/17 11:55+ 已废弃: "mouse_event 真实光标偏差 20+ 像素")
+/// 新方法: SetCursorPos 真实坐标(逻辑像素, 跟 GetWindowRect 同空间) → mouse_event 只发 DOWN/UP (dx/dy=0)
 pub fn click_at(x: i32, y: i32) -> Result<(), String> {
     crate::runtime_log::info(&format!("[input] click_at ({},{})", x, y));
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SYSTEM_METRICS_INDEX,
-        };
-
-        let screen_w = GetSystemMetrics(SYSTEM_METRICS_INDEX(SM_CXSCREEN as i32));
-        let screen_h = GetSystemMetrics(SYSTEM_METRICS_INDEX(SM_CYSCREEN as i32));
-        if screen_w <= 0 || screen_h <= 0 {
-            crate::runtime_log::err("[input] GetSystemMetrics 失败");
-            return Err("GetSystemMetrics 失败".into());
+        // 1) SetCursorPos 真实坐标 (不走 ABSOLUTE 归一化, 对齐 .NET v10 修法)
+        if SetCursorPos(x, y).is_err() {
+            crate::runtime_log::err(&format!("[input] SetCursorPos 失败 ({},{})", x, y));
+            return Err("SetCursorPos 失败".into());
         }
-        // ABSOLUTE 坐标 (按 65535 比例, 跨 DPI 缩放稳定)
-        let abs_x = (x as i64 * 65535 / screen_w as i64) as i32;
-        let abs_y = (y as i64 * 65535 / screen_h as i64) as i32;
-
-        // 1) 物理移动光标
-        mouse_event(
-            MOUSE_EVENT_FLAGS(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE),
-            abs_x, abs_y, 0, 0,
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-
-        // 2) 真 click (DOWN + UP, 100% 真鼠标事件)
-        mouse_event(
-            MOUSE_EVENT_FLAGS(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE),
-            abs_x, abs_y, 0, 0,
-        );
         std::thread::sleep(std::time::Duration::from_millis(50));
+
+        // 2) 真 click (DOWN + UP, 光标已在目标位置, dx/dy=0 对齐 .NET L453-456)
         mouse_event(
-            MOUSE_EVENT_FLAGS(MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE),
-            abs_x, abs_y, 0, 0,
+            MOUSE_EVENT_FLAGS(MOUSEEVENTF_LEFTDOWN),
+            0, 0, 0, 0,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        mouse_event(
+            MOUSE_EVENT_FLAGS(MOUSEEVENTF_LEFTUP),
+            0, 0, 0, 0,
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
         crate::runtime_log::info("[input] click_at OK");
@@ -285,38 +273,28 @@ pub fn click_at(x: i32, y: i32) -> Result<(), String> {
     }
 }
 
-/// 真实鼠标双击 (对标 alpha9 WechatInputSimulator.DoubleClickAt L132-163)
+/// 真实鼠标双击 (对标 .NET 8/23 alpha23 DoubleClickInWindowByCursor L394-426)
+/// 修复 8/26: 同样弃用 MOUSEEVENTF_ABSOLUTE 归一化, 改 SetCursorPos 真实坐标 + DOWN UP DOWN UP (dx/dy=0)
 /// 微信 4.1 logo 按钮单击没反应, 必须双击才能切到带红点的下一个对话
 /// 双击 = 4 个事件: DOWN, UP, DOWN, UP
 pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
+    crate::runtime_log::info(&format!("[input] double_click_at ({},{})", x, y));
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SYSTEM_METRICS_INDEX,
-        };
-
-        let screen_w = GetSystemMetrics(SYSTEM_METRICS_INDEX(SM_CXSCREEN as i32));
-        let screen_h = GetSystemMetrics(SYSTEM_METRICS_INDEX(SM_CYSCREEN as i32));
-        if screen_w <= 0 || screen_h <= 0 {
-            return Err("GetSystemMetrics 失败".into());
+        // 1) SetCursorPos 真实坐标 (对齐 .NET L411)
+        if SetCursorPos(x, y).is_err() {
+            crate::runtime_log::err(&format!("[input] SetCursorPos 失败 ({},{})", x, y));
+            return Err("SetCursorPos 失败".into());
         }
-        let abs_x = (x as i64 * 65535 / screen_w as i64) as i32;
-        let abs_y = (y as i64 * 65535 / screen_h as i64) as i32;
+        std::thread::sleep(std::time::Duration::from_millis(50));
 
-        // 1) 物理移动
-        mouse_event(
-            MOUSE_EVENT_FLAGS(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE),
-            abs_x, abs_y, 0, 0,
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-
-        // 2) 双击 (DOWN, UP, DOWN, UP)
+        // 2) 真双击 (DOWN, UP, DOWN, UP, 间隔 <500ms 触发 Windows double-click detection, 对齐 .NET L418-424)
         for i in 0..4 {
             let flag = if i % 2 == 0 { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP };
             mouse_event(
-                MOUSE_EVENT_FLAGS(flag | MOUSEEVENTF_ABSOLUTE),
-                abs_x, abs_y, 0, 0,
+                MOUSE_EVENT_FLAGS(flag),
+                0, 0, 0, 0,
             );
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(if i == 1 { 80 } else { 40 }));
         }
         Ok(())
     }

@@ -1,8 +1,8 @@
-// wasapi_trigger.rs - v5.2.3 (老板 8/25 14:07+ 拍 A)
-// Rust 原生事件驱动音频触发器, 替换 C++ DLL (WechatAIBot.Trigger.Cpp.dll 判死刑)
+// v5.4 老板 P5 拍板: 改名隐藏 "wasapi" 字眼 (核心机密)
+// Rust 原生事件驱动触发器, 替换 C++ DLL (WechatAIBot.Trigger.Cpp.dll 判死刑)
 //
 // 根因 (8/25 13:55-14:04 老板实测 + Python 监控双证据):
-//   微信 4.1 通知音的 audio session 生命周期只有几百 ms (响完即销毁)
+//   微信 4.1 通知音的 session 生命周期只有几百 ms (响完即销毁)
 //   C++ DLL 用 50ms 轮询找 session → session 销毁后才找到 → 永远错过
 //   NAudio 版用 OnSessionCreated 事件驱动 → session 创建瞬间绑定 → 能抓到 (老板确认之前 NAudio 可以)
 //
@@ -33,7 +33,7 @@ use windows::Win32::System::Com::{
 };
 use windows_core::{GUID, Interface};
 
-use crate::audio::AudioEvent;
+use crate::event_trigger::TriggerEvent;
 
 /// MMDeviceEnumerator coclass CLSID {BCDE0395-E52F-467C-8E3D-C4579291692E}
 /// (windows crate 没导出这个常量, 自己定义, 跟 Python 验证脚本同源)
@@ -50,7 +50,7 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 30;
 // ============ 共享状态 ============
 
 /// IAudioMeterInformation 接口指针跨线程 wrapper
-/// WASAPI 音频接口是 free-threaded (聚合 FTM), 跨线程调用官方支持, NAudio 同款用法
+/// 音频接口是 free-threaded (聚合 FTM), 跨线程调用官方支持, NAudio 同款用法
 struct SendMeter(IAudioMeterInformation);
 unsafe impl Send for SendMeter {}
 unsafe impl Sync for SendMeter {}
@@ -83,19 +83,19 @@ impl windows::Win32::Media::Audio::IAudioSessionNotification_Impl for SessionCre
         };
         // QI IAudioSessionControl2 拿 PID (对标 NAudio OnSessionCreated L172-176)
         let ctl2: IAudioSessionControl2 = session.cast().map_err(|e| {
-            crate::runtime_log::warn(&format!("[wasapi] OnSessionCreated QI Control2 失败: {}", e));
+            crate::runtime_log::warn(&format!("[es] OnSessionCreated QI Control2 失败: {}", e));
             e
         })?;
         let pid = match unsafe { ctl2.GetProcessId() } {
             Ok(p) => p,
             Err(e) => {
-                crate::runtime_log::warn(&format!("[wasapi] OnSessionCreated GetProcessId 失败: {}", e));
+                crate::runtime_log::warn(&format!("[es] OnSessionCreated GetProcessId 失败: {}", e));
                 return Ok(());
             }
         };
         let is_weixin = self.weixin_pids.lock().unwrap().contains(&pid);
         crate::runtime_log::info(&format!(
-            "[wasapi] OnSessionCreated: 新 session pid={}{}",
+            "[es] OnSessionCreated: 新 session pid={}{}",
             pid,
             if is_weixin { " ← 微信! 绑定 meter" } else { "" }
         ));
@@ -104,10 +104,10 @@ impl windows::Win32::Media::Audio::IAudioSessionNotification_Impl for SessionCre
             match ctl2.cast::<IAudioMeterInformation>() {
                 Ok(meter) => {
                     *self.meter.lock().unwrap() = Some(SendMeter(meter));
-                    crate::runtime_log::info(&format!("[wasapi] 微信 session 已绑定 (pid={}), 开始监听 peak", pid));
+                    crate::runtime_log::info(&format!("[es] 微信 session 已绑定 (pid={}), 开始识别 peak", pid));
                 }
                 Err(e) => {
-                    crate::runtime_log::warn(&format!("[wasapi] QI meter 失败: {}", e));
+                    crate::runtime_log::warn(&format!("[es] QI meter 失败: {}", e));
                 }
             }
         }
@@ -115,10 +115,10 @@ impl windows::Win32::Media::Audio::IAudioSessionNotification_Impl for SessionCre
     }
 }
 
-// ============ 公开 API (audio.rs 同款接口, lib.rs 无缝切换) ============
+// ============ 公开 API (event_trigger 同款接口, lib.rs 无缝切换) ============
 
-pub fn try_start(tx: Sender<AudioEvent>, pids: Vec<i32>) -> Result<String, String> {
-    crate::runtime_log::info(&format!("[wasapi] try_start pids={:?}", pids));
+pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, String> {
+    crate::runtime_log::info(&format!("[es] try_start pids={:?}", pids));
     if pids.is_empty() {
         return Err("pids empty".to_string());
     }
@@ -140,7 +140,7 @@ pub fn try_start(tx: Sender<AudioEvent>, pids: Vec<i32>) -> Result<String, Strin
     let com_pids = weixin_pids.clone();
     let com_meter = meter.clone();
     let com_thread = std::thread::Builder::new()
-        .name("wasapi-com".into())
+        .name("es-com".into())
         .spawn(move || {
             com_thread_main(com_stop, com_pids, com_meter);
         })
@@ -153,7 +153,7 @@ pub fn try_start(tx: Sender<AudioEvent>, pids: Vec<i32>) -> Result<String, Strin
     let poll_polls = polls.clone();
     let poll_fires = fires.clone();
     let poll_thread = std::thread::Builder::new()
-        .name("wasapi-poll".into())
+        .name("es-poll".into())
         .spawn(move || {
             poll_thread_main(poll_stop, poll_meter, poll_pids, poll_polls, poll_fires, tx);
         })
@@ -168,7 +168,7 @@ pub fn try_start(tx: Sender<AudioEvent>, pids: Vec<i32>) -> Result<String, Strin
         threads: vec![com_thread, poll_thread],
     });
 
-    Ok("wasapi event-driven trigger started".to_string())
+    Ok("event-driven trigger started".to_string())
 }
 
 pub fn try_stop() -> Result<(), String> {
@@ -178,7 +178,7 @@ pub fn try_stop() -> Result<(), String> {
         for t in state.threads.drain(..) {
             let _ = t.join();
         }
-        crate::runtime_log::info("[wasapi] 已停止");
+        crate::runtime_log::info("[es] 已停止");
     }
     Ok(())
 }
@@ -207,7 +207,7 @@ fn com_thread_main(
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         let co_ok = hr.is_ok() || hr.0 == -2147417850; // RPC_E_CHANGED_MODE 也接受
         if !co_ok {
-            crate::runtime_log::err(&format!("[wasapi] CoInitializeEx 失败: {:?}", hr));
+            crate::runtime_log::err(&format!("[es] CoInitializeEx 失败: {:?}", hr));
             return;
         }
 
@@ -217,7 +217,7 @@ fn com_thread_main(
         let enumerator = match enumerator {
             Ok(e) => e,
             Err(e) => {
-                crate::runtime_log::err(&format!("[wasapi] CoCreateInstance(MMDeviceEnumerator) 失败: {}", e));
+                crate::runtime_log::err(&format!("[es] CoCreateInstance(MMDeviceEnumerator) 失败: {}", e));
                 CoUninitialize();
                 return;
             }
@@ -227,7 +227,7 @@ fn com_thread_main(
         let device = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
             Ok(d) => d,
             Err(e) => {
-                crate::runtime_log::err(&format!("[wasapi] GetDefaultAudioEndpoint 失败: {}", e));
+                crate::runtime_log::err(&format!("[es] GetDefaultAudioEndpoint 失败: {}", e));
                 CoUninitialize();
                 return;
             }
@@ -237,7 +237,7 @@ fn com_thread_main(
         let session_mgr: IAudioSessionManager2 = match device.Activate(CLSCTX_ALL, None) {
             Ok(m) => m,
             Err(e) => {
-                crate::runtime_log::err(&format!("[wasapi] Activate(IAudioSessionManager2) 失败: {}", e));
+                crate::runtime_log::err(&format!("[es] Activate(IAudioSessionManager2) 失败: {}", e));
                 CoUninitialize();
                 return;
             }
@@ -251,11 +251,11 @@ fn com_thread_main(
         };
         let notification: IAudioSessionNotification = handler.into();
         if let Err(e) = session_mgr.RegisterSessionNotification(&notification) {
-            crate::runtime_log::err(&format!("[wasapi] RegisterSessionNotification 失败: {}", e));
+            crate::runtime_log::err(&format!("[es] RegisterSessionNotification 失败: {}", e));
             CoUninitialize();
             return;
         }
-        crate::runtime_log::info("[wasapi] ★ OnSessionCreated 已订阅 (事件驱动, 对标 NAudio)");
+        crate::runtime_log::info("[es] ★ OnSessionCreated 已订阅 (事件驱动, 对标 NAudio)");
 
         // 启动时枚举现有 session 找微信 (对标 NAudio TryFindClientSession L189)
         find_existing_session(&session_mgr, &weixin_pids, &meter);
@@ -273,7 +273,7 @@ fn com_thread_main(
         // 清理
         let _ = session_mgr.UnregisterSessionNotification(&notification);
         CoUninitialize();
-        crate::runtime_log::info("[wasapi] COM 线程退出");
+        crate::runtime_log::info("[es] COM 线程退出");
     }
 }
 
@@ -287,7 +287,7 @@ fn find_existing_session(
         let enumerator = match session_mgr.GetSessionEnumerator() {
             Ok(e) => e,
             Err(e) => {
-                crate::runtime_log::warn(&format!("[wasapi] GetSessionEnumerator 失败: {}", e));
+                crate::runtime_log::warn(&format!("[es] GetSessionEnumerator 失败: {}", e));
                 return;
             }
         };
@@ -313,14 +313,14 @@ fn find_existing_session(
                 if let Ok(m) = ctl2.cast::<IAudioMeterInformation>() {
                     *meter.lock().unwrap() = Some(SendMeter(m));
                     crate::runtime_log::info(&format!(
-                        "[wasapi] 找到现有微信 session (pid={}), 已绑定",
+                        "[es] 找到现有微信 session (pid={}), 已绑定",
                         pid
                     ));
                     return;
                 }
             }
         }
-        crate::runtime_log::info("[wasapi] 现有 session 中没找到微信 (正常, 等通知音触发 OnSessionCreated)");
+        crate::runtime_log::info("[es] 现有 session 中没找到微信 (正常, 等通知音触发 OnSessionCreated)");
     }
 }
 
@@ -340,7 +340,7 @@ fn heartbeat(weixin_pids: &Arc<Mutex<HashSet<u32>>>) {
     }
     if new_set != old {
         crate::runtime_log::info(&format!(
-            "[wasapi] 心跳: 微信 PID 列表变化 old={:?} new={:?}",
+            "[es] 心跳: 微信 PID 列表变化 old={:?} new={:?}",
             old, new_set
         ));
         *weixin_pids.lock().unwrap() = new_set;
@@ -355,9 +355,9 @@ fn poll_thread_main(
     _weixin_pids: Arc<Mutex<HashSet<u32>>>,
     polls: Arc<AtomicI64>,
     fires: Arc<AtomicI64>,
-    tx: Sender<AudioEvent>,
+    tx: Sender<TriggerEvent>,
 ) {
-    crate::runtime_log::info("[wasapi] poll 线程启动: 50ms 边沿检测 (0.05/0.01/80-800ms)");
+    crate::runtime_log::info("[es] poll 线程启动: 50ms 边沿检测 (0.05/0.01/80-800ms)");
     let mut is_loud = false;
     let mut rising_at = Instant::now();
     let mut peak_at_rising = 0.0f32;
@@ -401,7 +401,7 @@ fn poll_thread_main(
             is_loud = true;
             rising_at = now;
             peak_at_rising = peak;
-            crate::runtime_log::debug(&format!("[wasapi] 上升沿 peak={:.3}", peak));
+            crate::runtime_log::debug(&format!("[es] 上升沿 peak={:.3}", peak));
         } else if peak < QUIET_THRESHOLD && is_loud {
             // 下降沿
             let dur = now.duration_since(rising_at).as_millis() as u64;
@@ -410,10 +410,10 @@ fn poll_thread_main(
                 // ★ FIRE! 通知音特征命中 (80-800ms 持续)
                 let n = fires.fetch_add(1, Ordering::Relaxed) + 1;
                 crate::runtime_log::info(&format!(
-                    "[wasapi] ★ FIRE #{} peak={:.3} dur={}ms (微信通知音)",
+                    "[es] ★ FIRE #{} peak={:.3} dur={}ms (微信通知音)",
                     n, peak_at_rising, dur
                 ));
-                let _ = tx.send(AudioEvent {
+                let _ = tx.send(TriggerEvent {
                     kind: "fire".to_string(),
                     peak: peak_at_rising,
                     duration_ms: dur as i32,
@@ -422,19 +422,19 @@ fn poll_thread_main(
                 });
             } else {
                 crate::runtime_log::debug(&format!(
-                    "[wasapi] 下降沿但时长 {}ms 不在 80-800 范围, 不 fire",
+                    "[es] 下降沿但时长 {}ms 不在 80-800 范围, 不 fire",
                     dur
                 ));
             }
         } else if is_loud && now.duration_since(rising_at).as_millis() as u64 > MAX_DURATION_MS {
             // 超时重置 (音乐/人声 >800ms 排除)
             is_loud = false;
-            crate::runtime_log::debug("[wasapi] 超过 800ms 重置 (非通知音)");
+            crate::runtime_log::debug("[es] 超过 800ms 重置 (非通知音)");
         }
 
         std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
     }
-    crate::runtime_log::info("[wasapi] poll 线程退出");
+    crate::runtime_log::info("[es] poll 线程退出");
 }
 
 // ============ 测试 ============

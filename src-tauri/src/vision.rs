@@ -39,6 +39,10 @@ fn http_client() -> reqwest::blocking::Client {
 /// 收图视觉: image_bytes + prompt → /license-server/api/llm/chat (后端自动 vision)
 /// 老板 8/23 16:13+ alpha18 拍: 30 字 + 关键细节 (人物表情/手势/动作)
 pub fn describe_image(image_bytes: &[u8], prompt: &str, max_tokens: u32) -> Result<String, String> {
+    // 老板 8/26 12:59 拍板: 套餐未激活 → 视觉描述也走兜底, 不调云端
+    if !crate::auth::license_active_cached() {
+        return Ok("[未激活] 图片描述功能需激活套餐后可用".into());
+    }
     let base = endpoint_base()?;
     let b64 = general_purpose::STANDARD.encode(image_bytes);
     let body = serde_json::json!({

@@ -1,15 +1,15 @@
 // watcher.rs - Phase 3-4 (老板 8/25 09:13+ 拍"Phase 3-4 一气呵成")
 // 对标旧版 alpha9 WechatAIBot.Core/Wechat/WechatWatcher.cs (L1-627)
 // 微信监控器 — 整合 trigger -> capture -> OCR -> diff -> pipeline -> send
-// 事件驱动架构 (audio fire 触发, A1 老板拍板保留 Rust 当前架构)
+// 事件驱动架构 (老板拍板保留 Rust 当前架构)
 //
 //   微信主窗口 (EnumWindows: Qt51514QWindowIcon + title=="微信" + process Weixin)
 //   ↓ capture_window (PrintWindow + IsIconic/SW_RESTORE + DwmFlush)
 //   ↓ ocr_run (窗口截图 → TextBlocks)
 //   ↓ ExtractPeerLatestLine (颜色判断 v3.1: 绿色=自己排除, 灰色=对方保留)
-//   ↓ 防抖 (peerLatestLine == _lastPeerLatest → 跳过)
+//   ↓ v5.3.8 老板 8/27 00:46+ 拍板: 删防抖 (用户连发同内容会漏回复), 2 轮内部 row1_hash 退出机制接管
 //   ↓ ReplyPipeline.process (名单→dedup→KB→RAG→LLM→300→dead-loop→history)
-//   ↓ 发送 (input box 定位 + SetClipboard + Ctrl+V + Enter)
+//   ↓ 发送 (input box 右下角偏移 (rect.right-100, rect.bottom-100) + SetClipboard + Ctrl+V + Enter)
 
 use std::sync::Mutex;
 
@@ -417,8 +417,9 @@ fn process_one_round(
     crate::runtime_log::info(&format!("[watcher] 步骤3 OK: 截图 {}x{}, bgr={} bytes", w, h, cap.bgr.len()));
 
     // 3.5) 拿 chat area ROI (用 RoiInfo.top 动态 Y, 对标 .NET ClientWatcher.ExtractChatTitle L1093)
-    //   .NET 老板 8/16 18:14+ 拍板: titleYMax = info.TopY (chat area 顶部 = nav bar 底部)
-    //   之前 Rust 硬编码 TITLE_Y_MAX=25 把 nav bar 完全过滤掉, 改用动态 roi.top
+    //   老板 8/27 01:24+ 拍板: 不要 fallback — ROI detect 失败直接报错
+    //   v5.3.9 老板 8/27 01:57+ + 02:05+ 拍板: 纯算术 (大窗口) + 整个窗口 fallback (小窗口, 联系人消失)
+    //   老板 8/16 18:14+ 拍板: titleYMax = info.TopY (chat area 顶部 = nav bar 底部)
     crate::runtime_log::info("[watcher] 步骤3.5: ROI_CACHE.get_or_detect (拿 RoiInfo.top 动态值)");
     let roi = {
         let gray = image::GrayImage::from_raw(cap.width, cap.height, cap.gray.clone())
@@ -426,26 +427,14 @@ fn process_one_round(
                 crate::runtime_log::err("[watcher] GrayImage::from_raw 失败");
                 "GrayImage::from_raw 失败".to_string()
             })?;
-        crate::roi_cache::ROI_CACHE.get_or_detect(&gray, hwnd.0 as i64)
+        let roi = crate::roi_cache::ROI_CACHE.get_or_detect(&gray, hwnd.0 as i64)
             .map_err(|e| {
-                crate::runtime_log::warn(&format!("[watcher] ROI_CACHE.get_or_detect 失败: {}, fallback top=50", e));
-                e
-            })
-            .unwrap_or_else(|_| crate::roi_detector::RoiInfo {
-                rect: (0, 50, w, h - 50),
-                top: 50,
-                bottom: h,
-                left: 0,
-                right: w,
-                input_box_bottom_y: h,
-                contacts_radius: 0.0,
-                window_w: w,
-                window_h: h,
-                confidence: 0.0,
-                method: "fallback".to_string(),
-            })
+                crate::runtime_log::err(&format!("[roi] ROI detect 失败 (老板 8/27 02:01+ 拍板: 不要再用错 ROI fallback): {}", e));
+                format!("ROI detect 失败: {}", e)
+            })?;
+        roi
     };
-    crate::runtime_log::info(&format!("[watcher] 步骤3.5 OK: ROI top={} bottom={} left={} right={}", roi.top, roi.bottom, roi.left, roi.right));
+    crate::runtime_log::info(&format!("[watcher] 步骤3.5 OK: ROI top={} bottom={} left={} right={} method={}", roi.top, roi.bottom, roi.left, roi.right, roi.method));
 
     // 4) OCR 识别 (窗口截图 → TextBlocks)
     crate::runtime_log::info("[watcher] 步骤4: ocr_run");
@@ -463,12 +452,16 @@ fn process_one_round(
     //   扫 chat content 区 voice icon → 右键 + Down + Enter → 等 2s → 重 OCR (用转文字后文字)
     //   老 .NET ClientWindowHelper.ConvertVoiceToText (L734-797) 模式
     //   已有 convert_voice_to_text 函数 (input.rs L349-361) 接受屏幕坐标
-    crate::runtime_log::info("[watcher] 步骤4.5: scan voice icon + convert_voice_to_text (老板 8/25 17:45+ 拍板 v5.4)");
+    crate::runtime_log::info("[watcher] 步骤4.5: scan voice icon + convert_voice_to_text (老板 8/25 17:45+ 拍板 v5.4 + 8/26 22:42+ JKL 拍板)");
     let tmpl_path = crate::screenshot::data_path("templates/wechat_voice_icon.png");
     if tmpl_path.exists() {
         if let Ok(tmpl) = image::open(&tmpl_path).map(|i| i.to_luma8()) {
-            // 在窗口截图 cap.gray 里扫 voice icon (返回窗口内坐标)
-            if let Some((vx, vy)) = crate::pipeline::find_voice_icon_inverted_y(&tmpl, &cap.gray, w as u32, h as u32) {
+            // JKL 拍板: 范围仅限 chat content 区 [roi.top, roi.bottom] (避开 chat list + nav)
+            let chat_top = roi.top.max(0) as u32;
+            let chat_bottom = (roi.bottom as u32).min(h as u32);
+            if let Some((vx, vy)) = crate::pipeline::find_voice_icon_inverted_y(
+                &tmpl, &cap.gray, w as u32, h as u32, chat_top, chat_bottom
+            ) {
                 // 转屏幕坐标: 窗口坐标 + GetWindowRect.left/top
                 let mut rect = windows::Win32::Foundation::RECT::default();
                 let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
@@ -483,12 +476,16 @@ fn process_one_round(
                 } else {
                     // 等 2s 让微信转文字
                     std::thread::sleep(std::time::Duration::from_millis(2000));
-                    // 不重新 OCR (避免复杂); OCR 输入是 voice icon 实际是气泡, 转文字后变成纯文本
-                    // 让后续步骤5 提取对方最新一条时拿到文字 (假设转文字成功)
                     crate::runtime_log::info("[watcher] 步骤4.5 OK: 语音转文字已触发, 等 2s");
                 }
+            } else {
+                crate::runtime_log::info(&format!("[watcher] 步骤4.5: 无 voice icon (chat content [{},{}] 内没找到), 跳过", chat_top, chat_bottom));
             }
+        } else {
+            crate::runtime_log::warn("[watcher] 步骤4.5: 模板打开失败");
         }
+    } else {
+        crate::runtime_log::info("[watcher] 步骤4.5: 无 voice icon 模板, 跳过");
     }
 
     // 5) 提取"对方最新一条" (颜色判断 v3.1)
@@ -539,31 +536,19 @@ fn process_one_round(
         crate::runtime_log::info(&format!("[watcher] 步骤5 OK: peer_latest='{}'", peer_latest));
     }
 
-    // 6) 防抖: 对方最新一条跟上次一样 → 跳过 (对标 alpha9 L293-298)
-    crate::runtime_log::info("[watcher] 步骤6: 防抖检查");
-    {
-        let mut last = WATCHER.last_peer_latest.lock().unwrap();
-        if *last == peer_latest {
-            crate::runtime_log::info("[watcher] 步骤6 SKIP: 跟上次一样, 防抖");
-            // v5.3 统计埋点
-            crate::stats::record_dedup_skip();
-            return Err("对方最新一条跟上次一样, 跳过 (防抖)".to_string());
-        }
-        *last = peer_latest.clone();
-    }
-
-    // 7) 提取 chat title (老板 8/25 17:30+ 拍板 A: 用 roi.top 动态阈值, 对标 .NET ExtractChatTitle L1093 titleYMax=info.TopY)
+    // 6) 提取 chat title (老板 8/25 17:30+ 拍板 A: 用 roi.top 动态阈值, 对标 .NET ExtractChatTitle L1093 titleYMax=info.TopY)
+    //    v5.3.8 老板 8/27 00:46+ 拍板: 删防抖 (用户连发同内容会漏回复), 2 轮内部由 row1_hash 退出机制接管
     let chat_title = if vision_used {
         // vision 路径已提前拿过 title (nav bar)
         extract_chat_title(&blocks, roi.top)
     } else {
         extract_chat_title(&blocks, roi.top)
     };
-    crate::runtime_log::info(&format!("[watcher] 步骤7: chat_title='{}' (roi.top={})", chat_title, roi.top));
+    crate::runtime_log::info(&format!("[watcher] 步骤6: chat_title='{}' (roi.top={})", chat_title, roi.top));
 
-    // 8) pipeline 处理 (名单→dedup→KB→RAG→LLM→300→dead-loop→history)
+    // 7) pipeline 处理 (名单→dedup→KB→RAG→LLM→300→dead-loop→history)
     // v5.3 老板 8/25 17:45+ 拍板: 黑名单先查 + 群聊 @我检测, 命中直接 skip
-    crate::runtime_log::info("[watcher] 步骤8: pipeline.process");
+    crate::runtime_log::info("[watcher] 步骤7: pipeline.process");
     if crate::whitelist::is_in_blacklist(&chat_title) {
         crate::runtime_log::warn(&format!("[watcher] chat='{}' 在黑名单, skip (老板 8/25 17:45+ 拍板 v5.3)", chat_title));
         crate::stats::record_blacklist_skip();
@@ -709,41 +694,34 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     }
     crate::runtime_log::info(&format!("[send] 步骤1: window rect ({},{}) {}x{}", rect.left, rect.top, win_w, win_h));
 
-    // 2) 截图 → ROI detect → input box 位置
-    let cap = crate::capture::capture_window(hwnd)?;
-    let gray = image::GrayImage::from_raw(cap.width, cap.height, cap.gray.clone())
-        .ok_or("gray raw 构造失败")?;
-    let roi = crate::roi_cache::ROI_CACHE.get_or_detect(&gray, hwnd.0 as i64)?;
+    // 2) input box 中心 (老板 8/26 23:53+ 拍板: 右下角固定偏移 (100, 100))
+    //   不再 match_template cube, 不再 ROI detect input_box_bottom_y (经常 fallback top=50 不准)
+    //   老板两张截图验证: 微信窗口右下角向上 100 像素 + 向左 100 像素 = input box 中心
+    let input_x = rect.right - 100;  // 窗口右边 - 100
+    let input_y = rect.bottom - 100; // 窗口底边 - 100
     crate::runtime_log::info(&format!(
-        "[send] 步骤2: ROI left={} right={} input_box_bottom_y={}",
-        roi.left, roi.right, roi.input_box_bottom_y
+        "[send] 步骤2: input box 中心 ({},{}) = 右下角偏移 (rect.right-100, rect.bottom-100), 窗口 {}x{}",
+        input_x, input_y, win_w, win_h
     ));
 
-    // 3) input box 中心绝对坐标 (对标 alpha9 L184-186):
-    //    inputX = wnd.Left + (LeftX+RightX)/2
-    //    inputY = wnd.Top + InputBoxBottomY - 70 (input box 高度 138, 中心 = bottom - 69, 偏上 1 像素)
-    let input_x = rect.left + (roi.left + roi.right) / 2;
-    let input_y = rect.top + roi.input_box_bottom_y - 70;
-    crate::runtime_log::info(&format!("[send] 步骤3: input box 中心 ({}, {})", input_x, input_y));
-
-    // 4) 鼠标点击 input box (SendInput 真实鼠标, 对标 alpha9 ClickAt L219-255)
+    // 3) 真实鼠标点击 input box (SendInput)
     crate::input::click_at(input_x, input_y)?;
-    crate::runtime_log::info("[send] 步骤4: click_at OK");
+    crate::runtime_log::info("[send] 步骤3: click_at OK");
     std::thread::sleep(std::time::Duration::from_millis(300));
 
-    // 5) 剪贴板写入 (SetClipboardData CF_UNICODETEXT)
+    // 4) 剪贴板写入 (SetClipboardData CF_UNICODETEXT)
     crate::input::set_clipboard_text(content)?;
-    crate::runtime_log::info("[send] 步骤5: set_clipboard_text OK");
+    crate::runtime_log::info("[send] 步骤4: set_clipboard_text OK");
     std::thread::sleep(std::time::Duration::from_millis(100));
 
-    // 6) Ctrl+V 粘贴 (SendInput 真实键盘)
+    // 5) Ctrl+V 粘贴 (SendInput 真实键盘)
     let paste_count = crate::input::send_paste()?;
-    crate::runtime_log::info(&format!("[send] 步骤6: send_paste OK, sent={}", paste_count));
+    crate::runtime_log::info(&format!("[send] 步骤5: send_paste OK, sent={}", paste_count));
     std::thread::sleep(std::time::Duration::from_millis(300));
 
-    // 7) Enter 发送
+    // 6) Enter 发送
     let enter_count = crate::input::send_enter()?;
-    crate::runtime_log::info(&format!("[send] 步骤7: send_enter OK, sent={}", enter_count));
+    crate::runtime_log::info(&format!("[send] 步骤6: send_enter OK, sent={}", enter_count));
     std::thread::sleep(std::time::Duration::from_millis(200));
 
     Ok(())

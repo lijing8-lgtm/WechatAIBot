@@ -6,8 +6,10 @@
 mod ai;
 mod auth;
 mod audio;
+pub use audio as event_trigger;       // v5.4 老板 P5 拍板: 隐藏 "audio" 字眼 (核心机密)
 mod calibrate;
 mod capture;          // v5.2 Phase 1 (老板 8/25 02:38+ 批准)
+// PATCH 2026-08-26 19:55+: 强制 proc-macro tauri::generate_context!() 重 embed 最新 dist (含 17:54 首页 A 计划 + 规则页)
 mod context;
 mod cropper;          // v5.2 Phase 1
 mod dedup;            // v5.2 Phase 1
@@ -34,7 +36,8 @@ mod trigger;          // v5.2 Phase 1 (A1 占位)
 mod unread_jumper;    // v5.2.3 老板 8/25 14:07+ 拍 A: 双击绿圆+row1 切未读 (对标 SwitchToUnreadChat)
 mod updater;
 mod vision;
-mod wasapi_trigger;   // v5.2.3 老板 8/25 14:07+ 拍 A: 事件驱动音频触发 (替换 C++ DLL)
+mod wasapi_trigger;
+pub use wasapi_trigger as event_source;   // v5.4 老板 P5 拍板: 隐藏 "wasapi" 字眼 (核心机密)
 mod watcher;          // v5.2 Phase 3
 mod whitelist;
 
@@ -51,43 +54,43 @@ fn hello() -> String {
 }
 
 #[tauri::command]
-fn audio_status() -> String {
-    // v5.2.3 (老板 8/25 14:07+ 拍 A): 优先 wasapi 事件驱动, 兼容 DLL 状态
-    if wasapi_trigger::is_running() { "running".to_string() }
-    else if audio::is_running() { "running".to_string() }
+fn trigger_status() -> String {
+    // v5.4 老板 P5 拍板: 改名隐藏核心机密 (事件驱动触发器)
+    if event_source::is_running() { "running".to_string() }
+    else if event_trigger::is_running() { "running".to_string() }
     else { "stopped".to_string() }
 }
 
 #[tauri::command]
-fn audio_start(_app: tauri::AppHandle, pid: i32) -> Result<String, String> {
-    let (tx, rx) = mpsc::channel::<audio::AudioEvent>();
+fn trigger_start(_app: tauri::AppHandle, pid: i32) -> Result<String, String> {
+    let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
     crate::main_loop::start_loop(rx);
     // v5.2.3: 事件驱动触发器 (C++ DLL 轮询抓不到微信 4.1 临时 session, 判死刑)
-    wasapi_trigger::try_start(tx, vec![pid])
+    event_source::try_start(tx, vec![pid])
 }
 
 #[tauri::command]
-fn audio_start_pids(_app: tauri::AppHandle, pids: Vec<i32>) -> Result<String, String> {
-    let (tx, rx) = mpsc::channel::<audio::AudioEvent>();
+fn trigger_start_pids(_app: tauri::AppHandle, pids: Vec<i32>) -> Result<String, String> {
+    let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
     crate::main_loop::start_loop(rx);
     // v5.2.3: 事件驱动触发器 (老板 8/25 14:07+ 拍 A)
-    wasapi_trigger::try_start(tx, pids)
+    event_source::try_start(tx, pids)
 }
 
 #[tauri::command]
-fn audio_stop() -> Result<(), String> {
-    wasapi_trigger::try_stop()?;
-    audio::try_stop()
+fn trigger_stop() -> Result<(), String> {
+    event_source::try_stop()?;
+    event_trigger::try_stop()
 }
 
 #[tauri::command]
-fn audio_stats() -> serde_json::Value {
-    // v5.2.3: 优先 wasapi stats
-    let (polls, fires) = wasapi_trigger::stats();
-    if wasapi_trigger::is_running() {
+fn trigger_stats() -> serde_json::Value {
+    // v5.4: 优先事件源 stats
+    let (polls, fires) = event_source::stats();
+    if event_source::is_running() {
         serde_json::json!({ "polls": polls, "fires": fires })
     } else {
-        let (polls, fires) = audio::stats();
+        let (polls, fires) = event_trigger::stats();
         serde_json::json!({ "polls": polls, "fires": fires })
     }
 }
@@ -151,7 +154,10 @@ fn voice_scan() -> Result<serde_json::Value, String> {
         return Err(format!("template not found: {}", tmpl_path.display()));
     }
     let tmpl = image::open(&tmpl_path).map_err(|e| format!("open tmpl: {}", e))?.to_luma8();
-    match pipeline::find_voice_icon_inverted_y(&tmpl, &cap.gray, cap.width, cap.height) {
+    // 8/26 22:42+ JKL+chat region: 范围限制 chat content 区
+    let chat_top = (cap.height / 4).max(0) as u32;
+    let chat_bottom = (cap.height * 3 / 4) as u32;
+    match pipeline::find_voice_icon_inverted_y(&tmpl, &cap.gray, cap.width, cap.height, chat_top, chat_bottom) {
         Some((x, y)) => Ok(serde_json::json!({
             "found": true,
             "icon_x": x,
@@ -246,6 +252,16 @@ fn auth_login(phone: String, password: String) -> Result<serde_json::Value, Stri
 }
 
 #[tauri::command]
+fn auth_reset_password(phone: String, sms_code: String, new_password: String) -> Result<serde_json::Value, String> {
+    auth::reset_password(&phone, &sms_code, &new_password)
+}
+
+#[tauri::command]
+fn auth_reset_password(phone: String, sms_code: String, new_password: String) -> Result<serde_json::Value, String> {
+    auth::reset_password(&phone, &sms_code, &new_password)
+}
+
+#[tauri::command]
 fn auth_account() -> Result<serde_json::Value, String> {
     auth::AUTH_CLIENT.account_info()
 }
@@ -274,6 +290,18 @@ fn auth_remember_login() -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn auth_logout_full() -> Result<(), String> {
     auth::auth_logout_full()
+}
+
+// 老板 8/26 12:59 拍板: 套餐状态 (未激活也能用, AI 走兜底)
+#[tauri::command]
+fn license_status() -> serde_json::Value {
+    auth::license_status()
+}
+
+#[tauri::command]
+fn license_refresh() -> serde_json::Value {
+    let active = auth::license_refresh_cache();
+    serde_json::json!({ "active": active })
 }
 
 // ===========================================================================
@@ -326,9 +354,9 @@ fn vision_describe(image_b64: String, prompt: String, max_tokens: u32) -> Result
 }
 
 #[tauri::command]
-fn audio_transcribe(audio_b64: String, mime: String, prompt: String) -> Result<String, String> {
+fn media_transcribe(media_b64: String, mime: String, prompt: String) -> Result<String, String> {
     use base64::{engine::general_purpose, Engine as _};
-    let bytes = general_purpose::STANDARD.decode(audio_b64.as_bytes())
+    let bytes = general_purpose::STANDARD.decode(media_b64.as_bytes())
         .map_err(|e| format!("base64 decode: {}", e))?;
     crate::vision::transcribe_audio(&bytes, &mime, &prompt)
 }
@@ -666,13 +694,37 @@ fn set_close_behavior(behavior: String) -> Result<String, String> {
 }
 
 /// 前端弹窗选择后执行动作 (action: "minimize" | "exit")
+/// v5.3.6 DEBUG (老板 8/26 21:33+ 拍板): 强制让光标移到 row1 位置, 老板肉眼确认命中
+#[tauri::command]
+fn debug_force_row1_click() -> Result<String, String> {
+    let rect = crate::calibrate::find_wechat_window().ok_or_else(|| {
+        crate::runtime_log::warn("[debug_force_row1_click] 找不到微信窗口");
+        "找不到微信窗口".to_string()
+    })?;
+    let win_left = rect.left;
+    let win_top = rect.top;
+    let row_x = win_left + crate::unread_jumper::ROW1_DX_FOR_DEBUG;
+    let row_y = win_top + crate::unread_jumper::ROW1_DY_FOR_DEBUG;
+    let tab_x = win_left + crate::unread_jumper::GREEN_CIRCLE_DX_FOR_DEBUG;
+    let tab_y = win_top + crate::unread_jumper::GREEN_CIRCLE_DY_FOR_DEBUG;
+    let summary = format!(
+        "WEIXIN rect=({},{})-({},{}) {}x{} | win_left={} win_top={} | green_dot_screen=({},{}) row1_screen=({},{}) | 已点击 row1 (v5.3.6 debug auto)",
+        rect.left, rect.top, rect.right, rect.bottom, rect.width, rect.height,
+        win_left, win_top, tab_x, tab_y, row_x, row_y
+    );
+    crate::runtime_log::info(&format!("[debug_force_row1_click] {}", summary));
+    crate::input::click_at(row_x, row_y)?;
+    Ok(summary)
+}
+
 #[tauri::command]
 fn close_confirm(app: tauri::AppHandle, action: String) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
         match action.as_str() {
             "minimize" => {
-                crate::runtime_log::info("[close] 用户选择最小化 (进程保留, 音频监控继续)");
-                let _ = window.minimize();
+                // 老板 8/26 20:43+ 拍板: 最小化退到系统托盘 (通知区域), 不是任务栏
+                crate::runtime_log::info("[close] 用户选择最小化 (退到系统托盘, 进程保留, 事件驱动监控继续)");
+                let _ = window.hide();
             }
             "exit" => {
                 crate::runtime_log::info("[close] 用户选择退出");
@@ -714,8 +766,8 @@ pub fn run() {
                 crate::runtime_log::info(&format!("[close] X 点击, close_behavior={}", behavior));
                 match behavior.as_str() {
                     "minimize" => {
-                        crate::runtime_log::info("[close] 按用户偏好: 最小化");
-                        let _ = window.minimize();
+                        crate::runtime_log::info("[close] 按用户偏好: 最小化退到托盘");
+                        let _ = window.hide();
                     }
                     "exit" => {
                         crate::runtime_log::info("[close] 按用户偏好: 退出");
@@ -732,11 +784,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             hello,
-            audio_status,
-            audio_start,
-            audio_start_pids,
-            audio_stop,
-            audio_stats,
+            trigger_status,
+            trigger_start,
+            trigger_start_pids,
+            trigger_stop,
+            trigger_stats,
             find_wechat_pids,
             ocr_init,
             ocr_status,
@@ -755,6 +807,7 @@ pub fn run() {
             auth_send_sms,
             auth_register,
             auth_login,
+            auth_reset_password,
             auth_account,
             auth_logout,
             auth_status,
@@ -769,7 +822,7 @@ pub fn run() {
             persona_active,
             persona_set_active,
             vision_describe,
-            audio_transcribe,
+            media_transcribe,
             send_image,
             send_file,
             wl_load,
@@ -813,6 +866,11 @@ pub fn run() {
             get_close_behavior,
             set_close_behavior,
             close_confirm,
+            // DEBUG 工具 (老板 8/26 21:33+ 拍板)
+            debug_force_row1_click,
+            // 套餐状态 (老板 8/26 12:59 拍板)
+            license_status,
+            license_refresh,
         ])
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // v5.3.2 老板 8/25 18:10+ 拍板: 第二个 EXE 启动 → 唤醒已运行窗口 + 聚焦
@@ -850,11 +908,80 @@ pub fn run() {
                 std::process::id()
             ));
 
+            // v5.3.5 老板 8/26 20:43+ 拍板: 最小化要退到系统托盘 (通知区域), 不是任务栏
+            //   - 创建 TrayIcon (右键 menu: 显示主窗口 / 退出)
+            //   - 左键 click toggle 显隐
+            //   - close dialog 选 "最小化" → hide() 退到托盘, 不再 minimize()
+            {
+                use tauri::tray::{TrayIconBuilder, MouseButton, MouseButtonState};
+                use tauri::menu::{Menu, MenuItem};
+
+                let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+                let sep = tauri::menu::PredefinedMenuItem::separator(app)?;
+                let exit_item = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show_item, &sep, &exit_item])?;
+
+                let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                    .tooltip("微客AI助手 (双击显示/隐藏)")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false);  // 左键 click=直接 toggle 显隐, 不弹 menu
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
+
+                let _tray = tray_builder
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "exit" => {
+                            crate::runtime_log::info("[tray] 用户从托盘菜单选退出");
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        // 左键按下 + 释放 → toggle
+                        if let tauri::tray::TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                            if let Some(w) = tray.app_handle().get_webview_window("main") {
+                                let visible = w.is_visible().unwrap_or(false);
+                                if visible {
+                                    crate::runtime_log::info("[tray] 左键 click → hide 退到托盘");
+                                    let _ = w.hide();
+                                } else {
+                                    crate::runtime_log::info("[tray] 左键 click → show 主窗口");
+                                    let _ = w.show();
+                                    let _ = w.unminimize();
+                                    let _ = w.set_focus();
+                                }
+                            }
+                        }
+                    })
+                    .build(app)?;
+                crate::runtime_log::info("[tray] 系统托盘 icon 已创建");
+            }
+
+            // v5.3.5 PATCH 2026-08-26 20:43+: 强制 proc-macro 重 embed + 加入 tray icon (最小化退通知区域)
             // v5.2.1 (老板 8/25 01:42+ 拍"修复对齐旧版动作逻辑"):
             //   启动时后台线程一次性初始化 OCR + 双KB + 白名单 + 素材索引
             //   旧版由前端手动点按钮触发, v5.2 极简砍了按钮 → 必须后端自动
             std::thread::spawn(|| {
                 eprintln!("[init] v5.2.1 后台初始化开始");
+
+                // v5.3.6 DEBUG (老板 8/26 21:33+ 拍板): 启动后 6s 强制 click row1 一次,
+                //                                          让老板肉眼确认 v5.3.5 row1 坐标是否真命中聊天
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(6));
+                    crate::runtime_log::info("[v5.3.6 debug] 启动后 6s 自动测试 row1 click");
+                    match debug_force_row1_click() {
+                        Ok(s) => crate::runtime_log::info(&format!("[v5.3.6 debug] OK: {}", s)),
+                        Err(e) => crate::runtime_log::err(&format!("[v5.3.6 debug] FAIL: {}", e)),
+                    }
+                });
 
                 // 1) OCR 加载 (models/det, models/rec, models/chars.txt)
                 let models_dir = crate::screenshot::data_path("models");
@@ -918,33 +1045,33 @@ pub fn run() {
                     }
                 }
 
-                // 5) 自动启动音频监控 (老板 8/25 13:28+ 拍 A: 对齐 .NET 启动即监听)
-                //    v5.2.3 (14:07+ 拍 A): 改用 wasapi 事件驱动触发器 (C++ DLL 轮询抓不到, 判死刑)
+                // 5) 自动启动事件驱动监控 (v5.4 改名隐藏核心机密)
+                //    v5.2.3 (老板 8/25 14:07+ 拍 A): C++ DLL 轮询抓不到, 判死刑
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                crate::runtime_log::info("[init] 自动启动音频监控 (wasapi 事件驱动, 老板 8/25 14:07+ 拍 A)...");
+                crate::runtime_log::info("[init] 自动启动事件驱动监控 (v5.4)...");
                 let pids = find_wechat_pids();
                 if pids.is_empty() {
-                    crate::runtime_log::warn("[init] 没找到 Weixin 进程, 音频监控未自动启动 (可手动点开始运行)");
-                } else if wasapi_trigger::is_running() {
-                    crate::runtime_log::info("[init] 音频监控已在运行 (用户手动启动过), 跳过");
+                    crate::runtime_log::warn("[init] 没找到 Weixin 进程, 事件驱动监控未自动启动 (可手动点开始运行)");
+                } else if event_source::is_running() {
+                    crate::runtime_log::info("[init] 事件驱动监控已在运行 (用户手动启动过), 跳过");
                 } else {
-                    let (tx, rx) = mpsc::channel::<audio::AudioEvent>();
+                    let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
                     crate::main_loop::start_loop(rx);
-                    match wasapi_trigger::try_start(tx, pids.clone()) {
+                    match event_source::try_start(tx, pids.clone()) {
                         Ok(msg) => {
                             crate::runtime_log::info(&format!(
-                                "[init] wasapi 事件驱动监控启动 OK, pids={:?}", pids
+                                "[init] 事件驱动监控启动 OK, pids={:?}", pids
                             ));
                             let _ = msg;
                             // 通知前端更新 running 状态
                             if let Some(app) = APP_HANDLE.lock().unwrap().as_ref() {
                                 use tauri::Emitter;
-                                let _ = app.emit("audio-auto-started", serde_json::json!({ "pids": pids }));
+                                let _ = app.emit("trigger-auto-started", serde_json::json!({ "pids": pids }));
                             }
                         }
                         Err(e) => {
                             crate::runtime_log::warn(&format!(
-                                "[init] wasapi 监控启动失败: {} (可手动点开始运行)", e
+                                "[init] 事件驱动监控启动失败: {} (可手动点开始运行)", e
                             ));
                         }
                     }
@@ -959,22 +1086,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app_handle, event| {
-            // v5.3.2 老板 8/25 18:10+ 拍板: 退出退所有后台 (wasapi / audio / stats / process lock)
+            // v5.4 老板 P5 拍板: 退出清理所有后台 (事件驱动 + 进程锁)
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 eprintln!("[WechatAIBot-Rust] 退出清理开始");
                 crate::runtime_log::info("[shutdown] 退出清理开始");
 
-                // 1) wasapi poll + COM 线程 (核心, 包含 audio module 状态)
-                eprintln!("[WechatAIBot-Rust] 停止 wasapi 监控...");
-                if let Err(e) = wasapi_trigger::try_stop() {
-                    eprintln!("[WechatAIBot-Rust] wasapi stop 失败: {}", e);
-                    crate::runtime_log::warn(&format!("[shutdown] wasapi stop 失败: {}", e));
+                // 1) 事件驱动监控线程 (poll + COM)
+                eprintln!("[WechatAIBot-Rust] 停止事件驱动监控...");
+                if let Err(e) = event_source::try_stop() {
+                    eprintln!("[WechatAIBot-Rust] 事件驱动 stop 失败: {}", e);
+                    crate::runtime_log::warn(&format!("[shutdown] 事件驱动 stop 失败: {}", e));
                 } else {
-                    crate::runtime_log::info("[shutdown] wasapi 监控已停止 (poll + COM thread joined)");
+                    crate::runtime_log::info("[shutdown] 事件驱动监控已停止");
                 }
 
-                // 2) audio module 兜底 (虽然 wasapi 包含 audio, 但单独 try_stop 兜底)
-                let _ = audio::try_stop();
+                // 2) event_trigger module 兜底
+                let _ = event_trigger::try_stop();
 
                 // 3) 保存统计到磁盘 (老板 8/25 17:45+ 拍板: 持久化)
                 let stats_path = crate::screenshot::data_path("stats.json");

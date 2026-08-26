@@ -176,6 +176,16 @@ impl AiClient {
     /// Phase D: 返回 text + media_refs (AI 按联系人要求发文件/图片)
     /// 解析 AI 回复中的 [SEND_FILE:相对路径] / [SEND_IMAGE:相对路径] 标记
     pub fn ai_call_media(&self, req: AiRequest) -> Result<AiReply, String> {
+        // 老板 8/26 12:59 拍板: 套餐未激活 → 所有回复走兜底, 不调云端 AI
+        // UI 会提示 "未激活状态, 回复均为兜底回复"
+        if !crate::auth::license_active_cached() {
+            let _ = &req; // 未激活不消耗上下文
+            return Ok(AiReply {
+                text: crate::auth::fallback_reply().to_string(),
+                media_refs: vec![],
+            });
+        }
+
         // 1. 构造 messages (persona system + context history + user + media 可用清单)
         let persona = self.active_persona();
         let mut system = persona.system_prompt.clone();

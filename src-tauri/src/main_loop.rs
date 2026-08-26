@@ -1,15 +1,15 @@
-// H22-24+ 主循环: 音频 fire → 截图 → 屏幕识别 → 白名单 → KB/AI → 发送
+// H22-24+ 主循环: 事件触发 → 截图 → 屏幕识别 → 白名单 → KB/AI → 发送
 // 24h WechatAIBot-Rust - 老板 8/15 13:33+ 拍板白名单 (自动回复必须严格匹配)
 // 老板 8/14 16:41+ 拍板"必须真实键盘动作, 否则客户端不识别" (SendInput + keybd_event)
 // 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR"):
 //   整图倒序扫声波图标 → 右键 → Down+Enter → 等 2s → 重截 OCR → 用转文字结果当 query
 // v5.2 (8/24 23:16+ 老板拍执行):
-//   - 抽 process_once() 供 音频事件 + 立即回复 复用
+//   - 抽 process_once() 供 事件触发 + 立即回复 复用
 //   - 全流程状态 emit (等待/识别/思考/回复/跳过/失败) 到前端
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use crate::status::{BotStatusKind, STATUS};
+use crate::status::{BotStage, STATUS};
 
 // 加载声波图标模板 (从 data/templates/wechat_voice_icon.png, 30x34 PNG, 679 字节)
 fn load_voice_icon_template() -> Option<image::GrayImage> {
@@ -76,14 +76,14 @@ pub static PIPELINE: once_cell::sync::Lazy<parking_lot::Mutex<crate::reply_pipel
 
 /// v5.2.4 (老板 8/25 17:04+ 拍板): fire 排队串行
 /// 老板原话: "如果老 fire 正在处理, 则必须等他处理完毕, 再进行新 fire 步骤。列队串行。不能互相影响。"
-/// 之前问题: wasapi poll 线程串行消费 fire channel (mpsc for event in rx), 但立即回复按钮 (run_now)
+/// 之前问题: 事件驱动 poll 线程串行消费 fire channel (mpsc for event in rx), 但立即回复按钮 (run_now)
 ///           独立 thread spawn 调 process_once → 跟 fire 线程并发 → race condition (鼠标乱点, 角标 race)
 /// 修复: process_once 入口拿全局 PROCESS_LOCK, 老 fire 不放锁, 新 fire 阻塞等
 ///       fire 不被吞 (Mutex 阻塞保证一定处理), 老 fire 不被打断 (不 cancel)
 pub static PROCESS_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// 完整处理一次消息 (激活微信→截图→识别→名单→KB/AI→发送)
-/// 音频 fire 事件 + 立即回复按钮 都调这个
+/// 事件触发 + 立即回复按钮 都调这个
 /// 返回 (chat_title, reply_text) 或 Err
 /// v5.2 Phase 3 (老板 8/25 09:13+ 拍): 走 watcher + ReplyPipeline (对标 alpha9 9 步链路)
 /// v5.2.4 (老板 8/25 17:04+ 拍): 加 PROCESS_LOCK 排队串行
@@ -94,16 +94,17 @@ pub fn process_once() -> Result<(String, String), String> {
     let _guard = PROCESS_LOCK.lock();
     crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
 
-    STATUS.publish(BotStatusKind::Working, "正在处理消息...");
+    STATUS.publish(BotStage::MessageReceived, "", "收到消息, 正在处理...");
     let mut pipeline = PIPELINE.lock();
     let result = crate::watcher::handle_new_message(&mut pipeline);
     match &result {
         Ok((chat, reply)) => {
-            STATUS.publish(BotStatusKind::Success, "已回复");
+            // E1: 关联消息内容 (老板 8/27 02:25+ 拍板)
+            STATUS.publish(BotStage::Replied, chat.clone(), format!("已回复: '{}'", reply));
             crate::runtime_log::info(&format!("[loop] 已回复 chat={} reply={}", chat, reply));
         }
         Err(e) => {
-            STATUS.publish(BotStatusKind::Warn, e.as_str());
+            STATUS.publish(BotStage::Skipped, "", format!("跳过: {}", e));
             crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
         }
     }
@@ -111,16 +112,18 @@ pub fn process_once() -> Result<(String, String), String> {
     result
 }
 
-// 主循环线程: 收到 audio fire 事件后处理
-pub fn start_loop(rx: Receiver<crate::audio::AudioEvent>) {
+// 主循环线程: 收到事件触发后处理
+pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
     std::thread::spawn(move || {
-        crate::runtime_log::info("[loop] 主循环启动: 监听 audio fire");
-        STATUS.publish(BotStatusKind::Idle, "正在等待消息...");
+        crate::runtime_log::info("[loop] 主循环启动: 事件驱动");
+        // 老板 8/27 02:21+ 拍板: 不暴露内部机制 (核心商业机密)
+        STATUS.publish(BotStage::Waiting, "", "等待消息中...");
         for event in rx {
             if event.kind != "fire" {
                 crate::runtime_log::debug(&format!("[loop] 收到非 fire 事件: kind={}", event.kind));
                 continue;
             }
+            // 老板 8/27 02:21+ 拍板: 不暴露内部细节
             crate::runtime_log::info(&format!(
                 "[loop] FIRE 触发 peak={:.3} dur={}ms, 进入 pipeline",
                 event.peak, event.duration_ms
@@ -128,9 +131,10 @@ pub fn start_loop(rx: Receiver<crate::audio::AudioEvent>) {
             if let Err(e) = process_once() {
                 crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
             }
-            STATUS.publish(BotStatusKind::Idle, "正在等待消息...");
+            // E2: 节流 — Waiting 同一 stage 5 秒内不重复 publish
+            STATUS.publish(BotStage::Waiting, "", "等待消息中...");
         }
         crate::runtime_log::info("[loop] 主循环退出");
-        STATUS.publish(BotStatusKind::Idle, "已停止运行");
+        STATUS.publish(BotStage::Waiting, "", "已停止运行");
     });
 }

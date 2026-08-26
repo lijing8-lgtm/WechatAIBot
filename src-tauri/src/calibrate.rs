@@ -104,21 +104,16 @@ pub fn load_calib() -> Option<CalibState> {
 pub fn calibrate_now() -> Result<(WindowRect, bool), String> {
     crate::runtime_log::info("[calibrate] calibrate_now START");
 
-    // 1) 先激活微信到前台 (老板 8/25 16:04+ 拍 B P0 #1)
-    //    微信在托盘/最小化时, 没有 activate 拿到的 rect 是错误窗口
-    //    activate_wechat_window 内部已经 emit "任务栏没有找到微信图标，点击失败"
-    activate_wechat_window().map_err(|e| {
-        crate::runtime_log::warn(&format!("[calibrate] calibrate_now FAIL: activate 失败: {}", e));
-        e
-    })?;
+    // 1) 不激活微信窗口 (100% 对齐 .NET 8/23 alpha23 ClientWatcher.RecalibrateAsync L154-222)
+    //    对标 .NET: 校准只 CaptureWindow + DetectOnly, 不激活前台 (避免后台静默校准把微信强制置顶)
+    //    微信在托盘/最小化时 rect 会异常, 由下方 rect 合理性检查兜底报错
+    //    fire 链路由 process_one_round 的 ensure_in_foreground 负责激活 (对齐 .NET EnsureClientInForeground)
 
     // 2) 拿窗口 rect (有兜底: 最小化坐标会 return None)
+    // 老板 8/27 02:25+ 拍板: 校准动作不通知用户 (不暴露"校准"作为内部术语, 商业机密)
+    // 失败仅写 runtime_log, 不调 STATUS.publish
     let rect = find_wechat_window().ok_or_else(|| {
         crate::runtime_log::warn("[calibrate] calibrate_now FAIL: 未找到微信窗口");
-        crate::status::STATUS.publish(
-            crate::status::BotStatusKind::Warn,
-            "任务栏没有找到微信图标，点击失败",
-        );
         "未找到微信窗口".to_string()
     })?;
 
@@ -128,10 +123,6 @@ pub fn calibrate_now() -> Result<(WindowRect, bool), String> {
             "[calibrate] calibrate_now FAIL: 窗口尺寸异常 {}x{} (要求 >= 400x300)",
             rect.width, rect.height
         ));
-        crate::status::STATUS.publish(
-            crate::status::BotStatusKind::Warn,
-            &format!("微信窗口尺寸异常 ({}x{}), 请检查微信显示状态", rect.width, rect.height),
-        );
         return Err(format!("窗口尺寸异常: {}x{}", rect.width, rect.height));
     }
     if rect.left < -10000 || rect.top < -10000 {
@@ -139,14 +130,10 @@ pub fn calibrate_now() -> Result<(WindowRect, bool), String> {
             "[calibrate] calibrate_now FAIL: 窗口在屏幕外 ({},{})",
             rect.left, rect.top
         ));
-        crate::status::STATUS.publish(
-            crate::status::BotStatusKind::Warn,
-            "微信窗口最小化在屏幕外，请打开微信主窗口",
-        );
         return Err("窗口最小化在屏幕外".to_string());
     }
 
-    // 4) 跟历史 rect 对比 (P1 #5: 尺寸变化提示)
+    // 4) 跟历史 rect 对比 (P1 #5: 尺寸变化仅 log, 不通知用户)
     let prev_rect = load_calib().and_then(|s| s.window_rect);
     let first = prev_rect.is_none();
     if let Some(p) = prev_rect.as_ref() {
@@ -155,13 +142,6 @@ pub fn calibrate_now() -> Result<(WindowRect, bool), String> {
                 "[calibrate] 窗口尺寸变化: {}x{} → {}x{}",
                 p.width, p.height, rect.width, rect.height
             ));
-            crate::status::STATUS.publish(
-                crate::status::BotStatusKind::Warn,
-                &format!(
-                    "微信窗口尺寸从 {}x{} 变为 {}x{}, 已更新校准",
-                    p.width, p.height, rect.width, rect.height
-                ),
-            );
         }
     }
 
@@ -172,11 +152,7 @@ pub fn calibrate_now() -> Result<(WindowRect, bool), String> {
         rect.width, rect.height, first
     ));
 
-    // 6) emit SUCCESS 状态给前端 (前端 App.svelte 监听 bot-status 事件统一显示)
-    crate::status::STATUS.publish(
-        crate::status::BotStatusKind::Success,
-        format!("屏幕校准成功 · 微信窗口 {}x{}", rect.width, rect.height),
-    );
+    // 6) 老板 02:25+ 拍: 校准成功不通知用户 (信息流只显示 BOT 业务状态, 不暴露校准动作)
     Ok((rect, first))
 }
 
@@ -191,7 +167,7 @@ pub fn check_rect_changed() -> bool {
 }
 
 // ── v5.2.1 (老板 8/25 02:02+ 拍"先激活微信窗口再走 pipeline") ──
-// 立即回复 / 音频触发 都先调这个, 把微信带到前台 (等效点击任务栏图标):
+// 立即回复 / 事件触发 都先调这个, 把微信带到前台 (等效点击任务栏图标):
 //   1. 最小化 → SW_RESTORE
 //   2. 不在前台 → Alt trick 解前台锁 + SetForegroundWindow
 //   3. 还不行 → minimize + restore 强制切换 (经典 trick, 等效任务栏点击)
@@ -207,15 +183,11 @@ pub fn activate_wechat_window() -> Result<(), String> {
 
     // 老板 8/25 11:50+ 拍板: 别再硬编码 FindWindowW("WeChatMainWndForPC")
     // 改用 watcher::find_wechat_main_window() (EnumWindows + 进程名 + title.contains("微信"))
+    // 老板 8/27 02:25+ 拍板: activate_wechat_window 找不到主窗口仅写 runtime_log, 不通知用户
     let hwnd = crate::watcher::find_wechat_main_window()
         .ok_or_else(|| {
-            crate::runtime_log::err("[calibrate] activate_wechat_window: 任务栏没有找到微信图标");
-            // 老板 8/25 16:04+ 拍 B 方案: 统一错误文案
-            crate::status::STATUS.publish(
-                crate::status::BotStatusKind::Warn,
-                "任务栏没有找到微信图标，点击失败",
-            );
-            "任务栏没有找到微信图标，点击失败".to_string()
+            crate::runtime_log::err("[calibrate] activate_wechat_window: 找不到微信主窗口");
+            "找不到微信主窗口".to_string()
         })?;
     crate::runtime_log::info(&format!("[calibrate] activate_wechat_window: hwnd=0x{:X}", hwnd.0 as usize));
     unsafe {

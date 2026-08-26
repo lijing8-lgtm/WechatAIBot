@@ -401,6 +401,30 @@ pub fn login(phone: &str, password: &str) -> Result<Value, String> {
     Ok(r)
 }
 
+/// 重置密码 (走云端 /api/auth/reset-password, P3 拍板)
+/// 成功 → 云端更新密码,客户端不缓存旧密码(下次登录重新输入)
+pub fn reset_password(phone: &str, sms_code: &str, new_password: &str) -> Result<Value, String> {
+    let body = serde_json::json!({
+        "phone": phone,
+        "smsCode": sms_code,
+        "newPassword": new_password,
+    });
+    call_wechatbot_auth("POST", "/api/auth/reset-password", Some(&body), None)
+}
+
+/// 重置密码 (老板 8/27 02:55+ P3 拍板: 云端 wechatbot-auth 已有 /api/auth/reset-password 端点)
+/// 调用云端 POST /api/auth/reset-password {phone, smsCode, newPassword}
+/// 成功 → 云端直接更新密码,客户端不需要本地缓存更新(下次登录会重新拿 JWT)
+pub fn reset_password(phone: &str, sms_code: &str, new_password: &str) -> Result<Value, String> {
+    let body = serde_json::json!({
+        "phone": phone,
+        "smsCode": sms_code,
+        "newPassword": new_password,
+    });
+    let r = call_wechatbot_auth("POST", "/api/auth/reset-password", Some(&body), None)?;
+    Ok(r)
+}
+
 // ===========================================================================
 // 批 A v4 (8/25 老板拍): auth_status / save_credentials
 //   - 启动时 UI 调 auth_status → 没 phone 或 JWT 失效 → 弹登录页
@@ -505,6 +529,65 @@ pub fn remember_login() -> Result<Value, String> {
         (cfg.phone.clone(), cfg.password.clone())
     }; // cfg_lock drop
     login(&phone, &password)
+}
+
+// ===========================================================================
+// 老板 8/26 12:59 拍板: 套餐激活状态 (未激活也能用, 但 AI 回复走兜底)
+//   - license_active_cached: 带 60s 内存缓存的激活状态查询
+//   - 未激活 → ai.rs 走 fallback 兜底回复, 不调云端 AI
+// ===========================================================================
+
+const FALLBACK_REPLY: &str = "亲，您好！客服暂时不在电脑前，您的消息我们已经收到，看到后会第一时间回复您，感谢您的耐心等待~";
+
+/// 兜底回复文案 (未激活套餐时 ai_call 用)
+pub fn fallback_reply() -> &'static str {
+    FALLBACK_REPLY
+}
+
+static LICENSE_CACHE: once_cell::sync::Lazy<Mutex<Option<(bool, i64)>>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(None));
+
+/// 查套餐激活状态 (60s 内存缓存, 避免每次 AI 调用都打云端)
+/// true=已激活(正常 AI), false=未激活(兜底回复)
+pub fn license_active_cached() -> bool {
+    let now = now_unix();
+    {
+        let cache = LICENSE_CACHE.lock();
+        if let Some((active, cached_at)) = *cache {
+            if now - cached_at < 60 {
+                return active;
+            }
+        }
+    } // cache 锁 drop
+
+    // 缓存失效 → 调云端 verify 查一次
+    let active = match AUTH_CLIENT.account_info() {
+        Ok(v) => {
+            // verify 返回 {code, message, data:{user_id, account:{active, status, reason}}}
+            let acct = v.get("data").and_then(|d| d.get("account")).cloned()
+                .or_else(|| v.get("account").cloned())
+                .unwrap_or(serde_json::Value::Null);
+            acct.get("active").and_then(|x| x.as_bool()).unwrap_or(false)
+        }
+        Err(_) => false, // 查询失败按未激活处理 (保守, 走兜底)
+    };
+    *LICENSE_CACHE.lock() = Some((active, now));
+    active
+}
+
+/// 强制刷新激活状态缓存 (买完套餐后前端可调)
+pub fn license_refresh_cache() -> bool {
+    *LICENSE_CACHE.lock() = None;
+    license_active_cached()
+}
+
+/// 当前 license 详细状态 (供前端显示)
+pub fn license_status() -> Value {
+    let active = license_active_cached();
+    serde_json::json!({
+        "active": active,
+        "fallback_reply": FALLBACK_REPLY,
+    })
 }
 
 /// 注销 (清 phone + jwt + 内存 token)
