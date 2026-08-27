@@ -401,17 +401,6 @@ pub fn login(phone: &str, password: &str) -> Result<Value, String> {
     Ok(r)
 }
 
-/// 重置密码 (走云端 /api/auth/reset-password, P3 拍板)
-/// 成功 → 云端更新密码,客户端不缓存旧密码(下次登录重新输入)
-pub fn reset_password(phone: &str, sms_code: &str, new_password: &str) -> Result<Value, String> {
-    let body = serde_json::json!({
-        "phone": phone,
-        "smsCode": sms_code,
-        "newPassword": new_password,
-    });
-    call_wechatbot_auth("POST", "/api/auth/reset-password", Some(&body), None)
-}
-
 /// 重置密码 (老板 8/27 02:55+ P3 拍板: 云端 wechatbot-auth 已有 /api/auth/reset-password 端点)
 /// 调用云端 POST /api/auth/reset-password {phone, smsCode, newPassword}
 /// 成功 → 云端直接更新密码,客户端不需要本地缓存更新(下次登录会重新拿 JWT)

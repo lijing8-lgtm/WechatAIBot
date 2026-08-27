@@ -5,7 +5,7 @@
 // 批 C: 业务 UI (Svelte 5 7 tabs: dashboard/persona/kb/multimodal/whitelist/settings/log)
 mod ai;
 mod auth;
-mod audio;
+pub mod audio;   // v5.4 老板 P5 拍板: pub 让 lib.rs 可 pub use (外部隐藏 audio 字眼)
 pub use audio as event_trigger;       // v5.4 老板 P5 拍板: 隐藏 "audio" 字眼 (核心机密)
 mod calibrate;
 mod capture;          // v5.2 Phase 1 (老板 8/25 02:38+ 批准)
@@ -36,7 +36,7 @@ mod trigger;          // v5.2 Phase 1 (A1 占位)
 mod unread_jumper;    // v5.2.3 老板 8/25 14:07+ 拍 A: 双击绿圆+row1 切未读 (对标 SwitchToUnreadChat)
 mod updater;
 mod vision;
-mod wasapi_trigger;
+pub mod wasapi_trigger;   // v5.4 老板 P5 拍板: pub 让 lib.rs 可 pub use (外部隐藏 wasapi 字眼)
 pub use wasapi_trigger as event_source;   // v5.4 老板 P5 拍板: 隐藏 "wasapi" 字眼 (核心机密)
 mod watcher;          // v5.2 Phase 3
 mod whitelist;
@@ -249,11 +249,6 @@ fn auth_register(phone: String, sms_code: String, password: String) -> Result<se
 #[tauri::command]
 fn auth_login(phone: String, password: String) -> Result<serde_json::Value, String> {
     auth::login(&phone, &password)
-}
-
-#[tauri::command]
-fn auth_reset_password(phone: String, sms_code: String, new_password: String) -> Result<serde_json::Value, String> {
-    auth::reset_password(&phone, &sms_code, &new_password)
 }
 
 #[tauri::command]

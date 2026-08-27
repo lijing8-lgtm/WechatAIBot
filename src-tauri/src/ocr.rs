@@ -82,7 +82,8 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
 
     // detect: (image, padding, max_side_len, box_threshold, box_score_threshold, unclip_ratio, do_angle, force_cpu)
     // V6 模型: do_angle=false (内置), force_cpu=false (老板机器 i7-7700 CPU)
-    let res = ocr_ref.detect(&img, 50, 1024, 0.5, 0.3, 1.6, false, false)?;
+    let res = ocr_ref.detect(&img, 50, 1024, 0.5, 0.3, 1.6, false, false)
+        .map_err(|e| format!("paddle-ocr detect: {}", e))?;
 
     let lines: Vec<OcrLine> = res.text_blocks.iter().map(|b| {
         let (bx, by, bw, bh) = if b.box_points.len() >= 4 {
