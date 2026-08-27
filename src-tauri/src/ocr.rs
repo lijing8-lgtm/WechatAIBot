@@ -89,7 +89,10 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
 
     // detect: (image, padding, max_side_len, box_threshold, box_score_threshold, unclip_ratio, do_angle, force_cpu)
     // V6 模型: do_angle=false (内置), force_cpu=false (老板机器 i7-7700 CPU)
-    let res = ocr_ref.detect(&img, 50, 1024, 0.5, 0.3, 1.6, false, false)
+    // 老板 8/27 17:47+ P0 错别字多: box_score_thresh 0.3→0.5 (V6 PP-OCRv6_server_det 官方推荐 0.5)
+    //   0.3 太松 → 召回太多噪声框 → rec 把错误碎片当字符识别 → 错别字/乱码
+    //   0.5 配合 unclip_ratio=1.6 (适中文紧密字距), max_side_len=1024 (微信聊天区 1006x845 不超)
+    let res = ocr_ref.detect(&img, 50, 1024, 0.5, 0.5, 1.6, false, false)
         .map_err(|e| format!("paddle-ocr detect: {}", e))?;
 
     let lines: Vec<OcrLine> = res.text_blocks.iter().map(|b| {
