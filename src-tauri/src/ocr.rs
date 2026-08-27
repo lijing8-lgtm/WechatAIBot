@@ -19,11 +19,13 @@ pub struct OcrLine {
 }
 
 /// 初始化 OCR (老板 8/27 01:05+ 拍板: V6 模型 + paddle-ocr-rs 0.6.1)
-/// 模型路径: models_dir/{v6_det.onnx, v6_rec.onnx}
-/// V6 没有 cls 文件 (内置方向分类) — cls 参数传 "" 看库是否允许
+/// 模型路径: models_dir/{v6_det.onnx, v6_rec.onnx, v6_chars.txt}
+/// V6 没有 cls 文件 (内置方向分类) — cls 传 v6_det 当 placeholder + do_angle=false 跳过
+/// V6 rec ONNX 不带 character metadata → 必须配 v6_chars.txt 字典文件
 pub fn ocr_init(models_dir: &str) -> Result<(), String> {
     let det_path = PathBuf::from(models_dir).join("v6_det.onnx");
     let rec_path = PathBuf::from(models_dir).join("v6_rec.onnx");
+    let dict_path = PathBuf::from(models_dir).join("v6_chars.txt");
 
     if !det_path.exists() {
         return Err(format!("det not found: {}", det_path.display()));
@@ -31,21 +33,26 @@ pub fn ocr_init(models_dir: &str) -> Result<(), String> {
     if !rec_path.exists() {
         return Err(format!("rec not found: {}", rec_path.display()));
     }
+    if !dict_path.exists() {
+        return Err(format!("dict not found: {} (V6 rec 需要字典文件, 不是 ONNX metadata)", dict_path.display()));
+    }
 
     let det_str = det_path.to_str().ok_or("det path invalid")?;
     let rec_str = rec_path.to_str().ok_or("rec path invalid")?;
+    let dict_str = dict_path.to_str().ok_or("dict path invalid")?;
 
-    crate::runtime_log::info(&format!("[ocr] init_models V6: det={}, rec={}, cls=(empty)", det_str, rec_str));
+    crate::runtime_log::info(&format!("[ocr] init_models_with_dict V6: det={}, rec={}, dict={}, cls=(use det placeholder)", det_str, rec_str, dict_str));
 
     let mut ocr = OcrLite::new();
-    // V6 内置方向分类, cls 参数传空字符串 — 如果库报错会回退找文件
-    match ocr.init_models(det_str, "", rec_str, 2) {
+    // P0 fix 老板 8/27 14:13+: V6 rec metadata 不带 character → 用 init_models_with_dict
+    //    + v6_chars.txt (75KB) 字典. cls 参数传 det 作 placeholder + detect(do_angle=false) 跳过.
+    match ocr.init_models_with_dict(det_str, det_str, rec_str, dict_str, 2) {
         Ok(_) => {
             *OCR.lock().unwrap() = Some(ocr);
-            crate::runtime_log::info("[ocr] V6 init OK");
+            crate::runtime_log::info("[ocr] V6 init OK (cls placeholder = det, dict = v6_chars.txt, do_angle=false)");
             Ok(())
         }
-        Err(e) => Err(format!("V6 init failed (cls=''): {}", e)),
+        Err(e) => Err(format!("V6 init failed: {}", e)),
     }
 }
 

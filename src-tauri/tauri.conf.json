@@ -38,6 +38,7 @@
     "resources": [
       "data/models/v6_det.onnx",
       "data/models/v6_rec.onnx",
+      "data/models/v6_chars.txt",
       "data/config.json",
       "data/persona.json",
       "data/whitelist.json",
