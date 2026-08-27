@@ -17,6 +17,9 @@
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetCursorPos};
+use image::GrayImage;
+use imageproc::template_matching::{match_template, MatchTemplateMethod};
+
 /// 绿圆在窗口内的固定坐标 (老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点)
 /// 实测值: 绿圆 = (30, 112)
 pub const GREEN_CIRCLE_DX: i32 = 30;
@@ -34,10 +37,10 @@ pub const ROW1_DY_FOR_DEBUG: i32 = ROW1_DY;
 /// 绿圆无角标检查 ROI (对标 .NET L214: ROI=(23,96) 30x30, 模板 24x24)
 /// 8/26 15:33 老板实测绿圆 (30,112) → ROI 平移: 绿圆中心相对 ROI 左上 (15,17) → ROI=(15,95)
 const BADGE_ROI: (i32, i32, i32, i32) = (15, 95, 30, 30);
-/// 角标红色像素阈值 (老板 8/27 16:18+ 拍板改红色检测)
-/// 微信角标数字最小 "1" 在 24x24 角标里约占 20-60 红色像素, 保守取 8
-/// (ROI 30x30=900 像素, 绿圆本身绿色 + 白底, 红色 < 8 = 无角标)
-const RED_PIXEL_THRESHOLD: i32 = 8;
+/// 角标检查模板匹配阈值 (老板 8/27 17:04+ 拍板: 回归绿圆匹配最简方案)
+/// 老板原理: 有角标必然降低匹配率, 无角标必然完美匹配
+/// 实测: 有角标 0.9768 (8/27 16:11 真实日志) → 阈值 0.95 太松改 0.985
+const BADGE_MATCH_THRESHOLD: f32 = 0.985;
 
 /// 切换结果
 #[derive(Debug, PartialEq)]
@@ -129,12 +132,12 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     Ok(SwitchResult::Switched)
 }
 
-/// 绿圆角标检查 (老板 8/27 16:18+ P0 重写: 红色像素检测替代灰度模板匹配)
-/// 之前单模板灰度匹配: 红角标只遮住绿圆右上角一小块, 30x30 ROI 大部分像素仍是绿圆
-/// → 有角标时 maxVal 依然 0.9768 ≥ 0.95 → 误判"无角标" → skip row1 (老板实测翻车)
-/// 现在: 直接数 ROI 内红色像素 (微信角标红 #FA5151, 绿圆是绿色, 颜色互斥)
-///   红色像素 ≥ RED_PIXEL_THRESHOLD → 有角标 → 点 row1
-///   否则 → 无角标 → skip row1
+/// 绿圆角标检查 (老板 8/27 17:04+ 拍板: 回归绿圆模板匹配最简方案)
+/// 老板原理: "有角标必然会降低匹配率, 无角标必然完美匹配"
+/// 实测数据: 有角标 maxVal=0.9768 (16:11:03 老板真实日志)
+/// 阈值 0.95 → 0.985: 有角标 0.9768 < 0.985 → 判有角标 ✓; 无角标 ≈1.0 > 0.985 ✓
+/// 误判方向安全: 无角标若只到 0.98 → 误判有角标 → 多点一次 row1 (dedup 防重复, 无害)
+/// 配套: capture.rs R/B 通道互换 bug 已修 (灰度 R/B 权重颠倒是有角标分数虚高的根因之一)
 fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
     let (rx, ry, rw, rh) = BADGE_ROI;
     let w = cap.width as i32;
@@ -145,27 +148,49 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
         return false; // 越界 → 保守按有角标 (走 row1 click)
     }
 
-    // 数红色像素 (cap.bgr = BGR 字节序)
-    // 微信角标红 #FA5151 = BGR (81, 81, 250); 判定: R 高 + G/B 低
-    let mut red_count = 0i32;
+    // 裁 ROI 子图
+    let mut roi_buf = Vec::with_capacity((rw * rh) as usize);
     for yy in ry..(ry + rh) {
         for xx in rx..(rx + rw) {
-            let idx = ((yy * w + xx) * 3) as usize;
-            if idx + 2 < cap.bgr.len() {
-                let b = cap.bgr[idx] as i32;
-                let g = cap.bgr[idx + 1] as i32;
-                let r = cap.bgr[idx + 2] as i32;
-                if r >= 180 && g <= 130 && b <= 130 {
-                    red_count += 1;
-                }
-            }
+            roi_buf.push(cap.gray[(yy * w + xx) as usize]);
         }
     }
+    let roi_img = match GrayImage::from_vec(rw as u32, rh as u32, roi_buf) {
+        Some(img) => img,
+        None => {
+            crate::runtime_log::warn("[jumper] ROI GrayImage 构造失败");
+            return false;
+        }
+    };
 
-    let no_badge = red_count < RED_PIXEL_THRESHOLD;
+    // 单模板: 绿圆头像 (无角标版本) 匹配分数
+    let score = |path: &str| -> f32 {
+        match image::open(path) {
+            Ok(t) => {
+                let tpl = t.to_luma8();
+                let result = match_template(&roi_img, &tpl, MatchTemplateMethod::CrossCorrelationNormalized);
+                let mut best = 0f32;
+                for yy in 0..result.height() {
+                    for xx in 0..result.width() {
+                        let v = result.get_pixel(xx, yy)[0];
+                        if v > best {
+                            best = v;
+                        }
+                    }
+                }
+                best
+            }
+            Err(_) => 0.0,
+        }
+    };
+
+    let no_badge_path = tpl_path("wechat_chat_tab_circle.png");
+    let score_no = score(no_badge_path.to_str().unwrap_or(""));
+
+    let no_badge = score_no >= BADGE_MATCH_THRESHOLD;
     crate::runtime_log::info(&format!(
-        "[jumper] 角标检查 (红色像素): red_count={} (阈值 {}) → {}",
-        red_count, RED_PIXEL_THRESHOLD,
+        "[jumper] 角标检查 (绿圆模板): maxVal={:.4} (阈值 {:.3}) → {}",
+        score_no, BADGE_MATCH_THRESHOLD,
         if no_badge { "无角标 → skip row1" } else { "有角标 → 点 row1" }
     ));
     no_badge

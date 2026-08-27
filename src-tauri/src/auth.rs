@@ -553,15 +553,40 @@ pub fn license_active_cached() -> bool {
     let active = match AUTH_CLIENT.account_info() {
         Ok(v) => {
             // verify 返回 {code, message, data:{user_id, account:{active, status, reason}}}
+            // 老板 8/27 17:04+ P0 诊断: 前端徽章与横幅数据源相同但结果不同 → 打原始返回定位
             let acct = v.get("data").and_then(|d| d.get("account")).cloned()
                 .or_else(|| v.get("account").cloned())
                 .unwrap_or(serde_json::Value::Null);
-            acct.get("active").map(json_truthy).unwrap_or(false)
+            let raw_active = acct.get("active").cloned().unwrap_or(serde_json::Value::Null);
+            let parsed = raw_active.as_ref().map(json_truthy).unwrap_or(false);
+            crate::runtime_log::info(&format!(
+                "[license] verify acct.active raw={} ({}) → parsed={} | acct keys={:?}",
+                raw_active,
+                match &raw_active { serde_json::Value::Null => "MISSING".to_string(), x => format!("type={}", type_name_of(x)) },
+                parsed,
+                acct.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            ));
+            parsed
         }
-        Err(_) => false, // 查询失败按未激活处理 (保守, 走兜底)
+        Err(e) => {
+            // 查询失败按未激活处理 (保守, 走兜底) — 但必须留痕, 老板 8/27 反馈横幅误报无法定位
+            crate::runtime_log::err(&format!("[license] verify FAIL → 按未激活: {}", e));
+            false
+        }
     };
     *LICENSE_CACHE.lock() = Some((active, now));
     active
+}
+
+fn type_name_of(v: &serde_json::Value) -> &'static str {
+    match v {
+        serde_json::Value::Bool(_) => "bool",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Null => "null",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
 }
 
 /// 老板 8/27 16:18+ P0: 云端 active 字段类型不统一 (bool/string/number)
