@@ -36,9 +36,8 @@
       "icons/icon.ico"
     ],
     "resources": [
-      "data/models/det/model.dat",
-      "data/models/rec/model.dat",
-      "data/models/chars.txt",
+      "data/models/v6_det.onnx",
+      "data/models/v6_rec.onnx",
       "data/config.json",
       "data/persona.json",
       "data/whitelist.json",

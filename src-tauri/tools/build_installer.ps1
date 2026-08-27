@@ -1,5 +1,11 @@
 # build_installer.ps1 - NSIS packager for WechatAIBot-Rust
 # Requires: cargo build --release done, makensis.exe available
+#
+# 老板 8/27 11:34+ 拍板 A 方案 (P0 fix):
+#   data/models/ 必须放 V6 ONNX 模型 (v6_det.onnx + v6_rec.onnx),
+#   不是老 alpha9 的 det/model.dat + rec/model.dat + chars.txt.
+#   ocr.rs:24-26 init_models() 找的是 v6_det.onnx 等, 找不到会 fail
+#   → 整个 OCR pipeline 跳过所有消息.
 
 $ErrorActionPreference = 'Stop'
 
@@ -13,6 +19,14 @@ $ToolsDir = Join-Path $SrcTauri 'tools'
 $NsiPath = Join-Path $ToolsDir 'installer.nsi'
 $LogPath = Join-Path $ToolsDir 'build_installer.log'
 $Makensis = 'C:\Users\Administrator\AppData\Local\tauri\NSIS\makensis.exe'
+
+# 老板 8/27 11:34+ A 拍板: V6 ONNX 必须存在 data/models/ 根目录 (拷自 F:\叮当小宝go\models\)
+# 如果这两个文件不存在, NSIS installer 装好后会报"OCR FAIL: det not found"
+$V6DetOonnx = Join-Path $DataDir 'models\v6_det.onnx'
+$V6RecOonnx = Join-Path $DataDir 'models\v6_rec.onnx'
+if (-not (Test-Path $V6DetOonnx) -or -not (Test-Path $V6RecOonnx)) {
+  throw ('V6 ONNX 模型缺失: ' + $V6DetOonnx + ' 或 ' + $V6RecOonnx + '. 必须拷 V6 模型到 data/models/ 根目录, 不能用 alpha9 .dat 格式.')
+}
 
 $ExeFile = Join-Path $ReleaseDir 'wechat-ai-bot.exe'
 $TriggerDll = Join-Path $SrcTauri 'WechatAIBot.Trigger.Cpp.dll'
@@ -60,7 +74,7 @@ if ($LASTEXITCODE -ne 0) {
   throw 'NSIS compile failed'
 }
 
-$OutputExe = Join-Path $ReleaseDir 'bundle\nsis\WechatAIBot-Rust_5.3.3_x64-setup.exe'
+$OutputExe = Join-Path $ReleaseDir 'bundle\nsis\WechatAIBot-Rust_5.4.0_x64-setup.exe'
 if (-not (Test-Path $OutputExe)) {
   throw ('Output installer not found: ' + $OutputExe)
 }
