@@ -122,9 +122,13 @@ pub fn capture_window(hwnd: HWND) -> Result<WindowCapture, String> {
             return Err("GetDIBits 失败".into());
         }
 
-        // 6) BGRA → BGR + BT.601 gray (跟现有 screenshot.rs 完全一致)
+        // 6) BGRA → BGR + Rec.709 gray (跟 image::open().to_luma8() 一致)
         // 老板 8/27 17:04+ P0 修复: GetDIBits 32bpp BI_RGB 内存字节序是 [B, G, R, X] (little-endian DWORD)
         // 之前把 buf[o](B) 当 R 用 → cap.bgr 实际是 RGB (红蓝互换) → 灰度 R/B 权重颠倒
+        // 老板 8/27 18:32+ P0: 模板图 image::open().to_luma8() 用 Rec.709 权重 (0.2126R+0.7152G+0.0722B)
+        //   capture 用 BT.601 (0.299/0.587/0.114) → 两边权重差 ~3-7 灰度均值 → 模板匹配永远失配 ~3%
+        //   实测 Rec.709 模板 mean=195, BT.601 模板 mean=189 (差 7)
+        //   修: 改 Rec.709, 跟模板解码权重完全对齐
         let mut bgr = vec![0u8; (w * h * 3) as usize];
         let mut gray = vec![0u8; (w * h) as usize];
         for i in 0..(w * h) as usize {
@@ -135,7 +139,8 @@ pub fn capture_window(hwnd: HWND) -> Result<WindowCapture, String> {
             bgr[i * 3] = buf[o];         // B
             bgr[i * 3 + 1] = buf[o + 1]; // G
             bgr[i * 3 + 2] = buf[o + 2]; // R
-            gray[i] = (0.299 * r + 0.587 * g + 0.114 * b) as u8;
+            // Rec.709 (BT.709) 灰度: 0.2126R + 0.7152G + 0.0722B
+            gray[i] = (0.2126 * r + 0.7152 * g + 0.0722 * b) as u8;
         }
 
         Ok(WindowCapture {
