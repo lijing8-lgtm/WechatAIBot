@@ -1212,7 +1212,7 @@
       <div class="card">
         <div class="setting-row">
           <span>关于</span>
-          <span class="hint">微客AI助手 v0.1.0</span>
+          <span class="hint">微客AI助手 v5.4.0</span>
         </div>
       </div>
       <!-- 老板 8/27 02:30+ 拍板: 帮助按钮 + 弹窗显示帮助内容 (P0 轻量变更) -->
@@ -1602,7 +1602,7 @@
 
           <!-- 九、关于 -->
           <h3 class="help-h2">九、关于</h3>
-          <p>微客AI助手 v0.1.0</p>
+          <p>微客AI助手 v5.4.0</p>
           <p class="help-foot">如有问题,联系软件卖家或客服。</p>
         </div>
       </div>
