@@ -592,14 +592,43 @@ fn process_one_round(
     }
 
     // 9) 发送 (input box 定位 + 剪贴板 + Ctrl+V + Enter)
-    let reply_text = result.reply.clone().unwrap_or_default();
-    if reply_text.is_empty() {
+    //    老板 8/27 17:14+ P0: 先剥离 [SEND_FILE:...]/[SEND_IMAGE:...] 标记,
+    //    文字发送后逐个发素材文件 (之前标记无人执行 → 素材功能瘫痪)
+    let (clean_text, media_refs) = crate::ai::extract_media_refs(&reply_text);
+    let send_text = if clean_text.is_empty() && !media_refs.is_empty() {
+        "(给您发了一份资料, 请查收~)" // 纯素材无文字时给一句垫场话
+    } else {
+        &clean_text
+    };
+    if send_text.is_empty() {
         crate::runtime_log::warn("[watcher] 步骤9 FAIL: 回复内容为空");
         return Err("回复内容为空".to_string());
     }
-    crate::runtime_log::info(&format!("[watcher] 步骤9: send_reply_to_wechat '{}'", reply_text));
-    send_reply_to_wechat(hwnd, &reply_text)?;
+    crate::runtime_log::info(&format!("[watcher] 步骤9: send_reply_to_wechat '{}' media_refs={:?}", send_text, media_refs));
+    send_reply_to_wechat(hwnd, send_text)?;
     crate::runtime_log::info("[watcher] 步骤9 OK: 已发送");
+
+    // 9.5) 发送素材文件/图片 (老板 8/27 17:14+ 拍板: 素材 = AI 按需发给用户的文件)
+    for mref in &media_refs {
+        let abs_path = crate::screenshot::data_path(mref);
+        if !abs_path.exists() {
+            crate::runtime_log::warn(&format!("[watcher] 步骤9.5: 素材不存在 {}, skip", abs_path.display()));
+            continue;
+        }
+        let abs_str = abs_path.to_string_lossy().to_string();
+        let send_result = if mref.contains(":image") || abs_str.ends_with(".png") || abs_str.ends_with(".jpg") || abs_str.ends_with(".jpeg") {
+            crate::input::send_image(&abs_str)
+        } else {
+            crate::input::send_file(&[&abs_str])
+        };
+        match send_result {
+            Ok(_) => {
+                crate::runtime_log::info(&format!("[watcher] 步骤9.5 OK: 已发素材 {}", abs_path.display()));
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            Err(e) => crate::runtime_log::warn(&format!("[watcher] 步骤9.5 FAIL: 素材 {} 发送失败: {}", abs_path.display(), e)),
+        }
+    }
 
     // 10) 计数
     *WATCHER.reply_sent_count.lock().unwrap() += 1;
@@ -609,12 +638,18 @@ fn process_one_round(
     let latency_ms = crate::stats::millis_since_last_fire().unwrap_or(0);
     crate::stats::record_reply(latency_ms);
 
-    Ok((chat_title, reply_text))
+    Ok((chat_title, send_text.to_string()))
 }
 
 /// WindowCapture (BGR) → JPEG bytes (vision 输入用)
+/// 老板 8/27 17:14+ 指出: 之前 capture.rs R/B 互换 bug 使 cap.bgr 实际是 RGB,
+/// 这里直接塞 RgbImage 恰好正确 (老板说的"反色手法")。通道修复后这里必须 swap 补偿
 fn cap_to_jpeg_bytes(cap: &crate::capture::WindowCapture) -> Result<Vec<u8>, String> {
-    let img = image::RgbImage::from_raw(cap.width, cap.height, cap.bgr.clone())
+    let mut rgb = cap.bgr.clone();
+    for chunk in rgb.chunks_exact_mut(3) {
+        chunk.swap(0, 2); // BGR → RGB
+    }
+    let img = image::RgbImage::from_raw(cap.width, cap.height, rgb)
         .ok_or("RGB image 构造失败")?;
     let mut buf = std::io::Cursor::new(Vec::new());
     img.write_to(&mut buf, image::ImageFormat::Jpeg)

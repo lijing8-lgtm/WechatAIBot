@@ -259,6 +259,11 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+/// 供其他模块拿时间戳 (kb.rs 手动 KB created_at 用)
+pub fn now_unix_pub() -> i64 {
+    now_unix()
+}
+
 pub static AUTH_CLIENT: once_cell::sync::Lazy<AuthClient> =
     once_cell::sync::Lazy::new(|| AuthClient::new(AuthConfig::from_config_json()));
 

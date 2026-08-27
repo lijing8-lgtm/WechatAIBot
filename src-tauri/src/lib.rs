@@ -391,6 +391,17 @@ fn kb_list() -> Vec<kb::KbEntry> {
     kb::kb_list()
 }
 
+// 资料页手动 KB (老板 8/27 17:14+ 拍板: 资料 = 知识库, 保存结构化文字 KB)
+#[tauri::command]
+fn kb_manual_add(q: String, a: String) -> Result<kb::KbEntry, String> {
+    kb::kb_general_add(q, a)
+}
+
+#[tauri::command]
+fn kb_manual_remove(q: String) -> Result<usize, String> {
+    kb::kb_general_remove(&q)
+}
+
 #[tauri::command]
 fn wl_get() -> Vec<String> {
     // v5.2.1 兜底: 拿到空时自动从 data/whitelist.json 加载 (防 setup 线程时序竞争)
@@ -796,6 +807,8 @@ pub fn run() {
             kb_search,
             kb_import_json,
             kb_list,
+            kb_manual_add,
+            kb_manual_remove,
             ai_call,
             ai_login,
             ai_login_status,

@@ -33,7 +33,8 @@ pub struct AiReply {
 
 /// 解析 AI 回复中的 [SEND_FILE:path] / [SEND_IMAGE:path] 标记, 从文本剥离
 /// 返回 (干净文本, media_refs)
-fn extract_media_refs(reply: &str) -> (String, Vec<String>) {
+/// 老板 8/27 17:14+ P0: watcher 发送链路调用 (素材发送之前无人执行, 素材功能瘫痪根因)
+pub fn extract_media_refs(reply: &str) -> (String, Vec<String>) {
     let mut refs = Vec::new();
     let mut clean_lines = Vec::new();
     for line in reply.lines() {

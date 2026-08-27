@@ -108,6 +108,59 @@ pub fn kb_import_json(json_str: String) -> Result<usize, String> {
     Ok(n)
 }
 
+// ====== 资料页手动 KB (老板 8/27 17:14+ 拍板: 资料 = 知识库, 保存结构化文字 KB) ======
+
+const KB_GENERAL_FILE: &str = "kb_general.json";
+
+/// 通用 KB 持久化到 data/kb_general.json
+pub fn kb_general_save() -> Result<(), String> {
+    let path = crate::screenshot::data_path(KB_GENERAL_FILE);
+    let k = KB_GENERAL.read();
+    let file = KbGeneralFile { entries: k.entries.clone() };
+    let json = serde_json::to_string_pretty(&file).map_err(|e| format!("serialize: {}", e))?;
+    std::fs::write(&path, json).map_err(|e| format!("write {}: {}", path.display(), e))
+}
+
+/// 手动添加一条结构化 KB (q + a), 持久化 + 返回新条目
+pub fn kb_general_add(q: String, a: String) -> Result<KbEntry, String> {
+    if q.trim().is_empty() || a.trim().is_empty() {
+        return Err("问题和答案都不能为空".into());
+    }
+    let entry = KbEntry {
+        q: q.trim().to_string(),
+        a: a.trim().to_string(),
+        keywords: Vec::new(),
+        category: String::new(),
+        priority: 0,
+        source: "manual".into(),
+        created_at: crate::auth::now_unix_pub(),
+        source_ref: String::new(),
+    };
+    let mut k = KB_GENERAL.write();
+    // 同 q 覆盖更新
+    if let Some(old) = k.entries.iter_mut().find(|e| e.q == entry.q) {
+        old.a = entry.a.clone();
+    } else {
+        k.entries.push(entry.clone());
+    }
+    drop(k);
+    kb_general_save()?;
+    Ok(entry)
+}
+
+/// 手动删除一条通用 KB (按 q 匹配), 持久化
+pub fn kb_general_remove(q: &str) -> Result<usize, String> {
+    let mut k = KB_GENERAL.write();
+    let before = k.entries.len();
+    k.entries.retain(|e| e.q != q);
+    let removed = before - k.entries.len();
+    drop(k);
+    if removed > 0 {
+        kb_general_save()?;
+    }
+    Ok(removed)
+}
+
 // ====== 自动 KB (Phase A 新) ======
 
 /// 添加自动 KB 条目 (LLM 总结后调用)

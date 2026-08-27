@@ -49,13 +49,17 @@
   let recent = $state([]);              // [{time, chat, text}]
 
   // ── 功能页 ──
-  let page = $state("home");            // home / rules / persona / kb / media / whitelist / blacklist / plans / settings
+  let page = $state("home");            // home / rules / persona / kb / media / whitelist / blacklist / plans / settings / account
   // 老板 8/27 02:30+ 拍板: 帮助弹窗开关
   let showHelp = $state(false);
   let personas = $state([]);
   let activePersona = $state(null);
   let kbGeneral = $state([]);
   let kbAuto = $state([]);
+  // 资料页手动 KB 输入 (老板 8/27 17:14+ 拍板)
+  let kbQInput = $state("");
+  let kbAInput = $state("");
+  let kbNote = $state("");
   let mediaItems = $state([]);
   let whitelist = $state([]);
   let whitelistInput = $state("");
@@ -568,6 +572,23 @@
     await refreshKb();
   }
 
+  // 资料页手动 KB (老板 8/27 17:14+ 拍板: 资料 = 知识库, 保存结构化文字 KB)
+  async function addManualKb() {
+    if (!kbQInput.trim() || !kbAInput.trim()) { kbNote = "问题和答案都不能为空"; return; }
+    try {
+      await invoke("kb_manual_add", { q: kbQInput.trim(), a: kbAInput.trim() });
+      kbQInput = ""; kbAInput = ""; kbNote = "已保存到资料库";
+      await refreshKb();
+    } catch (e) { kbNote = "保存失败: " + e; }
+  }
+
+  async function removeManualKb(q) {
+    try {
+      await invoke("kb_manual_remove", { q });
+      await refreshKb();
+    } catch (e) { console.error(e); }
+  }
+
   async function refreshMedia() {
     mediaItems = await invoke("media_list");
   }
@@ -867,18 +888,10 @@
       <span class="dot" class:ok={running} class:off={!running}></span>
       <span>{running ? "运行中" : "已停止"}</span>
     </div>
-    <!-- 批 A v4: 套餐状态徽章 -->
-    {#if authed && account}
-      <div class="account-badge" class:active={account.active}>
-        {#if account.active}
-          <span class="badge-icon">●</span>
-          {account.plan === "yearly" ? "年卡" : account.plan === "quarterly" ? "季卡" : "月卡"}
-          · 剩余 {account.days_left ?? "?"} 天
-        {:else}
-          <span class="badge-icon">!</span>
-          未激活
-        {/if}
-        <button class="badge-action" onclick={() => { selectedPlan = "monthly"; page = "plans"; }}>续费/购买</button>
+    <!-- 老板 8/27 17:14+ 拍板: 套餐徽章改为"账号"按钮, 详情进账号页看 -->
+    {#if authed}
+      <div class="account-badge">
+        <button class="badge-account-btn" onclick={() => { page = "account"; }}>账号</button>
         <button class="badge-logout" onclick={doLogout} title="退出登录">×</button>
       </div>
     {/if}
@@ -1042,22 +1055,61 @@
       </div>
     </section>
 
+  {:else if page === "account"}
+    <!-- 老板 8/27 17:14+ 拍板: 账号页 (账号/有效期/推荐码/剩余时长/套餐/推荐人数/奖励时长) -->
+    <section>
+      <div class="section-title">账号</div>
+      <div class="account-detail">
+        <div class="account-row"><span class="account-label">手机账号</span><span>{authPhone || (account?.phone ?? "—")}</span></div>
+        <div class="account-row"><span class="account-label">支付套餐</span><span>{account ? (account.plan === "yearly" ? "年卡" : account.plan === "quarterly" ? "季卡" : account.plan === "monthly" ? "月卡" : "未购买") : "—"}</span></div>
+        <div class="account-row"><span class="account-label">套餐状态</span><span class:ok-text={account?.active}>{account?.active ? "已激活" : "未激活"}</span></div>
+        <div class="account-row"><span class="account-label">有效期至</span><span>{account?.expires_at ?? "—"}</span></div>
+        <div class="account-row"><span class="account-label">剩余时长</span><span>{account?.days_left ?? "—"} 天</span></div>
+        <div class="account-row"><span class="account-label">我的推荐码</span><span class="mono">{account?.referral_code ?? "—"}</span></div>
+        <div class="account-row"><span class="account-label">已推荐用户</span><span>{account?.referral_count ?? 0} 人</span></div>
+        <div class="account-row"><span class="account-label">推荐奖励时长</span><span>{account?.referral_bonus_days ?? 0} 天</span></div>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" onclick={() => { selectedPlan = "monthly"; page = "plans"; }}>购买 / 续费套餐</button>
+        <button class="btn btn-secondary" onclick={refreshLicense}>刷新状态</button>
+      </div>
+      {#if account?.referral_code}
+        <p class="hint">把推荐码分享给朋友, 朋友购买套餐后双方都获得奖励时长</p>
+      {/if}
+    </section>
+
   {:else if page === "kb"}
     <section>
       <div class="section-title">资料</div>
-      <div class="row">
-        <button class="btn btn-secondary" onclick={loadKb}>刷新</button>
+      <!-- 老板 8/27 17:14+ 拍板: 资料 = 知识库, 手动添加结构化文字 KB -->
+      <div class="kb-add-card">
+        <div class="sub-title">添加资料 (问题 + 答案)</div>
+        <input bind:value={kbQInput} placeholder="问题, 如: 你们的退货政策是什么" />
+        <textarea bind:value={kbAInput} rows="3" placeholder="答案, 如: 支持7天无理由退货, 请在收到商品后联系客服"></textarea>
+        <div class="row">
+          <button class="btn btn-primary" onclick={addManualKb}>保存</button>
+          <button class="btn btn-secondary" onclick={loadKb}>刷新</button>
+          {#if kbNote}<span class="hint">{kbNote}</span>{/if}
+        </div>
       </div>
-      <div class="sub-title">已学习 ({kbGeneral.length + kbAuto.length})</div>
-      {#each [...kbGeneral, ...kbAuto] as e}
+      <div class="sub-title">已保存 ({kbGeneral.length + kbAuto.length})</div>
+      {#each kbGeneral as e}
         <div class="kb-item">
           <div class="kb-q">{e.q}</div>
           <div class="kb-a">{e.a}</div>
-          <div class="kb-tag">{e.source === "manual" ? "手动" : "自动学习"}</div>
+          <div class="kb-tag">手动</div>
+          <button class="btn btn-danger btn-sm" onclick={() => removeManualKb(e.q)}>删除</button>
+        </div>
+      {/each}
+      {#each kbAuto as e}
+        <div class="kb-item">
+          <div class="kb-q">{e.q}</div>
+          <div class="kb-a">{e.a}</div>
+          <div class="kb-tag">自动学习</div>
         </div>
       {/each}
       {#if kbGeneral.length + kbAuto.length === 0}
-        <div class="empty">暂无资料，可在素材库上传图片/文件自动学习</div>
+        <div class="empty">暂无资料。可在上方手动添加, 或在素材页上传图片/文件自动学习</div>
       {/if}
     </section>
 
@@ -1779,6 +1831,72 @@
   border: none; cursor: pointer; line-height: 1;
 }
 .account-badge .badge-logout:hover { color: #dc2626; }
+/* 老板 8/27 17:14+ 拍板: 徽章改为简洁"账号"按钮 */
+.account-badge {
+  display: flex; align-items: center; gap: 6px;
+}
+.badge-account-btn {
+  padding: 4px 14px; font-size: 13px; font-weight: 600;
+  background: rgba(6, 182, 212, 0.12); color: #06b6d4;
+  border: 1px solid rgba(6, 182, 212, 0.3);
+  border-radius: 999px; cursor: pointer; line-height: 1.4;
+  transition: all 0.15s;
+}
+.badge-account-btn:hover {
+  background: #06b6d4; color: #fff;
+}
+
+/* 老板 8/27 17:14+ 拍板: 账号页 */
+.account-detail {
+  background: var(--bg-card, #fff);
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.account-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color, #f3f4f6);
+  font-size: 14px;
+}
+.account-row:last-child { border-bottom: none; }
+.account-label {
+  color: var(--text-secondary, #666);
+  font-size: 13px;
+}
+.account-row span:last-child {
+  color: var(--text-primary, #1f2937);
+  font-weight: 500;
+}
+.account-row .mono {
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 13px;
+  background: rgba(6, 182, 212, 0.08);
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+.ok-text { color: #10b981 !important; font-weight: 600 !important; }
+
+/* 资料页添加卡片 (老板 8/27 17:14+ 拍板) */
+.kb-add-card {
+  background: var(--bg-card, #fff);
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+.kb-add-card textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 13px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 8px;
+  box-sizing: border-box;
+}
+
 
 /* 套餐购买 */
 .plans-grid {
