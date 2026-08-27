@@ -37,10 +37,11 @@ pub const ROW1_DY_FOR_DEBUG: i32 = ROW1_DY;
 /// 绿圆无角标检查 ROI (对标 .NET L214: ROI=(23,96) 30x30, 模板 24x24)
 /// 8/26 15:33 老板实测绿圆 (30,112) → ROI 平移: 绿圆中心相对 ROI 左上 (15,17) → ROI=(15,95)
 const BADGE_ROI: (i32, i32, i32, i32) = (15, 95, 30, 30);
-/// 角标检查模板匹配阈值 (老板 8/27 17:14+ 拍板: 回退 0.95)
-/// 老板: "之前 0.95 是完全没问题的" — 0.95 时代误判是 capture.rs R/B 通道互换 bug 导致
-/// (灰度失真让有角标分数虚高到 0.9768)。通道已修, 灰度正确后有角标分数会显著下降, 0.95 恢复可靠
-const BADGE_MATCH_THRESHOLD: f32 = 0.95;
+/// 角标检查模板匹配阈值 (老板 8/27 17:14+ 拍板: 0.95 是 OK 的)
+/// 老板 8/27 18:09+ P0: capture 通道修复后实测无角标 ~0.9728 (原 0.99+ 跌到 0.97+ 基准)
+/// 阈值 0.93: 无角标 0.9728 > 0.93 → 无角标 ✓; 有角标通常 0.88~0.92 → 有角标 ✓
+/// 误判方向安全: 无角标 < 0.93 → 误判有角标 → 多点 row1 (dedup 防重复, 无害)
+const BADGE_MATCH_THRESHOLD: f32 = 0.93;
 
 /// 切换结果
 #[derive(Debug, PartialEq)]
@@ -49,6 +50,11 @@ pub enum SwitchResult {
     Switched,
     /// 绿圆角标消失 = 已在最新消息 (caller 结束多轮循环, 老板 8/21 16:55+ 拍板)
     NoBadge,
+}
+
+/// 模板路径 (data/templates/) — 老板 8/27 17:24 build 报错恢复
+fn tpl_path(name: &str) -> std::path::PathBuf {
+    crate::screenshot::data_path(&format!("templates/{}", name))
 }
 
 /// 主入口: 切到下一个未读会话 (v11 老板 8/25 15:36+ 拍板: 硬编码坐标)

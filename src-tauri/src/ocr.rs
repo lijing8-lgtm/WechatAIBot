@@ -95,7 +95,27 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
     let res = ocr_ref.detect(&img, 50, 1024, 0.5, 0.5, 1.6, false, false)
         .map_err(|e| format!("paddle-ocr detect: {}", e))?;
 
-    let lines: Vec<OcrLine> = res.text_blocks.iter().map(|b| {
+    let lines: Vec<OcrLine> = res.text_blocks.iter()
+        .filter(|b| {
+            // 老板 8/27 18:09+ P0 OCR 错别字:
+            //   log 实测 block[0]='4' @(835,4) conf=0.48 这种孤立像素块 (位置奇怪 + 置信度低)
+            //   block_score < 0.5 → 置信度太低 (OCR 不确定) → 丢弃避免错别字
+            if b.text_score < 0.5 {
+                crate::runtime_log::debug(&format!("[ocr] drop low-conf block: '{}' conf={:.2}", b.text, b.text_score));
+                return false;
+            }
+            // 单字符 + 在屏幕边缘 (y<20 顶/底 chrome 残留, bx>900 右滚动条) → 丢弃
+            if b.text.chars().count() == 1 {
+                let bx = b.box_points.iter().map(|p| p.x).min().unwrap_or(0);
+                let by = b.box_points.iter().map(|p| p.y).min().unwrap_or(0);
+                if by < 20 || bx > 900 {
+                    crate::runtime_log::debug(&format!("[ocr] drop edge single-char: '{}' @({},{})", b.text, bx, by));
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|b| {
         let (bx, by, bw, bh) = if b.box_points.len() >= 4 {
             let min_x = b.box_points.iter().map(|p| p.x).min().unwrap_or(0);
             let min_y = b.box_points.iter().map(|p| p.y).min().unwrap_or(0);
