@@ -241,10 +241,16 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32) 
     }
 
     // 1) 过滤: 排除自己 (绿色气泡), 保留对方 (灰色)
+    //    老板 8/27 16:18+ P0: 排除左侧聊天列表区 (x < CHAT_LIST_WIDTH=311)
+    //    之前左侧栏 "折叠置顶聊天" / 按钮图标 (灰底) 被误判为对方气泡 → 乱码混入
+    let chat_left = crate::roi_detector::CHAT_LIST_WIDTH;
     let mut peer: Vec<(usize, bool)> = Vec::new(); // (block idx, is_own)
     for (i, b) in blocks.iter().enumerate() {
         let cx = b.x + b.w / 2;
         let cy = b.y + b.h / 2;
+        if cx < chat_left {
+            continue; // 左侧栏 / 顶部 chrome, 不是聊天内容
+        }
         let (is_own, _, _, _, _) = sample_bubble_color(bgr, w, h, cx, cy, b.w, b.h);
         peer.push((i, is_own));
     }
@@ -616,29 +622,30 @@ fn cap_to_jpeg_bytes(cap: &crate::capture::WindowCapture) -> Result<Vec<u8>, Str
     Ok(buf.into_inner())
 }
 
-/// 提取 chat title (OCR 顶部 Y < roi_top 像素, 对标 .NET ExtractChatTitle L1093 titleYMax=info.TopY)
-/// 老板 8/25 17:30+ 拍板 A: 用 RoiInfo.top 动态阈值代替硬编码 TITLE_Y_MAX=25
-/// roi_top 通常 = chat area 顶部 Y (nav bar 底部), 老板 8/21 15:10+ 拍板 nav bar ROI = (282, 30) 279x40
+/// 提取 chat title (老板 8/27 16:18+ P0 修正: nav bar 区域)
+/// 之前 b.y < roi_top 抓的是窗口标题栏 chrome (关闭 X + 最大化 □ 图标) → 'X4□' 乱码
+/// 微信 4.x 聊天对象名字显示在聊天区顶部 nav bar: y ∈ [roi.top, roi.top+45], x > CHAT_LIST_WIDTH
+/// (老板 8/21 15:10+ 实测 nav bar ROI = (282, 30) 279x40)
 fn extract_chat_title(blocks: &[OcrLine], roi_top: i32) -> String {
+    const CHAT_LEFT: i32 = crate::roi_detector::CHAT_LIST_WIDTH; // 311
+    const NAV_HEIGHT: i32 = 45;
     let mut title_blocks: Vec<&OcrLine> = blocks
         .iter()
-        .filter(|b| b.y < roi_top)
+        .filter(|b| {
+            let cx = b.x + b.w / 2;
+            b.y >= roi_top && b.y < roi_top + NAV_HEIGHT && cx > CHAT_LEFT
+        })
         .collect();
-    title_blocks.sort_by(|a, b| a.y.cmp(&b.y).then(a.x.cmp(&b.x)));
+    title_blocks.sort_by(|a, b| a.x.cmp(&b.x));
 
     if title_blocks.is_empty() {
         return String::new();
     }
 
-    // 合并 title 文字 (从左到右, 同行优先)
+    // 合并 title 文字 (从左到右)
     let mut sb = String::new();
-    let base_y = title_blocks[0].y;
     for b in &title_blocks {
-        if !sb.is_empty() && (b.y - base_y).abs() < 8 {
-            sb.push_str(&b.text);
-        } else if sb.is_empty() {
-            sb.push_str(&b.text);
-        }
+        sb.push_str(&b.text);
     }
     sb.trim().to_string()
 }
@@ -831,12 +838,15 @@ mod tests {
 
     #[test]
     fn test_extract_chat_title() {
+        // 老板 8/27 16:18+ P0: 标题在 nav bar (y ∈ [roi.top, roi.top+45], x>311)
+        // chrome 按钮 (y<30) 和左侧栏 (x<311) 必须被排除
         let blocks = vec![
-            line("老婆", 100, 18, 30, 15),  // title 区 (Y<25)
-            line("对方消息内容", 150, 205, 80, 20), // chat 区
+            line("X4□", 900, 10, 40, 16),          // 窗口 chrome 按钮 (y<roi.top) → 排除
+            line("折叠置顶聊天", 100, 200, 90, 15), // 左侧栏 (cx<311) → 排除
+            line("老婆", 500, 38, 30, 15),          // nav bar 聊天名 ✓
+            line("对方消息内容", 500, 205, 80, 20), // chat 内容区 (y>roi.top+45) → 排除
         ];
-        // 老板 8/25 17:30+ 拍板 A: 用 roi_top 动态值代替硬编码 25
-        let title = extract_chat_title(&blocks, 30); // roi.top=30 (模拟 nav bar 底部)
+        let title = extract_chat_title(&blocks, 30); // roi.top=30
         assert_eq!(title, "老婆");
     }
 }

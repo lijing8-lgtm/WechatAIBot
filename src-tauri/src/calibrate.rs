@@ -27,20 +27,20 @@ pub struct CalibState {
 /// Qt 4.1 微信主窗口类名是 Qt51514QWindowIcon, title=="微信", 进程名=="Weixin"
 pub fn find_wechat_window() -> Option<WindowRect> {
     crate::runtime_log::debug("[calibrate] find_wechat_window");
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, ShowWindow, SW_RESTORE};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
 
     let hwnd = crate::watcher::find_wechat_main_window()?;
     unsafe {
-        // 8/25 13:23 实测发现 bug: 微信最小化时 rect=(-32000,-32000) 160x28 (Windows 最小化标准坐标)
-        // 校准拿了最小化尺寸 → ROI 全错位。修: 先恢复再拿 rect
+        // 老板 8/27 16:18+ P0 反馈: "校准时, 不需要让微信到前台, 请在后台静默进行, 不要打扰用户"
+        // 之前 SW_RESTORE 会把最小化的微信强行弹回屏幕 → 打扰用户操作
+        // 修: 最小化时直接跳过本次校准 (返回 None, 保持上次校准数据), 不 restore 不激活
         if IsIconic(hwnd).as_bool() {
-            crate::runtime_log::info("[calibrate] 微信最小化中, SW_RESTORE 后再拿 rect");
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::runtime_log::info("[calibrate] 微信最小化中, 静默跳过本次校准 (不打扰用户, 老板 8/27 拍板)");
+            return None;
         }
         let mut r = windows::Win32::Foundation::RECT::default();
         if GetWindowRect(hwnd, &mut r).is_ok() {
-            // 最小化坐标兜底检查 (SW_RESTORE 可能失败)
+            // 最小化坐标兜底检查
             if r.left <= -30000 && r.top <= -30000 {
                 crate::runtime_log::err(&format!(
                     "[calibrate] 窗口仍是最小化坐标 ({},{}), 校准数据无效",

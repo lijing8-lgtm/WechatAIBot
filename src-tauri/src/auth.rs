@@ -556,12 +556,27 @@ pub fn license_active_cached() -> bool {
             let acct = v.get("data").and_then(|d| d.get("account")).cloned()
                 .or_else(|| v.get("account").cloned())
                 .unwrap_or(serde_json::Value::Null);
-            acct.get("active").and_then(|x| x.as_bool()).unwrap_or(false)
+            acct.get("active").map(json_truthy).unwrap_or(false)
         }
         Err(_) => false, // 查询失败按未激活处理 (保守, 走兜底)
     };
     *LICENSE_CACHE.lock() = Some((active, now));
     active
+}
+
+/// 老板 8/27 16:18+ P0: 云端 active 字段类型不统一 (bool/string/number)
+/// JSON as_bool() 只认 boolean, 字符串 "true"/数字 1 会误判未激活
+/// 对齐前端 JS truthy 语义: "true"/"1"/非零数字 都算激活
+fn json_truthy(x: &serde_json::Value) -> bool {
+    match x {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::String(s) => {
+            let s = s.trim().to_lowercase();
+            s == "true" || s == "1" || s == "yes" || s == "on"
+        }
+        serde_json::Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        _ => false,
+    }
 }
 
 /// 强制刷新激活状态缓存 (买完套餐后前端可调)
