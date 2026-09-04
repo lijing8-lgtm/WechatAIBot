@@ -28,6 +28,44 @@ const MAX_REPLY_CHARS: usize = 300;
 /// dead-loop 窗口 (对标 alpha9 L33)
 const DEAD_LOOP_WINDOW: usize = 10;
 
+// ============================================================================
+// A42 (老板 9/5 拍板 "自己就是老板"): 真人老板介入通道
+//   人设已授权 AI 以老板身份报价/抹零; 但投诉/退款/差评/大额砍价/连答不上时
+//   AI 在回复末尾加 [NEED_BOSS] 标记 → 发送前剥掉(客户看不到) → Toast 弹窗 +
+//   "boss-needed" 事件(前端红标) 真人老板掏手机(消息本来就多端同步)直接接手。
+//   老板话术不再出现"我问老板/转老板"(空头支票), 改老板式拖延"晚点给你准信"。
+// ============================================================================
+
+/// 剥离回复文本中的 [NEED_BOSS] 标记; 返回 (干净文本, 是否有标记)
+fn strip_need_boss(text: &str) -> (String, bool) {
+    let had = text.contains("[NEED_BOSS]");
+    if !had {
+        return (text.to_string(), false);
+    }
+    let clean = text.replace("[NEED_BOSS]", "").trim_end().to_string();
+    (clean, true)
+}
+
+/// 通知真人老板需要介入: 系统 Toast + 前端事件 (多端同步, 老板手机上直接回复)
+fn notify_boss_needed(chat_title: &str, preview: &str, source: &str) {
+    let body = format!("【{}】{}", chat_title, preview);
+    crate::runtime_log::warn(&format!("[boss] 需人工介入 source={} chat='{}' preview='{}'", source, chat_title, preview));
+    use tauri_plugin_notification::NotificationExt;
+    if let Some(app) = crate::APP_HANDLE.lock().unwrap().as_ref() {
+        let _ = app.notification().builder()
+            .title("微客AI · 需要你出场")
+            .body(&body)
+            .show();
+        use tauri::Emitter;
+        let _ = app.emit("boss-needed", serde_json::json!({
+            "chat": chat_title,
+            "preview": preview,
+            "source": source,
+            "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        }));
+    }
+}
+
 /// 回复结果 (对标 alpha9 ReplyResult)
 #[derive(Clone, Debug)]
 pub struct ReplyResult {
@@ -429,6 +467,8 @@ impl ReplyPipeline {
                 } else {
                     format!("{}+quota_message_mode", result.reason)
                 };
+                // A42: 留言模式 = 客户在等一个没人给的答复 → 真人老板必须知道
+                notify_boss_needed(chat_title, &format!("额度已满留言模式: {}", user_text.chars().take(40).collect::<String>()), "quota");
                 Some((crate::limits::message_mode_text(), true))
             }
         } else {
@@ -468,6 +508,11 @@ impl ReplyPipeline {
         let reply_text = truncate_chars(&llm_resp, MAX_REPLY_CHARS);
         // A9-4(老板 9/2 14:05 铁令 "句尾不写句号"): 代码级兜底剥尾, 不依赖 LLM 自觉
         let reply_text = strip_trailing_periods(&reply_text);
+        // A42: 剥 [NEED_BOSS] 标记 (客户看不到) + 触发真人老板 Toast (在缓存/落盘前剥, 存库无标记)
+        let (reply_text, need_boss) = strip_need_boss(&reply_text);
+        if need_boss {
+            notify_boss_needed(chat_title, &user_text.chars().take(40).collect::<String>(), "ai_mark");
+        }
         crate::runtime_log::info(&format!("[pipeline] 步骤5: 截断后 {} 字符", reply_text.chars().count()));
 
         result.reply = Some(reply_text.clone());
@@ -488,6 +533,8 @@ impl ReplyPipeline {
                 "手头有点事 稍后回来细说",
             ]).to_string());
             crate::runtime_log::warn("[pipeline] 步骤6: DEAD LOOP 检测, 暂停");
+            // A42: 死循环 = 客户连问同题没人解决, 极易转差评 → 必须让真人老板知道
+            notify_boss_needed(chat_title, &format!("客户连问同题, 已暂缓回复: {}", user_text.chars().take(40).collect::<String>()), "dead_loop");
             return result;
         }
         crate::runtime_log::info("[pipeline] 步骤6: 无 dead_loop");

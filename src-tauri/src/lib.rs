@@ -1340,6 +1340,7 @@ fn apply_saved_geom(window: &tauri::WebviewWindow) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())  // A42: 升级场景 Toast 通知真人老板
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // 老板 8/18 11:00+ 拍板 4 大需求 #1: 第二实例通知老实例, 老实例 show + 退
             if let Some(window) = app.get_webview_window("main") {

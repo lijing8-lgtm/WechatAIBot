@@ -51,6 +51,7 @@
   // 滚动画: 最近 8 条 bot-status 事件
   let flow = $state([]);  // [{time, kind, text, _id}]
   let flowSeq = 0;        // A16(老板 9/3 拍板): each key 用自增唯一 id — 同秒同文本事件会让 keyed each 重复 key 抛异常, 运行总览打不开
+  let bossNeededCount = $state(0); // A42: 需人工介入累计 (boss-needed 事件)
 
   // ── v5.3 暗色模式 ──
   let theme = $state(localStorage.getItem("theme") || "system"); // light/dark/system
@@ -85,6 +86,7 @@
   // 老板 8/28 07:12+ 拍板: 事件流阶段标签 (后端 BotStage 枚举 → 中文简标签)
   function stageLabel(stage) {
     switch (stage) {
+      case "need_boss": return "需人工";
       case "Waiting": return "等待";
       case "MessageReceived": return "收到";
       case "ScreenReading": return "识别";
@@ -481,6 +483,16 @@
 
   // 状态事件监听 (后端 emit "bot-status")
   async function initStatus() {
+    // A42: 真人老板介入通道 — Toast 之外, 首页红标 + 计数 (点开软件一眼看到谁在等)
+    await listen("boss-needed", (e) => {
+      const ev = e.payload || {};
+      bossNeededCount += 1;
+      flow = [
+        { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+          kind: "error", stage: "need_boss", chat: ev.chat || "", text: "需人工: " + (ev.preview || "") },
+        ...flow
+      ].slice(0, 8);
+    });
     await listen("bot-status", (e) => {
       const ev = e.payload;
       statusKind = (ev.kind || "idle").toLowerCase();
@@ -1908,6 +1920,10 @@
 
       <!-- 底部状态条 (对标 .NET 8/23 WinForms 状态栏) -->
       <div class="status-bar">
+        {#if bossNeededCount > 0}
+          <span class="status-bar-item boss-flag">需人工 {bossNeededCount}</span>
+          <span class="status-bar-sep">|</span>
+        {/if}
         <span class="status-bar-item"><span class="dot" class:ok={wechatOk} class:off={!wechatOk}></span>微信{wechatOk ? '在线' : '离线'}</span>
         <span class="status-bar-sep">|</span>
         <span class="status-bar-item">名单 {whitelist.length}</span>
@@ -3815,6 +3831,8 @@
   .flow-dot.kind-error { background: var(--wx-red); }
   .flow-dot.kind-idle { background: var(--status-idle); }
   /* 老板 8/28 07:12+ 拍板: 阶段标签 + 联系人高亮 */
+  /* A42: 需人工红标 */
+  .boss-flag { color: #ef4444; font-weight: 700; }
   .flow-stage {
     color: var(--text-3); font-size: 11px; flex-shrink: 0;
     background: var(--bg-elev); padding: 1px 6px; border-radius: 3px;

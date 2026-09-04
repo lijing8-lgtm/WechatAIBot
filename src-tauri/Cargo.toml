@@ -18,6 +18,7 @@ tauri = { version = "2.0", features = ["tray-icon"] }
 tauri-plugin-shell = "2.0"
 tauri-plugin-single-instance = "2.4"
 tauri-plugin-dialog = "2.0"
+tauri-plugin-notification = "2.0"  # A42: 老板分身升级场景 → 系统 Toast 通知真人老板
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # v5.11: TSF 输入法注入需要 UUID session id

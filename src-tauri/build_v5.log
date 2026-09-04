@@ -1,10 +1,48 @@
-﻿cargo.exe :    Compiling wechat-ai-bot v0.1.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+﻿cargo.exe :     Updating crates.io index
 所在位置 D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_v5_diag.ps1:12 字符: 1
 + & 'C:\Users\Administrator\.cargo\bin\cargo.exe' build --release 2>&1  ...
 + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (   Compiling we...Rust\src-tauri):String) [], RemoteException
+    + CategoryInfo          : NotSpecified: (    Updating crates.io index:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
+     Locking 4 packages to latest compatible versions
+      Adding mac-notification-sys v0.6.15
+      Adding notify-rust v4.18.0
+      Adding tauri-plugin-notification v2.4.0
+      Adding tauri-winrt-notification v0.7.3
+ Downloading crates ...
+  Downloaded notify-rust v4.18.0
+  Downloaded tauri-plugin-notification v2.4.0
+  Downloaded tauri-winrt-notification v0.7.3
+   Compiling windows v0.61.3
+   Compiling time-macros v0.2.32
+   Compiling deranged v0.5.8
+   Compiling getrandom v0.3.4
+   Compiling time v0.3.55
+   Compiling rand_core v0.9.5
+   Compiling tauri-plugin-notification v2.4.0
+   Compiling cookie v0.18.2
+   Compiling plist v1.10.0
+   Compiling rand_chacha v0.9.0
+   Compiling lopdf v0.34.0
+   Compiling tauri-utils v2.9.3
+   Compiling rand v0.9.5
+   Compiling pdf-extract v0.7.12
+   Compiling wechat-ai-bot v0.1.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling webview2-com-sys v0.38.2
+   Compiling tao v0.35.3
+   Compiling tauri-winrt-notification v0.7.3
+   Compiling xcap v0.7.1
+   Compiling notify-rust v4.18.0
+   Compiling webview2-com v0.38.2
+   Compiling tauri-runtime v2.11.3
+   Compiling wry v0.55.1
+   Compiling tauri-runtime-wry v2.11.4
+   Compiling tauri v2.11.5
+   Compiling tauri-plugin-fs v2.5.1
+   Compiling tauri-plugin-single-instance v2.4.3
+   Compiling tauri-plugin-shell v2.3.5
+   Compiling tauri-plugin-dialog v2.7.2
 warning: unused import: `std::ffi::c_void`
  --> src\engine_trigger.rs:6:5
   |
@@ -180,9 +218,9 @@ warning: unused variable: `v`
     |              ^ help: if this is intentional, prefix it with an underscore: `_v`
 
 warning: unused variable: `new_count`
-   --> src\reply_pipeline.rs:314:17
+   --> src\reply_pipeline.rs:352:17
     |
-314 |             let new_count = new_lines.len();
+352 |             let new_count = new_lines.len();
     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_count`
 
 warning: unnecessary `unsafe` block
@@ -467,23 +505,23 @@ warning: constant `MAX_SCAN_UP` is never used
     |           ^^^^^^^^^^^
 
 warning: fields `kb_matcher` and `kb_ctx_builder` are never read
-  --> src\reply_pipeline.rs:65:5
-   |
-64 | pub struct ReplyPipeline {
-   |            ------------- fields in this struct
-65 |     kb_matcher: KbMatcher,
-   |     ^^^^^^^^^^
-66 |     kb_ctx_builder: KbContextBuilder,
-   |     ^^^^^^^^^^^^^^
+   --> src\reply_pipeline.rs:103:5
+    |
+102 | pub struct ReplyPipeline {
+    |            ------------- fields in this struct
+103 |     kb_matcher: KbMatcher,
+    |     ^^^^^^^^^^
+104 |     kb_ctx_builder: KbContextBuilder,
+    |     ^^^^^^^^^^^^^^
 
 warning: associated function `from_whitelist` is never used
-  --> src\reply_pipeline.rs:96:12
-   |
-75 | impl ReplyPipeline {
-   | ------------------ associated function in this implementation
+   --> src\reply_pipeline.rs:134:12
+    |
+113 | impl ReplyPipeline {
+    | ------------------ associated function in this implementation
 ...
-96 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
-   |            ^^^^^^^^^^^^^^
+134 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
+    |            ^^^^^^^^^^^^^^
 
 warning: method `invalidate` is never used
   --> src\roi_cache.rs:73:12
@@ -740,4 +778,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 97 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 24 suggestions)
-    Finished `release` profile [optimized] target(s) in 11m 19s
+    Finished `release` profile [optimized] target(s) in 18m 27s
