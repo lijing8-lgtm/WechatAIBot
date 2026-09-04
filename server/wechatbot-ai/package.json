@@ -1,0 +1,15 @@
+{
+  "name": "wechatbot-ai",
+  "version": "1.0.0",
+  "description": "微客 AI 助手 智谱 GLM-4 真实代理 (替换 .NET WechatAIBot.AIProxy mock)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "axios": "^1.7.0",
+    "dotenv": "^17.4.2",
+    "express": "^4.21.0",
+    "jsonwebtoken": "^9.0.2"
+  }
+}

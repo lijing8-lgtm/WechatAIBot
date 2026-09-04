@@ -25,7 +25,7 @@ mod kb_pack;        // A13(老板 9/2 拍板 A): 行业 KB 套包加载器
 mod kb_suggest;     // A13-2(老板 9/3 拍板): 未命中→AI候选→一键采纳 成长闭环
 mod fact_card;      // A29(老板 9/3 拍板 D4/D11/D12): 上传→原子事实卡→数字回比→核对向导→kb_auto
 mod kb_context_builder; // v5.2 Phase 2
-mod kb_matcher;       // v5.2 Phase 2
+pub mod kb_matcher;  // v5.2 Phase 2 (A43: pub 化供 example 集成验证)
 mod kb_embedding;     // A40(老板 9/4 拍板): 词库坐标检索 — 远程 DashScope text-embedding-v3 双路并行
 mod limits;           // M2(老板 9/4 拍板): 分层限额引擎 — 月池+周释放+加油包, 撞墙 KB直出/留言模式
 mod main_loop;
@@ -51,7 +51,7 @@ pub use core_trigger as event_source;   // 对外别名 (核心机密保护)
 mod watcher;          // v5.2 Phase 3
 mod taskbar_actuator;  // v3.1.2 老板 8/28 12:25+ 拍板: 纯鼠标点击, 无后台程序干预 (模板匹配 + click_at)
 mod ime;
-mod rules;
+pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
 
@@ -1691,6 +1691,39 @@ pub fn run() {
                 crate::kb_pack::boot();
                 // A13-2(老板 9/3 拍板): 未命中成长闭环候选加载 (失败只 warn, 不阻塞)
                 crate::kb_suggest::boot();
+
+                // A44 (商业发布审计): 用户数据每日自动备份 — 商业产品丢 KB/配置是大事故
+                //   备份 data/{kb_general,kb_auto,persona,rules,stats}.json → data/backup/YYYY-MM-DD/
+                //   保留最近 7 份, 更早的启动时清理; 失败只 warn 不阻塞
+                {
+                    let files = ["kb_general.json", "kb_auto.json", "persona.json", "rules.json", "stats.json"];
+                    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    let backup_dir = crate::screenshot::data_path(&format!("backup/{}", date));
+                    let mut backed = 0usize;
+                    for f in files {
+                        let src = crate::screenshot::data_path(f);
+                        if src.exists() {
+                            let _ = std::fs::create_dir_all(&backup_dir);
+                            if std::fs::copy(&src, backup_dir.join(f)).is_ok() { backed += 1; }
+                        }
+                    }
+                    // 清理 7 天前的备份目录
+                    if let Ok(rd) = std::fs::read_dir(crate::screenshot::data_path("backup")) {
+                        let cutoff = chrono::Local::now() - chrono::Duration::days(7);
+                        for entry in rd.flatten() {
+                            if let Some(name) = entry.file_name().to_str() {
+                                if chrono::NaiveDate::parse_from_str(name, "%Y-%m-%d")
+                                    .map(|d| d.and_hms_opt(0,0,0).map(|t| t.and_utc().timestamp() < cutoff.timestamp()).unwrap_or(false))
+                                    .unwrap_or(false) {
+                                    let _ = std::fs::remove_dir_all(entry.path());
+                                }
+                            }
+                        }
+                    }
+                    if backed > 0 {
+                        crate::runtime_log::warn(&format!("[backup] 每日备份 OK: {} 份 → data/backup/{}", backed, date));
+                    }
+                }
 
                 // A40 (老板 9/4 拍板): 词库坐标检索初始化 + 后台 backfill
                 //   老板拍板: 双路并行取高分, 关键词 + embedding 都跑, 较高分胜出

@@ -1,0 +1,17 @@
+{
+  "name": "wechatbot-auth",
+  "version": "1.0.0",
+  "description": "微客 AI 助手 独立认证服务 - 手机号注册/登录 + 云片网 SMS + JWT (跟 dingdang-auth 解耦)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "axios": "^1.7.0",
+    "bcrypt": "^5.1.1",
+    "dotenv": "^17.4.2",
+    "express": "^4.21.0",
+    "jsonwebtoken": "^9.0.2",
+    "mysql2": "^3.11.0"
+  }
+}

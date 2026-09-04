@@ -1,4 +1,4 @@
-﻿cargo.exe :    Compiling wechat-ai-bot v0.1.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+﻿cargo.exe :    Compiling wechat-ai-bot v5.5.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 所在位置 D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_v5_diag.ps1:12 字符: 1
 + & 'C:\Users\Administrator\.cargo\bin\cargo.exe' build --release 2>&1  ...
 + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -371,53 +371,6 @@ warning: constant `MOUSEEVENTF_ABSOLUTE` is never used
 272 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
     |       ^^^^^^^^^^^^^^^^^^^^
 
-warning: constant `KEYWORD_THRESHOLD` is never used
-  --> src\kb_matcher.rs:10:11
-   |
-10 | pub const KEYWORD_THRESHOLD: f64 = 0.6;
-   |           ^^^^^^^^^^^^^^^^^
-
-warning: constant `FUZZY_THRESHOLD` is never used
-  --> src\kb_matcher.rs:13:11
-   |
-13 | pub const FUZZY_THRESHOLD: f64 = 0.5;
-   |           ^^^^^^^^^^^^^^^
-
-warning: fields `id` and `hit_count` are never read
-  --> src\kb_matcher.rs:67:9
-   |
-66 | pub struct KbEntry {
-   |            ------- fields in this struct
-67 |     pub id: i64,
-   |         ^^
-...
-71 |     pub hit_count: u32,
-   |         ^^^^^^^^^
-   |
-   = note: `KbEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during d
-ead code analysis
-
-warning: field `matched_keyword` is never read
-   --> src\kb_matcher.rs:107:9
-    |
-103 | pub struct KbMatchResult {
-    |            ------------- field in this struct
-...
-107 |     pub matched_keyword: Option<String>,
-    |         ^^^^^^^^^^^^^^^
-    |
-    = note: `KbMatchResult` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored d
-uring dead code analysis
-
-warning: associated function `find_best` is never used
-   --> src\kb_matcher.rs:258:12
-    |
-115 | impl KbMatcher {
-    | -------------- associated function in this implementation
-...
-258 |     pub fn find_best(entries: &[KbEntry], user_message: &str, min_score: f64) -> Option<KbMatchResult> {
-    |            ^^^^^^^^^
-
 warning: function `remove` is never used
    --> src\kb_embedding.rs:184:8
     |
@@ -739,5 +692,5 @@ help: use `let _ = ...` to ignore the resulting value
 118 |         let _ = DeleteDC(mem_dc);
     |         +++++++
 
-warning: `wechat-ai-bot` (lib) generated 97 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 24 suggestions)
-    Finished `release` profile [optimized] target(s) in 9m 25s
+warning: `wechat-ai-bot` (lib) generated 92 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 24 suggestions)
+    Finished `release` profile [optimized] target(s) in 18m 20s

@@ -67,3 +67,14 @@ tools/v_logo_*.png
 src-tauri/data/models/
 src-tauri/data/templates/
 
+
+# A44: 运行时数据/备份不入库 (私有仓库也保持干净)
+data/backup/
+data/runtime.log
+data/history.db
+data/quota_state.json
+data/stats.json
+data/media_send/
+data/media/
+*.exe
+!src-tauri/target/**/*.exe
