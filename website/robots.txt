@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /microai/downloads/
+
+Sitemap: https://dingdang.asia/sitemap.xml
