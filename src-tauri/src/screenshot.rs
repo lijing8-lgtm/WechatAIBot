@@ -50,3 +50,17 @@ pub fn capture_primary() -> Result<ScreenCapture, String> {
     }
     Ok(ScreenCapture { width: w, height: h, bgr, gray })
 }
+
+/// BGR 字节数组 → RGB 字节数组 (P2 复用 P1 color_ccoeff_normed 的 RgbImage 输入)
+/// 输入: (w, h, bgr: &[u8]) where len = w*h*3, 字节序 B,G,R
+/// 输出: Vec<u8> len = w*h*3, 字节序 R,G,B
+pub fn bgr_to_rgb(w: u32, h: u32, bgr: &[u8]) -> Vec<u8> {
+    let n = (w as usize) * (h as usize);
+    let mut rgb = vec![0u8; n * 3];
+    for i in 0..n {
+        rgb[i * 3]     = bgr[i * 3 + 2]; // R
+        rgb[i * 3 + 1] = bgr[i * 3 + 1]; // G
+        rgb[i * 3 + 2] = bgr[i * 3];     // B
+    }
+    rgb
+}

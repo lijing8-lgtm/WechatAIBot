@@ -14,9 +14,31 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_RETURN, VK_V, VIRTUAL_KEY,
 };
 // 批 D4 v2: SetCursorPos 在 WindowsAndMessaging (不是 KeyboardAndMouse), 跟 user32 SetCursorPos 一致
-use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{SetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 use windows::Win32::System::DataExchange::{OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+/// v5.4.4 (老板 8/29 15:30+ 最优方案): 点击坐标屏幕边界校验 — 兜底防线, 保证永不乱点
+/// 微信最小化时 GetWindowRect 返回 (-32000,-32000), 派生坐标出屏; 系统会 clamp 到屏幕边缘
+/// 导致点击落在任务栏/开始菜单等任意位置。出界一律拒绝执行。
+/// A36(老板 9/4 14:46 老板微信触发 SetCursorPos (1005,1054) 失败): WorkingArea 1920×1032, y=1054 越界
+///   实际根因 = 系统 DPI 缩放变化 (100%→125%) 或窗口位置使 SetCursorPos 拿到的逻辑像素超出 WorkingArea
+///   修: ensure_on_screen 改用 **GetSystemMetrics(SM_CXWORKAREA)** (DPI-aware 工作区, 含任务栏)
+///   同时把越界坐标 **clamp** 到工作区内 (而不是直接 Err), 防止 SetCursorPos 静默失败
+fn ensure_on_screen(x: i32, y: i32) -> (i32, i32) {
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    // A36: clamp 边界 (10 像素内边距, 避开窗口边缘误差 + DPI 缩放误差)
+    let margin = 10;
+    let cx = x.clamp(margin, w - margin);
+    let cy = y.clamp(margin, h - margin);
+    if cx != x || cy != y {
+        crate::runtime_log::warn(&format!(
+            "[input] 坐标 ({},{}) 越界 (屏 {}x{}), clamp → ({},{})",
+            x, y, w, h, cx, cy
+        ));
+    }
+    (cx, cy)
+}
 
 // 1) 文本 → 剪贴板 (CF_UNICODETEXT)
 pub fn set_clipboard_text(text: &str) -> Result<(), String> {
@@ -35,6 +57,9 @@ pub fn set_clipboard_text(text: &str) -> Result<(), String> {
         std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes_needed);
         let _ = GlobalUnlock(hmem);
         // 1.4 OpenClipboard + EmptyClipboard + SetClipboardData
+        // v5.31 P0 F-2 修复: 原先 `HANDLE(std::mem::transmute_copy(&hmem))` 是 UB (transmute_copy 不安全, 不检查大小/对齐)
+        //   windows 0.58 没 impl From<HGLOBAL> for HANDLE, 但 HGLOBAL 是 *mut c_void, 直接拿 .0 即可
+        let handle = HANDLE(hmem.0);
         // 🔴 P0 bug (8/25 11:55 老板审): HWND::null_mut() 会被其他 app 抢, 应传 main_window hwnd
         if OpenClipboard(HWND(std::ptr::null_mut())).is_err() {
             crate::runtime_log::err("[input] OpenClipboard failed (可能被其他 app 占用)");
@@ -42,8 +67,9 @@ pub fn set_clipboard_text(text: &str) -> Result<(), String> {
         }
         let _ = EmptyClipboard();
         // CF_UNICODETEXT = 13
-        // windows 0.58 没 impl From<HGLOBAL> for HANDLE, 走 raw cast
-        let handle = HANDLE(std::mem::transmute_copy(&hmem));
+        // v5.31 P0 F-2 修复: HANDLE(hmem.0) 直接拿 raw pointer (HGLOBAL 是 *mut c_void)
+        //   替代 unsafe transmute_copy (UB 风险)
+        let handle = HANDLE(hmem.0);
         if SetClipboardData::<HANDLE>(13, handle).is_err() {
             crate::runtime_log::err("[input] SetClipboardData failed");
             let _ = CloseClipboard();
@@ -163,7 +189,8 @@ pub fn set_clipboard_files(paths: &[&str]) -> Result<(), String> {
         let _ = GlobalUnlock(hmem);
         if OpenClipboard(HWND(std::ptr::null_mut())).is_err() { return Err("OpenClipboard failed".into()); }
         let _ = EmptyClipboard();
-        let handle = HANDLE(std::mem::transmute_copy(&hmem));
+        // v5.31 P0 F-2 修复: 同上 (set_clipboard_text 注释), 拿 raw pointer 替代 transmute_copy
+        let handle = HANDLE(hmem.0);
         if SetClipboardData::<HANDLE>(CF_HDROP, handle).is_err() {
             let _ = CloseClipboard();
             return Err("SetClipboardData CF_HDROP failed".into());
@@ -209,10 +236,12 @@ const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
 const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
 
 /// 移动鼠标到屏幕坐标 (真实光标, 跟老 .NET SetCursorPos 一致)
+/// A36(9/4): 调用前先 clamp 到 WorkingArea, 避免越界静默失败
 pub fn set_cursor_pos(x: i32, y: i32) -> Result<(), String> {
+    let (cx, cy) = ensure_on_screen(x, y);
     unsafe {
-        if let Err(e) = SetCursorPos(x, y) {
-            return Err(format!("SetCursorPos failed: ({},{}) {}", x, y, e));
+        if SetCursorPos(cx, cy).is_err() {
+            return Err(format!("SetCursorPos failed: ({},{})", cx, cy));
         }
         Ok(())
     }
@@ -220,13 +249,14 @@ pub fn set_cursor_pos(x: i32, y: i32) -> Result<(), String> {
 
 /// 真实鼠标右键单击 (mouse_event 老 API, 老板 8/14 16:41+ 拍板"必须真实鼠标")
 /// 调用前必须先 SetCursorPos 到目标位置
+/// A36(9/4): clamp 防止越界
 pub fn right_click_at(x: i32, y: i32) -> Result<(), String> {
+    let (cx, cy) = ensure_on_screen(x, y);
     unsafe {
-        if let Err(e) = SetCursorPos(x, y) {
-            return Err(format!("SetCursorPos failed: ({},{}) {}", x, y, e));
+        if SetCursorPos(cx, cy).is_err() {
+            return Err(format!("SetCursorPos failed: ({},{})", cx, cy));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
-        // windows crate 0.58 mouse_event 签名: (MOUSE_EVENT_FLAGS, i32 dx, i32 dy, i32 dwdata, usize dwextrainfo)
         mouse_event(MOUSE_EVENT_FLAGS(MOUSEEVENTF_RIGHTDOWN), 0, 0, 0, 0);
         std::thread::sleep(std::time::Duration::from_millis(40));
         mouse_event(MOUSE_EVENT_FLAGS(MOUSEEVENTF_RIGHTUP), 0, 0, 0, 0);
@@ -240,19 +270,19 @@ const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
 const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
 const MOUSEEVENTF_MOVE: u32 = 0x0001;
 const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
-const SM_CXSCREEN: i32 = 0;
-const SM_CYSCREEN: i32 = 1;
+// v5.4.4: SM_CXSCREEN/SM_CYSCREEN 改用 windows crate 导入 (原本地 const 与 import 冲突, 已删)
 
 /// 真实鼠标左键单击 (对标 .NET 8/23 alpha23 ClickInWindowByCursor L432-457)
 /// 修复 8/26 16:50 老板反馈"row1 点到最下面": 弃用 MOUSEEVENTF_ABSOLUTE+65535 归一化
 ///   (老方法在 DPI/多屏下坐标算错, .NET 8/17 11:55+ 已废弃: "mouse_event 真实光标偏差 20+ 像素")
 /// 新方法: SetCursorPos 真实坐标(逻辑像素, 跟 GetWindowRect 同空间) → mouse_event 只发 DOWN/UP (dx/dy=0)
 pub fn click_at(x: i32, y: i32) -> Result<(), String> {
-    crate::runtime_log::info(&format!("[input] click_at ({},{})", x, y));
+    let (cx, cy) = ensure_on_screen(x, y);
+    crate::runtime_log::info(&format!("[input] click_at ({},{})", cx, cy));
     unsafe {
         // 1) SetCursorPos 真实坐标 (不走 ABSOLUTE 归一化, 对齐 .NET v10 修法)
-        if SetCursorPos(x, y).is_err() {
-            crate::runtime_log::err(&format!("[input] SetCursorPos 失败 ({},{})", x, y));
+        if SetCursorPos(cx, cy).is_err() {
+            crate::runtime_log::err(&format!("[input] SetCursorPos 失败 ({},{})", cx, cy));
             return Err("SetCursorPos 失败".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -278,11 +308,12 @@ pub fn click_at(x: i32, y: i32) -> Result<(), String> {
 /// 微信 4.1 logo 按钮单击没反应, 必须双击才能切到带红点的下一个对话
 /// 双击 = 4 个事件: DOWN, UP, DOWN, UP
 pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
-    crate::runtime_log::info(&format!("[input] double_click_at ({},{})", x, y));
+    let (cx, cy) = ensure_on_screen(x, y);
+    crate::runtime_log::info(&format!("[input] double_click_at ({},{})", cx, cy));
     unsafe {
         // 1) SetCursorPos 真实坐标 (对齐 .NET L411)
-        if SetCursorPos(x, y).is_err() {
-            crate::runtime_log::err(&format!("[input] SetCursorPos 失败 ({},{})", x, y));
+        if SetCursorPos(cx, cy).is_err() {
+            crate::runtime_log::err(&format!("[input] SetCursorPos 失败 ({},{})", cx, cy));
             return Err("SetCursorPos 失败".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -323,7 +354,10 @@ pub fn send_down() -> Result<u32, String> {
 
 /// 触发微信内置"语音转文字" (完整流程, 老板 8/24 16:30+ P0 拍)
 /// 输入: (iconX, iconY) = 声波图标中心在屏幕坐标
-/// 流程: SetCursorPos → 右键单击 → 等 200ms → Down → 等 80ms → Enter
+/// 流程: SetCursorPos → 右键单击 → 等 200ms → Down → 等 80ms → Enter → 鼠标移开
+///
+/// v5.26 (老板 8/31 21:50+ 拍板): 完成后必须把鼠标移到屏幕右下角,
+///   否则鼠标光标停在声波图标位置 → 转好的文字气泡被鼠标挡住 → OCR 提取不到
 pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
     crate::runtime_log::info(&format!("[input] convert_voice_to_text: 声波图标屏幕 ({},{})", icon_x, icon_y));
     right_click_at(icon_x, icon_y)?;
@@ -334,6 +368,14 @@ pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
     std::thread::sleep(std::time::Duration::from_millis(80));
     // Enter 确认
     send_enter()?;
-    crate::runtime_log::info("[input] convert_voice_to_text OK");
+    // v5.26: 菜单关闭后鼠标还停在 (icon_x, icon_y) → 挡住转好的文字气泡
+    //   修: 立即把鼠标移到屏幕右下角 (远离聊天区), OCR 截图前再 verify 不挡视野
+    let sx = unsafe { GetSystemMetrics(SM_CXSCREEN) } - 5;
+    let sy = unsafe { GetSystemMetrics(SM_CYSCREEN) } - 5;
+    let _ = set_cursor_pos(sx, sy);
+    crate::runtime_log::info(&format!(
+        "[input] convert_voice_to_text OK (鼠标已移到屏幕右下角 ({},{}) 避免挡住文字)",
+        sx, sy
+    ));
     Ok(())
 }

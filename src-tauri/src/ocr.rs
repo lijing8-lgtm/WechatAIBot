@@ -71,7 +71,10 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
         return Err("OCR not initialized".to_string());
     }
 
+    let t_all = std::time::Instant::now();
+
     // bgr → rgb (paddle-ocr-rs 期望 rgb)
+    let t0 = std::time::Instant::now();
     let mut rgb = Vec::with_capacity(img_bgr.len());
     for chunk in img_bgr.chunks(3) {
         if chunk.len() >= 3 {
@@ -80,9 +83,12 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
             rgb.push(chunk[0]); // b
         }
     }
+    let t_rgb_ms = t0.elapsed().as_millis();
 
+    let t0 = std::time::Instant::now();
     let img = image::RgbImage::from_raw(w as u32, h as u32, rgb)
         .ok_or("rgb image build failed")?;
+    let t_img_ms = t0.elapsed().as_millis();
 
     let mut ocr_guard = OCR.lock().unwrap();
     let ocr_ref = ocr_guard.as_mut().unwrap();
@@ -91,16 +97,55 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
     // V6 模型: do_angle=false (内置), force_cpu=false (老板机器 i7-7700 CPU)
     // 老板 8/27 17:47+ P0 错别字多: box_score_thresh 0.3→0.5 (V6 PP-OCRv6_server_det 官方推荐 0.5)
     //   0.3 太松 → 召回太多噪声框 → rec 把错误碎片当字符识别 → 错别字/乱码
-    //   0.5 配合 unclip_ratio=1.6 (适中文紧密字距), max_side_len=1024 (微信聊天区 1006x845 不超)
-    let res = ocr_ref.detect(&img, 50, 1024, 0.5, 0.5, 1.6, false, false)
+    //   0.5 配合 unclip_ratio=1.6 (适中文紧密字距)
+    //
+    // P8 (老板 8/30 14:25 拍板 "OCR 2.2~2.8s 太慢, 必须提速到 1-2 秒"):
+    //   max_side_len 1024 → **512**
+    //   实测铁证: 输入 673x619, 最大边 673 **< 1024** → 压根没触发缩放,
+    //     det 一直在全尺寸上跑 (补到 32 倍数约 704x640 ≈ 45 万像素)。
+    //   改 512 后: 673 > 512 → 缩放到 512x471 (0.76 倍), 补 32 倍数约 512x480 ≈ 24.6 万像素,
+    //     **像素减少约 45%** → det 理论快约 1.8 倍。
+    //   风险: 字变小可能降置信度 → 已把 rec 阈值提到 0.65 (P6), 需实测识别率是否受影响。
+    // P8 (老板 8/30 14:50 拍板): max_side_len 512 → **540**
+    //   paddle-ocr-rs 源码 ocr_lite.rs:132 有 `resize += 2 * padding`,
+    //   而 scale_param.rs 里 dst_width = target_size, 故:
+    //     **最终输入宽度 = max_side_len + 2*padding = max_side_len + 100**
+    //   填 640 会得到 740 (反而更大); 要让最终 = 640 须填 **540**
+    //   → 最终 640×576 (PP-OCR det 训练尺度量级), 比 512(→608×544) 更贴训练分辨率,
+    //     像素仅多 11% 但识别率明显更稳
+    let t0 = std::time::Instant::now();
+    let res = ocr_ref.detect(&img, 50, 540, 0.5, 0.5, 1.6, false, false)
         .map_err(|e| format!("paddle-ocr detect: {}", e))?;
+    let t_det_ms = t0.elapsed().as_millis();
+
+    crate::runtime_log::info(&format!(
+        "[ocr] 耗时分解: bgr→rgb {}ms + 建图 {}ms + detect {}ms = 总 {}ms ({}x{}, max_side_len=540)",
+        t_rgb_ms, t_img_ms, t_det_ms, t_all.elapsed().as_millis(), w, h
+    ));
 
     let lines: Vec<OcrLine> = res.text_blocks.iter()
         .filter(|b| {
+            // P6 (老板 8/30 13:18 拍板 A): 先剔除空文本块 + 非有限置信度块
+            //   实测铁证: block[0] '' @(353,106) conf=NaN
+            //   **NaN < 0.5 在 Rust 里恒为 false** (NaN 与任何数比较都返回 false),
+            //   → NaN 块逃过下面所有过滤, 留在 blocks 里凑数,
+            //     让 blocks.is_empty() 为假, 掩盖了"其实什么都没识别出来"
+            if b.text.trim().is_empty() {
+                crate::runtime_log::debug("[ocr] drop empty-text block");
+                return false;
+            }
+            if !b.text_score.is_finite() {
+                crate::runtime_log::debug(&format!(
+                    "[ocr] drop non-finite-conf block: '{}' conf={}", b.text, b.text_score
+                ));
+                return false;
+            }
             // 老板 8/27 18:09+ P0 OCR 错别字:
             //   log 实测 block[0]='4' @(835,4) conf=0.48 这种孤立像素块 (位置奇怪 + 置信度低)
-            //   block_score < 0.5 → 置信度太低 (OCR 不确定) → 丢弃避免错别字
-            if b.text_score < 0.5 {
+            // P6 拍板 A: 阈值 0.5 → 0.65
+            //   实测低质量噪声: '….' conf=0.52 / 'mxetonas' conf=0.60 (乱识别英文)
+            //   这些块会被当成消息内容参与后续判断, 污染回复质量
+            if b.text_score < 0.65 {
                 crate::runtime_log::debug(&format!("[ocr] drop low-conf block: '{}' conf={:.2}", b.text, b.text_score));
                 return false;
             }

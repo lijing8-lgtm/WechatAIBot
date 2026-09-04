@@ -166,79 +166,11 @@ pub fn check_rect_changed() -> bool {
     }
 }
 
-// ── v5.2.1 (老板 8/25 02:02+ 拍"先激活微信窗口再走 pipeline") ──
-// 立即回复 / 事件触发 都先调这个, 把微信带到前台 (等效点击任务栏图标):
-//   1. 最小化 → SW_RESTORE
-//   2. 不在前台 → Alt trick 解前台锁 + SetForegroundWindow
-//   3. 还不行 → minimize + restore 强制切换 (经典 trick, 等效任务栏点击)
-//   4. 等 400ms 窗口重绘稳定再截图
-pub fn activate_wechat_window() -> Result<(), String> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        keybd_event, VK_MENU, KEYEVENTF_KEYUP,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, IsIconic, SetForegroundWindow,
-        ShowWindow, SW_MINIMIZE, SW_RESTORE,
-    };
-
-    // 老板 8/25 11:50+ 拍板: 别再硬编码 FindWindowW("WeChatMainWndForPC")
-    // 改用 watcher::find_wechat_main_window() (EnumWindows + 进程名 + title.contains("微信"))
-    // 老板 8/27 02:25+ 拍板: activate_wechat_window 找不到主窗口仅写 runtime_log, 不通知用户
-    let hwnd = crate::watcher::find_wechat_main_window()
-        .ok_or_else(|| {
-            crate::runtime_log::err("[calibrate] activate_wechat_window: 找不到微信主窗口");
-            "找不到微信主窗口".to_string()
-        })?;
-    crate::runtime_log::info(&format!("[calibrate] activate_wechat_window: hwnd=0x{:X}", hwnd.0 as usize));
-    unsafe {
-
-        // 1) 最小化了 → 恢复
-        if IsIconic(hwnd).as_bool() {
-            crate::runtime_log::info("[calibrate] 步骤1: 窗口最小化中, SW_RESTORE");
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        } else {
-            crate::runtime_log::info("[calibrate] 步骤1: 窗口未最小化, 跳过");
-        }
-
-        // 2) 不在前台 → 激活
-        if GetForegroundWindow() != hwnd {
-            crate::runtime_log::info("[calibrate] 步骤2: 窗口不在前台, 激活 (Alt trick + SetForegroundWindow)");
-            // Alt trick: 按住 Alt 让本进程获得 SetForegroundWindow 权限
-            keybd_event(VK_MENU.0 as u8, 0, Default::default(), 0);
-            let _ = SetForegroundWindow(hwnd);
-            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-
-            // 3) 还不行 → minimize+restore 强制前台 (等效任务栏点击)
-            if GetForegroundWindow() != hwnd {
-                crate::runtime_log::warn("[calibrate] 步骤3: SetForegroundWindow 失败, 用 minimize+restore trick");
-                let _ = ShowWindow(hwnd, SW_MINIMIZE);
-                std::thread::sleep(std::time::Duration::from_millis(120));
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            } else {
-                crate::runtime_log::info("[calibrate] 步骤3: Alt trick OK");
-            }
-
-            // 等前台切换生效 (最多 1s)
-            for _ in 0..10 {
-                if GetForegroundWindow() == hwnd { break; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            if GetForegroundWindow() != hwnd {
-                crate::runtime_log::err("[calibrate] 无法把微信带到前台");
-                return Err("无法把微信带到前台".into());
-            }
-        } else {
-            crate::runtime_log::info("[calibrate] 步骤2: 窗口已在前台, 跳过");
-        }
-
-        // 4) 等窗口重绘稳定 (截图/OCR 需要)
-        crate::runtime_log::info("[calibrate] 步骤4: 等 400ms 重绘稳定");
-        std::thread::sleep(std::time::Duration::from_millis(400));
-    }
-    crate::runtime_log::info("[calibrate] activate_wechat_window OK");
-    Ok(())
-}
+// ── v5.4.4 (老板 8/29 14:10+ 铁令): activate_wechat_window 已删除 ──
+//   旧实现 (SW_RESTORE + SwitchToThisWindow + SetForegroundWindow + minimize/restore trick)
+//   是任务栏点击之外的激活方法, 反复触发导致微信渲染线程挂死 (老板实测)。
+//   激活统一走 crate::taskbar_actuator::click_wechat_taskbar_icon (纯任务栏图标点击)。
+//   调用方: run_now (lib.rs) 已改为 taskbar_actuator。
 
 fn now_unix() -> i64 {
     std::time::SystemTime::now()

@@ -20,12 +20,37 @@
 //   - 老板 8/15 01:19+ 实测 input box 高 138 恒定
 //   - 老板 8/27 01:57+ "微信界面右边边框的宽度永远不变, 下方边框的宽度也不变, 顶部稍宽的边框高度也永远不变"
 
-/// 微信 4.x 固定值 (100% DPI, 老板 8/15 实测)
-pub const INPUT_BOX_HEIGHT: i32 = 138;       // 老板 8/15 01:19+ 实测恒定
-pub const CHAT_LIST_WIDTH: i32 = 311;        // 老板 8/15 01:46+ 实测 308-311
-pub const NAV_BAR_HEIGHT: i32 = 30;          // 老板 8/15 01:46+ 实测 30-40
-pub const RIGHT_BORDER_WIDTH: i32 = 2;       // 硬编码 (跟 .NET v11 一致)
-pub const BOTTOM_BORDER_HEIGHT: i32 = 5;     // 老板 8/15 01:46+ 实测 窗口底-5
+/// 微信 4.x 固定值 (100% DPI, 老板 8/27 22:35+ 拍板修正)
+///   - 老板 8/15 01:19+ 实测 INPUT_BOX_HEIGHT = 138 像素 (固定常量, 跟窗口尺寸无关)
+///   - 老板 8/27 22:35+ 拍板: "输入框高度138像素" → INPUT_BOX_HEIGHT = 138
+///   - 老板 8/27 22:33+ 三图实测:
+///     * CHAT_LIST_WIDTH = 280 (旧 311 多算 31px 把 "李" 字裁掉)
+///     * NAV_BAR_HEIGHT = 32 (旧 30 漏算 2px)
+///     * RIGHT_BORDER_WIDTH = 4 (旧 2 漏算 2px chrome 拖影)
+///     * BOTTOM_BORDER_HEIGHT = 5 (保持)
+pub const INPUT_BOX_HEIGHT: i32 = 138;       // 老板 8/15 01:19+ 实测 + 8/27 22:35+ 拍板确认
+pub const CHAT_LIST_WIDTH: i32 = 280;        // 老板 8/27 22:33+ 三图实测 279-280
+pub const NAV_BAR_HEIGHT: i32 = 32;          // 老板 8/27 22:33+ 三图实测 30-33
+pub const RIGHT_BORDER_WIDTH: i32 = 4;       // 老板 8/27 22:33+ 三图实测 3-4
+pub const BOTTOM_BORDER_HEIGHT: i32 = 5;     // 保持
+/// nav bar 文字区下边界 (含 "李先生" 标题), 给 extract_chat_title 单独 OCR 用
+/// 老板 8/27 22:33+ 三图实测: nav bar 文字区 y=32..70
+pub const NAV_BAR_TEXT_BOTTOM: i32 = 70;
+
+/// 老板 8/28 17:58+ 拍板 B: chat_title 提取区域 (按老板画框实测)
+///   旧 ROI: y∈[32, 70] 整宽 (会包含搜索框 + 右侧按钮)
+///   新 ROI: y∈[15, 60] 中间 1/3 宽 (只取标题文字, 跳过搜索框和右侧按钮)
+///   旧 NAV_BAR_HEIGHT=32 漏算了标题顶部 ~17px, 导致 "(94)" 等数字被裁
+///   X 比例裁剪: 跳过左侧搜索框 (x<30%*w) 和右侧按钮 (x>70%*w)
+///
+/// v5.29 (老板 8/31 22:11+ 拍板): X_LEFT 改绝对值 (chat list 右边沿 + 5px),
+///   之前 w*0.30 是相对比例, 窗口变大后 x_left 也变大 (971→291, 1064→319),
+///   导致标题块 (绝对 x≈291) 被错误过滤掉 (老板实测 1064 窗口 OCR 识别到
+///   '超盒算NB-...' x=291, 但 x_left=319 把它排除). 用绝对值后任意宽度都 OK.
+pub const CHAT_TITLE_Y_TOP: i32 = 15;
+pub const CHAT_TITLE_Y_BOTTOM: i32 = 60;
+pub const CHAT_TITLE_X_LEFT: i32 = 285;       // CHAT_LIST_WIDTH (280) + 5 padding, 跟窗口宽度无关
+pub const CHAT_TITLE_X_RIGHT_OFFSET: i32 = 110; // v5.40+ (老板 9/3 17:42+): 旧=2 → 110, 避开右侧 [×][□][─] 三图标 (实测约 90~110px), 否则 OCR 会把窗口按钮识别为字 (log 实锤 "群名(64)" 末尾多了 "目" 字)
 
 /// ROI 检测最小窗口尺寸 (老板 8/27 02:11+ 拍板 P2: 800x600)
 /// 微信窗口小于这个尺寸 → 直接报错, 提示用户把窗口拉大到 ≥800x600
@@ -105,7 +130,7 @@ pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>) -> Option<R
 
     // 小窗口: 不要 fallback (老板 8/27 02:07+ 拍板), 直接报错 + 信息流提示
     let msg = format!(
-        "微信窗口太小 ({}x{}), 请把窗口拉大到 ≥{}x{} (侧边栏联系人不消失, ROI 才准)",
+        "微信窗口太小 ({}x{}), 请把窗口拉大到 ≥{}x{} (侧边栏联系人列表要可见)",
         w, h, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT
     );
     crate::runtime_log::err(&format!("[roi] ❌ {}", msg));
@@ -141,11 +166,20 @@ mod tests {
         let roi = detect(&gray, None).expect("1236x916 >= 800x600");
         assert_eq!(roi.left, 311);
         assert_eq!(roi.top, 30);
-        assert_eq!(roi.right, 1234);  // 1236 - 2
+        assert_eq!(roi.right, 806);  // 916 - 110 (v5.40+: 旧 1234=1236-2, 老板 9/3 拍板缩右侧避 [×][□][─])
         assert_eq!(roi.input_box_bottom_y, 911);  // 916 - 5
         assert_eq!(roi.bottom, 773);  // 911 - 138
         assert_eq!(roi.method, "v11_hardcoded");
         assert_eq!(roi.confidence, 1.0);
+    }
+
+    #[test]
+    fn detects_hardcoded_roi_1064_width() {
+        // v5.40+ (老板 9/3 17:42+ 拍板): 1064 宽窗口 roi.right = 954 (1064-110)
+        // 修复 log "群名(64)" OCR 末尾多 "目" 字 (右侧 [×][□][─] 被吃进 ROI)
+        let gray = image::GrayImage::new(1064, 916);
+        let roi = detect(&gray, None).expect("1064x916 >= 800x600");
+        assert_eq!(roi.right, 954);  // 1064 - 110, 必须避开右侧三个窗口按钮
     }
 
     #[test]

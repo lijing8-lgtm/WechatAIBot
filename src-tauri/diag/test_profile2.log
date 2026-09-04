@@ -1,0 +1,14 @@
+﻿cargo.exe : error: unexpected argument '--no-capture' found
+所在位置 行:451 字符: 1
++ & 'C:\Users\Administrator\.cargo\bin\cargo.exe' test --lib --no-captu ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (error: unexpect...-capture' found:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+  tip: a similar argument exists: '--features'
+  tip: to pass '--no-capture' as a value, use '-- --no-capture'
+
+Usage: cargo.exe test --lib --features <FEATURES> [TESTNAME] [-- [ARGS]...]
+
+For more information, try '--help'.

@@ -112,6 +112,20 @@ pub fn profile_set_user(chat_id: &str, user_profile: String) -> Result<Profile, 
     Ok(out)
 }
 
+/// v5.18 (老板 8/31 18:35+ 拍板): 手动删除联系人 (无需聊天触发, 老板主动维护)
+///   客户可手动添加不存在的联系人画像 (profile_set_user 会自动创建空 profile),
+///   删除时直接清掉 JSON 文件 + 内存条目
+pub fn profile_delete(chat_id: &str) -> Result<(), String> {
+    let mut m = PROFILES.write();
+    m.remove(chat_id);
+    drop(m);
+    let path = profile_path(chat_id);
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(|e| format!("删除 profile 文件失败: {}", e))?;
+    }
+    Ok(())
+}
+
 /// 记录一次对话消息数 (主循环调用)
 pub fn profile_touch(chat_id: &str) {
     let mut m = PROFILES.write();
@@ -155,6 +169,7 @@ pub fn profile_generate_ai(chat_id: &str) {
             chat_id: format!("profile:{}", now_unix()),
             reply_style: "concise".into(),
             ai_name: "画像".into(),
+            images: vec![],
         }) {
             Ok(r) => r,
             Err(_) => return,

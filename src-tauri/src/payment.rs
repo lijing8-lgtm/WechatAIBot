@@ -1,8 +1,16 @@
 // payment.rs - 虎皮椒支付客户端 (走 wechatbot-payment 4470)
 // 老板 8/25 拍板: 套餐 ¥39 / ¥99 / ¥299, 走虎皮椒微信支付
 // 所有调用都依赖 wechatbot-auth 4460 颁发的 HS256 JWT (auth_jwt)
+// A38 (发布安全): 默认 payment_url base64 编码, 防 strings 静态提取品牌/云端
 use serde_json::Value;
 use std::time::Duration;
+
+const DEFAULT_PAYMENT_URL_B64: &str = "aHR0cHM6Ly9kaW5nZGFuZy5hc2lhL3dlY2hhdGJvdC9wYXltZW50";
+
+fn b64_dec(s: &str) -> String {
+    use base64::Engine;
+    String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(s).unwrap_or_default()).into_owned()
+}
 
 fn read_payment_url() -> String {
     let path = crate::screenshot::data_path("config.json");
@@ -13,7 +21,7 @@ fn read_payment_url() -> String {
             }
         }
     }
-    "https://dingdang.asia/wechatbot/payment".to_string()
+    b64_dec(DEFAULT_PAYMENT_URL_B64)
 }
 
 fn read_auth_jwt() -> Option<String> {

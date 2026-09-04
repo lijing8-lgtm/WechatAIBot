@@ -1,0 +1,615 @@
+﻿
+> wechat-ai-bot-frontend@0.1.0 build
+> vite build
+
+[36mvite v6.4.3 [32mbuilding for production...[36m[39m
+transforming...
+node.exe : 22:50:50 [vite-plugin-svelte] src/App.svelte:883:12 A form label must be associated with a control
+所在位置 行:1 字符: 1
++ & "C:\Users\Administrator\.workbuddy\binaries\node\versions\22.22.2/n ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (22:50:50 [vite-... with a control:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+https://svelte.dev/e/a11y_label_has_associated_control
+881:           <h2 class="auth-title">登录</h2>
+882:           <div class="auth-field">
+883:             <label>手机号</label>
+                                   ^
+884:             <input type="tel" placeholder="请输入手机号" bind:value={authPhoneInput} maxlength="11" />
+885:           </div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:887:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+885:           </div>
+886:           <div class="auth-field">
+887:             <label>密码</label>
+                                  ^
+888:             <input type="password" placeholder="请输入密码" bind:value={authPwdInput} />
+889:           </div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:904:12 Visible, non-interactive element `<a>` with a click event must be a
+ccompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a
+>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+902:           </button>
+903:           <div class="auth-forgot">
+904:             <a onclick={() => { authView = "forgot"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2
+ = ""; authSmsCode = ""; }}>忘记密码?</a>
+                                                                                                                       
+                                     ^
+905:           </div>
+906:           <div class="auth-switch">
+22:50:50 [vite-plugin-svelte] src/App.svelte:904:12 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+902:           </button>
+903:           <div class="auth-forgot">
+904:             <a onclick={() => { authView = "forgot"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2
+ = ""; authSmsCode = ""; }}>忘记密码?</a>
+                                                                                                                       
+                                     ^
+905:           </div>
+906:           <div class="auth-switch">
+22:50:50 [vite-plugin-svelte] src/App.svelte:904:12 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+902:           </button>
+903:           <div class="auth-forgot">
+904:             <a onclick={() => { authView = "forgot"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2
+ = ""; authSmsCode = ""; }}>忘记密码?</a>
+                                                                                                                       
+                                     ^
+905:           </div>
+906:           <div class="auth-switch">
+22:50:50 [vite-plugin-svelte] src/App.svelte:907:19 Visible, non-interactive element `<a>` with a click event must be a
+ccompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a
+>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+905:           </div>
+906:           <div class="auth-switch">
+907:             还没有账号? <a onclick={() => { authView = "register"; authErr = ""; authNote = ""; }}>立即注册</a>
+                                                                                                           ^
+908:           </div>
+909: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:907:19 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+905:           </div>
+906:           <div class="auth-switch">
+907:             还没有账号? <a onclick={() => { authView = "register"; authErr = ""; authNote = ""; }}>立即注册</a>
+                                                                                                           ^
+908:           </div>
+909: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:907:19 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+905:           </div>
+906:           <div class="auth-switch">
+907:             还没有账号? <a onclick={() => { authView = "register"; authErr = ""; authNote = ""; }}>立即注册</a>
+                                                                                                           ^
+908:           </div>
+909: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:913:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+911:           <h2 class="auth-title">注册账号</h2>
+912:           <div class="auth-field">
+913:             <label>手机号</label>
+                                   ^
+914:             <input type="tel" placeholder="请输入手机号" bind:value={authPhoneInput} maxlength="11" />
+915:           </div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:917:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+915:           </div>
+916:           <div class="auth-field sms">
+917:             <label>验证码</label>
+                                   ^
+918:             <div class="sms-row">
+919:               <input type="text" placeholder="6 位验证码" bind:value={authSmsCode} maxlength="6" />
+22:50:50 [vite-plugin-svelte] src/App.svelte:926:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+924:           </div>
+925:           <div class="auth-field">
+926:             <label>密码 (至少 6 位, 含字母数字)</label>
+                                                  ^
+927:             <input type="password" placeholder="请设置密码" bind:value={authPwdInput} />
+928:           </div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:940:18 Visible, non-interactive element `<a>` with a click event must be a
+ccompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a
+>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+938:           </button>
+939:           <div class="auth-switch">
+940:             已有账号? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; }}>直接登录</a>
+                                                                                                       ^
+941:           </div>
+942: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:940:18 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+938:           </button>
+939:           <div class="auth-switch">
+940:             已有账号? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; }}>直接登录</a>
+                                                                                                       ^
+941:           </div>
+942: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:940:18 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+938:           </button>
+939:           <div class="auth-switch">
+940:             已有账号? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; }}>直接登录</a>
+                                                                                                       ^
+941:           </div>
+942: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:947:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+945:           <h2 class="auth-title">重置密码</h2>
+946:           <div class="auth-field">
+947:             <label>手机号</label>
+                                   ^
+948:             <input type="tel" placeholder="请输入手机号" bind:value={authPhoneInput} maxlength="11" />
+949:           </div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:951:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+949:           </div>
+950:           <div class="auth-field sms">
+951:             <label>验证码</label>
+                                   ^
+952:             <div class="sms-row">
+953:               <input type="text" placeholder="6 位验证码" bind:value={authSmsCode} maxlength="6" />
+22:50:50 [vite-plugin-svelte] src/App.svelte:960:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+958:           </div>
+959:           <div class="auth-field">
+960:             <label>新密码 (至少 6 位, 含字母数字)</label>
+                                                   ^
+961:             <input type="password" placeholder="请输入新密码" bind:value={authPwdInput} />
+962:           </div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:964:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+962:           </div>
+963:           <div class="auth-field">
+964:             <label>确认新密码</label>
+                                     ^
+965:             <input type="password" placeholder="请再次输入新密码" bind:value={authPwdInput2} />
+966:           </div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:973:19 Visible, non-interactive element `<a>` with a click event must be a
+ccompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a
+>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+971:           </button>
+972:           <div class="auth-switch">
+973:             想起密码了? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; authPwdInput = ""; authPwd
+Input2 = ""; authSmsCode = ""; }}>返回登录</a>
+                                                                                                                       
+                                          ^
+974:           </div>
+975:         {/if}
+22:50:50 [vite-plugin-svelte] src/App.svelte:973:19 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+971:           </button>
+972:           <div class="auth-switch">
+973:             想起密码了? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; authPwdInput = ""; authPwd
+Input2 = ""; authSmsCode = ""; }}>返回登录</a>
+                                                                                                                       
+                                          ^
+974:           </div>
+975:         {/if}
+22:50:50 [vite-plugin-svelte] src/App.svelte:973:19 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+971:           </button>
+972:           <div class="auth-switch">
+973:             想起密码了? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; authPwdInput = ""; authPwd
+Input2 = ""; authSmsCode = ""; }}>返回登录</a>
+                                                                                                                       
+                                          ^
+974:           </div>
+975:         {/if}
+22:50:50 [vite-plugin-svelte] src/App.svelte:986:4 Visible, non-interactive element `<div>` with a click event must be 
+accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<
+a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+984:   <!-- 批 A v4: 套餐购买弹窗 -->
+985:   {#if showQrDialog && orderResult}
+986:     <div class="qr-overlay" onclick={() => showQrDialog = false}>
+               ^
+987:       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
+988:         <h2>扫码支付</h2>
+22:50:50 [vite-plugin-svelte] src/App.svelte:986:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+984:   <!-- 批 A v4: 套餐购买弹窗 -->
+985:   {#if showQrDialog && orderResult}
+986:     <div class="qr-overlay" onclick={() => showQrDialog = false}>
+               ^
+987:       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
+988:         <h2>扫码支付</h2>
+22:50:50 [vite-plugin-svelte] src/App.svelte:987:6 Visible, non-interactive element `<div>` with a click event must be 
+accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<
+a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+985:   {#if showQrDialog && orderResult}
+986:     <div class="qr-overlay" onclick={() => showQrDialog = false}>
+987:       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
+                 ^
+988:         <h2>扫码支付</h2>
+989:         <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.name}</p>
+22:50:50 [vite-plugin-svelte] src/App.svelte:987:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+985:   {#if showQrDialog && orderResult}
+986:     <div class="qr-overlay" onclick={() => showQrDialog = false}>
+987:       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
+                 ^
+988:         <h2>扫码支付</h2>
+989:         <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.name}</p>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1102:12 Visible, non-interactive element `<div>` with a click event must b
+e accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or 
+`<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+1100:         {:else}
+1101:           {#each profiles.slice(0, 8) as p (p.chat_id)}
+1102:             <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profi
+le || ""; profileNote = ""; }}>
+                        ^
+1103:               <div class="profile-info">
+1104:                 <span class="profile-name">{p.chat_id.replace(/^wechat:/, '')}</span>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1102:12 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+1100:         {:else}
+1101:           {#each profiles.slice(0, 8) as p (p.chat_id)}
+1102:             <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profi
+le || ""; profileNote = ""; }}>
+                        ^
+1103:               <div class="profile-info">
+1104:                 <span class="profile-name">{p.chat_id.replace(/^wechat:/, '')}</span>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1421:12 Visible, non-interactive element `<div>` with a click event must b
+e accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or 
+`<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+1419:         <div class="plans-grid">
+1420:           {#each plans as p}
+1421:             <div class="plan-card" class:selected={selectedPlan === p.id} onclick={() => selectedPlan = p.id}>
+                        ^
+1422:               <div class="plan-name">{p.name}</div>
+1423:               <div class="plan-price">¥{p.price}</div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1421:12 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+1419:         <div class="plans-grid">
+1420:           {#each plans as p}
+1421:             <div class="plan-card" class:selected={selectedPlan === p.id} onclick={() => selectedPlan = p.id}>
+                        ^
+1422:               <div class="plan-name">{p.name}</div>
+1423:               <div class="plan-price">¥{p.price}</div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1548:4 Visible, non-interactive element `<div>` with a click event must be
+ accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `
+<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+1546:   {#if profileEditing}
+1547:     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+1548:     <div class="close-overlay" onclick={() => profileEditing = null}>
+                ^
+1549:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+1550:         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1548:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+1546:   {#if profileEditing}
+1547:     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+1548:     <div class="close-overlay" onclick={() => profileEditing = null}>
+                ^
+1549:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+1550:         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1549:6 Visible, non-interactive element `<div>` with a click event must be
+ accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `
+<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+1547:     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+1548:     <div class="close-overlay" onclick={() => profileEditing = null}>
+1549:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+                  ^
+1550:         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+1551:         <div class="close-text" style="text-align: left;">
+22:50:50 [vite-plugin-svelte] src/App.svelte:1549:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+1547:     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+1548:     <div class="close-overlay" onclick={() => profileEditing = null}>
+1549:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+                  ^
+1550:         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+1551:         <div class="close-text" style="text-align: left;">
+22:50:50 [vite-plugin-svelte] src/App.svelte:1569:4 Visible, non-interactive element `<div>` with a click event must be
+ accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `
+<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+1567:   <!-- v3.1: 人设编辑器弹窗 -->
+1568:   {#if personaEditing}
+1569:     <div class="close-overlay" onclick={() => personaEditing = null}>
+                ^
+1570:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 600px;">
+1571:         <div class="close-title">{personaEditing.is_builtin ? '复制内置人设' : '编辑自定义人设'}</div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1569:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+1567:   <!-- v3.1: 人设编辑器弹窗 -->
+1568:   {#if personaEditing}
+1569:     <div class="close-overlay" onclick={() => personaEditing = null}>
+                ^
+1570:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 600px;">
+1571:         <div class="close-title">{personaEditing.is_builtin ? '复制内置人设' : '编辑自定义人设'}</div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1570:6 Visible, non-interactive element `<div>` with a click event must be
+ accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `
+<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+1568:   {#if personaEditing}
+1569:     <div class="close-overlay" onclick={() => personaEditing = null}>
+1570:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 600px;">
+                  ^
+1571:         <div class="close-title">{personaEditing.is_builtin ? '复制内置人设' : '编辑自定义人设'}</div>
+1572:         <div style="display: flex; flex-direction: column; gap: 10px;">
+22:50:50 [vite-plugin-svelte] src/App.svelte:1570:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+1568:   {#if personaEditing}
+1569:     <div class="close-overlay" onclick={() => personaEditing = null}>
+1570:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 600px;">
+                  ^
+1571:         <div class="close-title">{personaEditing.is_builtin ? '复制内置人设' : '编辑自定义人设'}</div>
+1572:         <div style="display: flex; flex-direction: column; gap: 10px;">
+22:50:50 [vite-plugin-svelte] src/App.svelte:1590:4 Visible, non-interactive element `<div>` with a click event must be
+ accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `
+<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+1588:   <!-- 帮助弹窗 (完整版: 8 章节小白用户说明) -->
+1589:   {#if showHelp}
+1590:     <div class="help-overlay" onclick={() => showHelp = false}>
+                ^
+1591:       <div class="help-dialog" onclick={(e) => e.stopPropagation()}>
+1592:         <div class="help-header">
+22:50:50 [vite-plugin-svelte] src/App.svelte:1590:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+1588:   <!-- 帮助弹窗 (完整版: 8 章节小白用户说明) -->
+1589:   {#if showHelp}
+1590:     <div class="help-overlay" onclick={() => showHelp = false}>
+                ^
+1591:       <div class="help-dialog" onclick={(e) => e.stopPropagation()}>
+1592:         <div class="help-header">
+22:50:50 [vite-plugin-svelte] src/App.svelte:1591:6 Visible, non-interactive element `<div>` with a click event must be
+ accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `
+<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+1589:   {#if showHelp}
+1590:     <div class="help-overlay" onclick={() => showHelp = false}>
+1591:       <div class="help-dialog" onclick={(e) => e.stopPropagation()}>
+                  ^
+1592:         <div class="help-header">
+1593:           <div class="help-title">微客AI助手 - 使用帮助</div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:1591:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+1589:   {#if showHelp}
+1590:     <div class="help-overlay" onclick={() => showHelp = false}>
+1591:       <div class="help-dialog" onclick={(e) => e.stopPropagation()}>
+                  ^
+1592:         <div class="help-header">
+1593:           <div class="help-title">微客AI助手 - 使用帮助</div>
+22:50:50 [vite-plugin-svelte] src/App.svelte:2061:0 Unused CSS selector ".license-banner"
+https://svelte.dev/e/css_unused_selector
+2059: 
+2060: /* 老板 8/26 12:59 拍板: 未激活横幅 (所有回复均为兜底, 非 AI) */
+2061: .license-banner {
+                     ^
+2062:   display: flex; align-items: center; gap: 10px;
+2063:   margin: 8px 16px 0;
+22:50:50 [vite-plugin-svelte] src/App.svelte:2071:0 Unused CSS selector ".license-banner-icon"
+https://svelte.dev/e/css_unused_selector
+2069:   color: #92400e;
+2070: }
+2071: .license-banner-icon {
+                          ^
+2072:   flex-shrink: 0;
+2073:   width: 20px; height: 20px;
+22:50:50 [vite-plugin-svelte] src/App.svelte:2079:0 Unused CSS selector ".license-banner-text"
+https://svelte.dev/e/css_unused_selector
+2077:   font-weight: 700; font-size: 13px;
+2078: }
+2079: .license-banner-text { flex: 1; line-height: 1.5; }
+                          ^
+2080: .license-banner-text strong { color: #b45309; }
+2081: .license-banner-btn {
+22:50:50 [vite-plugin-svelte] src/App.svelte:2080:0 Unused CSS selector ".license-banner-text strong"
+https://svelte.dev/e/css_unused_selector
+2078: }
+2079: .license-banner-text { flex: 1; line-height: 1.5; }
+2080: .license-banner-text strong { color: #b45309; }
+                                 ^
+2081: .license-banner-btn {
+2082:   flex-shrink: 0;
+22:50:50 [vite-plugin-svelte] src/App.svelte:2081:0 Unused CSS selector ".license-banner-btn"
+https://svelte.dev/e/css_unused_selector
+2079: .license-banner-text { flex: 1; line-height: 1.5; }
+2080: .license-banner-text strong { color: #b45309; }
+2081: .license-banner-btn {
+                         ^
+2082:   flex-shrink: 0;
+2083:   padding: 6px 16px;
+22:50:50 [vite-plugin-svelte] src/App.svelte:2090:0 Unused CSS selector ".license-banner-btn:hover"
+https://svelte.dev/e/css_unused_selector
+2088:   transition: background 0.15s;
+2089: }
+2090: .license-banner-btn:hover { background: #d97706; }
+                               ^
+2091: 
+2092: .account-badge.active { border-color: #10b981; color: #059669; }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2092:0 Unused CSS selector ".account-badge.active"
+https://svelte.dev/e/css_unused_selector
+2090: .license-banner-btn:hover { background: #d97706; }
+2091: 
+2092: .account-badge.active { border-color: #10b981; color: #059669; }
+                           ^
+2093: .account-badge .badge-icon { font-size: 10px; }
+2094: .account-badge .badge-action {
+22:50:50 [vite-plugin-svelte] src/App.svelte:2093:0 Unused CSS selector ".account-badge .badge-icon"
+https://svelte.dev/e/css_unused_selector
+2091: 
+2092: .account-badge.active { border-color: #10b981; color: #059669; }
+2093: .account-badge .badge-icon { font-size: 10px; }
+                                ^
+2094: .account-badge .badge-action {
+2095:   padding: 2px 8px; font-size: 11px;
+22:50:50 [vite-plugin-svelte] src/App.svelte:2094:0 Unused CSS selector ".account-badge .badge-action"
+https://svelte.dev/e/css_unused_selector
+2092: .account-badge.active { border-color: #10b981; color: #059669; }
+2093: .account-badge .badge-icon { font-size: 10px; }
+2094: .account-badge .badge-action {
+                                  ^
+2095:   padding: 2px 8px; font-size: 11px;
+2096:   background: #06b6d4; color: #fff; border: none;
+22:50:50 [vite-plugin-svelte] src/App.svelte:2303:2 Unused CSS selector ".dot.kind-working"
+https://svelte.dev/e/css_unused_selector
+2301:   .dot.ok { background: var(--status-ok); }
+2302:   .dot.off { background: var(--status-idle); }
+2303:   .dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+                         ^
+2304:   .dot.kind-success { background: var(--status-ok); }
+2305:   .dot.kind-warn { background: var(--status-warn); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2304:2 Unused CSS selector ".dot.kind-success"
+https://svelte.dev/e/css_unused_selector
+2302:   .dot.off { background: var(--status-idle); }
+2303:   .dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+2304:   .dot.kind-success { background: var(--status-ok); }
+                         ^
+2305:   .dot.kind-warn { background: var(--status-warn); }
+2306:   .dot.kind-error { background: var(--status-err); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2305:2 Unused CSS selector ".dot.kind-warn"
+https://svelte.dev/e/css_unused_selector
+2303:   .dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+2304:   .dot.kind-success { background: var(--status-ok); }
+2305:   .dot.kind-warn { background: var(--status-warn); }
+                      ^
+2306:   .dot.kind-error { background: var(--status-err); }
+2307:   .dot.kind-idle { background: var(--status-idle); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2306:2 Unused CSS selector ".dot.kind-error"
+https://svelte.dev/e/css_unused_selector
+2304:   .dot.kind-success { background: var(--status-ok); }
+2305:   .dot.kind-warn { background: var(--status-warn); }
+2306:   .dot.kind-error { background: var(--status-err); }
+                       ^
+2307:   .dot.kind-idle { background: var(--status-idle); }
+2308:   @keyframes pulse { 50% { opacity: .4; } }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2307:2 Unused CSS selector ".dot.kind-idle"
+https://svelte.dev/e/css_unused_selector
+2305:   .dot.kind-warn { background: var(--status-warn); }
+2306:   .dot.kind-error { background: var(--status-err); }
+2307:   .dot.kind-idle { background: var(--status-idle); }
+                      ^
+2308:   @keyframes pulse { 50% { opacity: .4; } }
+2309: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:2317:2 Unused CSS selector ".status-dot.kind-working"
+https://svelte.dev/e/css_unused_selector
+2315:   }
+2316:   .status-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+2317:   .status-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+                                ^
+2318:   .status-dot.kind-success { background: var(--status-ok); }
+2319:   .status-dot.kind-warn { background: var(--status-warn); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2318:2 Unused CSS selector ".status-dot.kind-success"
+https://svelte.dev/e/css_unused_selector
+2316:   .status-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+2317:   .status-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+2318:   .status-dot.kind-success { background: var(--status-ok); }
+                                ^
+2319:   .status-dot.kind-warn { background: var(--status-warn); }
+2320:   .status-dot.kind-error { background: var(--status-err); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2319:2 Unused CSS selector ".status-dot.kind-warn"
+https://svelte.dev/e/css_unused_selector
+2317:   .status-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+2318:   .status-dot.kind-success { background: var(--status-ok); }
+2319:   .status-dot.kind-warn { background: var(--status-warn); }
+                             ^
+2320:   .status-dot.kind-error { background: var(--status-err); }
+2321:   .status-dot.kind-idle { background: var(--status-idle); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2320:2 Unused CSS selector ".status-dot.kind-error"
+https://svelte.dev/e/css_unused_selector
+2318:   .status-dot.kind-success { background: var(--status-ok); }
+2319:   .status-dot.kind-warn { background: var(--status-warn); }
+2320:   .status-dot.kind-error { background: var(--status-err); }
+                              ^
+2321:   .status-dot.kind-idle { background: var(--status-idle); }
+2322:   .status-text { font-size: 15px; font-weight: 500; }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2321:2 Unused CSS selector ".status-dot.kind-idle"
+https://svelte.dev/e/css_unused_selector
+2319:   .status-dot.kind-warn { background: var(--status-warn); }
+2320:   .status-dot.kind-error { background: var(--status-err); }
+2321:   .status-dot.kind-idle { background: var(--status-idle); }
+                             ^
+2322:   .status-text { font-size: 15px; font-weight: 500; }
+2323: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:2454:2 Unused CSS selector ".flow-dot.kind-working"
+https://svelte.dev/e/css_unused_selector
+2452:   .flow-time { color: var(--text-3); font-size: 11px; flex-shrink: 0; font-family: ui-monospace, monospace; }
+2453:   .flow-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--text-3); }
+2454:   .flow-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+                              ^
+2455:   .flow-dot.kind-success { background: var(--wx-green); }
+2456:   .flow-dot.kind-warn { background: var(--status-warn); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2455:2 Unused CSS selector ".flow-dot.kind-success"
+https://svelte.dev/e/css_unused_selector
+2453:   .flow-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--text-3); }
+2454:   .flow-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+2455:   .flow-dot.kind-success { background: var(--wx-green); }
+                              ^
+2456:   .flow-dot.kind-warn { background: var(--status-warn); }
+2457:   .flow-dot.kind-error { background: var(--wx-red); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2456:2 Unused CSS selector ".flow-dot.kind-warn"
+https://svelte.dev/e/css_unused_selector
+2454:   .flow-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
+2455:   .flow-dot.kind-success { background: var(--wx-green); }
+2456:   .flow-dot.kind-warn { background: var(--status-warn); }
+                           ^
+2457:   .flow-dot.kind-error { background: var(--wx-red); }
+2458:   .flow-dot.kind-idle { background: var(--status-idle); }
+22:50:50 [vite-plugin-svelte] src/App.svelte:2457:2 Unused CSS selector ".flow-dot.kind-error"
+https://svelte.dev/e/css_unused_selector
+2455:   .flow-dot.kind-success { background: var(--wx-green); }
+2456:   .flow-dot.kind-warn { background: var(--status-warn); }
+2457:   .flow-dot.kind-error { background: var(--wx-red); }
+                            ^
+2458:   .flow-dot.kind-idle { background: var(--status-idle); }
+2459:   /* 老板 8/28 07:12+ 拍板: 阶段标签 + 联系人高亮 */
+22:50:50 [vite-plugin-svelte] src/App.svelte:2458:2 Unused CSS selector ".flow-dot.kind-idle"
+https://svelte.dev/e/css_unused_selector
+2456:   .flow-dot.kind-warn { background: var(--status-warn); }
+2457:   .flow-dot.kind-error { background: var(--wx-red); }
+2458:   .flow-dot.kind-idle { background: var(--status-idle); }
+                           ^
+2459:   /* 老板 8/28 07:12+ 拍板: 阶段标签 + 联系人高亮 */
+2460:   .flow-stage {
+22:50:50 [vite-plugin-svelte] src/App.svelte:2478:2 Unused CSS selector ".theme-toggle"
+https://svelte.dev/e/css_unused_selector
+2476: 
+2477:   /* v5.3 主题切换按钮 (顶栏) */
+2478:   .theme-toggle {
+                     ^
+2479:     background: transparent; border: 1px solid var(--border); border-radius: 50%;
+2480:     width: 28px; height: 28px; cursor: pointer; font-size: 14px;
+22:50:50 [vite-plugin-svelte] src/App.svelte:2484:2 Unused CSS selector ".theme-toggle:hover"
+https://svelte.dev/e/css_unused_selector
+2482:     color: var(--text-2); transition: all .15s;
+2483:   }
+2484:   .theme-toggle:hover { background: var(--bg); color: var(--text); }
+                           ^
+2485:   .theme-buttons { display: flex; gap: 4px; }
+2486:   .theme-btn {
+22:50:50 [vite-plugin-svelte] src/App.svelte:2506:2 Unused CSS selector ".recent-item"
+https://svelte.dev/e/css_unused_selector
+2504:   .empty { color: var(--text-3); font-size: 13px; padding: 20px 0; text-align: center; }
+2505:   .note { font-size: 13px; color: var(--wx-green); margin: 8px 0; }
+2506:   .recent-item { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13p
+x; }
+                    ^
+2507:   .recent-item:last-child { border-bottom: none; }
+2508: 
+22:50:50 [vite-plugin-svelte] src/App.svelte:2507:2 Unused CSS selector ".recent-item:last-child"
+https://svelte.dev/e/css_unused_selector
+2505:   .note { font-size: 13px; color: var(--wx-green); margin: 8px 0; }
+2506:   .recent-item { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13p
+x; }
+2507:   .recent-item:last-child { border-bottom: none; }
+                               ^
+2508: 
+2509:   /* 卡片 */
+[32m✓[39m 116 modules transformed.
+rendering chunks...
+computing gzip size...
+[2mdist/[22m[32mindex.html                 [39m[1m[2m  0.46 kB[22m[1m[22m[2m │ gzip:  0.31 kB[22m
+[2mdist/[22m[35massets/index-DLu2dI-D.css  [39m[1m[2m 25.95 kB[22m[1m[22m[2m │ gzip:  4.85 kB[22m
+[2mdist/[22m[36massets/index-V26bEdsK.js   [39m[1m[2m126.15 kB[22m[1m[22m[2m │ gzip: 39.49 kB[22m
+[32m✓ built in 8.32s[39m

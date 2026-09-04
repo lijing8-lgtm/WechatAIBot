@@ -1,0 +1,33 @@
+[2026-08-27 15:29:40.436] [INIT] runtime_log initialized: C:\WechatAI-Diag\data\runtime.log
+[2026-08-27 15:29:40.437] [INFO] WechatAIBot-Rust 鍚姩, exe=Some("C:\\WechatAI-Diag\\wechat-ai-bot.exe"), pid=22448
+[2026-08-27 15:29:40.453] [INFO] [tray] 绯荤粺鎵樼洏 icon 宸插垱寤?[init] v5.2.1 鍚庡彴鍒濆鍖栧紑濮?[2026-08-27 15:29:40.471] [INFO] [ocr] init_models_with_dict V6: det=C:\WechatAI-Diag\data\models\v6_det.onnx, rec=C:\WechatAI-Diag\data\models\v6_rec.onnx, dict=C:\WechatAI-Diag\data\models\v6_chars.txt, cls=(use det placeholder)
+[bl_get] 鍏滃簳鍔犺浇澶辫触: read: 绯荤粺鎵句笉鍒版寚瀹氱殑鏂囦欢銆?(os error 2)
+[2026-08-27 15:29:40.737] [INFO] [calibrate] calibrate_now START
+[2026-08-27 15:29:40.737] [DEBUG] [calibrate] find_wechat_window
+[2026-08-27 15:29:40.737] [DEBUG] [watcher] find_wechat_main_window 鎵弿寮€濮?[2026-08-27 15:29:40.761] [INFO] [calibrate] find_wechat_window OK: hwnd=0x506D0 rect=(258,53) 1006x845
+[2026-08-27 15:29:40.762] [INFO] [calibrate] calibrate_now OK: 1006x845 first=true
+[2026-08-27 15:29:41.130] [INFO] [ocr] V6 init OK (cls placeholder = det, dict = v6_chars.txt, do_angle=false)
+[init] OCR ready: C:\WechatAI-Diag\data\models
+[2026-08-27 15:29:41.130] [INFO] [init] OCR ready
+[init] KB(鎵嬪姩) FAIL: read C:\WechatAI-Diag\data\kb_general.json: 绯荤粺鎵句笉鍒版寚瀹氱殑鏂囦欢銆?(os error 2)
+[2026-08-27 15:29:41.130] [ERROR] [init] KB(鎵嬪姩) FAIL: read C:\WechatAI-Diag\data\kb_general.json: 绯荤粺鎵句笉鍒版寚瀹氱殑鏂囦欢銆?(os error 2)
+[init] KB(鑷姩) FAIL: read C:\WechatAI-Diag\data\kb_auto.json: 绯荤粺鎵句笉鍒版寚瀹氱殑鏂囦欢銆?(os error 2)
+[2026-08-27 15:29:41.130] [ERROR] [init] KB(鑷姩) FAIL: read C:\WechatAI-Diag\data\kb_auto.json: 绯荤粺鎵句笉鍒版寚瀹氱殑鏂囦欢銆?(os error 2)
+[init] 鐧藉悕鍗?loaded: C:\WechatAI-Diag\data\whitelist.json
+[2026-08-27 15:29:41.130] [INFO] [init] 鐧藉悕鍗?loaded: C:\WechatAI-Diag\data\whitelist.json
+[init] 绱犳潗 loaded: 0 items
+[2026-08-27 15:29:41.130] [INFO] [init] 绱犳潗 loaded: 0 items
+[2026-08-27 15:29:43.131] [INFO] [init] 鑷姩鍚姩浜嬩欢椹卞姩鐩戞帶 (v5.4)...
+[2026-08-27 15:29:43.823] [INFO] [es] try_start pids=[23696, 26984, 27104, 30268, 30884, 32356]
+[2026-08-27 15:29:43.824] [INFO] [init] 浜嬩欢椹卞姩鐩戞帶鍚姩 OK, pids=[23696, 26984, 27104, 30268, 30884, 32356]
+[init] v5.2.1 鍚庡彴鍒濆鍖栧畬鎴?[2026-08-27 15:29:43.824] [INFO] [init] v5.2.1 鍚庡彴鍒濆鍖栧畬鎴?[2026-08-27 15:29:43.824] [INFO] [es] poll 绾跨▼鍚姩: 50ms 杈规部妫€娴?(0.05/0.01/80-800ms)
+[2026-08-27 15:29:43.824] [INFO] [loop] 涓诲惊鐜惎鍔? 浜嬩欢椹卞姩
+[2026-08-27 15:29:43.841] [INFO] [es] 鈽?OnSessionCreated 宸茶闃?(浜嬩欢椹卞姩, 瀵规爣 NAudio)
+[2026-08-27 15:29:43.859] [INFO] [es] 鐜版湁 session 涓病鎵惧埌寰俊 (姝ｅ父, 绛夐€氱煡闊宠Е鍙?OnSessionCreated)
+[2026-08-27 15:29:46.485] [INFO] [v5.3.6 debug] 鍚姩鍚?6s 鑷姩娴嬭瘯 row1 click
+[2026-08-27 15:29:46.485] [DEBUG] [calibrate] find_wechat_window
+[2026-08-27 15:29:46.485] [DEBUG] [watcher] find_wechat_main_window 鎵弿寮€濮?[2026-08-27 15:29:46.508] [INFO] [calibrate] find_wechat_window OK: hwnd=0x506D0 rect=(258,53) 1006x845
+[2026-08-27 15:29:46.508] [INFO] [debug_force_row1_click] WEIXIN rect=(258,53)-(1264,898) 1006x845 | win_left=258 win_top=53 | green_dot_screen=(288,165) row1_screen=(423,165) | 宸茬偣鍑?row1 (v5.3.6 debug auto)
+[2026-08-27 15:29:46.509] [INFO] [input] click_at (423,165)
+[2026-08-27 15:29:46.664] [INFO] [input] click_at OK
+[2026-08-27 15:29:46.664] [INFO] [v5.3.6 debug] OK: WEIXIN rect=(258,53)-(1264,898) 1006x845 | win_left=258 win_top=53 | green_dot_screen=(288,165) row1_screen=(423,165) | 宸茬偣鍑?row1 (v5.3.6 debug auto)

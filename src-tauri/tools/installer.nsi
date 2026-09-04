@@ -7,7 +7,7 @@ Unicode True
 !include "MUI2.nsh"
 
 ; ==== 配置 ====
-!define APP_NAME "WechatAIBot-Rust"
+!define APP_NAME "微客AI助手"
 !define APP_VERSION "5.4.0"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
@@ -50,8 +50,8 @@ Section "${APP_NAME} (必须)" SecMain
   SetOutPath "$INSTDIR"
 
   ; === 主 EXE + DLLs ===
+  ; v5.4.5 上线审计 P0-1: Trigger Cpp DLL 剔除 (导出名+符号暴露核心机制; 主路径已是 Rust 原生 core_trigger)
   File "${STAGING_DIR}\${APP_EXE}"
-  File "${STAGING_DIR}\WechatAIBot.Trigger.Cpp.dll"
   File "${STAGING_DIR}\onnxruntime.dll"
   File "${STAGING_DIR}\onnxruntime_providers_shared.dll"
   File "${STAGING_DIR}\WebView2Loader.dll"
@@ -94,7 +94,12 @@ Section "Uninstall"
   ; 删注册表
   DeleteRegKey HKLM "Software\${APP_NAME}"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+  ; 旧版(<=v5.4.5)英文名清理 (老板 9/1 21:45 拍板: 产品名 微客AI助手)
+  DeleteRegKey HKLM "Software\WechatAIBot-Rust"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\WechatAIBot-Rust"
   ; 删快捷方式
   Delete "$DESKTOP\${APP_NAME}.lnk"
+  Delete "$DESKTOP\WechatAIBot-Rust.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
+  RMDir /r "$SMPROGRAMS\WechatAIBot-Rust"
 SectionEnd

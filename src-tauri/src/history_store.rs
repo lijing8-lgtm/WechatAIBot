@@ -74,6 +74,124 @@ impl HistoryStore {
         Ok(())
     }
 
+    /// P11-B (老板 8/30 16:43 拍板 B): 存 OCR 文本快照 (供下次 TextDiffer 找新增行)
+    /// 复用 history 表, 但 source 字段用 "ocr_snapshot_<chat>" 区分
+    /// 一个 chat 只保留最新一条 (UPSERT 语义)
+    /// v5.31 P0 F-3 修复: DELETE+INSERT 用事务包起来, 保证原子性 (中间 INSERT 失败不会丢历史)
+    pub fn save_last_ocr(&self, chat_title: &str, ocr_text: &str) -> Result<(), String> {
+        let mut conn = self.connect()?;
+        let key = format!("ocr_snapshot::{}", chat_title);
+        let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
+        tx.execute(
+            "DELETE FROM history WHERE source = ?1",
+            params![key],
+        ).map_err(|e| format!("清理旧 OCR 快照失败: {}", e))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![ocr_text, "", key, now],
+        ).map_err(|e| format!("保存 OCR 快照失败: {}", e))?;
+        tx.commit().map_err(|e| format!("提交 OCR 快照事务失败: {}", e))?;
+        Ok(())
+    }
+
+    /// P11-B: 取上次 OCR 文本快照
+    pub fn load_last_ocr(&self, chat_title: &str) -> Result<Option<String>, String> {
+        let conn = self.connect()?;
+        let key = format!("ocr_snapshot::{}", chat_title);
+        conn.query_row(
+            "SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 1",
+            params![key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("读 OCR 快照失败: {}", e))
+    }
+
+    /// v5.17 (老板 8/31 18:10+ 拍板 B): 存 LLM 最近一次回复 (供 watcher OCR 比对剔除死循环)
+    ///   runtime.log 18:08:28 实测: OCR 把 LLM 自己刚发的"您好,有什么可以帮您?"当对方消息,
+    ///   即便 sample_bubble_color 修了也可能漏判, 这里再做最后一道防线
+    ///   复用 history 表 + source = 'last_reply::<chat>' 区分
+    /// v5.31 P0 F-3 修复: 事务化 DELETE+INSERT (save_last_ocr 同款)
+    pub fn save_last_reply(&self, chat_title: &str, reply: &str) -> Result<(), String> {
+        if reply.trim().is_empty() {
+            return Ok(()); // 空回复不存, 避免后续比对误命中
+        }
+        let mut conn = self.connect()?;
+        let key = format!("last_reply::{}", chat_title);
+        let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
+        tx.execute(
+            "DELETE FROM history WHERE source = ?1",
+            params![key],
+        ).map_err(|e| format!("清理旧 LLM reply 快照失败: {}", e))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![reply, reply, key, now],
+        ).map_err(|e| format!("保存 LLM reply 快照失败: {}", e))?;
+        tx.commit().map_err(|e| format!("提交 LLM reply 快照事务失败: {}", e))?;
+        Ok(())
+    }
+
+    /// v5.17: 取上次 LLM 回复 (watcher OCR 比对用)
+    pub fn load_last_reply(&self, chat_title: &str) -> Result<Option<String>, String> {
+        let conn = self.connect()?;
+        let key = format!("last_reply::{}", chat_title);
+        conn.query_row(
+            "SELECT bot_reply FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 1",
+            params![key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("读 LLM reply 快照失败: {}", e))
+    }
+
+    /// A27 (老板拍板 D6 逐气泡回环加固): 登记每一条已发送气泡 (拆条后每条单独存)
+    ///   v5.17 单值 last_reply 只能防"整条一致", 拆条后 OCR 可能只读到第 2/3 条气泡,
+    ///   跟整条 reply 比对不上 → 每条气泡单独登记, watcher 逐条比对
+    ///   复用 history 表 + source = 'sent_bubble::<chat>' 区分, 每 chat 只保留最近 8 条
+    pub fn save_sent_bubble(&self, chat_title: &str, bubble: &str) -> Result<(), String> {
+        if bubble.trim().is_empty() {
+            return Ok(()); // 空气泡不存, 避免比对误命中
+        }
+        let mut conn = self.connect()?;
+        let key = format!("sent_bubble::{}", chat_title);
+        let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![bubble, bubble, key, now],
+        )
+        .map_err(|e| format!("保存 sent bubble 失败: {}", e))?;
+        // 只保留最近 8 条/会话 (拆条最多 3 条 + 余量, 8 条足够覆盖上一轮拆条的全部气泡)
+        tx.execute(
+            "DELETE FROM history WHERE source = ?1 AND id NOT IN (
+                SELECT id FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 8
+            )",
+            params![key],
+        )
+        .map_err(|e| format!("清理旧 sent bubble 失败: {}", e))?;
+        tx.commit().map_err(|e| format!("提交 sent bubble 事务失败: {}", e))?;
+        Ok(())
+    }
+
+    /// A27: 取该 chat 最近已发送气泡 (新→旧, 最多 8 条), watcher OCR 比对用
+    pub fn load_recent_sent_bubbles(&self, chat_title: &str) -> Result<Vec<String>, String> {
+        let conn = self.connect()?;
+        let key = format!("sent_bubble::{}", chat_title);
+        let mut stmt = conn
+            .prepare("SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 8")
+            .map_err(|e| format!("prepare 失败: {}", e))?;
+        let rows = stmt
+            .query_map(params![key], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("读 sent bubble 失败: {}", e))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
+        }
+        Ok(out)
+    }
+
     /// 简单 LIKE 关键词检索 (取最近 N 条)
     /// 对标 alpha9 SearchSimilarAsync L67-111
     /// 后续可替换为 embedding 余弦相似度
@@ -165,6 +283,78 @@ impl HistoryStore {
             .map(|v| v.unwrap_or(0))
             .map_err(|e| format!("count 失败: {}", e))
     }
+
+    /// P13-D (老板 8/30 22:21 拍板 B+D+G): 拿 chat 元信息 (历史条数 + 今日条数 + 上次回复时间)
+    /// 给 LLM 拼 prompt 时作为上下文, 让 AI 知道"该客户已交互多少次, 是否老客户"
+    /// 实现: history 表里 user_msg 存的是 OCR 文本快照, 不含 chat_title。
+    ///   替代方案: 用 bot_reply LIKE '%<chat>%' (LLM 输出里 prefix 有时含 chat) 不靠谱;
+    ///   实际方案: 用 source='ocr_snapshot::<chat>' 反查只能拿最近 1 条。
+    ///   简化: 全表按 created_at desc 算 (因为本机器单 bot 单聊, 不存在跨客户干扰)
+    ///   进一步简化: 用 history 表里 "非 ocr_snapshot_* 的条目" 总数当作 total_count,
+    ///     今日条数用 created_at >= today 00:00 算。
+    pub fn get_metadata(&self, _chat_title: &str) -> ChatMetadata {
+        let mut meta = ChatMetadata::default();
+        let conn = match self.connect() {
+            Ok(c) => c,
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[history_store] get_metadata connect fail: {}", e));
+                return meta;
+            }
+        };
+        // 总条数 (排除 ocr_snapshot / last_reply / sent_bubble 内部防线数据 — 它们不是客户交互)
+        // A27 注: last_reply 之前就被误计入, 这里一并修正
+        let total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM history WHERE source NOT LIKE 'ocr_snapshot::%'
+                    AND source NOT LIKE 'last_reply::%' AND source NOT LIKE 'sent_bubble::%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        meta.total_count = total;
+        // 今日条数
+        let today_prefix = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let today: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM history WHERE source NOT LIKE 'ocr_snapshot::%'
+                    AND source NOT LIKE 'last_reply::%' AND source NOT LIKE 'sent_bubble::%'
+                    AND created_at >= ?1",
+                params![format!("{}T00:00:00", today_prefix)],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        meta.today_count = today;
+        // 上次回复时间
+        let last: Option<String> = conn
+            .query_row(
+                "SELECT created_at FROM history WHERE source NOT LIKE 'ocr_snapshot::%' ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        meta.last_reply_at = last.unwrap_or_default();
+        crate::runtime_log::info(&format!(
+            "[history_store] get_metadata: today={} total={} last='{}'",
+            meta.today_count, meta.total_count, meta.last_reply_at
+        ));
+        meta
+    }
+}
+
+/// v5.17 (老板 8/31 18:10+ 拍板 B): 全局 HISTORY 实例 (watcher OCR 比对用)
+///   跟 main_loop.rs 启动时创建的 history 是同一个 db 路径, 复用 SQLite WAL 多连接安全
+pub static HISTORY: once_cell::sync::Lazy<HistoryStore> = once_cell::sync::Lazy::new(|| {
+    HistoryStore::new(crate::screenshot::data_path("history.db"))
+        .expect("初始化 HISTORY 失败")
+});
+
+/// P13-D: 聊天会话元信息 (供 LLM 拼 prompt 用)
+#[derive(Debug, Clone, Default)]
+pub struct ChatMetadata {
+    pub today_count: i64,
+    pub total_count: i64,
+    pub last_reply_at: String,
 }
 
 /// 关键词提取 (对标 alpha9 ExtractKeywords L113-124)
@@ -252,5 +442,98 @@ mod tests {
         s.clear().unwrap();
         assert_eq!(s.count().unwrap(), 0);
         std::fs::remove_file(path).ok();
+    }
+
+    // v5.33 (老板 9/1 10:34+ 拍 C): F-3 事务原子性测试
+    //   save_last_ocr / save_last_reply 用 conn.transaction(), 中间失败应回滚
+    #[test]
+    fn test_save_last_ocr_idempotent_overwrite() {
+        let dir = std::env::temp_dir().join("waib_test_ocr");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_ocr.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save_last_ocr("李女士", "在吗？").unwrap();
+        s.save_last_ocr("李女士", "在吗? 几点?").unwrap();
+        let loaded = s.load_last_ocr("李女士").unwrap().unwrap();
+        assert_eq!(loaded, "在吗? 几点?", "应覆盖为最新 OCR");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
+    #[test]
+    fn test_save_last_reply_empty_skips() {
+        let dir = std::env::temp_dir().join("waib_test_reply");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_reply.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save_last_reply("张三", "您好").unwrap();
+        s.save_last_reply("张三", "").unwrap();  // 空回复不存, 避免误命中
+        s.save_last_reply("张三", "  ").unwrap(); // 纯空白也不存
+        let loaded = s.load_last_reply("张三").unwrap().unwrap();
+        assert_eq!(loaded, "您好", "空/空白 reply 不应覆盖已有");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
+    // A27: 逐气泡登记 — 两条气泡都存进去, OCR 比对能逐条取回
+    #[test]
+    fn test_sent_bubbles_roundtrip() {
+        let dir = std::env::temp_dir().join("waib_test_bubble");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_bubble.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save_sent_bubble("李女士", "这个我给您确认一下").unwrap();
+        s.save_sent_bubble("李女士", "稍后马上回您哈").unwrap();
+        let bubbles = s.load_recent_sent_bubbles("李女士").unwrap();
+        assert_eq!(bubbles.len(), 2, "bubbles={:?}", bubbles);
+        // 新→旧排序
+        assert_eq!(bubbles[0], "稍后马上回您哈");
+        assert_eq!(bubbles[1], "这个我给您确认一下");
+        // 空/空白气泡不存
+        s.save_sent_bubble("李女士", "  ").unwrap();
+        assert_eq!(s.load_recent_sent_bubbles("李女士").unwrap().len(), 2);
+        // 会话隔离
+        assert!(s.load_recent_sent_bubbles("王先生").unwrap().is_empty());
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
+    // A27: 每 chat 只保留最近 8 条气泡
+    #[test]
+    fn test_sent_bubbles_keep_8() {
+        let dir = std::env::temp_dir().join("waib_test_bubble8");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_bubble8.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        for i in 0..12 {
+            s.save_sent_bubble("赵六", &format!("气泡{}", i)).unwrap();
+        }
+        let bubbles = s.load_recent_sent_bubbles("赵六").unwrap();
+        assert_eq!(bubbles.len(), 8, "应只保留最近 8 条");
+        assert_eq!(bubbles[0], "气泡11", "最新在前");
+        assert_eq!(bubbles[7], "气泡4", "最老保留到第 5 条");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
+    // A27: sent_bubble / last_reply 内部数据不计入 get_metadata 客户交互统计
+    #[test]
+    fn test_metadata_excludes_internal_rows() {
+        let dir = std::env::temp_dir().join("waib_test_meta");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_meta.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save("你好", "您好", "manual").unwrap();          // 真实交互 1 条
+        s.save_last_reply("李女士", "内部防线数据").unwrap();
+        s.save_sent_bubble("李女士", "内部气泡").unwrap();
+        let meta = s.get_metadata("李女士");
+        assert_eq!(meta.total_count, 1, "内部防线数据不应计入 total_count");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
     }
 }

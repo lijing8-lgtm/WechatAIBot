@@ -20,18 +20,21 @@ struct RespMessage {
 }
 
 fn endpoint_base() -> Result<String, String> {
-    let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path).map_err(|e| format!("config read: {}", e))?;
-    let v: serde_json::Value = serde_json::from_str(&s).map_err(|e| format!("config parse: {}", e))?;
-    v.get("ai").and_then(|a| a.get("endpoint"))
-        .and_then(|x| x.as_str())
+    // v5.34 (老板 9/1 11:09+ 拍 C): 跟 ai.rs read_config_endpoint 统一, 默认 fallback https://dingdang.asia/ai-proxy
+    //   旧版缺 endpoint 直接 Err → 步骤5.5/5.6 vision 失败, 跟 ai.rs 行为不一致
+    //   runtime.log 11:01:51 / 11:02:52 / 11:03:02 / 11:03:12 多次 "vision 描述空/失败"
+    crate::ai::read_config_endpoint()
         .map(|s| s.trim_end_matches('/').to_string())
-        .ok_or_else(|| "config.json ai.endpoint missing".to_string())
+        .ok_or_else(|| "config.json ai.endpoint missing (config.json 没 ai 节)".to_string())
 }
 
 fn http_client() -> reqwest::blocking::Client {
+    http_client_timeout(30)
+}
+
+fn http_client_timeout(secs: u64) -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(secs))
         .build()
         .expect("vision http client")
 }
@@ -43,22 +46,63 @@ pub fn describe_image(image_bytes: &[u8], prompt: &str, max_tokens: u32) -> Resu
     if !crate::auth::license_active_cached() {
         return Ok("[未激活] 图片描述功能需激活套餐后可用".into());
     }
+    chat_image_url(image_bytes, "image/png", prompt, max_tokens, 30)
+}
+
+/// A31(老板 9/4 拍板): 素材图片视觉直读 — qwen3.7-flash 多模态抄录图中文字 (保条目/表格版式),
+///   给 fact_card 抽卡管线当文本源。实测: 洗衣机图册 193KB → 3.4s / in≈1400 tok / 0 思考 token。
+///   失败/空结果由调用方 (media.rs image_to_text) 回退本地 PaddleOCR; 未激活由调用方拦截。
+pub fn transcribe_document_image(path: &std::path::Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read image: {}", e))?;
+    let mime = match path.extension().map(|s| s.to_string_lossy().to_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        other => return Err(format!("unsupported image ext for vision: {:?}", other)),
+    };
+    let prompt = "这是商家上传的资料图。把图里的文字内容抄出来, 保持条目结构, 不要解释。";
+    chat_image_url(&bytes, mime, prompt, 2048, 90)
+}
+
+/// 图片视觉调用公共体 (describe_image / transcribe_document_image 共用)
+fn chat_image_url(
+    image_bytes: &[u8],
+    mime: &str,
+    prompt: &str,
+    max_tokens: u32,
+    timeout_secs: u64,
+) -> Result<String, String> {
     let base = endpoint_base()?;
     let b64 = general_purpose::STANDARD.encode(image_bytes);
-    let body = serde_json::json!({
-        "model": "glm-4-flash",  // 后端 vision 自动切 glm-4v-flash
+    // A3(老板 9/2): 服务端 /api/ai/chat 要求 {message:{messages,...}} 嵌套 (同 ai.rs L306)
+    //   旧版顶层 {messages} → 400 "message.messages 必填" (runtime.log 00:31:25)
+    //   A1(老板 9/2): 不传 model, 服务端统一决定 (A31 起 qwen3.7-flash, 原生多模态 image_url 自动识别)
+    let inner = serde_json::json!({
         "messages": [{
             "role": "user",
             "content": [
                 { "type": "text", "text": prompt },
-                { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{}", b64) } }
+                { "type": "image_url", "image_url": { "url": format!("data:{};base64,{}", mime, b64) } }
             ]
         }],
         "max_tokens": max_tokens,
         "temperature": 0.5,
     });
-    let url = format!("{}/api/llm/chat", base);
-    let resp = http_client().post(&url).json(&body).send()
+    let body = serde_json::json!({ "message": inner });
+    let url = format!("{}/api/ai/chat", base);
+    // v5.24 (老板 8/31 20:36+ 拍板): vision 调用缺 JWT, 云端 401 返回空 → 步骤5.6 一直 "vision 描述空/失败"
+    //   runtime.log 证据: 19:34:41 / 20:11:16 多次 "vision 描述空/失败, 仅发文字"
+    //   ai.rs 用 ensure_token() + bearer_auth, vision.rs 没带 token → 云端拒绝
+    //   修: 跟 ai.rs 一样, 调用 ensure_token() + bearer_auth(token)
+    // v5.35.1 (老板 9/1 12:53+ 铁令): 恢复 ensure_token() (key 全在云端, 客户端不持)
+    let token = crate::auth::AUTH_CLIENT.ensure_token()
+        .map_err(|e| format!("vision no token: {}", e))?;
+    crate::runtime_log::debug(&format!("[vision] chat_image_url url={} bytes={} mime={} max_tokens={} timeout={}s", url, image_bytes.len(), mime, max_tokens, timeout_secs));
+    let resp = http_client_timeout(timeout_secs).post(&url)
+        .json(&body)
+        .bearer_auth(&token)
+        .send()
         .map_err(|e| format!("vision send: {}", e))?;
     let status = resp.status();
     let text = resp.text().map_err(|e| format!("vision read: {}", e))?;

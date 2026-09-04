@@ -1,0 +1,15 @@
+﻿cargo.exe :         Info Patching D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\wechat-ai-bot.e
+xe with bundle type information: nsis
+所在位置 行:445 字符: 552
++ ... src-tauri'; & 'C:\Users\Administrator\.cargo\bin\cargo.exe' tauri bun ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (        Info Pa...formation: nsis:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+        Info Target: x64
+     Running makensis to produce D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\Wech
+atAIBot-Rust_5.4.0_x64-setup.exe
+    Finished 1 bundle at:
+        D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\WechatAIBot-Rust_5.4.0_x64-se
+tup.exe
+

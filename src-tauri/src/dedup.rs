@@ -80,8 +80,21 @@ pub struct DedupFilter {
 }
 
 /// 老板拍板照搬 (alpha9)
-const CONTENT_TTL_SEC: i64 = 60;
-const BUYER_COOLDOWN_SEC: i64 = 30;
+/// P11 (老板 8/30 16:14 拍板 A): 30s 冷却太凶, 用户连问 3 条全部被拒
+///   实测铁证 15:58:11: "你在哪里?" → "我在安徽" → "你在哪里?"
+///   utf-8 中文字符 1 字 = 3 字节, "你在哪儿" 5 字 = 15 字节 (>ACK_MAX_LEN=8 阈值)
+///   → 没被当 ack → 30s 冷却 → 拒
+///   "您好,有什么可以帮您?" 9 字 = 27 字节 → 同上
+/// P11-B (老板 8/30 16:43 拍板 B): 30s/8s 都不行, 老板原话"2秒内连发3条要合并回1条"
+///   改: CONTENT_TTL=0 (同一内容立刻可以再回, 比如用户说"在吗"机器人答了, 用户又打一遍"在吗"也允许)
+///       BUYER_COOLDOWN=0 (放弃冷却, 完全靠 RAG + history + TextDiffer 拼上下文, 多次 fire 都处理)
+///   实测: 当前架构 fire 一次→process_once 一次, "合并"只能靠:
+///     1) OCR 抓最新 1 条 (老板同意"每次只取 1 条")
+///     2) RAG.search_similar 从 history.db 调 5 条相似上下文
+///     3) TextDiffer 从本次 OCR 里提取"上次 OCR 没出现的新行" (P3 已实现, 但没用上)
+///   这三层加一起 LLM 能感知完整对话流, 不需要"冷却+合并窗口"等 2 秒
+const CONTENT_TTL_SEC: i64 = 0;
+const BUYER_COOLDOWN_SEC: i64 = 0;
 const ACK_MAX_LEN: usize = 8;
 
 impl DedupFilter {

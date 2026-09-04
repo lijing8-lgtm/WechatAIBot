@@ -1,0 +1,7 @@
+﻿cargo.exe :     Checking wechat-ai-bot v0.1.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+所在位置 D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\run_v314_bundle.ps1:24 字符: 1
++ & 'C:\Users\Administrator\.cargo\bin\cargo.exe' check --lib 2>&1 | Ou ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking we...Rust\src-tauri):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

@@ -17,8 +17,8 @@
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetCursorPos};
-use image::GrayImage;
-use imageproc::template_matching::{match_template, MatchTemplateMethod};
+use image::{GrayImage, RgbImage};
+// P2 老板 8/29 23:47+ 拍板 A: 灰度 match_template 路径已废弃, 改走 taskbar_actuator::color_ccoeff_normed (彩色)
 
 /// 绿圆在窗口内的固定坐标 (老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点)
 /// 实测值: 绿圆 = (30, 112)
@@ -34,14 +34,22 @@ pub const ROW1_DY: i32 = 112;
 pub const ROW1_DX_FOR_DEBUG: i32 = ROW1_DX;
 pub const ROW1_DY_FOR_DEBUG: i32 = ROW1_DY;
 
-/// 绿圆无角标检查 ROI (对标 .NET L214: ROI=(23,96) 30x30, 模板 24x24)
-/// 8/26 15:33 老板实测绿圆 (30,112) → ROI 平移: 绿圆中心相对 ROI 左上 (15,17) → ROI=(15,95)
-const BADGE_ROI: (i32, i32, i32, i32) = (15, 95, 30, 30);
-/// 角标检查模板匹配阈值 (老板 8/27 17:14+ 拍板: 0.95 是 OK 的)
-/// 老板 8/27 18:09+ 中途调 0.93 治标 (capture BT.601 灰度跟模板 Rec.709 失配 ~3%)
-/// 老板 8/27 18:32+ 治本: capture.rs 改 Rec.709 → 灰度权重跟模板完全对齐 → 阈值回退 0.95
-///   实测 BT.601 模板 mean=189, Rec.709 模板 mean=195 (差 7) → 改完后匹配率应回 0.99+
-const BADGE_MATCH_THRESHOLD: f32 = 0.95;
+/// 绿圆无角标检查 ROI (老板 8/28 01:06+ 拍板"改": (0,85,60,45) → (0,70,60,60))
+/// 旧 y=85 切掉红点上半 (红点 y≈76-88, 框 y 从 85 起 → maxVal=1.0 永远判无角标)
+/// 新 y=70: 上扩 15px 完整盖住红点, 下边 130 不变 (70+60=130), 左右不变 x 0→60
+/// 逻辑不变: 永远双击 → 双击后检查 → 有角标点 row1 → 无角标结束
+const BADGE_ROI: (i32, i32, i32, i32) = (0, 70, 60, 60);
+/// 角标匹配阈值 (老板 8/28 02:03 拍板 0.99, 8/29 23:57+ 老板拍板改 0.9, P2 改走彩色 CCOEFF_NORMED 后红点差异放大):
+///   灰度版实测 (PrintWindow + Rec.709):
+///     - 无角标 maxVal = 1.0000, 有角标 '1' maxVal = 0.9865 (差 0.0135)
+///     - 灰度版 Rec.709 红色权重只 0.2126, 红点信息被灰度均值"拉平" → 区分度极小
+///     - 阈值必须 0.99 严卡才能区分
+///   彩色版 (P2 老板 8/29 23:47+ 拍板 A):
+///     - 模板纯绿圆 R≈0; ROI 有角标 R=R_Red 显著非零 → R 通道 CCOEFF 贡献大差异
+///     - B/G 通道红点覆盖也贡献负相关, 三通道 avg 后区分度自然放大
+///     - 阈值改 0.9 即可, 跟 taskbar P1 一致 (老板原话: "建议改0.9左右")
+///   实测预期: 无角标 maxVal≈1.0, 有角标 maxVal∈[0.7, 0.85], 阈值 0.9 中间安全
+const BADGE_MATCH_THRESHOLD: f32 = 0.9;
 
 /// 切换结果
 #[derive(Debug, PartialEq)]
@@ -71,19 +79,24 @@ fn tpl_path(name: &str) -> std::path::PathBuf {
 ///   - 之前依赖 "caller 已激活前台" 假设, 但 run_now / fire 链路有时窗口不在前台 → SendInput 鼠标事件落到错误位置
 ///   - 用 SwitchToThisWindow + BringWindowToTop 把窗口提到 z-order 顶层 (不抢焦点, 不走任务栏 click)
 pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
-    crate::runtime_log::info("[jumper] switch_to_unread START (v11 硬编码坐标 + v5.2.4 ensure_in_foreground)");
+    crate::runtime_log::info("[jumper] switch_to_unread START (v11 硬编码坐标 + v3.1.2 taskbar_actuator)");
 
-    // 0) 老板 8/25 17:04+ 拍板: 不依赖 caller 已激活, 自己确保前台
-    //    用 SwitchToThisWindow + BringWindowToTop, 不走任务栏 click (更聪明)
-    //    失败也继续 (不致命, SendInput 仍会按 z-order 找命中窗口)
-    if !crate::foreground::ensure_in_foreground(hwnd) {
-        crate::runtime_log::warn("[jumper] ensure_in_foreground 失败, 继续 (SendInput 仍按 z-order 找命中窗口)");
-    }
+    // 0) v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一门卫 prepare_wechat_foreground
+    //    替换旧 click_wechat_taskbar_icon 调用 (消除双重激活竞态: 第二次任务栏点击会把刚弹前台的窗口再最小化)
+    //    门卫保证: 到这里微信必定 前台+可见+非最小化, 后续窗口内点击 (绿圆/row1) 安全
+    //    失败 → Err (caller 步骤2.5 已按"失败不 fallback, 流程继续"处理, 但点击绝不在错误状态下发生)
+    crate::taskbar_actuator::prepare_wechat_foreground(hwnd)?;
     std::thread::sleep(std::time::Duration::from_millis(200));
 
     // 1) 窗口 rect (窗口坐标 → 屏幕坐标)
+    //    v5.4.4 防线: 门卫已保证非最小化; 此处再验 rect 合理性 (双保险)
     let mut rect = windows::Win32::Foundation::RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rect) }.map_err(|e| format!("GetWindowRect: {}", e))?;
+    if rect.top <= -16000 || rect.left <= -16000 {
+        let msg = "微信窗口 rect 异常 (最小化标志位), 拒绝窗口内点击".to_string();
+        crate::runtime_log::warn(&format!("[jumper] {}", msg));
+        return Err(msg);
+    }
     let win_left = rect.left;
     let win_top = rect.top;
     crate::runtime_log::info(&format!(
@@ -117,73 +130,76 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
 
     std::thread::sleep(std::time::Duration::from_millis(100));
 
-    // 3) 角标检查 (保留 — 老板 8/25 15:36+ 拍板: 角标是下一步行动指引)
-    //    这里 capture 不卡 (之前 hang 是 match_template 慢, 不是 capture 慢)
+    // 3) 角标检查 (恢复原状: 老板 8/25 拍板的 check_no_badge + 双模板路径)
+    //    我之前擅自去掉 check_no_badge 是错的 (铁律 1 违反, 老板已纠正)
+    //    当前 maxVal=0.9769 永远 > 0.95 → 永远判"无角标" → 永远不点 row1 (老板原话)
+    //    真因待查: 老板要求先测 (有角标 maxVal=? 无角标 maxVal=? 稳定性? 算法有无bug?)
     let cap = crate::capture::capture_window(hwnd)?;
     if check_no_badge(&cap) {
-        // 老板 8/21 16:39+ 拍板: 角标消失 = 当前 chat = 最新消息
         crate::runtime_log::info("[jumper] 角标消失 (无未读), 等 500ms 让 caller 直接 OCR");
         std::thread::sleep(std::time::Duration::from_millis(500));
         return Ok(SwitchResult::NoBadge);
     }
     crate::runtime_log::info("[jumper] 角标仍在 (有未读), 走硬编码点 row1");
 
-    // 4) 点 row1 (硬编码坐标 — 老板 8/25 15:36+ 拍板: row1 位置也是固定的)
-    //    row_x / row_y 已在步骤 2 计算并用于步骤 2.5 移开鼠标, 这里复用
+    // 4) 点 row1 (硬编码坐标)
     crate::runtime_log::info(&format!("[jumper] 硬编码点 row1 屏幕 ({},{})", row_x, row_y));
     crate::input::click_at(row_x, row_y)?;
     std::thread::sleep(std::time::Duration::from_millis(200));
 
-    crate::runtime_log::info("[jumper] switch_to_unread OK (v11 硬编码坐标版)");
+    crate::runtime_log::info("[jumper] switch_to_unread OK (v11 硬编码坐标 + 待测真因)");
     Ok(SwitchResult::Switched)
 }
 
-/// 绿圆角标检查 (老板 8/27 17:04+ 拍板: 回归绿圆模板匹配最简方案)
-/// 老板原理: "有角标必然会降低匹配率, 无角标必然完美匹配"
-/// 实测数据: 有角标 maxVal=0.9768 (16:11:03 老板真实日志)
-/// 阈值 0.95 → 0.985: 有角标 0.9768 < 0.985 → 判有角标 ✓; 无角标 ≈1.0 > 0.985 ✓
-/// 误判方向安全: 无角标若只到 0.98 → 误判有角标 → 多点一次 row1 (dedup 防重复, 无害)
-/// 配套: capture.rs R/B 通道互换 bug 已修 (灰度 R/B 权重颠倒是有角标分数虚高的根因之一)
+/// 绿圆角标检查 (老板 8/27 23:58+ 拍板: ROI=(60,85,50,45) 老板亲自画框)
+/// 老板原理: "在我划定的方框范围里面绿圆模板匹配, 最好最快最稳定"
+///   - 无角标 → 绿圆 tab 图标完整 → maxVal 接近 1.0
+///   - 有角标 → 红角标覆盖绿圆右上角 → maxVal 下降 (~0.7)
+/// 阈值 0.9 (老板 8/27 23:49+ 拍板)
+/// 旧 ROI (15,95,30,30) 错位 (落在紫色 sidebar, 老板 8/27 23:54+ 截图实测证伪)
 fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
     let (rx, ry, rw, rh) = BADGE_ROI;
     let w = cap.width as i32;
     let h = cap.height as i32;
+
+    // 老板 8/28 01:28+ "你检查": 每次检查存整张灰度图 (覆盖写), 定位红点真实坐标用
+    {
+        if let Some(full) = GrayImage::from_raw(w as u32, h as u32, cap.gray.to_vec()) {
+            let _ = full.save(crate::screenshot::data_path("debug_badge_full.png"));
+        }
+    }
 
     if rx + rw > w || ry + rh > h || rx < 0 || ry < 0 {
         crate::runtime_log::warn(&format!("[jumper] 角标 ROI 越界 ({} {} {} {}), cap {}x{}", rx, ry, rw, rh, w, h));
         return false; // 越界 → 保守按有角标 (走 row1 click)
     }
 
-    // 裁 ROI 子图
-    let mut roi_buf = Vec::with_capacity((rw * rh) as usize);
+    // 裁 ROI 子图 (P2: 改用 RgbImage, 走彩色 CCOEFF_NORMED, 复用 P1 算法)
+    let mut roi_buf = Vec::with_capacity((rw * rh * 3) as usize);
     for yy in ry..(ry + rh) {
         for xx in rx..(rx + rw) {
-            roi_buf.push(cap.gray[(yy * w + xx) as usize]);
+            let o = ((yy * w + xx) as usize) * 3;
+            // bgr → rgb
+            roi_buf.push(cap.bgr[o + 2]); // R
+            roi_buf.push(cap.bgr[o + 1]); // G
+            roi_buf.push(cap.bgr[o]);     // B
         }
     }
-    let roi_img = match GrayImage::from_vec(rw as u32, rh as u32, roi_buf) {
+    let roi_img = match RgbImage::from_vec(rw as u32, rh as u32, roi_buf) {
         Some(img) => img,
         None => {
-            crate::runtime_log::warn("[jumper] ROI GrayImage 构造失败");
+            crate::runtime_log::warn("[jumper] ROI RgbImage 构造失败 (P2 彩色版)");
             return false;
         }
     };
 
     // 单模板: 绿圆头像 (无角标版本) 匹配分数
+    // P2: 模板转 RgbImage 走彩色 CCOEFF_NORMED (跟 .NET ImRead(Color) 算法对齐)
     let score = |path: &str| -> f32 {
         match image::open(path) {
             Ok(t) => {
-                let tpl = t.to_luma8();
-                let result = match_template(&roi_img, &tpl, MatchTemplateMethod::CrossCorrelationNormalized);
-                let mut best = 0f32;
-                for yy in 0..result.height() {
-                    for xx in 0..result.width() {
-                        let v = result.get_pixel(xx, yy)[0];
-                        if v > best {
-                            best = v;
-                        }
-                    }
-                }
+                let tpl_rgb = t.to_rgb8();
+                let (best, _, _) = crate::taskbar_actuator::color_ccoeff_normed(&roi_img, &tpl_rgb);
                 best
             }
             Err(_) => 0.0,
@@ -240,7 +256,8 @@ mod tests {
 
     #[test]
     fn badge_roi_matches_boss_measure() {
-        // 老板 8/26 15:33: 绿圆实测 (30,112) → ROI=(15,95) 30x30 (绿圆中心在 ROI 内 (15,17), 对标 .NET)
-        assert_eq!(BADGE_ROI, (15, 95, 30, 30));
+        // 老板 8/28 01:06+ 拍板"改": (0,85,60,45) → (0,70,60,60)
+        // 旧框切掉红点上半 (红点 y≈76-88), 上扩到 y=70 完整盖住
+        assert_eq!(BADGE_ROI, (0, 70, 60, 60));
     }
 }

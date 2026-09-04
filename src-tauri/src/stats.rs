@@ -20,6 +20,23 @@ pub struct DayStats {
     pub group_skips: u32,            // 群聊未@跳过
     pub total_latency_ms: u64,       // 累计延迟 (ms)
     pub reply_count_for_avg: u32,    // 用于算平均延迟的回复数
+    // A30-6 计量面板(老板 9/3 拍板): 成本工程观测指标
+    #[serde(default)]
+    pub cache_hits: u32,             // 语义缓存命中 (0 token 直返)
+    #[serde(default)]
+    pub cache_puts: u32,             // 语义缓存写入
+    #[serde(default)]
+    pub smalltalk_hits: u32,         // 寒暄路由 (短 prompt 省输入)
+    #[serde(default)]
+    pub llm_calls: u32,              // 真实 LLM 调用次数 (排除缓存直返/关键词直答)
+    // M2 分层限额 (老板 9/4 拍板): 计费口径计数, limits.rs 扣减依据
+    #[serde(default)]
+    pub llm_replies: u32,            // 真实 AI 回复条数 (非降级才计; 缓存/寒暄/留言/KB直出不计)
+    // A30-6 完整版 (老板 9/3 拍板 A): 真 token 计量, 仅 stats.json 开发侧对账, 不进 UI
+    #[serde(default)]
+    pub llm_prompt_tokens: u64,      // 上游 usage.prompt_tokens 累计
+    #[serde(default)]
+    pub llm_completion_tokens: u64,  // 上游 usage.completion_tokens 累计
 }
 
 /// 全局统计快照
@@ -62,6 +79,11 @@ fn today_str() -> String {
     // 1970-01-01 是 epoch, 但实际需要真实日期. 用 SystemTime + 秒数换算
     // 简化做法: 写一个 unix_ts_to_date
     unix_ts_to_date(now)
+}
+
+/// M2: 供 limits.rs 做月度 key (YYYY-MM 前缀)
+pub fn unix_ts_to_date_pub(ts: u64) -> String {
+    unix_ts_to_date(ts)
 }
 
 fn unix_ts_to_date(ts: u64) -> String {
@@ -129,7 +151,32 @@ pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write();
 pub fn record_kb_hit() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.kb_hits += 1; }
 pub fn record_dead_loop() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dead_loops += 1; }
 pub fn record_blacklist_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.blacklist_skips += 1; }
+
+/// M2: 计费口径回复计数 (limits.rs 周池/月池扣减依据); 今日已有条数供日防刷闸读
+pub fn record_llm_reply() {
+    ensure_today_fresh();
+    let mut s = SNAPSHOT.write();
+    s.today.llm_replies += 1;
+}
+
+pub fn today_llm_replies() -> u32 {
+    ensure_today_fresh();
+    SNAPSHOT.read().today.llm_replies
+}
 pub fn record_group_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.group_skips += 1; }
+
+// A30-6 计量面板 setters
+pub fn record_cache_hit() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.cache_hits += 1; }
+pub fn record_cache_put() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.cache_puts += 1; }
+pub fn record_smalltalk() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.smalltalk_hits += 1; }
+pub fn record_llm_call() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.llm_calls += 1; }
+/// A30-6 完整版: 云端透传 usage 后记真 token (usage 缺失时不调用)
+pub fn record_llm_usage(prompt_tokens: u64, completion_tokens: u64) {
+    ensure_today_fresh();
+    let mut s = SNAPSHOT.write();
+    s.today.llm_prompt_tokens += prompt_tokens;
+    s.today.llm_completion_tokens += completion_tokens;
+}
 
 /// 当前 fire 距今多久 (毫秒) - 用于算 latency
 pub fn millis_since_last_fire() -> Option<u64> {

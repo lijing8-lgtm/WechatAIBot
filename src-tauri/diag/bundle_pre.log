@@ -1,0 +1,14 @@
+﻿cargo.exe : error: unexpected argument '--no-bundle' found
+所在位置 行:452 字符: 1
++ & 'C:\Users\Administrator\.cargo\bin\cargo.exe' tauri bundle --bundle ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (error: unexpect...o-bundle' found:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+  tip: a similar argument exists: '--bundles'
+
+Usage: cargo tauri bundle <--debug|--bundles [<BUNDLES>...]|--config <CONFIG>|--features [<FEATURES>...]|--target <TARG
+ET>|--ci|--skip-stapling|--no-sign>
+
+For more information, try '--help'.

@@ -1,69 +1,187 @@
-/* design tokens - 生产版 v5.2 (老板 8/24 23:16+ 拍执行)
-   配色: V 字 LOGO 青蓝 #00A0C0 (品牌锚点) + 微信绿 #07C160 (主操作) + 现代极简
-   参考: 微信配色 (绿 #07C160 / 红 #FA5151 / 列表底 #F7F7F7 / 分割 #EDEDED) */
-:root {
-  /* 品牌 (V 字 LOGO) */
-  --brand: #00A0C0;
-  --brand-hover: #0088A3;
-  --brand-soft: #E6F7FA;
+/* ============================================================
+   WechatAIBot-Rust Design Tokens v3 — 「深空监控台」现代光感版
+   老板 8/31 01:26 拍板: v4 前后台分离 (面板 380x640 + 管理窗口 965x777)
+                        + v3 现代光感 (玻璃/渐变/光晕/悬浮卡)
+   唯一允许出现 hex 的文件。组件层只准 var() 引用。
+   主题切换: html[data-theme="dark"] (默认) / html[data-theme="light"]
+   ============================================================ */
 
-  /* 微信绿 (主操作) */
-  --wx-green: #07C160;
-  --wx-green-hover: #06AD56;
-  --wx-green-soft: #E8F7EF;
+:root, :root[data-theme="dark"] {
+  /* 面层 */
+  --bg:            #0B1017;   /* 页面底: 黑蓝 */
+  --bg-deep:       #090E14;   /* 输入框/内嵌底 */
+  --card:          #131B29;   /* 卡片/面板 */
+  --surface-2:     #1A2436;   /* hover 抬升面 */
+  --surface-3:     #22304A;   /* active 面 */
+  --fg:            #EDF3FB;   /* 主文本 */
+  --text:          #EDF3FB;
+  --text-1:        #EDF3FB;
+  --text-2:        #A9B6C7;   /* 次文本 */
+  --text-secondary:#A9B6C7;
+  --text-3:        #6E7E93;   /* 辅助说明 */
+  --text-tertiary: #6E7E93;
+  --text-hint:     #4A586C;   /* 时间戳/占位 */
+  --meta:          #4A586C;
+  --border:        rgba(146,170,204,.14);
+  --border-color:  rgba(146,170,204,.14);
+  --border-strong: rgba(146,170,204,.26);
+  --border-soft:   rgba(146,170,204,.07);
 
-  /* 微信红 (危险) */
-  --wx-red: #FA5151;
-  --wx-red-soft: #FEECEC;
-
-  /* 中性 (微信风格) */
-  --bg: #F7F7F7;
-  --card: #FFFFFF;
-  --text: #1A1A1A;
-  --text-2: #666666;
-  --text-3: #999999;
-  --border: #EDEDED;
+  /* 品牌: 信号蓝 (hue 212°, 无紫) + 青渐变端 */
+  --brand:         #3D9BFF;
+  --brand-500:     #3D9BFF;
+  --accent:        #3D9BFF;
+  --accent-2:      #37E0FF;
+  --accent-on:     #05101D;
+  --accent-hover:  #5CACFF;
+  --brand-hover:   #5CACFF;
+  --accent-active: #2F86E8;
+  --accent-dim:    rgba(61,155,255,.14);
+  --accent-glow:   rgba(61,155,255,.22);
+  --brand-soft:    rgba(61,155,255,.14);
+  --brand-soft-glow: radial-gradient(900px 420px at 18% -12%, rgba(61,155,255,.20), transparent 60%),
+                     radial-gradient(700px 380px at 95% 112%, rgba(55,224,255,.06), transparent 60%);
 
   /* 状态 */
-  --status-ok: #07C160;
-  --status-warn: #FA9D3B;
-  --status-err: #FA5151;
-  --status-idle: #C0C4CC;
+  --status-ok:     #00D691;
+  --success:       #00D691;
+  --success-dim:   rgba(0,214,145,.13);
+  --wx-green:      #00D691;
+  --wx-green-hover:#00BE82;
+  --wx-green-soft: rgba(0,214,145,.13);
+  --status-warn:   #FFAA33;
+  --warn:          #FFAA33;
+  --warn-dim:      rgba(255,170,51,.13);
+  --status-err:    #FF5470;
+  --danger:        #FF5470;
+  --danger-dim:    rgba(255,84,112,.13);
+  --wx-red:        #FF5470;
+  --wx-red-hover:  #FF6B84;
+  --status-idle:   #4A586C;
 
-  /* 圆角 / 阴影 (克制) */
-  --radius: 8px;
-  --radius-sm: 6px;
-  --shadow: 0 1px 2px rgba(26,26,26,.04);
+  /* 面 */
+  --bg-card:       #131B29;
+  --bg-input:      #090E14;
+  --bg-page:       #0E141E;
+  --bg-elev:       #1A2436;
+  --bg-secondary:  #0E141E;
+  --hover-bg:      rgba(146,170,204,.07);
+  --bg-hover:      rgba(146,170,204,.07);
+  --bg-button-secondary: #1A2436;
+
+  /* 卡片质感 (现代光感) */
+  --card-grad:     linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,0) 120px);
+  --card-shadow:   inset 0 1px 0 rgba(255,255,255,.05), 0 10px 30px rgba(0,0,0,.35);
+
+  /* 圆角 / 阴影 */
+  --radius: 10px;
+  --radius-sm: 8px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --shadow: 0 1px 2px rgba(0,0,0,.3);
 
   /* 字体 */
-  --font: -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font: -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, monospace;
+
+  /* 动效 */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+  /* v5.6 (老板 8/31 02:14+ 拍板 A): 紧凑面板 - 全局 size token 降一档 */
+  --fs-xs:   11px;   /* 时间戳 / 极小提示 */
+  --fs-sm:   11.5px; /* 次级文本 (旧 12px) */
+  --fs:      13px;   /* 主体 (旧 14px) */
+  --fs-md:   13px;
+  --fs-lg:   15px;   /* 小标题 (旧 16px) */
+  --fs-xl:   18px;   /* 大标题 (旧 20px) */
+  --fs-h:    22px;   /* 数字/主指标 (旧 24px) */
+  --sp-1:    4px;
+  --sp-2:    6px;
+  --sp-3:    10px;   /* 卡片间距 (旧 16px) */
+  --sp-4:    12px;
+  --sp-5:    14px;
+  --sp-6:    18px;
+  --row-h:   34px;   /* 表格行高 (旧 48px) */
+  --input-h: 32px;   /* 输入框高度 (旧 36px) */
+  --topbar-h:40px;   /* 顶栏高 (旧 56px) */
+  --side-w:  156px;  /* 侧栏宽 (旧 200px), 紧凑形态可折叠到 56px 只图标 */
+  --side-w-collapsed: 56px;
 }
 
-/* v5.3 (老板 8/25 17:45+ 拍板): 暗色主题覆盖
-   长跑应用老板夜里用必备 (设计 UX 架构 skill 推荐) */
-[data-theme="dark"] {
-  --bg: #0F0F10;
-  --card: #1C1C1F;
-  --text: #E8E8E8;
-  --text-2: #A0A0A8;
-  --text-3: #6E6E78;
-  --border: #2A2A2F;
+:root[data-theme="light"] {
+  --bg:            #EEF2F7;
+  --bg-deep:       #E6EBF2;
+  --card:          #FFFFFF;
+  --surface-2:     #F3F6FA;
+  --surface-3:     #E8EDF4;
+  --fg:            #16202C;
+  --text:          #16202C;
+  --text-1:        #16202C;
+  --text-2:        #46566B;
+  --text-secondary:#46566B;
+  --text-3:        #6B7A8F;
+  --text-tertiary: #6B7A8F;
+  --text-hint:     #9AA7B8;
+  --meta:          #9AA7B8;
+  --border:        rgba(22,42,66,.12);
+  --border-color:  rgba(22,42,66,.12);
+  --border-strong: rgba(22,42,66,.24);
+  --border-soft:   rgba(22,42,66,.06);
 
-  --brand: #00CFE0;
-  --brand-hover: #00B5C5;
-  --brand-soft: #003940;
+  --brand:         #1A6FE0;
+  --brand-500:     #1A6FE0;
+  --accent:        #1A6FE0;
+  --accent-2:      #0EA5C9;
+  --accent-on:     #FFFFFF;
+  --accent-hover:  #1660C7;
+  --brand-hover:   #1660C7;
+  --accent-active: #1253AE;
+  --accent-dim:    rgba(26,111,224,.10);
+  --accent-glow:   rgba(26,111,224,.16);
+  --brand-soft:    rgba(26,111,224,.10);
+  --brand-soft-glow: radial-gradient(900px 420px at 18% -12%, rgba(26,111,224,.10), transparent 60%),
+                     radial-gradient(700px 380px at 95% 112%, rgba(14,165,201,.05), transparent 60%);
 
-  --wx-green: #06D174;
-  --wx-green-hover: #05B866;
-  --wx-green-soft: #0E3528;
+  --status-ok:     #00996B;
+  --success:       #00996B;
+  --success-dim:   rgba(0,153,107,.10);
+  --wx-green:      #00996B;
+  --wx-green-hover:#00855E;
+  --wx-green-soft: rgba(0,153,107,.10);
+  --status-warn:   #C97A00;
+  --warn:          #C97A00;
+  --warn-dim:      rgba(201,122,0,.10);
+  --status-err:    #E0294A;
+  --danger:        #E0294A;
+  --danger-dim:    rgba(224,41,74,.10);
+  --wx-red:        #E0294A;
+  --wx-red-hover:  #E8455F;
+  --status-idle:   #9AA7B8;
 
-  --wx-red: #FF6B6B;
-  --wx-red-soft: #3A1F1F;
+  --bg-card:       #FFFFFF;
+  --bg-input:      #FFFFFF;
+  --bg-page:       #F5F7FA;
+  --bg-elev:       #F3F6FA;
+  --bg-secondary:  #F5F7FA;
+  --hover-bg:      rgba(22,42,66,.05);
+  --bg-hover:      rgba(22,42,66,.05);
+  --bg-button-secondary: #F3F6FA;
 
-  --status-ok: #06D174;
-  --status-warn: #FFB454;
-  --status-err: #FF6B6B;
-  --status-idle: #5E5E68;
+  --card-grad:     linear-gradient(180deg, rgba(255,255,255,0), rgba(255,255,255,0));
+  --card-shadow:   0 1px 2px rgba(16,32,52,.06), 0 8px 24px rgba(16,32,52,.08);
 
-  --shadow: 0 1px 2px rgba(0,0,0,.4);
+  --radius: 10px;
+  --radius-sm: 8px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --shadow: 0 1px 2px rgba(16,32,52,.08);
+
+  --font: -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, monospace;
+
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
 }

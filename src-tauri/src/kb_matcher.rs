@@ -27,6 +27,40 @@ pub const FUZZY_BASE_SCORE: f64 = 0.5;
 /// 模糊匹配长度比权重
 pub const FUZZY_RATIO_WEIGHT: f64 = 0.3;
 
+/// A7-1(老板 9/2 拍板): 覆盖度匹配 — 最低覆盖率 (2 个单元命中 1 个 = 0.5 起)
+pub const COVERAGE_MIN: f64 = 0.34;
+/// 覆盖度基础分 (A10 老板 9/2 拍板废除 Direct, KB 命中一律 InPrompt, 阈值见 kb_context_builder)
+pub const COVERAGE_BASE_SCORE: f64 = 0.3;
+/// 覆盖度权重 (0.3 + 0.5*1.0 = 0.8 顶, 仍 < 0.85 → 不照搬, 交给 LLM 消化)
+pub const COVERAGE_WEIGHT: f64 = 0.5;
+
+/// A7-1: 拆检索单元 — 连续字母/数字(含 . 连接如 5.3)为一个单元, 其余非空白字符逐字
+///   虚词过滤: "的是了吗呢啊吧呀是什么怎有个在这那我你他她它们不要会能就都也和还很对把被让给上下"
+///   不参与 (否则 "是什么" 的 是/什/么 会到处误命中)
+pub fn coverage_units(msg: &str) -> Vec<String> {
+    const STOP: &str = "的是了吗呢啊吧呀是什么怎有个在这那我你他她它们不要会能就都也还很对把被让给上下着过与和之其为可以什么怎么哪";
+    let s = msg.to_lowercase();
+    let mut units = Vec::new();
+    let mut buf = String::new();
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() || (c == '.' && !buf.is_empty() && buf.ends_with(|ch: char| ch.is_ascii_digit())) {
+            buf.push(c);
+        } else {
+            if !buf.is_empty() {
+                units.push(std::mem::take(&mut buf));
+            }
+            if !c.is_whitespace() && !c.is_ascii_punctuation() && !STOP.contains(c) {
+                // 中文实词字逐字入单元
+                units.push(c.to_string());
+            }
+        }
+    }
+    if !buf.is_empty() {
+        units.push(buf);
+    }
+    units
+}
+
 /// KB 单条记录 (对标 KbEntry)
 #[derive(Debug, Clone)]
 pub struct KbEntry {
@@ -35,6 +69,18 @@ pub struct KbEntry {
     pub answer: String,
     pub keywords: String,
     pub hit_count: u32,
+    /// A7-1(老板 9/2 拍板): 附加检索文本 (上传素材 = 文件名等)
+    ///   实测: 客户问"智谱5.3是什么", 上传文档 KB 条目 Q="GLM-5.3-Flash 有哪些核心优势"
+    ///   字面零重叠 → 旧匹配 0 分 → 上传知识永远不命中
+    ///   文件名 "智谱5.3flash.txt" 含 "智谱5.3" → 覆盖度匹配可桥接
+    pub ref_text: String,
+    /// A30-D12(老板 9/3 拍板): 商家核对盖章资格 — 语义缓存只认这个为 true 的命中.
+    ///   true = source="upload" 事实卡核对入库, 或"采纳建议"商家点过采纳;
+    ///   且未触发 D11 时效降级 (价格/库存超 14 天的 stale 卡为 false, 不缓存)
+    pub stamped: bool,
+    /// A30: 完整 source_ref ("doc:xxx.pdf" / "suggest:12") — 透传给 semantic_cache,
+    ///   素材删除时按它定向清派生缓存 (ref_text 只有文件名, 不够精确)
+    pub kb_source_ref: String,
 }
 
 /// KB 命中原因
@@ -46,6 +92,10 @@ pub enum KbMatchReason {
     ExactMatch = 2,
     /// 模糊匹配 (子串包含)
     FuzzyMatch = 3,
+    /// A7-1: 字符/数字元覆盖度匹配 (中文分字 + 字母数字段, 跨表述桥接)
+    CoverageMatch = 4,
+    /// A40: 词库坐标检索 (embedding cosine 命中, 阈值 0.70, 老板拍板双路并行取高分)
+    EmbeddingHit = 5,
 }
 
 /// KB 匹配结果
@@ -69,6 +119,9 @@ impl KbMatcher {
 
     /// 检索 KB: 关键词命中优先, 然后精确, 然后模糊
     /// 对标 alpha9 KbMatcher.Search (L59-71)
+    /// A40 (老板 9/4 拍板): 双路并行取高分 — 关键词 + embedding 都跑, 较高分胜出
+    ///   关键词路径: 0.6 阈值 (强匹配优先)
+    ///   embedding 路径: 0.70 cosine 阈值 (云端 text-embedding-v3 远程算, 失败静默返空)
     pub fn search(entries: &[KbEntry], user_message: &str, top_k: usize) -> Vec<KbMatchResult> {
         if user_message.trim().is_empty() {
             return Vec::new();
@@ -79,6 +132,43 @@ impl KbMatcher {
                 results.push(r);
             }
         }
+        results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        results.truncate(top_k);
+
+        // A40: 双路并行取高分 — 关键词 + embedding 各自评分, 取较高分胜出
+        //   不删原 results, 而是再叠加 embedding 命中 (可能跨多个条目)
+        let emb_hits = crate::kb_embedding::search(user_message);
+        for emb in emb_hits {
+            // 把 embedding 命中转成 KbMatchResult (同 q/a)
+            // 找匹配的 entry — 用 source_ref 反查 entries 列表
+            // 不强求 entry 在 entries 里 (embedding 可能命中 AI 建议/套包条目)
+            let (q_text, a_text, src) = (emb.q.clone(), emb.a.clone(), emb.source_ref.clone());
+            // 老板拍板: cosine 0.70 起算 — 与 KEYWORD_BASE_SCORE 0.9 同档或更高
+            //   保留: embedding 命中 ≥ 0.70 时, score = cosine 直接 (0.70-1.0), 与关键词同台竞争
+            let kr = KbMatchResult {
+                entry: KbEntry {
+                        id: 0,
+                        question: q_text.clone(),
+                        answer: a_text.clone(),
+                        keywords: format!("cosine={:.3}", emb.score),
+                        kb_source_ref: src.clone(),
+                        ref_text: String::new(),
+                        hit_count: 0,
+                        stamped: false,
+                    },
+                score: emb.score,  // 直接用 cosine, 与关键词 score 同台比较
+                reason: KbMatchReason::EmbeddingHit,
+                matched_keyword: None,
+            };
+            // 如果 embedding 命中条目已在关键词结果里 (source_ref 重合), 保留高分
+            let already = results.iter().position(|r| r.entry.kb_source_ref == src && r.entry.question == q_text);
+            match already {
+                Some(idx) if results[idx].score >= emb.score => {} // 关键词已胜, 不覆盖
+                Some(idx) => results[idx] = kr, // embedding 更高分, 覆盖
+                None => results.push(kr),
+            }
+        }
+        // 再次按分排序 + 截 top_k (embedding 可能拉高某条)
         results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
         results.truncate(top_k);
         results
@@ -141,6 +231,26 @@ impl KbMatcher {
             }
         }
 
+        // 4) A7-1(老板 9/2 拍板): 覆盖度匹配 — 客户消息的"检索单元"在 KB 条目
+        //    (问题 + ref_text 文件名) 里出现的比例. 中文按单字, 字母/数字按连续段
+        //    ("智谱5.3是什么" → [智,谱,5.3,是,什,么]; KB "GLM-5.3-Flash 有哪些核心优势"
+        //     + ref "智谱5.3flash.txt" → "5.3" 命中; 若 ref 含"智谱" → 2/6=0.33 起)
+        //    分数 = 0.3 + 0.5*coverage (0.3-0.8 区间 → 只进 InPrompt 永不 Direct, 防照搬)
+        let units = coverage_units(msg);
+        if units.len() >= 2 {
+            let hay = format!("{} {}", entry.question, entry.ref_text).to_lowercase();
+            let hit = units.iter().filter(|u| hay.contains(u.as_str())).count();
+            let coverage = hit as f64 / units.len() as f64;
+            if coverage >= COVERAGE_MIN {
+                return Some(KbMatchResult {
+                    entry: entry.clone(),
+                    score: COVERAGE_BASE_SCORE + COVERAGE_WEIGHT * coverage,
+                    reason: KbMatchReason::CoverageMatch,
+                    matched_keyword: None,
+                });
+            }
+        }
+
         None
     }
 
@@ -174,6 +284,9 @@ mod tests {
             answer: a.to_string(),
             keywords: kw.to_string(),
             hit_count: 0,
+            ref_text: String::new(),
+            stamped: false,
+            kb_source_ref: String::new(),
         }
     }
 

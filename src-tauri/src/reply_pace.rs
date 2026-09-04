@@ -1,0 +1,351 @@
+// A27 (老板 9/3 拍板 D8 + D6): 发送节奏 + 长回复拆条 + 逐气泡回环匹配
+//
+// D8 reply_pace 两挡 (config.json 顶层 "reply_pace" 字段):
+//   natural (默认): 打字延迟 base 2000ms + 150ms/字 + 0~40% 抖动
+//   fast:           base 1000ms +  80ms/字 + 0~40% 抖动
+//   秒回禁令由 watcher 发送链保证: 首条气泡从对方消息可见起 ≥2s (取 max(pace, 2000-elapsed))
+//
+// D6 长回复拆条: 25~90 字的回复拆成 2~3 条气泡依次发送, 间隔 1.5~3s 随机
+//   - <25 字不拆 (拆了反而假), >90 字不拆 (LLM 结构化长文, 拆了易断列表)
+//   - 首段 ≥6 字才值得拆; 所有段 ≥6 字
+//   - 绝不打断数字/价格 ("1,000" "3.5" "1999 元")
+//   - 切点优先: 空格 / 逗号组 / 句末标点
+//
+// 回环加固: 拆条后 OCR 可能只读到第 2/3 条气泡, 单值 last_reply 比对不上,
+//   这里提供 ocr_matches_any_bubble 对"最近 N 条已发送气泡"逐条双向包含比对
+//
+// 零依赖随机: AtomicU64 + 时间戳种子的 LCG (63位乘法), 只用于抖动, 不需要密码学强度
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// ============ 节奏挡位 ============
+
+static PACE: once_cell::sync::Lazy<std::sync::Mutex<String>> = once_cell::sync::Lazy::new(|| {
+    // 启动时从 config.json 读 (缺省 natural), set_reply_pace 命令写入后同步持久化
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    let p = v
+        .get("reply_pace")
+        .and_then(|x| x.as_str())
+        .unwrap_or("natural")
+        .to_string();
+    std::sync::Mutex::new(if p == "fast" { "fast".to_string() } else { "natural".to_string() })
+});
+
+/// 当前节奏挡位 ("natural" | "fast")
+pub fn get_pace() -> &'static str {
+    let g = PACE.lock().unwrap();
+    if g.as_str() == "fast" { "fast" } else { "natural" }
+}
+
+/// 设置节奏挡位 (仅内存; 持久化由 lib.rs 的 set_reply_pace 命令写 config.json)
+pub fn set_pace(pace: &str) -> &'static str {
+    *PACE.lock().unwrap() = if pace == "fast" { "fast".to_string() } else { "natural".to_string() };
+    get_pace()
+}
+
+// ============ LCG 随机 (零新依赖) ============
+
+static LCG_STATE: AtomicU64 = AtomicU64::new(0);
+
+fn next_rand() -> u64 {
+    let cur = LCG_STATE.load(Ordering::Relaxed);
+    let seed = if cur == 0 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64 | 1)
+            .unwrap_or(0x9E3779B97F4A7C15)
+    } else {
+        cur
+    };
+    let next = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    LCG_STATE.store(next, Ordering::Relaxed);
+    next
+}
+
+/// 首条气泡的打字延迟 (ms): base + per_char*字数 + 0~40% 抖动
+/// 防呆上限 15s: LLM 跑飞输出 500 字长文时不至于让客户等 1 分多钟
+pub fn compute_send_delay_ms(text: &str) -> u64 {
+    let n = text.chars().count() as u64;
+    let (base, per_char) = match get_pace() {
+        "fast" => (1000u64, 80u64),
+        _ => (2000u64, 150u64),
+    };
+    let raw = base + per_char * n;
+    let raw = raw.min(15_000);
+    let jitter = raw * 2 / 5; // 0~40%
+    raw + next_rand() % (jitter + 1)
+}
+
+/// 拆条气泡间隔 (ms): 1500~3000 随机
+pub fn bubble_gap_ms() -> u64 {
+    1500 + next_rand() % 1501
+}
+
+// ============ D6 拆条 (纯函数) ============
+
+/// A27: 25~90 字的回复拆成 2~3 条气泡; 其余原样返回 (单元素 Vec)
+pub fn split_bubbles(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    if n < 25 || n > 90 {
+        return vec![text.trim().to_string()];
+    }
+
+    // 候选切点: 边界标点之后的 char index
+    let is_boundary =
+        |c: char| matches!(c, ' ' | '，' | ',' | '、' | '。' | '！' | '？' | '!' | '?' | '~' | '；' | ';' | '…');
+    let mut cuts: Vec<usize> = Vec::new();
+    for i in 0..n {
+        if is_boundary(chars[i]) {
+            let prev = if i > 0 { chars[i - 1] } else { '\0' };
+            let next = if i + 1 < n { chars[i + 1] } else { '\0' };
+            if breaks_number_or_price(prev, chars[i], next) {
+                continue; // 绝不打断数字/价格
+            }
+            cuts.push(i + 1);
+        }
+    }
+    if cuts.is_empty() {
+        return vec![text.trim().to_string()];
+    }
+
+    let min_seg = 6usize; // 首段 ≥6 字才值得拆; 所有段都 ≥6
+    // 3 段尝试 (≥55 字), 失败退 2 段, 再失败退单条
+    let seg_counts: &[usize] = if n >= 55 { &[3, 2] } else { &[2] };
+    for &k in seg_counts {
+        let segs = if k == 3 {
+            let c1 = pick_cut(&cuts, n / 3, min_seg, n - 2 * min_seg);
+            let c1 = match c1 { Some(c) => c, None => continue };
+            let c2 = pick_cut(&cuts, 2 * n / 3, c1 + min_seg, n - min_seg);
+            match c2 {
+                Some(c2) => build_segments(&chars, &[c1, c2]),
+                None => continue,
+            }
+        } else {
+            let c = pick_cut(&cuts, n / 2, min_seg, n - min_seg);
+            match c {
+                Some(c) => build_segments(&chars, &[c]),
+                None => continue,
+            }
+        };
+        // 校验: 每段 (trim 后) ≥6 字才算拆成功
+        if segs.iter().all(|s| s.chars().count() >= min_seg) {
+            return segs;
+        }
+    }
+    vec![text.trim().to_string()]
+}
+
+/// 在候选切点里挑离 target 最近、且落在 [min, max] 区间的切点
+fn pick_cut(cuts: &[usize], target: usize, min: usize, max: usize) -> Option<usize> {
+    cuts.iter()
+        .copied()
+        .filter(|&c| c >= min && c <= max)
+        .min_by_key(|&c| (c as isize - target as isize).abs())
+}
+
+/// 按 cut 索引切段 (切点=边界标点之后, 标点归前段), 各段 trim
+fn build_segments(chars: &[char], cuts: &[usize]) -> Vec<String> {
+    let mut segs: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    for &c in cuts {
+        segs.push(chars[start..c].iter().collect::<String>().trim().to_string());
+        start = c;
+    }
+    segs.push(chars[start..].iter().collect::<String>().trim().to_string());
+    segs.retain(|s| !s.is_empty());
+    segs
+}
+
+/// 切点是否会打断数字/价格:
+///   "1,000" (千分位) / "3.5" (小数): ASCII ',' '.' 两侧都是数字
+///   "1999 元" / "50 块": 空格边界后紧跟货币单位且前面是数字
+fn breaks_number_or_price(prev: char, boundary: char, next: char) -> bool {
+    let d = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
+    if (boundary == ',' || boundary == '.') && d(prev) && d(next) {
+        return true;
+    }
+    if boundary == ' ' && d(prev) && matches!(next, '元' | '块' | '毛' | '角' | '%') {
+        return true;
+    }
+    false
+}
+
+// ============ 逐气泡回环匹配 (纯函数) ============
+
+/// A27: OCR 文本是否命中任意一条"最近已发送气泡" (双向包含, v5.17 同款逻辑)
+///   - bubble.contains(ocr): OCR 只读到半条气泡
+///   - ocr.contains(bubble): OCR 读到整条气泡
+pub fn ocr_matches_any_bubble(ocr: &str, bubbles: &[String]) -> bool {
+    let trimmed_ocr = ocr.trim();
+    if trimmed_ocr.is_empty() {
+        return false;
+    }
+    bubbles.iter().any(|b| {
+        let tb = b.trim();
+        !tb.is_empty() && (trimmed_ocr.contains(tb) || tb.contains(trimmed_ocr))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // PACE 是进程级全局, 节奏相关测试串行执行避免互相干扰
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    // ============ split_bubbles ============
+
+    #[test]
+    fn test_split_short_no_split() {
+        // <25 字不拆
+        assert_eq!(split_bubbles("行 我看到啦").len(), 1);
+        assert_eq!(split_bubbles("在的哈 您说").len(), 1);
+        // 空文本
+        assert_eq!(split_bubbles("").len(), 1);
+    }
+
+    #[test]
+    fn test_split_too_long_no_split() {
+        // >90 字不拆 (LLM 结构化长文)
+        let long_text = "这是一段很长的回复。".repeat(20); // 200 字
+        assert_eq!(split_bubbles(&long_text).len(), 1);
+    }
+
+    #[test]
+    fn test_split_normal_two_bubbles() {
+        // 25~54 字 → 2 段
+        let text = "这个我给您确认一下具体的到货时间哈 您先别着急 我马上去仓库问一下情况";
+        let n = text.chars().count();
+        assert!(n >= 25 && n <= 54, "len={}", n);
+        let segs = split_bubbles(text);
+        assert_eq!(segs.len(), 2, "segs={:?}", segs);
+        // 每段 ≥6 字
+        assert!(segs.iter().all(|s| s.chars().count() >= 6));
+        // 每段都是原文的子串 (拆条只切不改编)
+        for s in &segs {
+            assert!(text.contains(s.as_str()), "段不是原文子串: '{}' in '{}'", s, text);
+        }
+    }
+
+    #[test]
+    fn test_split_longer_three_bubbles() {
+        // ≥55 字 → 尝试 3 段
+        let text = "好的这个型号我们有现货的哈 今天下单明天就能给您发出去 另外快递我们默认发顺丰 下雨天可能会晚一天到 有其他问题随时问我";
+        let n = text.chars().count();
+        assert!(n >= 55, "len={}", n);
+        let segs = split_bubbles(text);
+        assert!(segs.len() >= 2 && segs.len() <= 3, "segs={:?}", segs);
+        assert!(segs.iter().all(|s| s.chars().count() >= 6));
+    }
+
+    #[test]
+    fn test_split_never_break_price() {
+        // 价格 "1999元" 不能被拆断
+        let text = "这个价格是1999元，可以小刀，你要的话今天就能发，运费这边给您出";
+        let segs = split_bubbles(text);
+        assert!(segs.len() >= 1);
+        // "1999元" 必须完整出现在某一段里
+        assert!(
+            segs.iter().any(|s| s.contains("1999元")),
+            "价格被拆断了: {:?}",
+            segs
+        );
+    }
+
+    #[test]
+    fn test_split_never_break_thousands_separator() {
+        // 千分位 "1,000" 不能拆成 "1," + "000"
+        let text = "这款活动价是1,000元整，现在下单还有赠品，需要的抓紧拍下，数量不多了哈";
+        let segs = split_bubbles(text);
+        assert!(segs.iter().any(|s| s.contains("1,000")), "千分位被拆断: {:?}", segs);
+    }
+
+    #[test]
+    fn test_split_address_sentence() {
+        // 地址类: 逗号/空格边界切, 地址主体不碎
+        let text = "收货地址发我一下哈 收件人和电话也要 一会我让仓库直接安排发货 你放心好了";
+        let segs = split_bubbles(text);
+        assert!(segs.len() >= 2 && segs.len() <= 3, "segs={:?}", segs);
+        assert!(segs.iter().all(|s| s.chars().count() >= 6));
+    }
+
+    #[test]
+    fn test_split_question_ending() {
+        // 问句结尾: 末段保留 '?'
+        let text = "您这边是要大的还是小的呢 两个价钱差得挺多的 小的更划算一些 您平时用哪个多？";
+        let segs = split_bubbles(text);
+        assert!(segs.len() >= 2, "segs={:?}", segs);
+        let last = segs.last().unwrap();
+        assert!(last.ends_with('？') || last.ends_with('?'), "末段问号丢失: {:?}", segs);
+    }
+
+    // ============ compute_send_delay_ms ============
+
+    #[test]
+    fn test_delay_natural_bounds() {
+        let _g = TEST_LOCK.lock().unwrap();
+        set_pace("natural");
+        // base 2000 + 150*10 + 0~40% jitter → [3500, 4900]
+        for _ in 0..20 {
+            let d = compute_send_delay_ms("一二三四五六七八九十");
+            assert!((3500..=4900).contains(&d), "d={}", d);
+        }
+        // 短文本也 ≥ base (秒回禁令的下限保障)
+        assert!(compute_send_delay_ms("好") >= 2000);
+    }
+
+    #[test]
+    fn test_delay_fast_bounds() {
+        let _g = TEST_LOCK.lock().unwrap();
+        set_pace("fast");
+        // base 1000 + 80*10 + 0~40% jitter → [1800, 2520]
+        for _ in 0..20 {
+            let d = compute_send_delay_ms("一二三四五六七八九十");
+            assert!((1800..=2520).contains(&d), "d={}", d);
+        }
+        set_pace("natural");
+    }
+
+    #[test]
+    fn test_delay_cap() {
+        let _g = TEST_LOCK.lock().unwrap();
+        set_pace("natural");
+        // 500 字长文: raw 被 cap 到 15000, jitter ≤ 40% → ≤21000
+        let long = "字".repeat(500);
+        let d = compute_send_delay_ms(&long);
+        assert!(d <= 21_000, "d={}", d);
+    }
+
+    #[test]
+    fn test_bubble_gap_bounds() {
+        for _ in 0..50 {
+            let g = bubble_gap_ms();
+            assert!((1500..=3000).contains(&g), "g={}", g);
+        }
+    }
+
+    // ============ ocr_matches_any_bubble (逐气泡回环) ============
+
+    #[test]
+    fn test_two_bubbles_read_by_ocr_no_retrigger() {
+        // 核心场景: 拆成两条气泡发出后, OCR 分两轮分别读到, 每轮都必须被判"自己发的"
+        let bubbles = vec![
+            "这个我给您确认一下".to_string(),
+            "稍后马上回您哈".to_string(),
+        ];
+        // OCR 整条读到第 2 条 → 命中
+        assert!(ocr_matches_any_bubble("稍后马上回您哈", &bubbles));
+        // OCR 漏字读到半条 → 命中 (ocr 是 bubble 子串)
+        assert!(ocr_matches_any_bubble("马上回您", &bubbles));
+        // OCR 读到第 1 条 → 命中
+        assert!(ocr_matches_any_bubble("这个我给您确认一下", &bubbles));
+        // 对方正常新消息 → 不命中
+        assert!(!ocr_matches_any_bubble("那你们几点下班", &bubbles));
+        // 空 OCR → 不命中
+        assert!(!ocr_matches_any_bubble("", &bubbles));
+        // 空气泡列表 → 不命中
+        assert!(!ocr_matches_any_bubble("稍后马上回您哈", &[]));
+    }
+}

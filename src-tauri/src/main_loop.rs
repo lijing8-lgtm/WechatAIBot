@@ -37,6 +37,20 @@ pub static PIPELINE: once_cell::sync::Lazy<parking_lot::Mutex<crate::reply_pipel
             // v5.3 加载统计 (持久化)
             let stats_path = crate::screenshot::data_path("stats.json");
             crate::stats::load(stats_path.to_string_lossy().as_ref()).ok();
+            // P12-A/B (老板 8/30 18:59 拍板): 启动加载业务规则
+            //   之前 rules 只在 App.svelte localStorage, 后端不知道, 用户配了不生效
+            //   → 现在存 data/rules.json, reply_pipeline 步骤 0.6 直接读
+            let rules_path = crate::screenshot::data_path("rules.json");
+            if let Err(e) = crate::rules::rules_load(rules_path.to_string_lossy().as_ref()) {
+                crate::runtime_log::warn(&format!("[init] rules.json 加载失败 (首次运行正常): {}", e));
+            } else {
+                let r = crate::rules::rules_get();
+                crate::runtime_log::info(&format!(
+                    "[init] rules 加载: keyword={} 条 (enabled={}), strict_whitelist={}, time_window={}~{} (enabled={})",
+                    r.keyword.entries.len(), r.keyword.enabled,
+                    r.strict_whitelist, r.time_window.start, r.time_window.end, r.time_window.enabled
+                ));
+            }
             // v5.3 加载我的昵称 (群聊@检测用, 从 config.json my_nickname 字段)
             let cfg_path = crate::screenshot::data_path("config.json");
             if let Ok(s) = std::fs::read_to_string(&cfg_path) {
@@ -76,7 +90,7 @@ pub static PIPELINE: once_cell::sync::Lazy<parking_lot::Mutex<crate::reply_pipel
 
 /// v5.2.4 (老板 8/25 17:04+ 拍板): fire 排队串行
 /// 老板原话: "如果老 fire 正在处理, 则必须等他处理完毕, 再进行新 fire 步骤。列队串行。不能互相影响。"
-/// 之前问题: 事件驱动 poll 线程串行消费 fire channel (mpsc for event in rx), 但立即回复按钮 (run_now)
+/// 之前问题: 智能监控检测线程串行消费 fire channel (mpsc for event in rx), 但立即回复按钮 (run_now)
 ///           独立 thread spawn 调 process_once → 跟 fire 线程并发 → race condition (鼠标乱点, 角标 race)
 /// 修复: process_once 入口拿全局 PROCESS_LOCK, 老 fire 不放锁, 新 fire 阻塞等
 ///       fire 不被吞 (Mutex 阻塞保证一定处理), 老 fire 不被打断 (不 cancel)
@@ -87,23 +101,44 @@ pub static PROCESS_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 /// 返回 (chat_title, reply_text) 或 Err
 /// v5.2 Phase 3 (老板 8/25 09:13+ 拍): 走 watcher + ReplyPipeline (对标 alpha9 9 步链路)
 /// v5.2.4 (老板 8/25 17:04+ 拍): 加 PROCESS_LOCK 排队串行
-pub fn process_once() -> Result<(String, String), String> {
-    crate::runtime_log::info("[loop] process_once START (v5.2.4 排队串行)");
+///
+/// v5.30 (老板 8/31 23:06+ 拍 A): 加 manual 参数
+///   manual=true  → 立即回复按钮触发 → max_rounds=1 (只处理当前窗口 1 次)
+///   manual=false → 事件触发 → max_rounds=2 (扫多个未读消息, row1 hash 退出)
+///   老板原话: "我点击了一次立即回复, 为什么回了两句话" → 旧版硬编码 2 轮导致 run_now 也跑 2 轮
+pub fn process_once(manual: bool) -> Result<(String, String), String> {
+    crate::runtime_log::info(&format!(
+        "[loop] process_once START (manual={}, v5.2.4 排队串行)",
+        manual
+    ));
 
     // v5.2.4 排队串行: 老 fire 没结束就阻塞等 (保证 fire 不被吞 + 不并发 race)
     let _guard = PROCESS_LOCK.lock();
     crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
 
+    // v5.4.4 (老板 8/29 14:26 反馈铁令): 微信未运行直接中止, 不发"收到消息"误导事件流
+    //   覆盖 run_now (手动) + 音频触发 (事件) 两条路径的共同入口
+    if crate::watcher::find_wechat_main_window().is_none() {
+        crate::runtime_log::warn("[loop] 微信未运行, 中止 process_once (老板铁令: 微信没开不得回复)");
+        STATUS.publish(BotStage::Skipped, "", "微信未运行, 无法处理");
+        return Err("微信未运行".to_string());
+    }
+
+    // 老板 8/28 07:12+ 拍板: 文案细化 (chat 还没拿到, 留空; watcher 内部已发带 chat 的 Skipped, 这里只是兜底)
     STATUS.publish(BotStage::MessageReceived, "", "收到消息, 正在处理...");
     let mut pipeline = PIPELINE.lock();
-    let result = crate::watcher::handle_new_message(&mut pipeline);
+    // v5.30: manual=true → 1 轮 (避免回两句话), manual=false → 2 轮 (扫多未读)
+    let max_rounds = if manual { 1 } else { 2 };
+    let result = crate::watcher::handle_new_message(&mut pipeline, max_rounds);
     match &result {
         Ok((chat, reply)) => {
-            // E1: 关联消息内容 (老板 8/27 02:25+ 拍板)
-            STATUS.publish(BotStage::Replied, chat.clone(), format!("已回复: '{}'", reply));
+            // 老板 8/28 07:12+ 拍板: 已回复格式 [联系人] "回复内容" — 显示更直观
+            STATUS.publish(BotStage::Replied, chat.clone(), format!("\"{}\"", reply));
             crate::runtime_log::info(&format!("[loop] 已回复 chat={} reply={}", chat, reply));
         }
         Err(e) => {
+            // watcher 内部已经发了带 chat 的 Skipped, 这里只兜底 (5 秒节流避免重复刷屏)
+            // 仅当 chat 信息没拿到时这条才出现在事件流
             STATUS.publish(BotStage::Skipped, "", format!("跳过: {}", e));
             crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
         }
@@ -113,9 +148,11 @@ pub fn process_once() -> Result<(String, String), String> {
 }
 
 // 主循环线程: 收到事件触发后处理
+// v5.4.4 (老板 8/29 20:26 铁令): 每条消息都要回复, 不得节流
+//   串行排队由 process_once 内部的 PROCESS_LOCK 保证 (上一轮没处理完就阻塞等)
 pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
     std::thread::spawn(move || {
-        crate::runtime_log::info("[loop] 主循环启动: 事件驱动");
+        crate::runtime_log::info("[loop] 主循环启动: 智能监控");
         // 老板 8/27 02:21+ 拍板: 不暴露内部机制 (核心商业机密)
         STATUS.publish(BotStage::Waiting, "", "等待消息中...");
         for event in rx {
@@ -124,14 +161,14 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                 continue;
             }
             // 老板 8/27 02:21+ 拍板: 不暴露内部细节
-            crate::runtime_log::info(&format!(
-                "[loop] FIRE 触发 peak={:.3} dur={}ms, 进入 pipeline",
-                event.peak, event.duration_ms
-            ));
-            if let Err(e) = process_once() {
+            // v5.4.5 上线审计 P0-3: 格式串中性化 (release 下字符串会编进 exe, 不得含机制字样)
+            crate::runtime_log::info(
+                "[loop] 收到消息, 进入 pipeline (串行排队)",
+            );
+            if let Err(e) = process_once(false) {
                 crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
             }
-            // E2: 节流 — Waiting 同一 stage 5 秒内不重复 publish
+            // E2: Waiting 同一 stage 5 秒内不重复 publish
             STATUS.publish(BotStage::Waiting, "", "等待消息中...");
         }
         crate::runtime_log::info("[loop] 主循环退出");

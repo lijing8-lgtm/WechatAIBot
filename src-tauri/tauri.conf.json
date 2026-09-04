@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "WechatAIBot-Rust",
+  "productName": "微客AI助手",
   "version": "5.4.0",
   "identifier": "com.mavis.wechataibot-rust",
   "build": {
@@ -12,16 +12,19 @@
     "windows": [
       {
         "title": "微客AI助手",
-        "width": 760,
-        "height": 600,
+        "width": 1180,
+        "height": 860,
         "minWidth": 640,
-        "minHeight": 480,
+        "minHeight": 560,
         "center": true,
-        "resizable": true
+        "resizable": true,
+        "alwaysOnTop": false,
+        "decorations": true,
+        "visible": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
   "bundle": {
@@ -42,6 +45,7 @@
       "data/persona.json",
       "data/whitelist.json",
       "data/kb_seed.json",
+      "data/packs/*.json",
       "data/templates/*.png"
     ]
   }

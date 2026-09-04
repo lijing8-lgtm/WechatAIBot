@@ -63,6 +63,9 @@ static KB_GENERAL: once_cell::sync::Lazy<Arc<RwLock<KbGeneralFile>>> =
 static KB_AUTO: once_cell::sync::Lazy<Arc<RwLock<KbAutoFile>>> =
     once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(KbAutoFile::default())));
 
+// 2026-08-31: goutoujunshi/business 内置 KB 已随 A16(老板 9/3 拍板) 完全移除,
+//   通用骨架由 kb_pack 的 base_common 常驻包承担, 资料页只剩 手动 KB + 自动 KB + 行业套包
+
 // ====== 通用 KB (向后兼容旧接口) ======
 
 /// 从文件加载通用 KB, 替换内存
@@ -167,7 +170,19 @@ pub fn kb_general_remove(q: &str) -> Result<usize, String> {
 pub fn kb_auto_add(entry: KbEntry) -> Result<(), String> {
     let mut k = KB_AUTO.write();
     // 去重: 同 q + 同 source_ref 的不重复加
-    if k.entries.iter().any(|e| e.q == entry.q && e.source_ref == entry.source_ref && !e.source_ref.is_empty()) {
+    // A30 修(老板 9/3): 旧行为是"提前返回丢弃新值" → 同卡改价重新盖章时新价格
+    //   根本进不了库 (fact_card 注释声称"覆盖刷新", 实际没覆盖)。改为原地覆盖,
+    //   新值/新时间戳生效 — 这是"改价清缓存"链路能成立的前提
+    let mut replaced = false;
+    for e in k.entries.iter_mut() {
+        if !entry.source_ref.is_empty() && e.q == entry.q && e.source_ref == entry.source_ref {
+            *e = entry.clone();
+            replaced = true;
+            break;
+        }
+    }
+    if replaced {
+        k.last_updated = now();
         return Ok(());
     }
     // 同 q (无 source_ref) 视为更新, 删除旧的
@@ -198,6 +213,9 @@ pub fn kb_auto_load(path: &str) -> Result<usize, String> {
     k.entries = parsed.entries;
     Ok(n)
 }
+
+// ====== 2026-08-31: 合并版内置 KB (goutoujunshi 38 + business 25 → 1 份 kb_unified.json) ======
+// A16(老板 9/3 拍板): 内置 KB 整体移除, 以下加载/禁用/列表/编辑函数已删
 
 /// 保存自动 KB 到文件
 pub fn kb_auto_save(path: &str) -> Result<(), String> {
@@ -230,9 +248,10 @@ pub fn kb_auto_clear() -> Result<usize, String> {
 
 // ====== 统一检索 (Phase A 新) ======
 
-/// Phase 3: 全部 KB 条目快照 (通用 + 自动), 供 reply_pipeline 的 KbMatcher 使用
+/// Phase 3: 全部 KB 条目快照 (通用 + 自动 + 行业套包), 供 reply_pipeline 的 KbMatcher 使用
 /// 转换: kb.rs KbEntry (q/a/keywords: Vec<String>) → kb_matcher::KbEntry (question/answer/keywords: String)
 /// 对标 alpha9 KbStore.List() — pipeline 转换层, 不替代 kb.rs 现有 API
+/// A16(老板 9/3): goutoujunshi (id 20000+) 和 business_builtin (id 30000+) 两个内置源已移除
 pub fn kb_entries_snapshot() -> Vec<crate::kb_matcher::KbEntry> {
     let mut out = Vec::new();
     {
@@ -247,28 +266,45 @@ pub fn kb_entries_snapshot() -> Vec<crate::kb_matcher::KbEntry> {
             out.push(to_matcher_entry(10000 + i as i64 + 1, e, "auto"));
         }
     }
+    // A13(老板 9/2 拍板 A): 行业套包 — 稳定排序, 插入序即同分优先级
+    // 顺序敏感: 行业包在 base 包之前 (同分时行业包 override 条目赢 base, 与 tools/sim_packs.py 验证语义一致);
+    // 两者都在用户 manual/auto 之后, 用户数据永远赢
+    { let k = crate::kb_pack::pack_entries_industry();
+      for (i, e) in k.iter().enumerate() { out.push(to_matcher_entry(40000 + i as i64 + 1, e, "pack_industry")); } }
+    { let k = crate::kb_pack::pack_entries_base();
+      for (i, e) in k.iter().enumerate() { out.push(to_matcher_entry(50000 + i as i64 + 1, e, "pack_base")); } }
     out
 }
 
-fn to_matcher_entry(id: i64, e: &KbEntry, source: &str) -> crate::kb_matcher::KbEntry {
+pub(crate) fn to_matcher_entry(id: i64, e: &KbEntry, source: &str) -> crate::kb_matcher::KbEntry {
+    // A29-D11(老板 9/3 拍板): upload 来源的价格/库存类卡超 14 天 → 注入侧追加"先确认"降级提示
+    //   只改 answer (注入可见), 不动 question/keywords/ref_text (匹配面不变)
+    let stale_hint = crate::fact_card::stale_hint_for(e);
+    let answer = match &stale_hint {
+        Some(hint) => format!("{} {}", e.a, hint),
+        None => e.a.clone(),
+    };
+    // A30-D12(老板 9/3 拍板): 盖章资格 = 商家核对过的事实卡且未过时效 —
+    //   upload 事实卡 (fact_card.confirm 入库) 或 采纳建议 (kb_suggest.adopt, source_ref="suggest:")
+    //   D11 stale 降级中的卡不算 (答案本身要"先口头确认", 不能直返缓存)
+    let stamped = stale_hint.is_none()
+        && (source == "upload" || e.source == "upload" || e.source_ref.starts_with("suggest:"));
     crate::kb_matcher::KbEntry {
         id,
         question: e.q.clone(),
-        answer: e.a.clone(),
+        answer,
         keywords: e.keywords.join(","),
         hit_count: 0,
+        // A7-1(老板 9/2): source_ref ("doc:data/media/files/智谱5.3flash.txt") 的文件名
+        //   进覆盖度检索 — 客户说"智谱5.3"能桥接到上传文档 KB
+        ref_text: e.source_ref.rsplit('/').next().unwrap_or("").to_string(),
+        stamped,
+        kb_source_ref: e.source_ref.clone(),
     }
 }
 
-/// 统一检索通用 + 自动 KB, 按 score 排序, 返回前 max_results 条
-pub fn kb_search_unified(query: &str, max_results: usize) -> Vec<UnifiedKbHit> {
-    let mut hits = Vec::new();
-    hits.extend(search_general(query));
-    hits.extend(search_auto(query));
-    hits.sort_by(|a, b| b.score.cmp(&a.score));
-    hits.truncate(max_results);
-    hits
-}
+// A16(老板 9/3): kb_search_unified 及 goutoujunshi/business_builtin 检索已删
+//   (HANDOVER §5.2 认定的死代码, 前端零调用; 真实链路走 kb_entries_snapshot + KbMatcher)
 
 fn search_general(query: &str) -> Vec<UnifiedKbHit> {
     if query.is_empty() {
@@ -291,32 +327,6 @@ fn search_general(query: &str) -> Vec<UnifiedKbHit> {
         if q.contains(&e.q.to_lowercase()) { score += 20; }
         if score > 0 {
             hits.push(UnifiedKbHit { entry: e.clone(), source: "general".into(), score });
-        }
-    }
-    hits
-}
-
-fn search_auto(query: &str) -> Vec<UnifiedKbHit> {
-    if query.is_empty() {
-        let k = KB_AUTO.read();
-        return k.entries.iter().map(|e| UnifiedKbHit {
-            entry: e.clone(),
-            source: "auto".into(),
-            score: 0,
-        }).collect();
-    }
-    let q = query.to_lowercase();
-    let k = KB_AUTO.read();
-    let mut hits = Vec::new();
-    for e in &k.entries {
-        let mut score = 0;
-        // 自动 KB 关键词权重更高 (因为是 LLM 总结的, 更精炼)
-        for kw in &e.keywords {
-            if q.contains(&kw.to_lowercase()) { score += 12; }
-        }
-        if q.contains(&e.q.to_lowercase()) { score += 25; }
-        if score > 0 {
-            hits.push(UnifiedKbHit { entry: e.clone(), source: "auto".into(), score });
         }
     }
     hits
@@ -346,20 +356,6 @@ mod tests {
             created_at: 0,
             source_ref: "".into(),
         }
-    }
-
-    #[test]
-    fn unified_search_merges_general_and_auto() {
-        // 清空状态
-        KB_GENERAL.write().entries.clear();
-        KB_AUTO.write().entries.clear();
-
-        KB_GENERAL.write().entries.push(mk("价格多少", &["价格"], "价格表已发", "manual"));
-        KB_AUTO.write().entries.push(mk("Model 3 续航", &["model3", "续航"], "约 600km", "auto_image"));
-
-        let hits = kb_search_unified("model3 续航", 5);
-        assert!(!hits.is_empty());
-        assert!(hits[0].entry.q.contains("Model 3"));
     }
 
     #[test]

@@ -1,0 +1,368 @@
+// limits.rs - M2 分层限额引擎 (老板 9/4 定价封版: 体验¥0/标准¥58/专业¥238主推/无限¥488)
+// 三闸: 月池(日历月硬顶) × 周释放(开通日锚定 7 天, 过期不滚存) × 日防刷(仅体验/无限)
+// 撞墙降级 (老板 9/4 拍板三级阶梯): KB 命中 → KB 直出(0 token); 未命中 → 留言模式。
+//   客户微信永不沉默; 客户侧永不出现"额度/套餐"字样。
+// 计数口径 (老板拍板): 只计真实 LLM 回复; 语义缓存命中/寒暄短路由/兜底/留言/KB直出/抽卡均不计数。
+// 加油包: 唯一 SKU ¥19.8/700 条 = 标准版一周用量, 全付费档通用, 当月有效, 绕开周窗口 (直接加到本周+本月剩余)。
+// 状态持久化: data/quota_state.json (本地计数, 云端按 userId 硬闸列 M3)
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+
+// ---- 档位额度常量 (改价/改额度只动这里) ----
+pub const TRIAL_MONTH: u32 = 500;
+pub const TRIAL_WEEK: u32 = 500;
+pub const TRIAL_DAILY: u32 = 150;
+pub const TRIAL_LEARN_CHARS: u64 = 6_000;
+pub const TRIAL_LEARN_IMAGES: u32 = 5;
+
+pub const STD_MONTH: u32 = 2_800;
+pub const STD_WEEK: u32 = 700; // = 100 条/天
+pub const STD_LEARN_CHARS: u64 = 20_000;
+pub const STD_LEARN_IMAGES: u32 = 15;
+
+pub const PRO_MONTH: u32 = 12_000;
+pub const PRO_WEEK: u32 = 3_000;
+pub const PRO_LEARN_CHARS: u64 = 80_000;
+pub const PRO_LEARN_IMAGES: u32 = 50;
+
+pub const UNL_DAILY: u32 = 2_000; // 无限版唯一闸: 防脚本
+pub const UNL_LEARN_CHARS: u64 = 500_000;
+pub const UNL_LEARN_IMAGES: u32 = 300;
+
+pub const PACK_SIZE: u32 = 700; // 加油包条数 (≈ 标准版一周用量, 救急不肉痛)
+
+const WEEK_SECS: i64 = 7 * 24 * 3600;
+const QUOTA_PATH: &str = "data/quota_state.json";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tier {
+    Trial,
+    Std,
+    Pro,
+    Unl,
+}
+
+pub fn tier() -> Tier {
+    match crate::auth::account_plan_cached().as_str() {
+        s if s.contains("unl") => Tier::Unl,
+        s if s.contains("pro") => Tier::Pro,
+        s if s.contains("trial") => Tier::Trial,
+        _ => Tier::Std,
+    }
+}
+
+fn caps() -> (u32, u32, Option<u32>, u64, u32) {
+    // (月池, 周释放, 日防刷?, 学习字数, 学习图片)
+    match tier() {
+        Tier::Trial => (TRIAL_MONTH, TRIAL_WEEK, Some(TRIAL_DAILY), TRIAL_LEARN_CHARS, TRIAL_LEARN_IMAGES),
+        Tier::Std => (STD_MONTH, STD_WEEK, None, STD_LEARN_CHARS, STD_LEARN_IMAGES),
+        Tier::Pro => (PRO_MONTH, PRO_WEEK, None, PRO_LEARN_CHARS, PRO_LEARN_IMAGES),
+        Tier::Unl => (u32::MAX, u32::MAX, Some(UNL_DAILY), UNL_LEARN_CHARS, UNL_LEARN_IMAGES),
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct QuotaState {
+    /// 周周期锚 (unix 秒): 每 7 天滚动一周额度
+    #[serde(default)]
+    week_anchor: i64,
+    #[serde(default)]
+    week_used: u32,
+    /// 日历月 key "2026-09"
+    #[serde(default)]
+    month_key: String,
+    #[serde(default)]
+    month_used: u32,
+    /// 加油包剩余条数 (当月有效, 月切清零)
+    #[serde(default)]
+    bonus: u32,
+    #[serde(default)]
+    learn_month_key: String,
+    #[serde(default)]
+    learn_chars: u64,
+    #[serde(default)]
+    learn_images: u32,
+    /// 本周 80% 预警已展示 (每周期一次, 纪律性防打扰)
+    #[serde(default)]
+    warn_ack: bool,
+    /// 本周撞墙横幅已确认
+    #[serde(default)]
+    block_ack: bool,
+    /// 已消费的加油包订单 id (防重复到账)
+    #[serde(default)]
+    last_pack_order: i64,
+}
+
+static QUOTA: once_cell::sync::Lazy<RwLock<QuotaState>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(QuotaState::default()));
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn month_key_now() -> String {
+    // 复用 stats 的 epoch→日期 换算口径, 取前 7 位 "YYYY-MM"
+    let d = crate::stats::unix_ts_to_date_pub(now_unix() as u64);
+    d.chars().take(7).collect()
+}
+
+fn load_mut<T>(f: impl FnOnce(&mut QuotaState) -> T) -> T {
+    let mut s = QUOTA.write();
+    f(&mut s)
+}
+
+/// A37 (修卡死): 不在持锁状态下同步写盘; 先序列化, drop 写锁, 后台写盘
+/// 旧版 fs::write 卡住会让 QUOTA 写锁长持, limits_status 同步命令跑在 webview 主线程 → 整个 UI 循环 stall
+fn persist(s: &QuotaState) {
+    let path = crate::screenshot::data_path(QUOTA_PATH);
+    let snap = match serde_json::to_string_pretty(s) {
+        Ok(j) => j,
+        Err(_) => return,
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // 后台线程写盘: 任何 AV/IO 抖动都不会阻塞持锁线程
+    std::thread::spawn(move || {
+        let _ = std::fs::write(&path, snap);
+    });
+}
+
+/// 启动时加载 (lib.rs init 调)
+pub fn limits_load() {
+    let path = crate::screenshot::data_path(QUOTA_PATH);
+    let mut loaded = QuotaState::default();
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        if let Ok(parsed) = serde_json::from_str::<QuotaState>(&s) {
+            loaded = parsed;
+        }
+    }
+    *QUOTA.write() = loaded;
+    roll_if_needed();
+}
+
+/// 周期/月度滚动: 周到点释放新额度(过期不滚存), 月切清月池/加油包/学习计数
+/// A37 (修卡死): 仅在状态真改了才 spawn 写盘, 防止 60s 轮询刷屏 spawn 线程
+fn roll_if_needed() {
+    load_mut(|s| {
+        let now = now_unix();
+        let mut changed = false;
+        // 周滚动 (支持长时间未打开连续补滚)
+        if s.week_anchor == 0 {
+            s.week_anchor = now;
+            s.week_used = 0;
+            s.warn_ack = false;
+            s.block_ack = false;
+            changed = true;
+        } else if now >= s.week_anchor + WEEK_SECS {
+            let weeks = ((now - s.week_anchor) / WEEK_SECS) as u32;
+            s.week_anchor += weeks as i64 * WEEK_SECS;
+            s.week_used = 0;
+            s.warn_ack = false;
+            s.block_ack = false;
+            changed = true;
+        }
+        // 月滚动 (mk 用两次需 .clone; 学习月 key 单独拿)
+        let mk = month_key_now();
+        if s.month_key != mk {
+            s.month_key = mk.clone();
+            s.month_used = 0;
+            s.bonus = 0; // 加油包当月有效
+            changed = true;
+        }
+        let lk = mk.clone();
+        if s.learn_month_key != lk {
+            s.learn_month_key = lk;
+            s.learn_chars = 0;
+            s.learn_images = 0;
+            changed = true;
+        }
+        if changed {
+            persist(s);
+        }
+    });
+}
+
+/// 回复闸: Some(原因) = 撞墙 (不走 LLM); None = 放行
+pub fn reply_blocked() -> Option<&'static str> {
+    roll_if_needed();
+    let (month_cap, week_cap, daily, _lc, _li) = caps();
+    // 日防刷 (体验/无限)
+    if let Some(dg) = daily {
+        if crate::stats::today_llm_replies() >= dg {
+            return Some("quota_daily");
+        }
+    }
+    if tier() == Tier::Unl {
+        return None; // 无限版: 只有防脚本闸
+    }
+    let s = QUOTA.read();
+    let month_left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
+    let week_left = (week_cap as u64 + s.bonus as u64).saturating_sub(s.week_used as u64);
+    if month_left == 0 || week_left == 0 {
+        Some("quota_exhausted")
+    } else {
+        None
+    }
+}
+
+/// 80% 预警 (每周期一次; 展示方调用 ack 后本周期不再出现)
+pub fn reply_warn() -> bool {
+    roll_if_needed();
+    let (month_cap, week_cap, daily, _lc, _li) = caps();
+    if daily.is_some() {
+        return false; // 体验/无限不走周预警
+    }
+    let s = QUOTA.read();
+    if s.warn_ack {
+        return false;
+    }
+    let month_left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
+    let week_left = week_cap.saturating_sub(s.week_used);
+    // 剩余 ≤20% 即预警
+    (s.week_used as u64 * 5 >= week_cap as u64 * 4 && week_left > 0)
+        || (s.month_used as u64 * 5 >= (month_cap as u64 + s.bonus as u64) * 4 && month_left > 0)
+}
+
+pub fn ack(kind: &str) {
+    load_mut(|s| {
+        match kind {
+            "warn" => s.warn_ack = true,
+            "block" => s.block_ack = true,
+            _ => {}
+        }
+        persist(s);
+    });
+}
+
+pub fn block_ack_done() -> bool {
+    QUOTA.read().block_ack
+}
+
+/// 真实 LLM 回复成功 (非降级) → 计数; 降级/缓存/寒暄不进这里
+pub fn note_llm_reply() {
+    roll_if_needed();
+    crate::stats::record_llm_reply(); // 日计数 (体验/无限日防刷闸读数)
+    load_mut(|s| {
+        s.week_used = s.week_used.saturating_add(1);
+        s.month_used = s.month_used.saturating_add(1);
+        persist(s);
+    });
+}
+
+/// 学习额度闸: 超限返回可行动错误 (不烧 token)
+pub fn gate_learn(is_image: bool, add_chars: u64) -> Result<(), String> {
+    roll_if_needed();
+    let (_mc, _wc, _dg, chars_cap, img_cap) = caps();
+    let s = QUOTA.read();
+    if is_image {
+        if s.learn_images >= img_cap {
+            return Err(format!(
+                "本月图片学习额度已用完 ({}/{})。升级专业版可得 50 张/月, 或下月 1 号自动刷新",
+                s.learn_images, img_cap
+            ));
+        }
+    } else if s.learn_chars + add_chars > chars_cap {
+        return Err(format!(
+            "本月学习额度还剩 {} 字, 这份资料约 {} 字。可升级专业版 (8 万字/月) 或下月 1 号自动刷新",
+            (chars_cap as u64).saturating_sub(s.learn_chars),
+            add_chars
+        ));
+    }
+    Ok(())
+}
+
+pub fn record_learn(is_image: bool, add_chars: u64) {
+    roll_if_needed();
+    load_mut(|s| {
+        if is_image {
+            s.learn_images = s.learn_images.saturating_add(1);
+        } else {
+            s.learn_chars = s.learn_chars.saturating_add(add_chars);
+        }
+        persist(s);
+    });
+}
+
+/// 加油包到账 (支付轮询确认 PAID 后调): 绕开周窗口, 直接加到本周+本月剩余
+pub fn add_pack(order_id: i64) -> bool {
+    roll_if_needed();
+    let mut added = false;
+    load_mut(|s| {
+        if order_id > s.last_pack_order {
+            s.last_pack_order = order_id;
+            s.bonus = s.bonus.saturating_add(PACK_SIZE);
+            added = true;
+            persist(s);
+        }
+    });
+    added
+}
+
+/// KB 直出包装: 短事实加口语引子 (A26 rot_pick 轮换), 长话术原样直出
+pub fn wrap_kb_direct(ans: &str) -> String {
+    let a = ans.trim();
+    if a.is_empty() {
+        return String::new();
+    }
+    if a.chars().count() > 30 {
+        return a.to_string();
+    }
+    format!("{}{}", crate::ai::rot_pick(&["在的，", "在的 ", ""]), a)
+}
+
+/// 留言模式话术 (KB 未命中时的 0 token 兜底, 轮换防模板感)
+pub fn message_mode_text() -> String {
+    crate::ai::rot_pick(&[
+        "稍等，我核实一下再回您",
+        "这个问题我确认下，回您",
+        "收到，我先核对下细节",
+    ])
+    .to_string()
+}
+
+/// 前端额度面板数据 (横幅/仪表盘/套餐页共用)
+pub fn status_json() -> serde_json::Value {
+    roll_if_needed();
+    let (month_cap, week_cap, daily, chars_cap, img_cap) = caps();
+    let s = QUOTA.read();
+    let t = tier();
+    let tier_name = match t {
+        Tier::Trial => "体验版",
+        Tier::Std => "标准版",
+        Tier::Pro => "专业版",
+        Tier::Unl => "无限版",
+    };
+    let state = if reply_blocked().is_some() {
+        "blocked"
+    } else if reply_warn() {
+        "warn"
+    } else {
+        "ok"
+    };
+    serde_json::json!({
+        "plan": crate::auth::account_plan_cached(),
+        "tier": tier_name,
+        "month_cap": if month_cap == u32::MAX { 0 } else { month_cap },
+        "month_used": s.month_used,
+        "month_left": (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64),
+        "week_cap": if week_cap == u32::MAX { 0 } else { week_cap },
+        "week_used": s.week_used,
+        "week_left": (week_cap as u64 + s.bonus as u64).saturating_sub(s.week_used as u64),
+        "week_reset_ts": s.week_anchor + WEEK_SECS,
+        "bonus": s.bonus,
+        "daily_guard": daily,
+        "daily_used": crate::stats::today_llm_replies(),
+        "learn_chars_cap": chars_cap,
+        "learn_chars_used": s.learn_chars,
+        "learn_images_cap": img_cap,
+        "learn_images_used": s.learn_images,
+        "warn_ack": s.warn_ack,
+        "block_ack": s.block_ack,
+        "state": state,
+        "kb_direct_mode": t != Tier::Unl,
+    })
+}

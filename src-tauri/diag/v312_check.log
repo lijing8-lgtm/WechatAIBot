@@ -1,0 +1,626 @@
+﻿cargo.exe :     Checking wechat-ai-bot v0.1.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+所在位置 D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\run_v312_verify.ps1:23 字符: 1
++ & 'C:\Users\Administrator\.cargo\bin\cargo.exe' check --lib 2>&1 | Ou ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking we...Rust\src-tauri):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: unused import: `std::ffi::c_void`
+ --> src\audio.rs:6:5
+  |
+6 | use std::ffi::c_void;
+  |     ^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `SetForegroundWindow`
+  --> src\capture.rs:17:40
+   |
+17 |     GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
+   |                                        ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::ffi::OsStr`
+  --> src\input.rs:10:5
+   |
+10 | use std::ffi::OsStr;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `std::os::windows::ffi::OsStrExt`
+  --> src\input.rs:11:5
+   |
+11 | use std::os::windows::ffi::OsStrExt;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `HGLOBAL`
+  --> src\input.rs:12:40
+   |
+12 | use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
+   |                                        ^^^^^^^
+
+warning: unused import: `keybd_event`
+  --> src\input.rs:14:5
+   |
+14 |     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK
+_CONTROL, VK_DOWN,...
+   |     ^^^^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+  --> src\main_loop.rs:10:5
+   |
+10 | use std::time::Duration;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `PathBuf`
+  --> src\media.rs:12:23
+   |
+12 | use std::path::{Path, PathBuf};
+   |                       ^^^^^^^
+
+warning: unused import: `HistoryItem`
+  --> src\reply_pipeline.rs:19:28
+   |
+19 | use crate::history_store::{HistoryItem, HistoryStore};
+   |                            ^^^^^^^^^^^
+
+warning: unused import: `KbMatchResult`
+  --> src\reply_pipeline.rs:21:45
+   |
+21 | use crate::kb_matcher::{KbEntry, KbMatcher, KbMatchResult};
+   |                                             ^^^^^^^^^^^^^
+
+warning: unused import: `Duration`
+  --> src\roi_cache.rs:15:17
+   |
+15 | use std::time::{Duration, SystemTime, UNIX_EPOCH};
+   |                 ^^^^^^^^
+
+warning: unused import: `IsWindowVisible`
+  --> src\watcher.rs:19:15
+   |
+19 |     IsWindow, IsWindowVisible,
+   |               ^^^^^^^^^^^^^^^
+
+warning: unused variable: `e`
+   --> src\ai.rs:358:13
+    |
+358 |         Err(e) => {
+    |             ^ help: if this is intentional, prefix it with an underscore: `_e`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `name`
+  --> src\context.rs:42:26
+   |
+42 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |                          ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unused variable: `w`
+  --> src\cropper.rs:32:10
+   |
+32 |     let (w, h) = src.dimensions();
+   |          ^ help: if this is intentional, prefix it with an underscore: `_w`
+
+warning: unused variable: `h`
+  --> src\cropper.rs:32:13
+   |
+32 |     let (w, h) = src.dimensions();
+   |             ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unused variable: `source`
+   --> src\kb.rs:253:43
+    |
+253 | fn to_matcher_entry(id: i64, e: &KbEntry, source: &str) -> crate::kb_matcher::KbEntry {
+    |                                           ^^^^^^ help: if this is intentional, prefix it with an underscore: `_so
+urce`
+
+warning: unused variable: `item`
+   --> src\media.rs:156:9
+    |
+156 |     let item = media_get(source_ref).ok_or_else(|| format!("not found: {}", source_ref))?;
+    |         ^^^^ help: if this is intentional, prefix it with an underscore: `_item`
+
+warning: unused variable: `v`
+   --> src\pipeline.rs:115:14
+    |
+115 |         let (v, x, y) = pt;
+    |              ^ help: if this is intentional, prefix it with an underscore: `_v`
+
+warning: unused variable: `image_path`
+   --> src\reply_pipeline.rs:105:9
+    |
+105 |         image_path: Option<&str>,
+    |         ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_image_path`
+
+warning: variable `kb_prompt_context` is assigned to, but never used
+   --> src\reply_pipeline.rs:147:13
+    |
+147 |         let mut kb_prompt_context: Option<String> = None;
+    |             ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_kb_prompt_context` instead
+
+warning: value assigned to `kb_prompt_context` is never read
+   --> src\reply_pipeline.rs:179:13
+    |
+179 |             kb_prompt_context = kb_ctx.prompt_block.clone();
+    |             ^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> src\wasapi_trigger.rs:308:29
+    |
+286 |     unsafe {
+    |     ------ because it's nested under this `unsafe` block
+...
+308 |             let pid = match unsafe { ctl2.GetProcessId() } {
+    |                             ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `cls_name`
+  --> src\watcher.rs:88:13
+   |
+88 |         let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+   |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cls_name`
+
+warning: method `get_by_id` is never used
+   --> src\ai.rs:113:12
+    |
+102 | impl PersonaStore {
+    | ----------------- method in this implementation
+...
+113 |     pub fn get_by_id(&self, id: &str) -> Option<&PersonaPreset> {
+    |            ^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `build_prompt` is never used
+   --> src\ai.rs:571:8
+    |
+571 | pub fn build_prompt(query: &str, kb_answer: Option<&str>) -> String {
+    |        ^^^^^^^^^^^^
+
+warning: function `kb_mode_skips_llm` is never used
+   --> src\ai.rs:651:8
+    |
+651 | pub fn kb_mode_skips_llm(kb_ctx: &KbContext) -> bool {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: fields `user` and `account` are never read
+   --> src\auth.rs:111:5
+    |
+104 | struct LoginResp {
+    |        --------- fields in this struct
+...
+111 |     user: Option<LoginUser>,
+    |     ^^^^
+112 |     #[serde(default)]
+113 |     account: Option<Value>,
+    |     ^^^^^^^
+    |
+    = note: `LoginResp` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored durin
+g dead code analysis
+
+warning: fields `id` and `phone` are never read
+   --> src\auth.rs:118:5
+    |
+117 | struct LoginUser {
+    |        --------- fields in this struct
+118 |     id: i64,
+    |     ^^
+119 |     #[serde(default)]
+120 |     phone: Option<String>,
+    |     ^^^^^
+    |
+    = note: `LoginUser` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored durin
+g dead code analysis
+
+warning: type alias `WATGetLastPeak` is never used
+  --> src\audio.rs:27:6
+   |
+27 | type WATGetLastPeak = unsafe extern "C" fn() -> f32;
+   |      ^^^^^^^^^^^^^^
+
+warning: function `chat_id_from_filename` is never used
+  --> src\context.rs:42:4
+   |
+42 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `clear` and `list_chats` are never used
+   --> src\context.rs:126:12
+    |
+ 49 | impl ContextStore {
+    | ----------------- methods in this implementation
+...
+126 |     pub fn clear(&self, chat_id: &str) {
+    |            ^^^^^
+...
+135 |     pub fn list_chats(&self) -> Vec<String> {
+    |            ^^^^^^^^^^
+
+warning: constant `RESIZE_SCALE` is never used
+  --> src\cropper.rs:15:11
+   |
+15 | pub const RESIZE_SCALE: f64 = 0.8;
+   |           ^^^^^^^^^^^^
+
+warning: function `crop_and_resize` is never used
+  --> src\cropper.rs:25:8
+   |
+25 | pub fn crop_and_resize(
+   |        ^^^^^^^^^^^^^^^
+
+warning: function `uuid_like` is never used
+  --> src\cropper.rs:68:4
+   |
+68 | fn uuid_like() -> String {
+   |    ^^^^^^^^^
+
+warning: struct `TextDiffer` is never constructed
+  --> src\dedup.rs:31:12
+   |
+31 | pub struct TextDiffer;
+   |            ^^^^^^^^^^
+
+warning: associated items `new` and `extract_new_lines` are never used
+  --> src\dedup.rs:34:12
+   |
+33 | impl TextDiffer {
+   | --------------- associated items in this implementation
+34 |     pub fn new() -> Self {
+   |            ^^^
+...
+39 |     pub fn extract_new_lines(&self, previous: Option<&str>, current: &str) -> Vec<String> {
+   |            ^^^^^^^^^^^^^^^^^
+
+warning: function `ensure_in_foreground` is never used
+  --> src\foreground.rs:36:8
+   |
+36 | pub fn ensure_in_foreground(hwnd: HWND) -> bool {
+   |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `id` and `created_at` are never read
+  --> src\history_store.rs:30:9
+   |
+29 | pub struct HistoryItem {
+   |            ----------- fields in this struct
+30 |     pub id: i64,
+   |         ^^
+...
+34 |     pub created_at: String,
+   |         ^^^^^^^^^^
+   |
+   = note: `HistoryItem` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored duri
+ng dead code analysis
+
+warning: method `recent` is never used
+   --> src\history_store.rs:146:12
+    |
+ 42 | impl HistoryStore {
+    | ----------------- method in this implementation
+...
+146 |     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
+    |            ^^^^^^
+
+warning: function `paste_and_send` is never used
+   --> src\input.rs:116:8
+    |
+116 | pub fn paste_and_send(text: &str) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^
+
+warning: function `set_cursor_pos` is never used
+   --> src\input.rs:212:8
+    |
+212 | pub fn set_cursor_pos(x: i32, y: i32) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^
+
+warning: constant `MOUSEEVENTF_MOVE` is never used
+   --> src\input.rs:241:7
+    |
+241 | const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `MOUSEEVENTF_ABSOLUTE` is never used
+   --> src\input.rs:242:7
+    |
+242 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+    |       ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SM_CXSCREEN` is never used
+   --> src\input.rs:243:7
+    |
+243 | const SM_CXSCREEN: i32 = 0;
+    |       ^^^^^^^^^^^
+
+warning: constant `SM_CYSCREEN` is never used
+   --> src\input.rs:244:7
+    |
+244 | const SM_CYSCREEN: i32 = 1;
+    |       ^^^^^^^^^^^
+
+warning: method `has_answer` is never used
+  --> src\kb_context_builder.rs:56:12
+   |
+46 | impl KbContext {
+   | -------------- method in this implementation
+...
+56 |     pub fn has_answer(&self) -> bool {
+   |            ^^^^^^^^^^
+
+warning: constant `KEYWORD_THRESHOLD` is never used
+  --> src\kb_matcher.rs:10:11
+   |
+10 | pub const KEYWORD_THRESHOLD: f64 = 0.6;
+   |           ^^^^^^^^^^^^^^^^^
+
+warning: constant `FUZZY_THRESHOLD` is never used
+  --> src\kb_matcher.rs:13:11
+   |
+13 | pub const FUZZY_THRESHOLD: f64 = 0.5;
+   |           ^^^^^^^^^^^^^^^
+
+warning: fields `id` and `hit_count` are never read
+  --> src\kb_matcher.rs:33:9
+   |
+32 | pub struct KbEntry {
+   |            ------- fields in this struct
+33 |     pub id: i64,
+   |         ^^
+...
+37 |     pub hit_count: u32,
+   |         ^^^^^^^^^
+   |
+   = note: `KbEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during d
+ead code analysis
+
+warning: field `matched_keyword` is never read
+  --> src\kb_matcher.rs:57:9
+   |
+53 | pub struct KbMatchResult {
+   |            ------------- field in this struct
+...
+57 |     pub matched_keyword: Option<String>,
+   |         ^^^^^^^^^^^^^^^
+   |
+   = note: `KbMatchResult` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored du
+ring dead code analysis
+
+warning: associated function `find_best` is never used
+   --> src\kb_matcher.rs:148:12
+    |
+ 65 | impl KbMatcher {
+    | -------------- associated function in this implementation
+...
+148 |     pub fn find_best(entries: &[KbEntry], user_message: &str, min_score: f64) -> Option<KbMatchResult> {
+    |            ^^^^^^^^^
+
+warning: function `load_voice_icon_template` is never used
+  --> src\main_loop.rs:15:4
+   |
+15 | fn load_voice_icon_template() -> Option<image::GrayImage> {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `find_voice_icon` is never used
+ --> src\pipeline.rs:8:8
+  |
+8 | pub fn find_voice_icon(template: &GrayImage, full_img: &GrayImage) -> Option<(i32, i32)> {
+  |        ^^^^^^^^^^^^^^^
+
+warning: constant `MIN_SAMPLES` is never used
+  --> src\pipeline.rs:66:11
+   |
+66 |     const MIN_SAMPLES: usize = 2; // 1 个点算 noise
+   |           ^^^^^^^^^^^
+
+warning: constant `MAX_TOKENS` is never used
+  --> src\reply_pipeline.rs:25:7
+   |
+25 | const MAX_TOKENS: usize = 256;
+   |       ^^^^^^^^^^
+
+warning: fields `kb_matcher` and `kb_ctx_builder` are never read
+  --> src\reply_pipeline.rs:63:5
+   |
+62 | pub struct ReplyPipeline {
+   |            ------------- fields in this struct
+63 |     kb_matcher: KbMatcher,
+   |     ^^^^^^^^^^
+64 |     kb_ctx_builder: KbContextBuilder,
+   |     ^^^^^^^^^^^^^^
+
+warning: associated function `from_whitelist` is never used
+  --> src\reply_pipeline.rs:90:12
+   |
+75 | impl ReplyPipeline {
+   | ------------------ associated function in this implementation
+...
+90 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
+   |            ^^^^^^^^^^^^^^
+
+warning: method `invalidate` is never used
+  --> src\roi_cache.rs:73:12
+   |
+38 | impl RoiCache {
+   | ------------- method in this implementation
+...
+73 |     pub fn invalidate(&self) {
+   |            ^^^^^^^^^^
+
+warning: fields `rect`, `input_box_bottom_y`, `contacts_radius`, `window_w`, `window_h`, and `confidence` are never rea
+d
+  --> src\roi_detector.rs:66:9
+   |
+65 | pub struct RoiInfo {
+   |            ------- fields in this struct
+66 |     pub rect: (i32, i32, i32, i32),
+   |         ^^^^
+...
+71 |     pub input_box_bottom_y: i32,
+   |         ^^^^^^^^^^^^^^^^^^
+72 |     /// 历史字段 (不再使用, 保留兼容)
+73 |     pub contacts_radius: f64,
+   |         ^^^^^^^^^^^^^^^
+74 |     pub window_w: i32,
+   |         ^^^^^^^^
+75 |     pub window_h: i32,
+   |         ^^^^^^^^
+76 |     pub confidence: f64,
+   |         ^^^^^^^^^^
+   |
+   = note: `RoiInfo` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during d
+ead code analysis
+
+warning: function `record_dedup_skip` is never used
+   --> src\stats.rs:128:8
+    |
+128 | pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dedup_skips += 1; }
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: methods `history_snapshot` and `clear_history` are never used
+   --> src\status.rs:157:12
+    |
+ 97 | impl StatusBus {
+    | -------------- methods in this implementation
+...
+157 |     pub fn history_snapshot(&self) -> Vec<BotStatusEvent> {
+    |            ^^^^^^^^^^^^^^^^
+...
+162 |     pub fn clear_history(&self) {
+    |            ^^^^^^^^^^^^^
+
+warning: function `now_unix` is never used
+   --> src\status.rs:167:4
+    |
+167 | fn now_unix() -> i64 {
+    |    ^^^^^^^^
+
+warning: enum `TriggerMode` is never used
+  --> src\trigger.rs:13:10
+   |
+13 | pub enum TriggerMode {
+   |          ^^^^^^^^^^^
+
+warning: constant `MODE` is never used
+  --> src\trigger.rs:21:11
+   |
+21 | pub const MODE: TriggerMode = TriggerMode::MessagePeak;
+   |           ^^^^
+
+warning: function `start_new_version` is never used
+  --> src\updater.rs:24:8
+   |
+24 | pub fn start_new_version(exe_path: &str) -> Result<(), String> {
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: fields `weixin_pids` and `meter` are never read
+  --> src\wasapi_trigger.rs:60:5
+   |
+58 | struct TriggerState {
+   |        ------------ fields in this struct
+59 |     stop: Arc<AtomicBool>,
+60 |     weixin_pids: Arc<Mutex<HashSet<u32>>>,
+   |     ^^^^^^^^^^^
+61 |     meter: Arc<Mutex<Option<SendMeter>>>,
+   |     ^^^^^
+
+warning: constant `WECHAT_CLASS_QT` is never used
+  --> src\watcher.rs:27:7
+   |
+27 | const WECHAT_CLASS_QT: &str = "Qt51514QWindowIcon";
+   |       ^^^^^^^^^^^^^^^
+
+warning: constant `WECHAT_CLASS_OLD` is never used
+  --> src\watcher.rs:29:7
+   |
+29 | const WECHAT_CLASS_OLD: &str = "WeChatMainWndForPC";
+   |       ^^^^^^^^^^^^^^^^
+
+warning: fields `last_peer_latest` and `last_error` are never read
+  --> src\watcher.rs:38:5
+   |
+36 | pub struct WatcherState {
+   |            ------------ fields in this struct
+37 |     /// 上次对方最新一条 (防抖, 对标 alpha9 _lastPeerLatest L52)
+38 |     last_peer_latest: Mutex<String>,
+   |     ^^^^^^^^^^^^^^^^
+...
+46 |     pub last_error: Mutex<String>,
+   |         ^^^^^^^^^^
+
+warning: method `set_error` is never used
+  --> src\watcher.rs:60:12
+   |
+49 | impl WatcherState {
+   | ----------------- method in this implementation
+...
+60 |     pub fn set_error(&self, e: String) {
+   |            ^^^^^^^^^
+
+warning: function `lookup_auto_reply` is never used
+  --> src\whitelist.rs:81:8
+   |
+81 | pub fn lookup_auto_reply(chat_title: &str) -> (bool, String) {
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: function `get_persona` is never used
+  --> src\whitelist.rs:98:8
+   |
+98 | pub fn get_persona() -> String {
+   |        ^^^^^^^^^^^
+
+warning: function `wl_save_entries` is never used
+   --> src\whitelist.rs:130:8
+    |
+130 | pub fn wl_save_entries(path: String, entries: Vec<AutoReplyEntry>) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^
+
+warning: unused `BOOL` that must be used
+  --> src\capture.rs:82:13
+   |
+82 |             DeleteObject(bitmap);
+   |             ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+82 |             let _ = DeleteObject(bitmap);
+   |             +++++++
+
+warning: unused `BOOL` that must be used
+  --> src\capture.rs:83:13
+   |
+83 |             DeleteDC(mem_dc);
+   |             ^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+83 |             let _ = DeleteDC(mem_dc);
+   |             +++++++
+
+warning: unused `BOOL` that must be used
+   --> src\capture.rs:117:9
+    |
+117 |         DeleteObject(bitmap);
+    |         ^^^^^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+117 |         let _ = DeleteObject(bitmap);
+    |         +++++++
+
+warning: unused `BOOL` that must be used
+   --> src\capture.rs:118:9
+    |
+118 |         DeleteDC(mem_dc);
+    |         ^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+118 |         let _ = DeleteDC(mem_dc);
+    |         +++++++
+
+warning: `wechat-ai-bot` (lib) generated 78 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 21 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3m 02s

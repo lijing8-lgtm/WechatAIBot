@@ -21,6 +21,9 @@ pub struct AiRequest {
     pub chat_id: String,
     pub reply_style: String,
     pub ai_name: String,
+    /// A11-A(老板 9/2 17:15 拍板 "看图直答"): 气泡 PNG 的 base64, 空 = 纯文本.
+    /// build_messages 据此把最后一条 user 转成 content 数组 (image_url, OpenAI 兼容多模态).
+    pub images: Vec<String>,
 }
 
 /// Phase D: AI 回复 + 要发送的文件/图片列表
@@ -29,6 +32,10 @@ pub struct AiReply {
     pub text: String,
     /// 相对 data/ 的路径, 如 "data/media/images/foo.png"
     pub media_refs: Vec<String>,
+    /// A30(老板 9/3 拍板): true = 本轮文本是兜底/降级产物 (未激活 fallback、
+    ///   biz error、空 content 的 rot_pick 短句) — 不是真实生成结果,
+    ///   禁止写入语义缓存 (防兜底文案被 7 天直返复读)
+    pub degraded: bool,
 }
 
 /// 解析 AI 回复中的 [SEND_FILE:path] / [SEND_IMAGE:path] 标记, 从文本剥离
@@ -67,10 +74,20 @@ struct OpenAiMessage {
     content: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
+struct OpenAiUsage {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+}
+#[derive(Clone, Debug, Deserialize)]
 struct OpenAiResp {
     choices: Option<Vec<OpenAiChoice>>,
     #[serde(default)]
     error: Option<serde_json::Value>,
+    // A30-6 完整版: 云端 server.js 透传上游 usage (老板 9/3 拍板 A)
+    #[serde(default)]
+    usage: Option<OpenAiUsage>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -84,6 +101,9 @@ pub struct PersonaPreset {
     #[serde(default)]
     pub description: String,
     pub system_prompt: String,
+    // v3.1 老板 8/28 拍"完整全部执行并检验": 区分内置 vs 用户自定义
+    #[serde(default)]
+    pub is_builtin: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -110,6 +130,11 @@ impl PersonaStore {
     pub fn get_by_id(&self, id: &str) -> Option<&PersonaPreset> {
         self.presets.iter().find(|p| p.id == id)
     }
+    /// P11 (老板 8/30 16:14 拍板 B): 拿当前 active 预设的 system_prompt 文本
+    /// 用于白名单条目 persona 字段为空时兜底, 给 LLM 完整约束
+    pub fn get_active_system_prompt(&self) -> Option<String> {
+        self.get_active().map(|p| p.system_prompt.clone())
+    }
 }
 
 #[derive(Default)]
@@ -121,15 +146,27 @@ struct AiState {
 pub struct AiClient {
     state: Arc<Mutex<AiState>>,
     http: reqwest::blocking::Client,
+    /// A31(9/4): 结构化提取类长请求 (reply_style="json": fact_card 抽卡 / kb_summarize) 专用,
+    ///   实测密集 15 行价目关思考后 ≈15s, 90s 留足余量; 普通微信回复保持 30s 快速失败+重试不变
+    http_slow: reqwest::blocking::Client,
 }
 
 impl AiClient {
     pub fn new() -> Self {
+        // v5.31 P1-1 修复: 分离 connect_timeout (10s) + 总 timeout (30s)
+        //   旧版只设总 timeout, 慢网络下 connect 阶段可能耗 60s+ (reqwest 默认)
+        //   connect 失败应立即重试 (不是拖 30s 才放弃)
         let http = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))  // TCP/TLS 握手 10s 超时
+            .timeout(Duration::from_secs(30))          // 总响应 30s 超时 (整体请求)
             .build()
             .expect("ai http client build");
-        Self { state: Arc::new(Mutex::new(AiState::default())), http }
+        let http_slow = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(90))          // A31: 提取类长调用 (普通回复仍走上面 30s)
+            .build()
+            .expect("ai http slow client build");
+        Self { state: Arc::new(Mutex::new(AiState::default())), http, http_slow }
     }
 
     pub fn load_personas(&self) {
@@ -151,9 +188,11 @@ impl AiClient {
                 id: "default".into(),
                 name: "默认客服".into(),
                 scene: "客服".into(),
-                icon: "💬".into(),
+                icon: "message-circle".into(),
                 description: "fallback".into(),
-                system_prompt: "你是微信 AI 客服。短句 1-2 句, 偶尔 emoji, 温度 0.7。".into(),
+                // A26(老板 9/3 拍板 A+B) 补: 去"AI 客服"自称 + 与全局禁 emoji 对齐
+                system_prompt: "你是店里的接待, 帮老板看微信, 短句口语, 不发 emoji。".into(),
+                is_builtin: true,
             })
     }
 
@@ -168,10 +207,74 @@ impl AiClient {
         }
     }
 
+    // v3.1 老板 8/28 拍"完整全部执行并检验": 用户自定义人设 CRUD
+    pub fn save_custom_persona(&self, preset: PersonaPreset) -> Result<PersonaPreset, String> {
+        let mut s = self.state.lock();
+        let store = s.personas.as_mut().ok_or("personas not loaded")?;
+        // 不允许覆写内置
+        let new_preset = PersonaPreset {
+            is_builtin: false,
+            ..preset
+        };
+        if let Some(existing) = store.presets.iter_mut().find(|p| p.id == new_preset.id) {
+            if existing.is_builtin {
+                return Err("cannot modify builtin preset".into());
+            }
+            *existing = new_preset.clone();
+        } else {
+            store.presets.push(new_preset.clone());
+        }
+        let path = crate::screenshot::data_path("persona.json");
+        let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| e.to_string())?;
+        Ok(new_preset)
+    }
+
+    pub fn delete_custom_persona(&self, id: &str) -> Result<(), String> {
+        let mut s = self.state.lock();
+        let store = s.personas.as_mut().ok_or("personas not loaded")?;
+        let preset = store.presets.iter().find(|p| p.id == id)
+            .ok_or_else(|| format!("persona not found: {}", id))?;
+        if preset.is_builtin {
+            return Err("cannot delete builtin preset".into());
+        }
+        store.presets.retain(|p| p.id != id);
+        if store.active == id {
+            store.active = "weike_ai".to_string();
+        }
+        let path = crate::screenshot::data_path("persona.json");
+        let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// 调 /license-server/api/llm/chat (OpenAI 兼容), 失败 fallback KB answer
     /// 老板 8/19 10:38+ 拍 vision 自动: body 含 image_url → glm-4v-flash, 否则 glm-4-flash (后端自动检测)
     pub fn ai_call(&self, req: AiRequest) -> Result<String, String> {
         Ok(self.ai_call_media(req)?.text)
+    }
+
+    /// P11 (老板 8/30 16:14 拍板 B): 模块级便利函数, 拿当前 active persona 的 system_prompt
+    /// reply_pipeline.rs 调用, 给白名单 persona 字段空时兜底
+    /// 失败兜底: 返回 17 字符的硬编码提示 (跟 P11 之前等价)
+    pub fn get_active_system_prompt_or_default(&self) -> String {
+        // 复用 self.state 里已加载的 (init 时 load_personas 灌进去的)
+        // 避免每次都重新读盘
+        let s = self.state.lock();
+        if let Some(p) = &s.personas {
+            if let Some(active) = p.get_active() {
+                return active.system_prompt.clone();
+            }
+        }
+        // 状态里没有, 走一次盘
+        drop(s);
+        PersonaStore::load()
+            .get_active_system_prompt()
+            .unwrap_or_else(|| {
+                crate::runtime_log::warn("[persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底");
+                // A26(老板 9/3 拍板 A+B) 补: 去"AI 助手"自称
+                "你是店里的接待, 帮老板看微信消息, 像真人一样短句口语回复".to_string()
+            })
     }
 
     /// Phase D: 返回 text + media_refs (AI 按联系人要求发文件/图片)
@@ -184,24 +287,43 @@ impl AiClient {
             return Ok(AiReply {
                 text: crate::auth::fallback_reply().to_string(),
                 media_refs: vec![],
+                degraded: true, // A30: 兜底文案禁入语义缓存
             });
         }
 
         // 1. 构造 messages (persona system + context history + user + media 可用清单)
-        let persona = self.active_persona();
-        let mut system = persona.system_prompt.clone();
+        // A26(老板 9/3 拍板 A+B) A1/P0 修复: 旧版完全不读 req.persona, 导致
+        //   reply_pipeline.rs build_prompt_v2 组装的完整 system (白名单逐联系人人设 +
+        //   客户画像 + KB InPrompt + 元数据) 被静默丢弃, 全局兜底覆盖一切。
+        // 语义约定 (5 处 AiRequest 构造点已逐一核查):
+        //   - req.persona 为完整 prompt → 必须采用。判据用字节长度 > 50:
+        //     pipeline L471/L503 传 build_prompt_v2 产物(数百字节), kb_suggest L255
+        //     传"你是关键词提取器..."短 prompt(UTF-8 56 字节) — 均 >50 被正确采用;
+        //   - lib.rs L244 传 active_persona().id、profile.rs L168 / ai.rs L520 传 "default"
+        //     这类纯 id (≤50 字节) 或空串 → 走全局 active persona 兜底, 防 id 误当 prompt。
+        let mut system = if !req.persona.trim().is_empty() && req.persona.len() > 50 {
+            req.persona.clone()
+        } else {
+            self.active_persona().system_prompt.clone()
+        };
 
-        // 1.1 附加素材库清单 (Phase D: AI 知道有哪些文件/图片可发)
-        let media_hint = crate::media::media_list();
+        // B1(老板 9/3 拍板): 标点/语气注入改函数化 + 语气词预算制, 详见 inject_style_rules
+        inject_style_rules(&mut system, &req.chat_id);
+
+        // 1.1 附加发送资料库清单 (A33 双库: 只注入发送库 — 物理隔绝学习素材外发)
+        let media_hint = crate::media::media_list_send();
         if !media_hint.is_empty() {
-            let mut hint = String::from("\n\n[可用素材库, 客户要求发资料时按需选择]:\n");
+            let mut hint = String::from(
+                "\n\n[可发送资料库, 客户索要资料时按需发送, 只允许发送下面列出的文件]:\n",
+            );
             for m in media_hint {
-                hint.push_str(&format!("- {} ({}): {}\n", m.filename, m.kind, m.kb_q));
+                let rel = m.source_ref.splitn(2, ':').nth(1).unwrap_or("");
+                let tag = if m.kind == "image" { "SEND_IMAGE" } else { "SEND_FILE" };
+                hint.push_str(&format!("- {}: {} → [{}:{}]\n", m.filename, m.kb_q, tag, rel));
             }
-            hint.push_str("[发送规则]: 若客户明确要求发送文件/图片/资料, 且素材库有匹配,\n\
-                           回复末尾追加标记 [SEND_FILE:data/media/files/文件名] 或 [SEND_IMAGE:data/media/images/文件名]。\n\
-                           若没找到匹配, 回复: 目前没有这份资料, 我让老板补上。不追加标记。\n\
-                           标记一行一个, 不要写在正文里。");
+            hint.push_str("[发送规则]: 客户明确索要且上面有匹配 → 在回复最末尾原样追加对应方括号标记, 一行一个, 不要写在正文里。\n\
+                           上面没有的资料一律不发, 回复: 目前没有这份资料, 我让老板补上。不追加标记。绝不编造路径。\n\
+                           学习类资料(不在上表)任何时候都不发送。");
             system.push_str(&hint);
         }
 
@@ -209,31 +331,63 @@ impl AiClient {
             &req.chat_id,
             &system,
             &req.query,
+            &req.images,  // A11-A: 带图时最后一条 user 转 content 数组
         );
 
-        // 2. 构造 OpenAI 兼容 req
-        let body = serde_json::json!({
-            "model": "glm-4-flash",  // 后端 vision 自动切换 glm-4v-flash
+        // 2. 构造 wechatbot-ai 请求 (老板 8/28 00:36+ 拍 A: 接自己的 wechatbot-ai /api/ai/chat)
+        //   v5.35.1 (老板 9/1 12:53+ 铁令): key 不在客户端, 全部走老板云端代理 (wechatbot-ai)
+        //   云端代理内部持 key + 调 Qwen3.8-Flash, 客户端只发业务请求 + JWT
+        //   服务端格式: {message: {messages, model?, max_tokens?, temperature?}} (message 嵌套)
+        //   A1(老板 9/2 拍板): 不传 model, 服务端统一决定 (旧版硬编码 glm-4-flash 致 DashScope 404)
+        // A30-D16(老板 9/3 拍板): max_tokens 256→128 — 微信回复常态 ≤40 字,
+        //   256 是旧版对标 alpha9 的遗留值, 输出费直接砍半.
+        //   (A27 拆条单段 ≤90 字 ≈ 90~120 token, 128 上限仍够发一条气泡;
+        //    拆条场景每段独立调用, 不会因截断丢第二段)
+        // A31(9/4): 提取类 (reply_style=json) 4096 — 实测 15 行密集价目 ≈60 卡,
+        //   2048 被打满截断致 parse_cards=0; 4096 + 紧凑 JSON 指令兜住 1200 字块
+        let inner = serde_json::json!({
             "messages": messages,
-            "max_tokens": 256,
-            "temperature": 0.7,
+            "max_tokens": if req.reply_style == "json" { 4096 } else { 128 },
+            // A31(9/4 复测): 提取类降 0.2 — 0.7 下同块拆卡粒度漂移 (15 卡 ↔ 60 卡), 低温稳定
+            "temperature": if req.reply_style == "json" { 0.2 } else { 0.7 },
         });
+        let body = serde_json::json!({ "message": inner });
 
-        // 3. 拿 endpoint (从 config.json, 走 license-server)
+        // 3. 拿 endpoint (恢复 dingdang.asia/ai-proxy 走老板云端代理)
         let endpoint = read_config_endpoint()
             .ok_or("config.json ai.endpoint missing")?;
-        let url = format!("{}/v1/chat/completions", endpoint.trim_end_matches('/'));
+        let url = format!("{}/api/ai/chat", endpoint.trim_end_matches('/'));
 
-        // 4. 调 (带 Authorization: Bearer <JWT>, 6000 wechatbot-ai 验签 HS256)
+        // 4. 调 (带 Authorization: Bearer <JWT>, 老板云端代理验签 HS256)
+        //   v5.35.1: 恢复 ensure_token() JWT 链路 (key 在云端, 客户端不持)
         let token = crate::auth::AUTH_CLIENT.ensure_token()
             .map_err(|e| format!("ai no token: {}", e))?;
-        let resp = self.http.post(&url)
-            .json(&body)
-            .bearer_auth(&token)
-            .send()
-            .map_err(|e| format!("ai send: {}", e))?;
-        let status = resp.status();
-        let text = resp.text().map_err(|e| format!("ai read: {}", e))?;
+        crate::runtime_log::debug(&format!("[ai] use JWT (endpoint={})", endpoint));
+
+        // v5.32 P1-12 修复: HTTP 失败重试 1 次 (429/5xx 网络抖动, 老板实测偶尔丢消息)
+        //   解析失败 (parse_and_fallback_media) 不重试 — 那是云端返回格式问题, 重试无意义
+        let send_once = || -> Result<(reqwest::StatusCode, String), String> {
+            // A31: 结构化提取 (reply_style=json) 走 90s 慢客户端; 普通回复 30s 快速失败+重试不变
+            let http = if req.reply_style == "json" { &self.http_slow } else { &self.http };
+            let resp = http.post(&url)
+                .json(&body)
+                .bearer_auth(&token)
+                .send()
+                .map_err(|e| format!("ai send: {}", e))?;
+            let s = resp.status();
+            let t = resp.text().map_err(|e| format!("ai read: {}", e))?;
+            Ok((s, t))
+        };
+        let (status, text) = match send_once() {
+            Ok(v) => { crate::stats::record_llm_call(); v }
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[ai] HTTP 失败: {}, 200ms 后重试", e));
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let v = send_once().map_err(|e2| format!("{} (重试仍失败)", e2))?;
+                crate::stats::record_llm_call();
+                v
+            }
+        };
         if !status.is_success() {
             return Err(format!("ai HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
         }
@@ -245,10 +399,14 @@ impl AiClient {
             .map_err(|e| format!("ai parse: {} body={}", e, &body.chars().take(200).collect::<String>()))?;
         if let Some(err) = parsed.error {
             eprintln!("[WechatAIBot-Rust] ai biz error: {:?}", err);
-            let text = req.kb_answer.clone().unwrap_or_else(|| {
-                format!("[AI 暂不可用, 已切换本地知识库] {}", req.query)
-            });
-            return Ok(AiReply { text, media_refs: vec![] });
+            // A26(老板 9/3 拍板 A+B): 兜底文案拟人化 —— 旧文案 "[AI 暂不可用, 已切换本地知识库]"
+            //   直接暴露 AI/知识库字样必穿帮; 优先用 kb_answer, 无则随机短句变体
+            let text = req.kb_answer.clone().unwrap_or_else(|| rot_pick(&[
+                "这个我给您确认下 稍后回您",
+                "嗯 这个我再核实一下 马上回你",
+                "稍等哈 我查下再答复你",
+            ]).to_string());
+            return Ok(AiReply { text, media_refs: vec![], degraded: true });
         }
         let content = parsed.choices.into_iter().flatten()
             .filter_map(|c| c.message)
@@ -257,8 +415,18 @@ impl AiClient {
             .unwrap_or_default();
         let raw = content.trim().to_string();
         if raw.is_empty() {
-            let text = req.kb_answer.clone().unwrap_or_else(|| "亲, 我先帮您看一下~".to_string());
-            return Ok(AiReply { text, media_refs: vec![] });
+            // A26(老板 9/3 拍板 A+B): 兜底文案拟人化 —— 人设明文禁"亲", 换自然短句变体
+            let text = req.kb_answer.clone().unwrap_or_else(|| rot_pick(&[
+                "在的 我看下哈",
+                "收到 我看一眼",
+                "在忙 这就看下你的消息",
+            ]).to_string());
+            return Ok(AiReply { text, media_refs: vec![], degraded: true });
+        }
+
+        // A30-6 完整版: 记真 token (云端未透传 usage 时跳过, 只有计数)
+        if let Some(u) = parsed.usage {
+            crate::stats::record_llm_usage(u.prompt_tokens, u.completion_tokens);
         }
 
         // 解析 [SEND_FILE:path] / [SEND_IMAGE:path] 标记, 从回复中剥离
@@ -270,21 +438,75 @@ impl AiClient {
         let asst_msg = crate::context::ChatMessage { role: "assistant".into(), content: text.clone() };
         crate::context::CONTEXT.push(&chat_id, user_msg);
         crate::context::CONTEXT.push(&chat_id, asst_msg);
-        Ok(AiReply { text, media_refs })
+        Ok(AiReply { text, media_refs, degraded: false })
     }
 }
 
-/// 读 config.json 的 ai.endpoint (跟 v3 铁律"用户自填 endpoint")
+/// B1(老板 9/3 拍板 B): 语气词预算制 + 按联系人 seed 微风格, 替代旧"陈述句用哈呢了呀嘛收尾"
+/// 命令式指令 —— 实测新规后句尾"哈"100%, 模式化严重。预算制把语气词降为调味料;
+/// style_variant 让不同联系人看到不同微风格人设(同一 chat_id 恒定, 跨对话稳定)。
+fn inject_style_rules(system: &mut String, chat_id: &str) {
+    system.push_str(
+        "\n\n[回复风格] 像真人微信打字:\n\
+         - 不用句号、书名号、分号、破折号、省略号\n\
+         - 不列举不分点, 一句内逗号不超 2 个, 疑问句一个 ?\n\
+         - 语气词是调味料不是主食: 三条回复里最多一条以 哈/呢/呀/嘛 收尾;\n\
+           不要重复你上一条消息用的收尾方式; 多数回复直接以内容结尾, 不加语气词\n\
+         - 好=价格表发您啦 看下哈  差=您好, 价格表已发您, 请查收。\n",
+    );
+    system.push_str(&format!("[你的打字习惯] {}\n", style_variant(chat_id)));
+}
+
+/// 确定性微风格变体: chat_id 字节 FNV-1a 64 位 hash 取模选 1/4。
+/// 不引新依赖; 同一 chat_id 恒定同一变体 → 该联系人眼中"你"的打字习惯始终一致。
+fn style_variant(chat_id: &str) -> &'static str {
+    const VARIANTS: [&str; 4] = [
+        "你平时打字干脆, 句子短, 基本不带语气词",
+        "你偶尔用\"哈哈\"开头回应对方的玩笑, 其他时候不带语气词",
+        "你喜欢用\"行\"\"成\"\"得嘞\"这类短应答词开头",
+        "你习惯把长话拆短, 一条消息只说一件事, 必要时用空格断句",
+    ];
+    // FNV-1a 64: offset basis 0xcbf29ce484222325, prime 0x100000001b3
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in chat_id.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    VARIANTS[(h % 4) as usize]
+}
+
+/// A26(老板 9/3 拍板 A+B): 兜底文案变体选择器 —— 进程内原子计数轮换, 不引 rand 依赖。
+/// 连续两次走同一兜底分支时必然换措辞(防"复制粘贴感"穿帮); pub(crate) 给
+/// reply_pipeline.rs / auth.rs 复用, 三文件锁定改动范围。
+pub(crate) fn rot_pick<'a>(variants: &'a [&'a str]) -> &'a str {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    variants[(n % variants.len() as u64) as usize]
+}
+
+/// A38 发布安全: 默认 endpoint base64 编码, 启动时解码 (防 strings 直接提取品牌/云端)
+const DEFAULT_AI_ENDPOINT_B64: &str = "aHR0cHM6Ly9kaW5nZGFuZy5hc2lhL2FpLXByb3h5";
+
+fn b64_dec(s: &str) -> String {
+    use base64::Engine;
+    String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(s).unwrap_or_default()).into_owned()
+}
+
+/// 读 config.json 的 ai.endpoint
 /// 8/25 老板拍板: 默认 https://dingdang.asia/ai-proxy (走 6000 wechatbot-ai + 5 key 池)
-fn read_config_endpoint() -> Option<String> {
+/// v5.34 (老板 9/1 11:09+ 拍 C): pub 给 vision.rs 复用, 避免两边默认 fallback 不一致
+/// v5.35.1 (老板 9/1 12:53+ 铁令): 恢复 dingdang.asia 默认 (key 全在云端, 客户端不持)
+/// A38 (发布安全): 默认 base64 编码, 防 strings 直接提取
+pub fn read_config_endpoint() -> Option<String> {
     let path = crate::screenshot::data_path("config.json");
     let s = std::fs::read_to_string(&path).ok()?;
     let v: Value = serde_json::from_str(&s).ok()?;
     if let Some(ep) = v.get("ai").and_then(|a| a.get("endpoint")).and_then(|e| e.as_str()) {
         return Some(ep.to_string());
     }
-    // 默认值: wechatbot-ai 通过 dingdang.asia/ai-proxy 443 subpath 暴露
-    Some("https://dingdang.asia/ai-proxy".to_string())
+    // A38: 默认 base64 解码
+    Some(b64_dec(DEFAULT_AI_ENDPOINT_B64))
 }
 
 pub static AI_CLIENT: once_cell::sync::Lazy<AiClient> =
@@ -342,7 +564,7 @@ pub fn parse_llm_kb_reply(reply: &str, fallback_text: &str) -> Result<crate::kb:
     Ok(entry)
 }
 
-fn strip_markdown_fence(s: &str) -> String {
+pub(crate) fn strip_markdown_fence(s: &str) -> String {
     let s = s.trim();
     if s.starts_with("```") {
         // 去掉 ```json ... ``` 包裹
@@ -408,6 +630,7 @@ pub fn llm_summarize_to_kb(text: &str, source: &str, source_ref: &str) -> Result
         chat_id: format!("kb_summarize:{}", now_unix()),
         reply_style: "json".into(),
         ai_name: "KB".into(),
+        images: vec![],
     })?;
 
     // 4. 解析
@@ -520,16 +743,10 @@ mod tests {
     }
 }
 
-// 保留旧 build_prompt 兼容 (主循环可能还在用)
-pub fn build_prompt(query: &str, kb_answer: Option<&str>) -> String {
-    let mut p = String::from("你是微信 AI 客服。短句 1-2 句, 偶尔 emoji, 温度 0.7。\n");
-    p.push_str(&format!("用户: {}\n", query));
-    if let Some(a) = kb_answer {
-        p.push_str(&format!("参考知识: {}\n", a));
-    }
-    p.push_str("回复:");
-    p
-}
+// A26(老板 9/3 拍板 A+B) 补: 删除死代码 build_prompt (旧版 prompt 脚手架).
+//   删前二次核实全 crate 无 `build_prompt(` 调用 (build_prompt_v2 与
+//   kb_context_builder.rs 的私有 build_prompt_block 均是不同函数, 不受影响).
+//   其 "你是微信 AI 客服" 自称 + "用户:/回复:" 机器味脚手架一并清除.
 
 // ────────────────────────────────────────────────────────────────────
 // Phase 2: 新版 build_prompt_v2 - 严格对标 alpha9 WechatAIBot.AI/PromptBuilder.cs
@@ -538,61 +755,96 @@ pub fn build_prompt(query: &str, kb_answer: Option<&str>) -> String {
 // 8/15 03:00+ 老板拍板: RAG 历史相似条拼到 user message 后面
 // ────────────────────────────────────────────────────────────────────
 
-use crate::history_store::HistoryItem;
+use crate::history_store::{HistoryItem, ChatMetadata};
 use crate::kb_context_builder::KbContext;
 
 /// 单条 RAG 历史格式化（对齐 alpha9 PromptBuilder L72-77）
+/// A3(老板 9/3 拍板 A+B): 删 "[来源:manual]" 标签 (机器味元信息, 客户视角无意义)
 fn format_rag_item(idx: usize, item: &HistoryItem) -> String {
-    let mut s = format!(
-        "{}. 用户: {}\n   我曾回复: {}",
+    format!(
+        "{}. 对方: {}\n   你当时回: {}\n",
         idx,
         item.user_msg,
         item.bot_reply
-    );
-    if !item.source.is_empty() && item.source != "auto" {
-        s.push_str(&format!(" [来源:{}]", item.source));
-    }
-    s.push('\n');
-    s
+    )
 }
 
 /// Phase 2 新版 prompt 构建（对齐 alpha9 PromptBuilder.BuildAsync L48-81）
-/// 输入: persona (人设) + 用户消息 + KB 上下文 (Direct/InPrompt/None) + RAG 历史
+/// 输入: persona (人设) + 用户消息 + KB 上下文 (InPrompt/None) + RAG 历史 + (可选) 联系人画像
 /// 输出: (system_prompt, user_prompt)
-/// 注意: Direct 模式 caller 应该不调 LLM, 直接用 kb_ctx.direct_answer
+/// A10(老板 9/2 14:42 拍板 "不直出KB"): Direct 已废, KB 一律走 InPrompt, 由 LLM 总结改写
+/// v3.1 老板 8/28 拍"完整全部执行并检验": 加 profile 参数让 AI 越聊越懂客户
+/// P13-D (老板 8/30 22:21 拍板): 加 metadata 参数让 LLM 知道该客户已交互多少次
+///
+/// A30 缓存友好排序(老板 9/3 拍板): system 只留**同一会话内稳定**的内容
+///   (persona + 长期画像 — 画像只在阈值触发生成时才变), 每轮都变的
+///   KB 命中块 / 近况 metadata 全部挪进 user 段. 这样云端前缀缓存能吃
+///   system + 旧 history 的完整公共前缀, 只有最后一条 user 是新 token.
+///   (ai_call_media 之后追加的 style_rules/media_hint 也是"按联系人/按店铺恒定"
+///    的低频段, 不破坏该前缀稳定性)
 pub fn build_prompt_v2(
     persona: &str,
     user_msg: &str,
     kb_ctx: &KbContext,
     rag_items: &[HistoryItem],
+    profile: Option<(&str, &str)>,  // v3.1: (ai_profile, user_profile) — 任一非空才注入
+    metadata: Option<&ChatMetadata>, // P13-D: 今日/总交互次数 + 上次回复时间
 ) -> (String, String) {
-    // system prompt: 人设 + (可选) KB InPrompt 块
+    // ── system: 人设 + (可选) 客户长期画像 — 会话内稳定段 ──
     let mut sys = String::from(persona);
-    if kb_ctx.has_prompt_context() {
-        sys.push_str("\n\n");
-        sys.push_str(kb_ctx.prompt_block.as_deref().unwrap_or(""));
+    if let Some((ai_p, user_p)) = profile {
+        let mut profile_block = String::from("\n\n## 客户长期画像\n");
+        if !ai_p.is_empty() {
+            profile_block.push_str(&format!("AI 总结: {}\n", ai_p));
+        }
+        if !user_p.is_empty() {
+            profile_block.push_str(&format!("人工补充: {}\n", user_p));
+        }
+        sys.push_str(&profile_block);
     }
 
-    // user prompt: 用户消息 + (可选) RAG 历史
-    let mut user = format!("用户: {}\n", user_msg);
+    // ── user: 当轮消息 + KB 参考 + 近况 + RAG — 全部放尾部动态段 ──
+    // A3(老板 9/3 拍板 A+B): 删 "用户:" 前缀与末尾 "回复:" 脚手架 (机器味补全提示),
+    //   消息本身放最前即可; RAG 引导句改口语并明确 "学语气别照抄" 防复读
+    let mut user = format!("{}\n", user_msg);
+    // A30: KB 块挪入 user 段 (旧版拼在 system 尾, 每轮命中不同 → 前缀逐轮断裂)
+    if kb_ctx.has_prompt_context() {
+        user.push_str("\n\n");
+        user.push_str(kb_ctx.prompt_block.as_deref().unwrap_or(""));
+        user.push('\n');
+    }
+    // P13-D + A30: 近况 metadata 挪入 user 段 (today_count 每轮变, 放 system 必毁缓存)
+    // A3(老板 9/3 拍板 A+B): 裸计数是遥测口吻 → 拟人判断提示
+    if let Some(m) = metadata {
+        if m.total_count > 0 || !m.last_reply_at.is_empty() {
+            let mut meta_block = String::from("\n## 这个客户的近况\n");
+            if m.today_count >= 3 {
+                meta_block.push_str("- 对方今天已经来过好几条了, 别再来一遍开场白, 直接接话\n");
+            }
+            if m.total_count >= 10 {
+                meta_block.push_str("- 这是熟客, 平时常来聊, 说话可以更随意些\n");
+            } else if m.total_count > 0 {
+                meta_block.push_str("- 之前零星聊过几句, 不算完全的生面孔\n");
+            }
+            if !m.last_reply_at.is_empty() {
+                // 保留上次回复时间: 帮你判断隔了多久, 决定要不要寒暄一句
+                meta_block.push_str(&format!("- 你上次回对方是在 {}\n", m.last_reply_at));
+            }
+            user.push_str(&meta_block);
+        }
+    }
     if !rag_items.is_empty() {
-        user.push_str("\n以下是我过去回答过的相似对话, 可参考语气和风格:\n");
+        user.push_str("\n你之前处理过类似对话, 学语气, 别照抄句子:\n");
         for (i, item) in rag_items.iter().take(3).enumerate() {
             user.push_str(&format_rag_item(i + 1, item));
         }
     }
-    user.push_str("\n回复:");
 
     (sys, user)
 }
 
-/// Phase 2 helper: 根据 KB 模式决定是否需要调 LLM
-/// Direct 模式 → false (直接用 kb_ctx.direct_answer)
-/// InPrompt/None 模式 → true (调 LLM)
-pub fn kb_mode_skips_llm(kb_ctx: &KbContext) -> bool {
-    kb_ctx.mode == crate::kb_context_builder::KbMode::Direct
-        && kb_ctx.direct_answer.is_some()
-}
+// A10(老板 9/2 14:42 拍板 "不直出KB"): 删除 kb_mode_skips_llm — Direct 模式已废除,
+//   所有 KB 命中 (score >= 0.35) 一律 InPrompt, prompt 注入由 LLM 总结回复
 
 #[cfg(test)]
 mod phase2_tests {
@@ -607,27 +859,34 @@ mod phase2_tests {
             answer: a.to_string(),
             keywords: kw.to_string(),
             hit_count: 0,
+            ref_text: String::new(),
+            stamped: false,
+            kb_source_ref: String::new(),
         }
     }
 
     #[test]
     fn test_build_prompt_v2_no_kb_no_rag() {
+        // A3(老板 9/3): 断言按新格式 —— 无 "用户:" 前缀、无末尾 "回复:" 脚手架
         let kb_ctx = KbContext::empty();
-        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[]);
+        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None);
         assert_eq!(sys, "你是小助手");
-        assert!(user.contains("用户: 你好"));
-        assert!(user.contains("回复:"));
-        assert!(!user.contains("以下是我过去"));
+        assert!(user.starts_with("你好"));
+        assert!(!user.contains("用户:"));
+        assert!(!user.contains("回复:"));
+        assert!(!user.contains("你之前处理过"));
     }
 
     #[test]
     fn test_build_prompt_v2_with_kb_in_prompt() {
+        // A30(老板 9/3 拍板): KB 块挪 user 段 — system 只留稳定段吃前缀缓存
         let mut kb_ctx = KbContext::empty();
         kb_ctx.mode = KbMode::InPrompt;
         kb_ctx.prompt_block = Some("知识库参考:\n1. Q: 价格\n   参考回答: 99元".to_string());
-        let (sys, _) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[]);
-        assert!(sys.contains("知识库参考"));
-        assert!(sys.contains("99元"));
+        let (sys, user) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[], None, None);
+        assert!(!sys.contains("知识库参考"), "A30: KB 块不得再进 system");
+        assert!(user.contains("知识库参考"));
+        assert!(user.contains("99元"));
     }
 
     #[test]
@@ -640,41 +899,72 @@ mod phase2_tests {
             source: "manual".to_string(),
             created_at: "2026-08-25T00:00:00Z".to_string(),
         }];
-        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag);
-        assert!(user.contains("以下是我过去"));
+        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag, None, None);
+        assert!(user.contains("你之前处理过类似对话"));
         assert!(user.contains("发货时间"));
         assert!(user.contains("3天内"));
-        assert!(user.contains("来源:manual"));
+        // A3(老板 9/3): [来源:manual] 机器味标签已删, 反向断言防回归
+        assert!(!user.contains("来源:"));
     }
 
     #[test]
-    fn test_kb_mode_skips_llm_direct() {
+    fn test_build_prompt_v2_with_profile() {
+        // v3.1: 联系人画像注入验证
+        let kb_ctx = KbContext::empty();
+        let (sys, _) = build_prompt_v2(
+            "你是小助手",
+            "在吗",
+            &kb_ctx,
+            &[],
+            Some(("客户关注产品外观", "已下单未付款")),
+            None,
+        );
+        assert!(sys.contains("客户长期画像"));
+        assert!(sys.contains("AI 总结: 客户关注产品外观"));
+        assert!(sys.contains("人工补充: 已下单未付款"));
+    }
+
+    /// P13-D: metadata 注入验证 (今日/总条数 + 上次回复时间)
+    #[test]
+    fn test_build_prompt_v2_with_metadata() {
+        // A30(老板 9/3 拍板): 近况块挪 user 段 (today_count 每轮变, 放 system 毁前缀缓存)
+        let kb_ctx = KbContext::empty();
+        let m = ChatMetadata {
+            today_count: 3,
+            total_count: 12,
+            last_reply_at: "2026-08-30T10:00:00Z".to_string(),
+        };
+        let (sys, user) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, Some(&m));
+        assert!(!sys.contains("这个客户的近况"), "A30: 近况块不得再进 system");
+        // A3(老板 9/3): 遥测数字行改拟人提示; today_count=3 → 别重复开场白; total=12 → 熟客
+        assert!(user.contains("这个客户的近况"));
+        assert!(user.contains("今天已经来过好几条"));
+        assert!(user.contains("这是熟客"));
+        assert!(user.contains("你上次回对方是在 2026-08-30T10:00:00Z"));
+        assert!(!user.contains("历史总交互"));
+    }
+
+    #[test]
+    fn test_kb_high_score_no_longer_direct() {
+        // A10(老板 9/2 14:42): 高分命中不再 Direct, 一律 InPrompt 拼 prompt
         let mut kb_ctx = KbContext::empty();
-        kb_ctx.mode = KbMode::Direct;
-        kb_ctx.direct_answer = Some("99元".to_string());
-        assert!(kb_mode_skips_llm(&kb_ctx));
+        kb_ctx.mode = KbMode::InPrompt;
+        kb_ctx.prompt_block = Some("知识库参考: 99元".to_string());
+        assert!(kb_ctx.has_prompt_context());
     }
 
     #[test]
-    fn test_kb_mode_skips_llm_inprompt() {
+    fn test_kb_inprompt_has_block() {
         let mut kb_ctx = KbContext::empty();
         kb_ctx.mode = KbMode::InPrompt;
         kb_ctx.prompt_block = Some("block".to_string());
-        assert!(!kb_mode_skips_llm(&kb_ctx));
+        assert!(kb_ctx.has_prompt_context());
     }
 
     #[test]
-    fn test_kb_mode_skips_llm_none() {
+    fn test_kb_none_mode() {
         let kb_ctx = KbContext::empty();
-        assert!(!kb_mode_skips_llm(&kb_ctx));
-    }
-
-    #[test]
-    fn test_direct_no_direct_answer() {
-        // Direct mode 但没有 direct_answer → 不能 skip
-        let mut kb_ctx = KbContext::empty();
-        kb_ctx.mode = KbMode::Direct;
-        // direct_answer is None
-        assert!(!kb_mode_skips_llm(&kb_ctx));
+        assert_eq!(kb_ctx.mode, KbMode::None);
+        assert!(!kb_ctx.has_prompt_context());
     }
 }

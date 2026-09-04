@@ -1,6 +1,5 @@
-// 批 C: 上下文窗口 8 轮 + disk 持久化
+// 批 C: 上下文窗口 + disk 持久化
 // 老板 8/24 P0 拍"上下文持久化", 跨重启保留 (data/context/{sha1}.json)
-// 8 轮 = 16 条 messages (8 user + 8 assistant)
 // 启动时遍历加载, push 后 sync 写盘, 读失败 skip + warn 不影响主流程
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -9,7 +8,12 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const MAX_TURNS: usize = 8;
+/// A30(老板 9/3 拍板): 历史裁剪 8 轮 → 4 轮 —
+///   成本工程: 8 轮全文 ≈ 输入 -15%. 长期信息不丢:
+///   - 客户画像 (profile.rs ai_profile/user_profile) 已注入 system 兜底
+///   - RAG 历史相似 (history.db search_similar top5) 负责跨轮记忆
+///   4 轮 = 8 条 messages (4 user + 4 assistant), 够承接"刚才说的那个"级指代
+const MAX_TURNS: usize = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -137,7 +141,10 @@ impl ContextStore {
         s.chats.keys().cloned().collect()
     }
 
-    pub fn build_messages(&self, chat_id: &str, system_prompt: &str, user_msg: &str) -> Vec<serde_json::Value> {
+    /// A11-A(老板 9/2 17:15 拍板 "看图直答"): images 非空时最后一条 user 消息转
+    /// OpenAI 兼容多模态 content 数组 [{type:text},{type:image_url}], 服务端 qwen3.8-flash
+    /// 原生多模态自动识别 (vision.rs 同格式已跑通). images 空 = 原纯文本行为不变.
+    pub fn build_messages(&self, chat_id: &str, system_prompt: &str, user_msg: &str, images: &[String]) -> Vec<serde_json::Value> {
         let mut out: Vec<serde_json::Value> = Vec::new();
         if !system_prompt.is_empty() {
             out.push(serde_json::json!({ "role": "system", "content": system_prompt }));
@@ -145,7 +152,18 @@ impl ContextStore {
         for m in self.get(chat_id) {
             out.push(serde_json::json!({ "role": m.role, "content": m.content }));
         }
-        out.push(serde_json::json!({ "role": "user", "content": user_msg }));
+        if images.is_empty() {
+            out.push(serde_json::json!({ "role": "user", "content": user_msg }));
+        } else {
+            let mut content = vec![serde_json::json!({ "type": "text", "text": user_msg })];
+            for b64 in images {
+                content.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:image/png;base64,{}", b64) }
+                }));
+            }
+            out.push(serde_json::json!({ "role": "user", "content": content }));
+        }
         out
     }
 }

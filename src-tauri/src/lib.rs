@@ -5,9 +5,13 @@
 // 批 C: 业务 UI (Svelte 5 7 tabs: dashboard/persona/kb/multimodal/whitelist/settings/log)
 mod ai;
 mod auth;
-pub mod audio;   // v5.4 老板 P5 拍板: pub 让 lib.rs 可 pub use (外部隐藏 audio 字眼)
-pub use audio as event_trigger;       // v5.4 老板 P5 拍板: 隐藏 "audio" 字眼 (核心机密)
+pub mod engine_trigger;   // v5.4.4 老板 8/29 13:13+ 铁令: 文件名去 audio 字眼 (panic 路径 + 符号表暴露)
+pub use engine_trigger as event_trigger;       // 对外别名 (核心机密保护)
 mod calibrate;
+// A13(老板 9/2 19:38 拍板): few-shot 模块整体删除 (每轮白烧 50~120 字, 风格锚定交给压缩后的标点规范)
+mod tsf_client;        // 2026-08-31: TSF 输入法注入 (命名管道客户端)
+mod image_detect;     // v5.12 (老板 8/31 15:48+ 拍板): 图片气泡轮廓识别 (抄 .NET DetectPeerImageBubble)
+mod ime_switcher;    // v5.13 (老板 8/31 16:17+ 拍板): 100% 自动输入法切换 (RAII guard + TSF COM)
 mod capture;          // v5.2 Phase 1 (老板 8/25 02:38+ 批准)
 // PATCH 2026-08-26 19:55+: 强制 proc-macro tauri::generate_context!() 重 embed 最新 dist (含 17:54 首页 A 计划 + 规则页)
 mod context;
@@ -17,8 +21,13 @@ mod foreground;       // v5.2.4 (老板 8/25 17:04+ 拍板: SwitchToThisWindow +
 mod history_store;    // v5.2 Phase 2 (老板 8/25 08:58 批准)
 mod input;
 mod kb;
+mod kb_pack;        // A13(老板 9/2 拍板 A): 行业 KB 套包加载器
+mod kb_suggest;     // A13-2(老板 9/3 拍板): 未命中→AI候选→一键采纳 成长闭环
+mod fact_card;      // A29(老板 9/3 拍板 D4/D11/D12): 上传→原子事实卡→数字回比→核对向导→kb_auto
 mod kb_context_builder; // v5.2 Phase 2
 mod kb_matcher;       // v5.2 Phase 2
+mod kb_embedding;     // A40(老板 9/4 拍板): 词库坐标检索 — 远程 DashScope text-embedding-v3 双路并行
+mod limits;           // M2(老板 9/4 拍板): 分层限额引擎 — 月池+周释放+加油包, 撞墙 KB直出/留言模式
 mod main_loop;
 mod media;
 mod ocr;
@@ -30,16 +39,21 @@ mod roi_cache;        // v5.2 Phase 1
 mod roi_detector;     // v5.2 Phase 1
 mod runtime_log;      // v5.2.2 老板 8/25 12:00+ 拍 P0: 所有动作 log
 mod screenshot;
+mod semantic_cache; // A30-D12(老板 9/3 拍板): 语义缓存 — 只缓存商家盖章答案的 7 天直返
 mod stats;       // v5.3 (老板 8/25 17:45+ 拍板: 统计驾驶舱)
 mod status;
 mod trigger;          // v5.2 Phase 1 (A1 占位)
 mod unread_jumper;    // v5.2.3 老板 8/25 14:07+ 拍 A: 双击绿圆+row1 切未读 (对标 SwitchToUnreadChat)
 mod updater;
 mod vision;
-pub mod wasapi_trigger;   // v5.4 老板 P5 拍板: pub 让 lib.rs 可 pub use (外部隐藏 wasapi 字眼)
-pub use wasapi_trigger as event_source;   // v5.4 老板 P5 拍板: 隐藏 "wasapi" 字眼 (核心机密)
+pub mod core_trigger;   // v5.4.4 老板 8/29 13:13+ 铁令: 文件名去 wasapi 字眼 (panic 路径 + 符号表暴露)
+pub use core_trigger as event_source;   // 对外别名 (核心机密保护)
 mod watcher;          // v5.2 Phase 3
+mod taskbar_actuator;  // v3.1.2 老板 8/28 12:25+ 拍板: 纯鼠标点击, 无后台程序干预 (模板匹配 + click_at)
+mod ime;
+mod rules;
 mod whitelist;
+mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
 
 /// 全局 AppHandle (status.rs 转发线程用, 避免传参)
 static APP_HANDLE: once_cell::sync::Lazy<std::sync::Mutex<Option<tauri::AppHandle>>> =
@@ -47,6 +61,7 @@ static APP_HANDLE: once_cell::sync::Lazy<std::sync::Mutex<Option<tauri::AppHandl
 
 use std::sync::mpsc;
 use tauri::Manager;
+use tauri::Emitter;  // v5.34.1: init 完成后 emit "kb_ready" 事件给前端
 
 #[tauri::command]
 fn hello() -> String {
@@ -109,6 +124,26 @@ fn find_wechat_pids() -> Vec<i32> {
     }
     pids.sort();
     pids
+}
+
+/// v5.4.4 (老板 8/29 17:27+ 反馈铁令): 只监听"被 bot 操作的那个微信实例"的 PID
+/// 背景: 老板机器上跑着 6 个 weixin.exe/wechat.exe 进程 (微信多开/多实例)。
+///   旧 find_wechat_pids 把全部 6 个实例都监听 → 副号(另一实例)来消息发声也触发
+///   → 激活的是主窗口实例 → 老板感知"我的微信没消息却被激活到前台"。
+/// 修复: 触发器只绑定主窗口 (find_wechat_main_window) 所属进程的 PID。
+pub fn active_wechat_pid() -> Vec<i32> {
+    let Some(hwnd) = crate::watcher::find_wechat_main_window() else {
+        crate::runtime_log::warn("[trigger] 找不到微信主窗口, 返回空 PID 列表");
+        return vec![];
+    };
+    let mut pid: u32 = 0;
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        crate::runtime_log::warn("[trigger] GetWindowThreadProcessId 拿不到 PID");
+        return vec![];
+    }
+    crate::runtime_log::info(&format!("[trigger] 单实例绑定: 主窗口 hwnd=0x{:X} pid={}", hwnd.0 as usize, pid));
+    vec![pid as i32]
 }
 
 #[tauri::command]
@@ -191,6 +226,12 @@ fn kb_count() -> usize { kb::kb_count() }
 
 #[tauri::command]
 fn kb_search(query: String) -> Result<serde_json::Value, String> {
+    // v5.31 P1-11 修复: 长度限制 (kb_search 接受任意字符串, 大 query 会拖慢相似度算法)
+    //   上限 256 字符 (业务场景 query 通常 < 100 字符)
+    const MAX_QUERY_LEN: usize = 256;
+    if query.len() > MAX_QUERY_LEN {
+        return Err(format!("kb_search query 过长: {} > {} 字符", query.len(), MAX_QUERY_LEN));
+    }
     match kb::kb_search(&query) {
         Some(e) => Ok(serde_json::to_value(e).map_err(|e| e.to_string())?),
         None => Ok(serde_json::Value::Null),
@@ -209,6 +250,7 @@ fn ai_call(query: String) -> Result<String, String> {
         chat_id: format!("manual:{}", chrono_now()),
         reply_style: "warm".to_string(),
         ai_name: "小智".to_string(),
+        images: vec![],
     })?;
     Ok(resp)
 }
@@ -238,21 +280,45 @@ fn ai_login_status() -> serde_json::Value {
 
 #[tauri::command]
 fn auth_send_sms(phone: String, purpose: String) -> Result<serde_json::Value, String> {
+    // v5.31 P1-11 修复: 入参长度校验 (手机号 + 用途都是已知短字符串)
+    if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
+    if purpose.len() > 32 { return Err(format!("purpose 过长: {}", purpose.len())); }
     auth::send_sms(&phone, &purpose)
 }
 
 #[tauri::command]
-fn auth_register(phone: String, sms_code: String, password: String) -> Result<serde_json::Value, String> {
-    auth::register(&phone, &sms_code, &password)
+fn auth_register(phone: String, sms_code: String, password: String, referral_code: Option<String>) -> Result<serde_json::Value, String> {
+    // v5.31 P1-11 修复: 入参长度校验 (手机号 11 位 + 验证码 6 位 + 密码 + 推荐码)
+    if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
+    if sms_code.len() > 16 { return Err(format!("sms_code 过长: {}", sms_code.len())); }
+    if password.len() > 128 { return Err(format!("password 过长: {}", password.len())); }
+    if let Some(ref c) = referral_code {
+        if c.len() > 64 { return Err(format!("referral_code 过长: {}", c.len())); }
+    }
+    // v5.14 (老板 8/31 16:56+ 拍板): 推荐码字段 (选填, 云端注册成功后建立推荐关系, 双方各得 7 天时长)
+    auth::register(&phone, &sms_code, &password, referral_code.as_deref())
 }
 
 #[tauri::command]
 fn auth_login(phone: String, password: String) -> Result<serde_json::Value, String> {
-    auth::login(&phone, &password)
+    // v5.31 P1-11 修复: 入参长度校验
+    if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
+    if password.len() > 128 { return Err(format!("password 过长: {}", password.len())); }
+    let r = auth::login(&phone, &password);
+    // P3 (老板 8/30 00:49 拍板 A): 登录成功即预热扫描任务栏坐标 (后台线程, 不阻塞登录返回)
+    //   之后每条消息直接用缓存坐标点击, 跳过 4.3s 全屏彩色 CCOEFF
+    if r.is_ok() {
+        crate::taskbar_actuator::prewarm_taskbar_icon();
+    }
+    r
 }
 
 #[tauri::command]
 fn auth_reset_password(phone: String, sms_code: String, new_password: String) -> Result<serde_json::Value, String> {
+    // v5.31 P1-11 修复: 入参长度校验
+    if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
+    if sms_code.len() > 16 { return Err(format!("sms_code 过长: {}", sms_code.len())); }
+    if new_password.len() > 128 { return Err(format!("new_password 过长: {}", new_password.len())); }
     auth::reset_password(&phone, &sms_code, &new_password)
 }
 
@@ -279,7 +345,12 @@ fn auth_save_credentials(phone: String, password: Option<String>) -> Result<(), 
 
 #[tauri::command]
 fn auth_remember_login() -> Result<serde_json::Value, String> {
-    auth::remember_login()
+    let r = auth::remember_login();
+    // P3 (老板 8/30 00:49 拍板 A): 记住登录路径也要预热 (同上)
+    if r.is_ok() {
+        crate::taskbar_actuator::prewarm_taskbar_icon();
+    }
+    r
 }
 
 #[tauri::command]
@@ -320,7 +391,24 @@ fn pay_get_license() -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 fn pay_get_orders() -> Result<serde_json::Value, String> {
-    payment::get_orders()
+    let v = payment::get_orders()?;
+    // M2: 加油包到账确认 — PAID 的 pack700 订单 → 本月额度 +700 (按订单 Id 幂等)
+    //   路径兼容 {code,data:{orders:[...]}} 与 {data:[...]} 两种返回
+    let orders = v
+        .get("data")
+        .and_then(|d| d.get("orders").cloned().or_else(|| d.as_array().map(|a| serde_json::Value::Array(a.clone()))))
+        .or_else(|| v.get("orders").cloned());
+    if let Some(arr) = orders.and_then(|o| o.as_array().cloned()) {
+        for o in &arr {
+            let plan = o.get("Plan").or_else(|| o.get("plan")).and_then(|x| x.as_str()).unwrap_or("");
+            let status = o.get("Status").or_else(|| o.get("status")).and_then(|x| x.as_str()).unwrap_or("");
+            let id = o.get("Id").or_else(|| o.get("id")).and_then(|x| x.as_i64()).unwrap_or(0);
+            if plan == "pack700" && status == "PAID" && id > 0 {
+                crate::limits::add_pack(id);
+            }
+        }
+    }
+    Ok(v)
 }
 
 #[tauri::command]
@@ -335,8 +423,28 @@ fn persona_active() -> ai::PersonaPreset {
 
 #[tauri::command]
 fn persona_set_active(id: String) -> Result<String, String> {
+    // A17(老板 9/3 拍板): 套包人设统一由「资料→行业套包」入口管理, 防止人设与话术错配
+    if id.starts_with("pack_") {
+        return Err("套包人设由行业套包管理: 请在「资料 → 行业套包」启用/卸载来自动切换".into());
+    }
     ai::AI_CLIENT.set_active(&id);
     Ok(id)
+}
+
+/// v3.1 老板 8/28 拍"完整全部执行并检验": 用户自定义人设保存
+#[tauri::command]
+fn persona_save_custom(preset: ai::PersonaPreset) -> Result<ai::PersonaPreset, String> {
+    ai::AI_CLIENT.save_custom_persona(preset)
+}
+
+/// v3.1 老板 8/28 拍"完整全部执行并检验": 删除用户自定义人设
+#[tauri::command]
+fn persona_delete_custom(id: String) -> Result<(), String> {
+    // A17: 套包镜像人设随包文件管理, 禁止从人设页删除
+    if id.starts_with("pack_") {
+        return Err("套包人设不能删除 (随行业套包管理)".into());
+    }
+    ai::AI_CLIENT.delete_custom_persona(&id)
 }
 
 // 批 B: 多模态 4 子项 (老板 8/24 12:54+ 拍"按 ABC 全部干完")
@@ -402,6 +510,183 @@ fn kb_manual_remove(q: String) -> Result<usize, String> {
     kb::kb_general_remove(&q)
 }
 
+// A13(老板 9/2 拍板 A): 行业 KB 套包命令 (前端契约: apply→number, unload→null, list→PackMeta[], active→string|null)
+#[tauri::command]
+fn kb_pack_apply(industry: String) -> Result<usize, String> { kb_pack::apply(industry) }
+
+#[tauri::command]
+fn kb_pack_unload() -> Result<(), String> { kb_pack::unload() }
+
+#[tauri::command]
+fn kb_pack_list_available() -> Vec<kb_pack::PackMeta> { kb_pack::list_available() }
+
+#[tauri::command]
+fn kb_pack_active() -> Option<String> { kb_pack::active_industry() }
+
+// A13-2(老板 9/3 拍板): 成长闭环命令 (前端契约: list→Suggestion[], adopt(id)→number(auto总数), ignore(id)→null)
+#[tauri::command]
+fn kb_suggest_list() -> Vec<kb_suggest::Suggestion> { kb_suggest::list() }
+
+#[tauri::command]
+fn kb_suggest_adopt(id: i64) -> Result<usize, String> { kb_suggest::adopt(id) }
+
+#[tauri::command]
+fn kb_suggest_ignore(id: i64) -> Result<(), String> { kb_suggest::ignore(id) }
+
+// A29(老板 9/3 拍板 D4/D11/D12): 上传→原子事实卡→数字回比→核对向导→kb_auto 管线命令
+// 前端契约: pending_list→FactCard[], pending_count→number,
+//   fact_confirm(id)→KbEntry (数字存疑卡 reject), fact_edit(id, topic/attr/value 可选)→FactCard,
+//   fact_discard(id)→null, fact_discard_doc(source_ref)→number
+#[tauri::command]
+fn fact_pending_list() -> Vec<fact_card::FactCard> { fact_card::pending_list() }
+
+#[tauri::command]
+fn fact_pending_count() -> usize { fact_card::pending_count() }
+
+#[tauri::command]
+fn fact_confirm(id: String) -> Result<kb::KbEntry, String> { fact_card::confirm_card(&id) }
+
+#[tauri::command]
+fn fact_edit(id: String, topic: Option<String>, attr: Option<String>, value: Option<String>) -> Result<fact_card::FactCard, String> {
+    fact_card::edit_card(&id, topic, attr, value)
+}
+
+#[tauri::command]
+fn fact_discard(id: String) -> Result<(), String> { fact_card::discard_card(&id) }
+
+#[tauri::command]
+fn fact_discard_doc(source_ref: String) -> Result<usize, String> { fact_card::discard_doc(&source_ref) }
+
+// A30-D12(老板 9/3 拍板): 语义缓存 UI 命令 — 概况/清空 (商家改价保底)
+#[tauri::command]
+fn cache_stats() -> semantic_cache::CacheStats { semantic_cache::stats() }
+
+#[tauri::command]
+fn cache_clear() -> usize { semantic_cache::clear_all() }
+
+// A16(老板 9/3 拍板): 套包条目编辑命令 (前端契约: entries(industry)→KbEntry[], entry_edit/add→1, entry_delete→删除数)
+// 写回 industry_x.json: 原子写 + .kwbak 备份 + 回读校验; 激活中的包同步刷新内存立即生效
+#[tauri::command]
+fn kb_pack_entries(industry: String) -> Result<Vec<kb::KbEntry>, String> {
+    kb_pack::entry_list(industry)
+}
+
+#[tauri::command]
+fn kb_pack_entry_edit(industry: String, q: String, new_a: String, new_keywords: Vec<String>) -> Result<usize, String> {
+    kb_pack::entry_edit(industry, q, new_a, new_keywords)
+}
+
+#[tauri::command]
+fn kb_pack_entry_add(industry: String, q: String, a: String, keywords: Vec<String>, category: Option<String>) -> Result<usize, String> {
+    kb_pack::entry_add(industry, q, a, keywords, category)
+}
+
+#[tauri::command]
+fn kb_pack_entry_delete(industry: String, q: String) -> Result<usize, String> {
+    kb_pack::entry_delete(industry, q)
+}
+
+// A19(老板 9/3 拍板 方案卡模型): 人设是方案的属性 — 换风格/恢复默认/通用方案人设/状态查询
+#[tauri::command]
+fn kb_pack_set_persona(industry: String, preset_id: String) -> Result<(), String> {
+    kb_pack::set_persona(industry, preset_id)
+}
+
+#[tauri::command]
+fn kb_pack_reset_persona(industry: String) -> Result<(), String> {
+    kb_pack::reset_persona(industry)
+}
+
+#[tauri::command]
+fn kb_pack_set_generic_persona(preset_id: String) -> Result<(), String> {
+    kb_pack::set_generic_persona(preset_id)
+}
+
+#[tauri::command]
+fn kb_pack_state_info() -> kb_pack::PackStateInfo {
+    kb_pack::state_info()
+}
+
+// A24(老板 9/3): 一键收集运行日志供反馈 — runtime.log + 最新调试截图 归集到 report 目录
+#[tauri::command]
+fn report_pack() -> Result<std::collections::HashMap<String, String>, String> {
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let dir = crate::screenshot::data_path("report").join(format!("report_{}", ts));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建反馈目录失败: {}", e))?;
+    let mut files = 0usize;
+    let log = crate::screenshot::data_path("runtime.log");
+    if log.is_file() {
+        std::fs::copy(&log, dir.join("runtime.log")).map_err(|e| format!("复制日志失败: {}", e))?;
+        files += 1;
+    }
+    // 最新 10 张调试截图 (匹配失败存盘等)
+    let data_dir = crate::screenshot::data_path(".");
+    let mut pngs: Vec<std::fs::DirEntry> = std::fs::read_dir(&data_dir)
+        .map(|rd| rd.flatten().collect())
+        .unwrap_or_default();
+    pngs.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
+    for e in pngs.iter().take(10) {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with("debug") && name.ends_with(".png") {
+            if std::fs::copy(e.path(), dir.join(&name)).is_ok() {
+                files += 1;
+            }
+        }
+    }
+    let info = format!(
+        "微客AI助手 问题反馈包\n时间: {}\n版本: {}\n收集文件数: {}\n说明: 由用户在设置页主动触发收集",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        env!("CARGO_PKG_VERSION"),
+        files
+    );
+    let _ = std::fs::write(dir.join("信息.txt"), info);
+    let mut out = std::collections::HashMap::new();
+    out.insert("dir".to_string(), dir.to_string_lossy().to_string());
+    out.insert("files".to_string(), files.to_string());
+    crate::runtime_log::info(&format!("[report] 用户收集反馈包: {} 个文件", files));
+    Ok(out)
+}
+
+// A24: 用资源管理器打开反馈文件夹 (用户把文件拖进邮件)
+#[tauri::command]
+fn open_report_dir(dir: String) -> Result<(), String> {
+    let expected = crate::screenshot::data_path("report");
+    if !dir.starts_with(expected.to_string_lossy().as_ref()) {
+        return Err("仅允许打开反馈目录".into());
+    }
+    if !std::path::Path::new(&dir).is_dir() {
+        return Err("目录不存在".into());
+    }
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("打开目录失败: {}", e))?;
+    Ok(())
+}
+
+// A24: 打开系统邮件客户端, 预填收件人(技术支持邮箱)与主题
+#[tauri::command]
+fn open_feedback_mailto(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_shell::ShellExt;
+    fn uri_encode(s: &str) -> String {
+        let mut out = String::new();
+        for b in s.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+                _ => out.push_str(&format!("%{:02X}", b)),
+            }
+        }
+        out
+    }
+    let ver = env!("CARGO_PKG_VERSION");
+    let url = format!(
+        "mailto:22109906@qq.com?subject={}&body={}",
+        uri_encode(&format!("微客AI助手 v{} 问题反馈", ver)),
+        uri_encode("您好, 我在使用中遇到问题:\n\n(请在这里描述问题现象)\n\n日志反馈包位置见软件提示, 请把其中的文件添加为附件。"),
+    );
+    app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+}
+
 #[tauri::command]
 fn wl_get() -> Vec<String> {
     // v5.2.1 兜底: 拿到空时自动从 data/whitelist.json 加载 (防 setup 线程时序竞争)
@@ -421,6 +706,45 @@ fn wl_save(list: Vec<String>) -> Result<String, String> {
     let path = screenshot::data_path("whitelist.json");
     let p = path.to_string_lossy().to_string();
     whitelist::wl_save(p.clone(), list)?;
+    // P10 (老板 8/30 15:56 拍板 B): 保存后立刻热重载内存中的白名单
+    //   根因: PIPELINE 是 once_cell::Lazy 单例, 启动时 wl_load 一次后文件改了不生效
+    //   → 前端保存白名单之后必须重启 bot 才能生效, 太蠢
+    //   修法 (两处都要刷新, 内存里有两份名单):
+    //     1) whitelist::wl_load 重新读盘 → 模块级 WHITELIST 立刻生效 (主要路径)
+    //     2) PIPELINE.set_whitelist 刷新 reply_pipeline 自己缓存的 auto_reply_list
+    if let Err(e) = whitelist::wl_load(&p) {
+        crate::runtime_log::warn(&format!("[wl_save] 热重载失败: {}", e));
+    } else {
+        // whitelist::AutoReplyEntry 与 reply_pipeline::AutoReplyEntry 是两个同构类型,
+        // 字段名/顺序完全一致, 手动转换 (避免引入孤儿类型别名)
+        let entries: Vec<crate::reply_pipeline::AutoReplyEntry> =
+            whitelist::get_auto_reply_list()
+                .into_iter()
+                .map(|e| crate::reply_pipeline::AutoReplyEntry {
+                    name: e.name,
+                    persona: e.persona,
+                })
+                .collect();
+        crate::main_loop::PIPELINE.lock().set_whitelist(entries);
+        crate::runtime_log::info("[wl_save] 白名单已热重载到 PIPELINE");
+    }
+    Ok(p)
+}
+
+// = P12-A/B (老板 8/30 18:59 拍板 A+B+C): 业务规则 commands =
+//   数据结构对齐前端 App.svelte 里 localStorage 的 rules (keyword + strict_whitelist + time_window)
+//   修复: 后端 reply_pipeline 步骤 0.6 直接读 RULES 内存, 命中关键词跳过 LLM 节省 token
+#[tauri::command]
+fn rules_get() -> rules::RulesConfig {
+    rules::rules_get()
+}
+
+#[tauri::command]
+fn rules_save(rules_cfg: rules::RulesConfig) -> Result<String, String> {
+    let path = screenshot::data_path("rules.json");
+    let p = path.to_string_lossy().to_string();
+    rules::rules_save(&p, rules_cfg)?;
+    crate::runtime_log::info(&format!("[rules_save] 已保存到 {} 并热重载到内存", p));
     Ok(p)
 }
 
@@ -477,6 +801,25 @@ fn get_my_nickname() -> String {
     whitelist::get_my_nickname()
 }
 
+// = A27 (老板拍板 D8): 回复节奏挡位 natural/fast = (set_my_nickname 同款 config.json 持久化)
+#[tauri::command]
+fn set_reply_pace(pace: String) -> Result<String, String> {
+    let normalized = crate::reply_pace::set_pace(&pace).to_string();
+    // 持久化到 data/config.json reply_pace 字段 (重启后 PACE Lazy 自动恢复)
+    let path = screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
+    let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    v["reply_pace"] = serde_json::Value::String(normalized.clone());
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
+        .map_err(|e| format!("write config.json: {}", e))?;
+    Ok(normalized)
+}
+
+#[tauri::command]
+fn get_reply_pace() -> String {
+    crate::reply_pace::get_pace().to_string()
+}
+
 // = v5.3 统计驾驶舱 =
 #[tauri::command]
 fn stats_get() -> serde_json::Value {
@@ -493,6 +836,15 @@ fn stats_get() -> serde_json::Value {
             "group_skips": s.today.group_skips,
             "hit_rate": s.today.hit_rate(),
             "avg_latency_ms": s.today.avg_latency_ms(),
+            // A30-6 计量面板: 成本工程指标
+            "cache_hits": s.today.cache_hits,
+            "cache_puts": s.today.cache_puts,
+            "smalltalk_hits": s.today.smalltalk_hits,
+            "llm_calls": s.today.llm_calls,
+            "cache_size": crate::semantic_cache::stats().count,
+            // A30-6 完整版: 真 token 累计 (开发侧对账, 不进 UI)
+            "llm_prompt_tokens": s.today.llm_prompt_tokens,
+            "llm_completion_tokens": s.today.llm_completion_tokens,
         },
         "history": s.history,
     })
@@ -521,12 +873,7 @@ fn updater_check(url: String) -> Result<serde_json::Value, String> {
 }
 
 // ====== Phase A: 双 KB (通用 + 自动) ======
-
-/// 统一检索 KB (通用 + 自动), 返回合并结果
-#[tauri::command]
-fn kb_search_unified(query: String, max_results: usize) -> Vec<crate::kb::UnifiedKbHit> {
-    crate::kb::kb_search_unified(&query, max_results)
-}
+// A16(老板 9/3): kb_search_unified 命令已删 (死代码, 前端零调用, HANDOVER §5.2)
 
 /// 列出自动 KB 条目
 #[tauri::command]
@@ -550,6 +897,40 @@ fn kb_auto_load(path: String) -> Result<usize, String> {
 #[tauri::command]
 fn kb_auto_save(path: String) -> Result<(), String> {
     crate::kb::kb_auto_save(&path)
+}
+
+// ============ A40: 词库坐标检索 (embedding) ============
+
+/// 向量索引条目总数 (前端资料页状态显示)
+#[tauri::command]
+fn kb_embed_count() -> i64 {
+    crate::kb_embedding::count_indexed()
+}
+
+/// 重建向量索引 (老板可手工触发; 后台线程慢慢算, 不阻塞 UI)
+#[tauri::command]
+fn kb_embed_rebuild() -> Result<(), String> {
+    std::thread::spawn(|| {
+        crate::kb_embedding::clear_all();
+        let entries = crate::kb::kb_entries_snapshot();
+        for e in &entries {
+            crate::kb_embedding::upsert(&e.kb_source_ref, &e.question, &e.answer);
+        }
+        crate::runtime_log::info(&format!("[kb_embed] 重建索引完成, 共 {} 条", entries.len()));
+    });
+    Ok(())
+}
+
+/// 测试问题 → embedding top-K 候选 (前端调试面板用)
+#[tauri::command]
+fn kb_embed_search(query: String) -> Vec<crate::kb_embedding::EmbedMatch> {
+    if query.trim().is_empty() {
+        return vec![];
+    }
+    if query.len() > 2048 {
+        return vec![];
+    }
+    crate::kb_embedding::search(&query)
 }
 
 /// 删除自动 KB 条目 (按 source_ref)
@@ -580,16 +961,46 @@ fn media_load() -> Result<usize, String> {
     crate::media::media_load()
 }
 
-/// 列出素材
+/// 列出素材 (A33 双库: purpose = "learn" 学习库 / "send" 发送库)
 #[tauri::command]
-fn media_list() -> Vec<crate::media::MediaItem> {
-    crate::media::media_list()
+fn media_list(purpose: String) -> Vec<crate::media::MediaItem> {
+    match purpose.as_str() {
+        "send" => crate::media::media_list_send(),
+        _ => crate::media::media_list(),
+    }
 }
 
-/// 上传素材 (OCR/extract → LLM 总结 → auto KB)
+/// 上传素材 (A33 双库: learn = 抽卡学习; send = 只登记不学习, 供自动外发)
 #[tauri::command]
-fn media_upload(src_path: String) -> Result<crate::media::MediaItem, String> {
-    crate::media::media_upload(&src_path)
+fn media_upload(
+    src_path: String,
+    purpose: String,
+    desc: Option<String>,
+) -> Result<crate::media::MediaItem, String> {
+    match purpose.as_str() {
+        "send" => crate::media::media_upload_send(&src_path, desc.as_deref().unwrap_or("")),
+        _ => crate::media::media_upload(&src_path),
+    }
+}
+
+/// A33: 改发送素材的场景说明 (AI 匹配客户索要请求的依据)
+#[tauri::command]
+fn media_send_set_desc(source_ref: String, desc: String) -> Result<(), String> {
+    crate::media::media_send_set_desc(&source_ref, &desc)
+}
+
+/// M2: 额度面板数据 (横幅/仪表盘/套餐页共用)
+/// A37 (修卡死): 改 async 命令, 工作移到 tokio runtime 不阻塞 webview 主线程 → 前端 $effect 60s 轮询不会再卡 UI
+#[tauri::command]
+async fn limits_status() -> serde_json::Value {
+    crate::limits::status_json()
+}
+
+/// M2: 确认额度提醒 (warn/block 每周期只提示一次)
+/// A37 (修卡死): async + 内部 persist 拆到 spawn, 不再持锁同步 fs::write
+#[tauri::command]
+async fn limits_ack(kind: String) {
+    crate::limits::ack(&kind);
 }
 
 /// 删除素材
@@ -624,6 +1035,12 @@ fn profile_generate_ai(chat_id: String) {
     crate::profile::profile_generate_ai(&chat_id);
 }
 
+/// v5.18 (老板 8/31 18:35+ 拍板): 手动删除联系人 (侧栏联系人菜单)
+#[tauri::command]
+fn profile_delete(chat_id: String) -> Result<(), String> {
+    crate::profile::profile_delete(&chat_id)
+}
+
 // ====== v5.2: 屏幕校准 + 立即回复 + 状态 (老板 8/24 23:16+ 拍执行) ======
 
 /// 屏幕校准: 找微信窗口 → 存 config → emit 状态
@@ -646,18 +1063,51 @@ fn check_rect_changed() -> bool {
     crate::calibrate::check_rect_changed()
 }
 
+/// v5.4.1 老板 8/27 21:00+ P0 拍板: run_now 5s 节流 (避免反复点击压垮微信)
+/// runtime.log 实测: 老板 59 秒内点 5 次 → 5 次 process_once × 7s = 35s 持续抢占 + OCR
+/// 微信 19:57:50 进程列表变空 → 卡死。本节流让前端的按钮在 5s 内变灰。
+static LAST_RUN_NOW_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 /// 立即回复: 手动触发一次完整链路 (对标老款 RunNow)
 /// 老板 8/25 13:28+ 拍板: 点击立即回复 → 先激活微信窗口 (拉到前台), 再走 pipeline
+/// v5.4.1 老板 8/27 21:00+ P0: 加 5s 节流, 防止老板反复点击压垮微信
 #[tauri::command]
 fn run_now() -> Result<String, String> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let prev_ms = LAST_RUN_NOW_MS.load(std::sync::atomic::Ordering::SeqCst);
+    let elapsed_ms = now_ms.saturating_sub(prev_ms);
+    const COOLDOWN_MS: i64 = 5000;
+    if elapsed_ms < COOLDOWN_MS {
+        let remain = (COOLDOWN_MS - elapsed_ms) / 1000 + 1;
+        crate::runtime_log::warn(&format!(
+            "[run_now] 冷却中, 还需 {}s (prev={}ms now,={}ms)",
+            remain, prev_ms, now_ms
+        ));
+        return Err(format!("立即回复冷却中, 还需 {} 秒", remain));
+    }
+    LAST_RUN_NOW_MS.store(now_ms, std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
-        // 1) 先激活微信窗口 (老板 8/25 13:28+ 拍板: 点击立即回复也要有激活动作)
-        match crate::calibrate::activate_wechat_window() {
-            Ok(()) => crate::runtime_log::info("[run_now] 微信窗口已激活 (前台)"),
-            Err(e) => crate::runtime_log::warn(&format!("[run_now] 激活微信窗口失败: {}", e)),
+        // 0+1) 前置检查 + 统一门卫 — v5.4.4 (老板 8/29 15:30+ 最优方案)
+        //    find 失败 = 微信未运行 → 中止; prepare 失败 (托盘/激活失败) → 中止
+        //    门卫保证: 链路开始时微信必定 前台+可见+非最小化, 后续点击安全
+        let hwnd = match crate::watcher::find_wechat_main_window() {
+            Some(h) => h,
+            None => {
+                crate::runtime_log::warn("[run_now] 微信未运行, 中止 (老板铁令: 微信没开不得回复)");
+                crate::status::STATUS.publish(crate::status::BotStage::Skipped, "", "微信未运行, 无法立即回复");
+                return;
+            }
+        };
+        if let Err(e) = crate::taskbar_actuator::prepare_wechat_foreground(hwnd) {
+            crate::runtime_log::warn(&format!("[run_now] 门卫未通过: {} (中止)", e));
+            crate::status::STATUS.publish(crate::status::BotStage::Skipped, "", format!("无法激活微信窗口: {}", e));
+            return;
         }
-        // 2) 完整链路
-        match crate::main_loop::process_once() {
+        // 2) 完整链路 (v5.30 老板 8/31 23:06+ 拍 A: 立即回复传 manual=true → 1 轮不回两句话)
+        match crate::main_loop::process_once(true) {
             Ok((chat, reply)) => {
                 crate::runtime_log::info(&format!("[run_now] 立即回复完成: {} → {}", chat, reply));
                 // 写最近记录 (Phase E 画像 touch + 记录)
@@ -667,6 +1117,20 @@ fn run_now() -> Result<String, String> {
         }
     });
     Ok("已触发立即回复".into())
+}
+
+/// v5.4.1 老板 8/27 21:00+ P0: 前端轮询 cooldown, 按钮 5s 内变灰
+/// 返回 cooldown_remaining_ms (距下次可点)
+#[tauri::command]
+fn run_now_cooldown_ms() -> i64 {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let prev_ms = LAST_RUN_NOW_MS.load(std::sync::atomic::Ordering::SeqCst);
+    let elapsed_ms = now_ms.saturating_sub(prev_ms);
+    const COOLDOWN_MS: i64 = 5000;
+    if elapsed_ms < COOLDOWN_MS { COOLDOWN_MS - elapsed_ms } else { 0 }
 }
 
 /// 当前状态 (前端启动时拿一次)
@@ -729,7 +1193,7 @@ fn close_confirm(app: tauri::AppHandle, action: String) -> Result<(), String> {
         match action.as_str() {
             "minimize" => {
                 // 老板 8/26 20:43+ 拍板: 最小化退到系统托盘 (通知区域), 不是任务栏
-                crate::runtime_log::info("[close] 用户选择最小化 (退到系统托盘, 进程保留, 事件驱动监控继续)");
+                crate::runtime_log::info("[close] 用户选择最小化 (退到系统托盘, 进程保留, 智能监控继续)");
                 let _ = window.hide();
             }
             "exit" => {
@@ -750,6 +1214,93 @@ fn read_close_behavior() -> Option<String> {
     v.get("close_behavior").and_then(|x| x.as_str()).map(|s| s.to_string())
 }
 
+// ────────────────────────────────────────────────────────────────────
+// v5.6 (老板 8/31 02:14+ 拍板 A): 紧凑面板 + 顶置 + 位置记忆
+// ────────────────────────────────────────────────────────────────────
+
+/// v5.6: 窗口位置/大小记忆 (config.json.window_geom {x,y,w,h})
+/// startup: 读 geom → 若合法 → 设位置/大小
+/// 每次 move/resize: 写 geom
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+struct WindowGeom {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+fn read_window_geom() -> Option<WindowGeom> {
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let g = v.get("window_geom")?;
+    Some(WindowGeom {
+        x: g.get("x")?.as_i64()? as i32,
+        y: g.get("y")?.as_i64()? as i32,
+        w: g.get("w")?.as_u64()? as u32,
+        h: g.get("h")?.as_u64()? as u32,
+    })
+}
+
+fn write_window_geom(geom: &WindowGeom) {
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
+    let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    v["window_geom"] = serde_json::json!({
+        "x": geom.x, "y": geom.y, "w": geom.w, "h": geom.h,
+    });
+    let _ = std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default());
+}
+
+/// v5.6: 顶置切换 (always_on_top) - 运行时启用, 停止时禁用
+#[tauri::command]
+fn set_always_on_top(window: tauri::Window, on: bool) -> Result<bool, String> {
+    window.set_always_on_top(on).map_err(|e| e.to_string())?;
+    crate::runtime_log::info(&format!("[window] always_on_top={}", on));
+    Ok(on)
+}
+
+/// v5.7 (老板 8/31 11:44 反馈): 折叠侧栏时窗口外框同步缩, 不是只让内容区撑满
+/// v5.10 (老板 12:45 反馈): minWidth 降到 480, 让用户能拖得更窄
+#[tauri::command]
+fn set_window_size(window: tauri::Window, width: u32, height: u32) -> Result<(u32, u32), String> {
+    // min 480x480 (tauri.conf.json); 用户可能手动 resize 过, 不强制
+    let w = width.max(480);
+    let h = height.max(480);
+    window
+        .set_size(tauri::PhysicalSize::new(w, h))
+        .map_err(|e| e.to_string())?;
+    crate::runtime_log::info(&format!("[window] set_size {}x{}", w, h));
+    Ok((w, h))
+}
+
+/// v5.6: 当前顶置状态 (前端启动时读)
+#[tauri::command]
+fn get_always_on_top(window: tauri::Window) -> bool {
+    window.is_always_on_top().unwrap_or(false)
+}
+
+/// v5.6: 启动时恢复窗口位置/大小
+/// A6(老板 9/2 09:51 拍板 #1): 打开软件窗口必须居中 —
+///   旧版恢复上次 x/y, 老板上次拖到右边 (1108,198) 被记住 → 每次打开都贴边
+///   改: 只恢复尺寸, 位置每次启动都居中 (拖动仍记忆尺寸, 不再记忆位置)
+fn apply_saved_geom(window: &tauri::WebviewWindow) {
+    if let Some(g) = read_window_geom() {
+        if let Ok(monitors) = window.available_monitors() {
+            if monitors.into_iter().any(|m| {
+                let pos = m.position();
+                let size = m.size();
+                g.x >= pos.x - 50 && g.x < pos.x + size.width as i32 + 50
+                    && g.y >= pos.y - 10 && g.y < pos.y + size.height as i32 + 10
+            }) {
+                let _ = window.set_size(tauri::PhysicalSize::new(g.w.max(660), g.h.max(480)));
+            }
+        }
+    }
+    let _ = window.center();
+    crate::runtime_log::info("[window] 启动居中 (A6)");
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -765,6 +1316,23 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         // 老板 8/25 12:33+ 拍板: 点 X 不直接退出, 让用户选最小化/退出 (保存喜好)
         .on_window_event(|window, event| {
+            // v5.6: 每次移动/缩放后保存位置 (debounce 到 800ms 避免拖动时疯狂写盘)
+            if let tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) = event {
+                use tauri::Manager;
+                let label = window.label().to_string();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    if let Some(app) = APP_HANDLE.lock().ok().and_then(|g| g.clone()) {
+                        if let Some(w) = app.get_webview_window(&label) {
+                            if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
+                                write_window_geom(&WindowGeom {
+                                    x: pos.x, y: pos.y, w: size.width, h: size.height,
+                                });
+                            }
+                        }
+                    }
+                });
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // 阻止默认直接退出
                 api.prevent_close();
@@ -809,6 +1377,32 @@ pub fn run() {
             kb_list,
             kb_manual_add,
             kb_manual_remove,
+            kb_pack_apply,
+            kb_pack_unload,
+            kb_pack_list_available,
+            kb_pack_active,
+            kb_pack_entries,
+            kb_pack_entry_edit,
+            kb_pack_entry_add,
+            kb_pack_entry_delete,
+            kb_pack_set_persona,
+            kb_pack_reset_persona,
+            kb_pack_set_generic_persona,
+            kb_pack_state_info,
+            report_pack,
+            open_report_dir,
+            open_feedback_mailto,
+            kb_suggest_list,
+            kb_suggest_adopt,
+            kb_suggest_ignore,
+            fact_pending_list,
+            fact_pending_count,
+            fact_confirm,
+            fact_edit,
+            fact_discard,
+            fact_discard_doc,
+            cache_stats,
+            cache_clear,
             ai_call,
             ai_login,
             ai_login_status,
@@ -829,6 +1423,8 @@ pub fn run() {
             persona_list,
             persona_active,
             persona_set_active,
+            persona_save_custom,  // v3.1
+            persona_delete_custom,  // v3.1
             vision_describe,
             media_transcribe,
             send_image,
@@ -837,38 +1433,51 @@ pub fn run() {
             wl_get,
             wl_save,
             wl_check,
+            rules_get,    // P12-A/B: 业务规则
+            rules_save,   // P12-A/B: 业务规则
             bl_load,
             bl_get,
             bl_save,
             bl_check,
             set_my_nickname,
             get_my_nickname,
+            // A27 (老板拍板 D8): 回复节奏挡位
+            set_reply_pace,
+            get_reply_pace,
             stats_get,
             stats_save,
             stats_load,
             kb_import_json,
             kb_list,
             updater_check,
-            // Phase A-E 新命令
-            kb_search_unified,
+            // A16(老板 9/3): kb_search_unified + 内置 KB 5 命令已删 (内置 KB 整体移除)
             kb_auto_list,
             kb_auto_count,
             kb_auto_load,
             kb_auto_save,
             kb_auto_remove,
             kb_auto_clear,
+            // A40: 词库坐标检索
+            kb_embed_count,
+            kb_embed_rebuild,
+            kb_embed_search,
             llm_summarize_to_kb,
             media_load,
             media_list,
             media_upload,
+            media_send_set_desc,
+            limits_status,
+            limits_ack,
             media_delete,
             profiles_list,
             profile_get,
             profile_set_user,
             profile_generate_ai,
+            profile_delete,
             calibrate_screen,
             check_rect_changed,
             run_now,
+            run_now_cooldown_ms,
             bot_status,
             // X 关闭弹窗 (老板 8/25 12:33+ 拍板)
             get_close_behavior,
@@ -879,6 +1488,11 @@ pub fn run() {
             // 套餐状态 (老板 8/26 12:59 拍板)
             license_status,
             license_refresh,
+            // v5.6 紧凑面板 (老板 8/31 02:14+ 拍板 A)
+            set_always_on_top,
+            get_always_on_top,
+            // v5.7 折叠侧栏同步缩窗口
+            set_window_size,
         ])
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // v5.3.2 老板 8/25 18:10+ 拍板: 第二个 EXE 启动 → 唤醒已运行窗口 + 聚焦
@@ -893,6 +1507,13 @@ pub fn run() {
             }
         }))
         .setup(|app| {
+            // v5.6 (老板 8/31 拍板 A): 启动后恢复窗口位置/大小 (config.json.window_geom)
+            if let Some(window) = app.get_webview_window("main") {
+                apply_saved_geom(&window);
+                // A22(老板 9/3): visible=false 启动隐藏, 尺寸恢复完再显示 — 消除"先大后对"闪烁
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
             // v5.3.2 老板 8/25 18:10+ 拍板: 单实例锁 (双开 EXE 第二次应拒绝, 唤醒已开窗口)
             // tauri-plugin-single-instance: 第二次启动时回调本闭包, 不再创建新 EXE
             let app_handle_for_single = app.handle().clone();
@@ -980,16 +1601,9 @@ pub fn run() {
             std::thread::spawn(|| {
                 eprintln!("[init] v5.2.1 后台初始化开始");
 
-                // v5.3.6 DEBUG (老板 8/26 21:33+ 拍板): 启动后 6s 强制 click row1 一次,
-                //                                          让老板肉眼确认 v5.3.5 row1 坐标是否真命中聊天
-                std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_secs(6));
-                    crate::runtime_log::info("[v5.3.6 debug] 启动后 6s 自动测试 row1 click");
-                    match debug_force_row1_click() {
-                        Ok(s) => crate::runtime_log::info(&format!("[v5.3.6 debug] OK: {}", s)),
-                        Err(e) => crate::runtime_log::err(&format!("[v5.3.6 debug] FAIL: {}", e)),
-                    }
-                });
+                // v5.4.4 (老板 8/29 14:10+ 铁令): 删除"启动后 6s 自动 row1 click"调试代码
+                //   无新消息也点击微信窗口会把微信弹到前台 (违反"没有新消息触发不允许激活微信")
+                //   且点击内部窗口是任务栏点击之外的激活方法 (违反"只允许点击任务栏图标")
 
                 // 1) OCR 加载 (models/det, models/rec, models/chars.txt)
                 let models_dir = crate::screenshot::data_path("models");
@@ -1027,6 +1641,49 @@ pub fn run() {
                         crate::runtime_log::err(&format!("[init] KB(自动) FAIL: {}", e));
                     }
                 }
+                // A29: pending 事实卡 (核对向导数据源)
+                crate::fact_card::pending_load();
+                // A30-D12: 语义缓存加载 (过期条目启动即清)
+                crate::semantic_cache::load();
+
+                // A16(老板 9/3 拍板): 内置 KB (goutoujunshi 38 + business 25 / kb_unified.json) 不再加载,
+                //   data/kb_unified.json 文件保留在磁盘上不删 (可随时回滚 git/备份)
+                // A13(老板 9/2 拍板 A): 行业 KB 套包 — base 常驻 + pack_state.json 恢复激活包
+                //   错误已在 boot 内部处理 (一切失败只 warn, 不阻塞启动)
+                crate::kb_pack::boot();
+                // A13-2(老板 9/3 拍板): 未命中成长闭环候选加载 (失败只 warn, 不阻塞)
+                crate::kb_suggest::boot();
+
+                // A40 (老板 9/4 拍板): 词库坐标检索初始化 + 后台 backfill
+                //   老板拍板: 双路并行取高分, 关键词 + embedding 都跑, 较高分胜出
+                //   embedding 走云端 DashScope text-embedding-v3 (客户端零 key)
+                //   降级: 远程失败/超时静默返空, 上层走纯关键词
+                crate::kb_embedding::ensure_table();
+                // 后台线程 backfill: 扫所有 KB (手动+自动+套包+AI建议), 缺向量补全
+                std::thread::spawn(|| {
+                    let mut total = 0usize;
+                    // KB 手动 + 自动 (kb_entries_snapshot 已合并两个)
+                    let entries = crate::kb::kb_entries_snapshot();
+                    for e in &entries {
+                        crate::kb_embedding::upsert(&e.kb_source_ref, &e.question, &e.answer);
+                        total += 1;
+                    }
+                    // KB 套包 (kb_pack) — 每条 entries 算一个
+                    // KB AI 建议 (kb_suggest) — 每条算一个
+                    crate::runtime_log::info(&format!("[init] A40 embedding backfill done, total={}", total));
+                });
+
+                // A13(老板 9/2 19:38 拍板): few-shot 加载整体删除 (模块已删)
+                // v5.35.1 (老板 9/1 12:53+ 铁令): 不再在客户端持有 key, 全部走云端代理
+                //   删除 v5.35 的 key_pool 加载 (key_pool.rs 已删, 不再调 load_from_config)
+
+                // v5.34.1 (老板 9/1 11:46+ 拍 A): init 全部完成后 emit "kb_ready" 事件
+                //   旧版: 前端 onMount → loadKb() → invoke("kb_builtin_list") 早于后端 init → 拿到空 list → UI 永远显示 0
+                //   修: 后端 init 完 emit 事件 → 前端 listen 自动 refreshKb() → UI 立刻显示 38+25
+                if let Some(app_handle) = APP_HANDLE.lock().unwrap().clone() {
+                    let _ = app_handle.emit("kb_ready", ());
+                    crate::runtime_log::info("[init] 已 emit 'kb_ready' 事件 → 前端 refreshKb");
+                }
 
                 // 3) 白名单 (老板 8/15 拍板严格白名单, 不在名单不回复)
                 let wl = crate::screenshot::data_path("whitelist.json");
@@ -1053,22 +1710,49 @@ pub fn run() {
                     }
                 }
 
-                // 5) 自动启动事件驱动监控 (v5.4 改名隐藏核心机密)
+                // 4.5) A33 双库: 发送库索引 (只登记不学习, 供 [SEND_FILE] 外发)
+                match crate::media::media_send_load() {
+                    Ok(n) => {
+                        crate::runtime_log::info(&format!("[init] 发送库 loaded: {} items", n));
+                    }
+                    Err(e) => {
+                        crate::runtime_log::err(&format!("[init] 发送库 FAIL: {}", e));
+                    }
+                }
+
+                // 4.6) M2 分层限额: 额度状态加载 (周周期/月池/加油包/学习计数)
+                crate::limits::limits_load();
+                crate::runtime_log::info("[init] 限额状态 loaded");
+
+                // 5) 联系人画像加载 (v3.1 老板 8/28 拍"完整全部执行并检验")
+                match crate::profile::profiles_load() {
+                    Ok(n) => {
+                        eprintln!("[init] 联系人画像 loaded: {} profiles", n);
+                        crate::runtime_log::info(&format!("[init] 联系人画像 loaded: {} profiles", n));
+                    }
+                    Err(e) => {
+                        eprintln!("[init] 联系人画像 FAIL: {}", e);
+                        crate::runtime_log::err(&format!("[init] 联系人画像 FAIL: {}", e));
+                    }
+                }
+
+                // 6) 自动启动智能监控 (v5.4 改名隐藏核心机密)
                 //    v5.2.3 (老板 8/25 14:07+ 拍 A): C++ DLL 轮询抓不到, 判死刑
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                crate::runtime_log::info("[init] 自动启动事件驱动监控 (v5.4)...");
-                let pids = find_wechat_pids();
+                crate::runtime_log::info("[init] 自动启动智能监控 (v5.4)...");
+                // v5.4.4 (老板 17:27+ 铁令): 单实例绑定 — 只监听主窗口实例 (多开时副号声音不触发)
+                let pids = active_wechat_pid();
                 if pids.is_empty() {
-                    crate::runtime_log::warn("[init] 没找到 Weixin 进程, 事件驱动监控未自动启动 (可手动点开始运行)");
+                    crate::runtime_log::warn("[init] 没找到 Weixin 进程, 智能监控未自动启动 (可手动点开始运行)");
                 } else if event_source::is_running() {
-                    crate::runtime_log::info("[init] 事件驱动监控已在运行 (用户手动启动过), 跳过");
+                    crate::runtime_log::info("[init] 智能监控已在运行 (用户手动启动过), 跳过");
                 } else {
                     let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
                     crate::main_loop::start_loop(rx);
                     match event_source::try_start(tx, pids.clone()) {
                         Ok(msg) => {
                             crate::runtime_log::info(&format!(
-                                "[init] 事件驱动监控启动 OK, pids={:?}", pids
+                                "[init] 智能监控启动 OK, pids={:?}", pids
                             ));
                             let _ = msg;
                             // 通知前端更新 running 状态
@@ -1079,7 +1763,7 @@ pub fn run() {
                         }
                         Err(e) => {
                             crate::runtime_log::warn(&format!(
-                                "[init] 事件驱动监控启动失败: {} (可手动点开始运行)", e
+                                "[init] 智能监控启动失败: {} (可手动点开始运行)", e
                             ));
                         }
                     }
@@ -1087,6 +1771,41 @@ pub fn run() {
 
                 eprintln!("[init] v5.2.1 后台初始化完成");
                 crate::runtime_log::info("[init] v5.2.1 后台初始化完成");
+
+                // 7) v5.4.4 (老板 8/29 14:37 反馈) 微信后开自动补启守护线程
+                //    场景: 先开 bot 后开微信 → init 时智能监控没启动 → 微信后开永远没人监听 → 消息不触发
+                //    修复: 每 15s 检查一次, Weixin 进程存在且监控未运行 → 自动补启 (幂等, 已运行则跳过)
+                std::thread::spawn(|| {
+                    crate::runtime_log::info("[guard] 微信后开自动补启守护线程启动 (15s 周期)");
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(15));
+                        if event_source::is_running() {
+                            continue;
+                        }
+                        // v5.4.4: 单实例绑定 (同上, 防多开副号声音触发)
+                        let pids = active_wechat_pid();
+                        if pids.is_empty() {
+                            continue;
+                        }
+                        crate::runtime_log::info(&format!(
+                            "[guard] 检测到微信进程但智能监控未运行, 自动补启 pids={:?}", pids
+                        ));
+                        let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
+                        crate::main_loop::start_loop(rx);
+                        match event_source::try_start(tx, pids.clone()) {
+                            Ok(_) => {
+                                crate::runtime_log::info("[guard] 智能监控补启 OK");
+                                if let Some(app) = APP_HANDLE.lock().unwrap().as_ref() {
+                                    use tauri::Emitter;
+                                    let _ = app.emit("trigger-auto-started", serde_json::json!({ "pids": pids }));
+                                }
+                            }
+                            Err(e) => {
+                                crate::runtime_log::warn(&format!("[guard] 智能监控补启失败: {}", e));
+                            }
+                        }
+                    }
+                });
             });
 
             Ok(())
@@ -1099,13 +1818,13 @@ pub fn run() {
                 eprintln!("[WechatAIBot-Rust] 退出清理开始");
                 crate::runtime_log::info("[shutdown] 退出清理开始");
 
-                // 1) 事件驱动监控线程 (poll + COM)
-                eprintln!("[WechatAIBot-Rust] 停止事件驱动监控...");
+                // 1) 智能监控线程 (poll + COM)
+                eprintln!("[WechatAIBot-Rust] 停止智能监控...");
                 if let Err(e) = event_source::try_stop() {
-                    eprintln!("[WechatAIBot-Rust] 事件驱动 stop 失败: {}", e);
-                    crate::runtime_log::warn(&format!("[shutdown] 事件驱动 stop 失败: {}", e));
+                    eprintln!("[WechatAIBot-Rust] 智能监控 stop 失败: {}", e);
+                    crate::runtime_log::warn(&format!("[shutdown] 智能监控 stop 失败: {}", e));
                 } else {
-                    crate::runtime_log::info("[shutdown] 事件驱动监控已停止");
+                    crate::runtime_log::info("[shutdown] 智能监控已停止");
                 }
 
                 // 2) event_trigger module 兜底

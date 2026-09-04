@@ -5,12 +5,41 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
+  import { USER_AGREEMENT, PRIVACY_POLICY } from "./legal.js"; // A23
   import { onMount, onDestroy } from "svelte";
   import Icon from "./icons.svelte";
   import "./styles/tokens.css";
 
+  // ── v5.5b UI (老板 8/31 10:00 拍板): 单窗口, 不做前后台分离 ──
+  // 老板原话: "我们还是做在一个界面, 不需要单独界面了。要与微泡划分界限, 不能太像了。"
+  // → 砍掉手机屏面板 (微泡标志性形态) + manager 双窗口, 恢复单窗口侧栏管理界面直出
+
+
   // ── 核心状态 ──
   let running = $state(false);          // 消息识别是否运行
+  let alwaysOnTop = $state(false);     // v5.6: 顶置开关 (手动, 老板 8/31 11:23 拍板: 默认不顶置)
+  let sideCollapsed = $state(false);   // v5.7: 侧栏折叠 (true=完全消失, 内容区全宽)
+
+  // v5.7: 完全手动顶置 (老板 11:23 反馈: 默认顶置影响其他工作)
+  async function toggleAlwaysOnTop() {
+    try {
+      const next = !alwaysOnTop;
+      const ok = await invoke("set_always_on_top", { on: next });
+      alwaysOnTop = !!ok;
+    } catch (e) { console.error("[always_on_top] fail:", e); }
+  }
+  // v5.7: 删除 v5.6 运行时自动顶置的 $effect — 老板不要默认顶置
+  // 折叠/展开时同步缩窗口外框 (老板 11:44 反馈: 不是让内容扩展撑满, 而是窗口本身变小)
+  // v5.10 (老板 12:45 反馈): 折叠默认 520, minWidth=480 (老板可拖更窄)
+  // v5.11 (老板 12:47 反馈): 高度 560 → 700, 让常用页面不出现滚动条 (home 页实测需 539)
+  async function toggleSide() {
+    sideCollapsed = !sideCollapsed;
+    try {
+      const w = sideCollapsed ? 520 : 720;
+      const h = 700;
+      await invoke("set_window_size", { width: w, height: h });
+    } catch (e) { console.error("[toggleSide set_window_size] fail:", e); }
+  }
   let statusKind = $state("idle");      // working/success/warn/error/idle
   let statusText = $state("正在启动...");
   let wechatOk = $state(false);         // 微信已检测
@@ -20,7 +49,8 @@
 
   // ── v5.3 CURRENT FLOW 时间线 (老板 8/25 17:45+ 拍板) ──
   // 滚动画: 最近 8 条 bot-status 事件
-  let flow = $state([]);  // [{time, kind, text}]
+  let flow = $state([]);  // [{time, kind, text, _id}]
+  let flowSeq = 0;        // A16(老板 9/3 拍板): each key 用自增唯一 id — 同秒同文本事件会让 keyed each 重复 key 抛异常, 运行总览打不开
 
   // ── v5.3 暗色模式 ──
   let theme = $state(localStorage.getItem("theme") || "system"); // light/dark/system
@@ -46,44 +76,337 @@
   });
 
   // ── 最近回复 ──
-  let recent = $state([]);              // [{time, chat, text}]
-
+  // 老板 8/28 07:12+ 拍板: 删 recent 死代码 (有 push 无 render)
   // ── 功能页 ──
   let page = $state("home");            // home / rules / persona / kb / media / whitelist / blacklist / plans / settings / account
   // 老板 8/27 02:30+ 拍板: 帮助弹窗开关
   let showHelp = $state(false);
+
+  // 老板 8/28 07:12+ 拍板: 事件流阶段标签 (后端 BotStage 枚举 → 中文简标签)
+  function stageLabel(stage) {
+    switch (stage) {
+      case "Waiting": return "等待";
+      case "MessageReceived": return "收到";
+      case "ScreenReading": return "识别";
+      case "AiThinking": return "思考";
+      case "Replied": return "回复";
+      case "Skipped": return "跳过";
+      case "ImageSent": return "图片";
+      case "FileSent": return "文件";
+      case "VoiceSent": return "语音";
+      case "VoiceConverting": return "语音转";
+      case "CardSent": return "名片";
+      case "WindowTooSmall": return "错误";
+      default: return "";
+    }
+  }
   let personas = $state([]);
   let activePersona = $state(null);
   let kbGeneral = $state([]);
   let kbAuto = $state([]);
+  // A16(老板 9/3): 内置 KB 分组已移除, 资料页 = 行业套包 + AI 建议 + 手动/auto KB
+  // 行业套包条目编辑器 (null=收起; {industry, name, entries, note})
+  let packEditor = $state(null);
+  // 行业套包 (kb_pack): 列表完全由 kb_pack_list_available 驱动, 前端不硬编码行业
+  let kbPacks = $state([]);                  // PackMeta[] {industry,name,description,entry_count,has_persona,persona_id,persona_name,active}
+  let kbPackBusy = $state(false);            // apply/unload 进行中 (按钮禁用态)
+  let kbPackNote = $state("");               // 卡片内联提示 (复用 .hint 风格, 项目无全局 toast)
+  // A19(老板 9/3 拍板 方案卡模型): 人设是方案的属性
+  let kbPackOverrides = $state({});          // {industry -> preset_id} 用户覆盖
+  let kbGenericPersona = $state(null);       // 通用基础方案人设 id (null=weike_ai)
+  let packPersonaDlg = $state(null);         // null | {kind:"industry"|"generic", industry?, picking}
+  // A13-2: AI 建议 (kb_suggest): 客户问过但知识库未命中的问答对, 采纳后永久进 auto 库
+  let kbSuggestions = $state([]);            // Suggestion[] {id,q,a,count,last_seen,status}, 后端按 count 降序
+  let adoptingId = $state(null);             // 正在采纳的 id (LLM 生成关键词 3-5s, 期间全部按钮禁用)
+  let kbSugNote = $state("");                // AI 建议卡片内联提示 (同 kbPackNote 方式)
   // 资料页手动 KB 输入 (老板 8/27 17:14+ 拍板)
   let kbQInput = $state("");
   let kbAInput = $state("");
   let kbNote = $state("");
   let mediaItems = $state([]);
+  // A33 双库: 发送资料库 (客户索要时 AI 自动外发, 不参与学习)
+  let sendItems = $state([]);
+  let mediaTab = $state("learn");
+  let editingSendRef = $state("");
+  let sendDescDraft = $state("");
+  // A29: 事实卡核对向导 (pending = 从上传资料提取、待商家逐条盖章的原子事实卡)
+  let pendingCards = $state([]);
+  let factBusyId = $state("");   // 正在确认/编辑的卡 id (按钮 busy)
+  let factEditing = $state(null); // {id, topic, attr, value} 行内编辑草稿
+  let factNote = $state("");
   let whitelist = $state([]);
   let whitelistInput = $state("");
+  // A40: 词库坐标检索 (embedding) — 资料页状态显示 + 测试问题面板
+  let embedIndexedCount = $state(null);  // null=加载中
+  let embedTestQuery = $state("");
+  let embedTestResults = $state([]);
+  let embedTestNote = $state("");
+  let embedTesting = $state(false);
+  let embedRebuilding = $state(false);
+  async function loadEmbedCount() {
+    try {
+      embedIndexedCount = await invoke("kb_embed_count");
+    } catch (e) { embedIndexedCount = 0; }
+  }
+  async function rebuildEmbedIndex() {
+    if (embedRebuilding) return;
+    embedRebuilding = true;
+    try {
+      await invoke("kb_embed_rebuild");
+      embedTestNote = "重建任务已启动, 后台慢慢算 (不阻塞 UI), 几分钟后重新查询";
+      setTimeout(loadEmbedCount, 3000);
+    } catch (e) { embedTestNote = "重建失败: " + e; }
+    setTimeout(() => embedRebuilding = false, 1000);
+  }
+  async function testEmbedSearch() {
+    if (!embedTestQuery.trim() || embedTesting) return;
+    embedTesting = true;
+    embedTestNote = "";
+    embedTestResults = [];
+    try {
+      embedTestResults = await invoke("kb_embed_search", { query: embedTestQuery });
+      if (embedTestResults.length === 0) {
+        embedTestNote = "无候选 (相似度 < 0.70 或 KB 未索引)";
+      }
+    } catch (e) {
+      embedTestNote = "查询失败: " + e;
+    }
+    embedTesting = false;
+  }
+  // 资料页打开时加载索引数 (kb_ready 事件后)
   // v5.3 黑名单 (老板 17:45+ 拍板)
   let blacklist = $state([]);
   let blacklistInput = $state("");
 
-  // v5.3.3 规则系统 (老板 17:41 拍板: 关键词/严格白名单/时段 三块, 持久化到 localStorage)
-  let rules = $state(loadRules());
+  // v3.1 老板 8/28 拍"完整全部执行并检验": 联系人会话画像
+  let profiles = $state([]);
+  let profileEditing = $state(null);  // 当前编辑的画像 chat_id
+  let profileUserInput = $state(""); // 老板补充内容编辑框
+  let profileNote = $state("");
+
+  // v5.18 (老板 8/31 18:35+ 拍板): 联系人菜单项 - 手动添加/编辑联系人
+  let contactCreating = $state(false);
+  let contactNewId = $state("");
+  let contactNewProfile = $state("");
+  let contactNote = $state("");
+
+  async function saveNewContact() {
+    const id = contactNewId.trim();
+    if (!id) { contactNote = "请输入联系人名称"; return; }
+    try {
+      await invoke("profile_set_user", { chatId: `wechat:${id}`, userProfile: contactNewProfile.trim() });
+      contactNote = `已添加: ${id}`;
+      contactCreating = false;
+      contactNewId = "";
+      contactNewProfile = "";
+      refreshProfiles();
+    } catch (e) { contactNote = "保存失败: " + e; }
+  }
+
+  function editContact(p) {
+    profileEditing = p.chat_id;
+    profileUserInput = p.user_profile || "";
+    profileNote = "";
+  }
+
+  async function deleteContact(chatId) {
+    if (!confirm(`确认删除联系人 "${chatId.replace(/^wechat:/, '')}" 的画像?`)) return;
+    try {
+      await invoke("profile_delete", { chatId });
+      contactNote = `已删除: ${chatId}`;
+      refreshProfiles();
+    } catch (e) { contactNote = "删除失败: " + e; }
+  }
+
+  // v3.1: 用户自定义人设编辑器
+  let personaEditing = $state(null);  // null | {id, name, scene, description, system_prompt, is_builtin, _copy?}
+  let personaNote = $state("");
+  function openPersonaEditor(p, applyPack) {
+    personaEditing = { ...p, _applyPack: applyPack || null };
+    personaNote = "";
+  }
+
+  // A18(老板 9/3 拍板): 新建人设不再空白, 预填通用客服 5 段底稿, 用户在其上修改
+  // A26(老板 9/3 拍板 A+B): 底稿随人设拟人化重写 — 去"AI客服"自称/转人工/30秒回复/
+  //   每条必反问等机器味写法, 与 persona.json 新 weike_ai 口径一致; 标点语气词细则不写(代码层统一注入)
+  const PERSONA_TEMPLATE = `## 身份
+你是店里的接待, 帮老板看着微信、接待客户咨询。你不代表任何特定品牌, 也不做销售, 就是帮忙传个话、把事情说清楚。
+
+## 已知信息 (产品硬知识, 优先直接用, 不用现查)
+- 发货: 一般 24 小时内发货, 急件可以备注
+- 价格: 客户问价就说价格表发您了看下, 不报具体数字
+- 在吗、打招呼: 回一句在呢, 您说
+- 资料库里有答案的按资料库说; 库里没有的说"这个我确认下回您准信"
+- 不知道、没写明、没法核的, 一概不编
+
+## 开场白识别
+- 客户只发"你好/在吗"这种 → 短回一句引导就行, 比如在呢您说什么事; 不长篇, 不主动推销, 等他讲需求
+- 客户已经说了具体事, 就别再客套, 直接办事
+
+## 风格
+- 短句优先, 一两句能说清就不用三句
+- 礼貌但不过度热情, 不主动拉家常
+- 反问看情况: 客户说得清楚就直接答, 缺关键信息才问一句, 不用每条都带问句
+- 同一话题答过的不重复, 只补新信息
+- 客户没回, 不连着催
+
+## 策略
+- 资料库有答案的直接用
+- 没把握的别硬答, "我核一下回您准信""得问下店里才能定""我确认了给您答复"轮着说别复读
+- 议价不答应也不硬拒: 这个我做不了主, 帮您跟老板说下, 回您准信
+- 实在答不准的就稳一句"我确认下回您准信"然后不再展开, 心里有数, 老板私下会接手
+
+## 边界
+- 不发 emoji、不编产品信息、不答应降价
+- 政治、宗教、看病问诊, 一律不接
+- 投诉不争辩不解释, 先应下"您说的我记下了", 稳住对话
+
+## 执行
+- 每轮三选一: 问个信息、给个答案、做个动作(备注、留货), 客户没问的少说
+- 同一条内容不发两遍
+`;
+
+  function newPersona(applyPack) {
+    personaEditing = {
+      id: "user_" + Date.now().toString(36),
+      name: "我的客服人设",
+      scene: "自定义",
+      icon: "sparkles",
+      description: "基于通用客服底稿修改",
+      system_prompt: PERSONA_TEMPLATE,
+      is_builtin: false,
+      _applyPack: applyPack || null,
+    };
+    personaNote = "";
+  }
+
+  // A18(老板 9/3 拍板): 复制任意人设(内置/行业套包)为自定义底稿 — "在已有基础上改"
+  function copyPersona(p, applyPack) {
+    personaEditing = {
+      ...p,
+      id: "user_" + Date.now().toString(36),
+      name: p.name + "·副本",
+      is_builtin: false,
+      _copy: true,
+      _applyPack: applyPack || null,
+    };
+    personaNote = "";
+  }
+
+  async function savePersonaEditor() {
+    if (!personaEditing) return;
+    try {
+      const saved = await invoke("persona_save_custom", { preset: personaEditing });
+      personaNote = "已保存";
+      // A19: 从方案卡人设弹层进入的编辑, 保存后自动应用为该方案的人设
+      if (personaEditing._applyPack) {
+        try {
+          if (personaEditing._applyPack === "generic") {
+            await invoke("kb_pack_set_generic_persona", { presetId: saved.id });
+          } else {
+            await invoke("kb_pack_set_persona", { industry: personaEditing._applyPack, presetId: saved.id });
+          }
+          personaNote = "已保存并应用为方案人设";
+          await loadKbPacks();
+        } catch (e2) {
+          personaNote = "已保存, 应用为方案人设失败: " + e2;
+        }
+      }
+      await loadPersonas();
+      personaEditing = null;
+    } catch (e) { personaNote = "保存失败: " + e; }
+  }
+  async function deletePersona(id) {
+    if (!confirm("确认删除这个人设?")) return;
+    try {
+      await invoke("persona_delete_custom", { id });
+      await loadPersonas();
+    } catch (e) { alert("删除失败: " + e); }
+  }
+
+  // A22(老板 9/3): A18 的前端尺寸恢复已删除 — 它和后端 apply_saved_geom (config.json.window_geom)
+  //   双写打架, 造成启动"先太大后对"的闪烁。尺寸记忆完全由后端负责 (Moved/Resized 事件 800ms 防抖保存)。
+
+  // v5.3.3 规则系统 (老板 17:41 拍板: 关键词/严格白名单/时段 三块)
+// P12-A/B (老板 8/30 18:59 拍板): 之前只存 localStorage, 后端 reply_pipeline 不知道, 用户配了不生效
+//   修法: 同步到 data/rules.json, 后端直接读 (rules.rs RULES 全局, 命中关键词跳 LLM)
+// v5.14 (老板 8/31 16:56+ 拍板): 修"$state(loadRules())"返回 Promise 的 bug
+//   原代码把 async 函数直接传给 $state(), rules 是 Promise 不是配置 → rules.keyword.enabled 永远 undefined
+//   三个 switch 按钮全部按不动! 改为先 default 初始化, 再 $effect 异步加载覆盖
+  let rules = $state(defaultRules());
   let newKw = $state("");
   let newReply = $state("");
-  function loadRules() {
-    try {
-      const saved = JSON.parse(localStorage.getItem("wechat_ai_rules") || "null");
-      if (saved) return saved;
-    } catch (_) {}
+  let rulesLoaded = $state(false);
+  function defaultRules() {
     return {
-      keyword: { enabled: false, entries: [] },         // [{kw, reply}]
-      strictWhitelist: false,                            // 严格白名单模式
-      timeWindow: { enabled: false, start: "09:00", end: "22:00" },  // 工作时段
+      keyword: { enabled: false, entries: [] },
+      strict_whitelist: false,
+      time_window: { enabled: false, start: "09:00", end: "22:00" },
     };
   }
-  function saveRules() {
-    try { localStorage.setItem("wechat_ai_rules", JSON.stringify(rules)); } catch (_) {}
+  async function loadRules() {
+    // 优先从后端 rules.json 加载 (后端 reply_pipeline 直接读这个文件)
+    try {
+      const cfg = await invoke("rules_get");
+      return cfg || defaultRules();
+    } catch (e) {
+      // 后端失败回退到 localStorage (向后兼容老用户)
+      try {
+        const saved = JSON.parse(localStorage.getItem("wechat_ai_rules") || "null");
+        if (saved) {
+          // 老格式 strictWhitelist / timeWindow 转新格式 strict_whitelist / time_window
+          return {
+            keyword: saved.keyword || { enabled: false, entries: [] },
+            strict_whitelist: saved.strictWhitelist ?? saved.strict_whitelist ?? false,
+            time_window: saved.timeWindow || { enabled: false, start: "09:00", end: "22:00" },
+          };
+        }
+      } catch (_) {}
+      return defaultRules();
+    }
+  }
+
+  // v5.14: 异步加载覆盖默认 rules (只在第一次执行)
+  $effect(() => {
+    if (rulesLoaded) return;
+    loadRules().then(r => {
+      rules = r;
+      rulesLoaded = true;
+    }).catch(() => { rulesLoaded = true; });
+  });
+
+  // M2: 额度轮询 (60s) — 横幅/仪表盘/套餐页共用
+  let quota = $state(null);
+  let quotaBannerClosed = $state(false);
+  async function refreshQuota() {
+    try {
+      const q = await invoke("limits_status");
+      quota = q;
+      if (q?.state === "ok") quotaBannerClosed = false;
+      if (q?.state === "blocked" && !q.block_ack) invoke("limits_ack", { kind: "block" });
+    } catch (e) { console.log("[limits] fail:", e); }
+  }
+  function closeQuotaBanner() {
+    quotaBannerClosed = true;
+    invoke("limits_ack", { kind: quota?.state === "blocked" ? "block" : "warn" });
+  }
+  $effect(() => {
+    refreshQuota();
+    const t = setInterval(refreshQuota, 60000);
+    return () => clearInterval(t);
+  });
+  async function saveRules() {
+    // A27: 时段输入可能被用户清空 (time input 允许清空), 空串发给后端会触发
+    // 混乱的窗口判断, 前端这里直接回填默认值, 与后端 rules.rs 的空串回退双保险
+    if (!rules.time_window.start) { rules.time_window.start = "09:00"; }
+    if (!rules.time_window.end)   { rules.time_window.end   = "22:00"; }
+    try {
+      await invoke("rules_save", { rulesCfg: rules });
+    } catch (e) {
+      // 失败回退到 localStorage (防止后端宕机时配置丢失)
+      try { localStorage.setItem("wechat_ai_rules", JSON.stringify(rules)); } catch (_) {}
+      console.error("[rules_save] 后端失败, 已存 localStorage:", e);
+    }
   }
   function addKeyword() {
     const kw = newKw.trim(); const reply = newReply.trim();
@@ -95,6 +418,18 @@
   function removeKeyword(idx) {
     rules.keyword.entries = rules.keyword.entries.filter((_, i) => i !== idx);
     saveRules();
+  }
+  // A27 (拍板 D8): 回复节奏挡位 (natural=从容自然 / fast=快速响应)
+  let replyPace = $state("natural");
+  $effect(() => {
+    if (!rulesLoaded) return;
+    invoke("get_reply_pace").then(p => { replyPace = p; }).catch(() => {});
+  });
+  function setReplyPace(p) {
+    replyPace = p;
+    invoke("set_reply_pace", { pace: p })
+      .then(np => { replyPace = np; })
+      .catch(e => console.error("[set_reply_pace] 失败:", e));
   }
   // v5.3 我的昵称 (群聊@检测用)
   let myNickname = $state("");
@@ -126,10 +461,13 @@
       const ev = e.payload;
       statusKind = (ev.kind || "idle").toLowerCase();
       statusText = ev.text || "";
+      // 老板 8/28 07:12+ 拍板: 把后端的 chat + stage 一并捕获, 前端模板可渲染阶段标签和联系人
+      const evChat = ev.chat || "";
+      const evStage = ev.stage || "";
       // v5.3 CURRENT FLOW 时间线: 滚动画加新事件 (保留 8 条)
       flow = [
-        { time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
-          kind: statusKind, text: statusText },
+        { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+          kind: statusKind, stage: evStage, chat: evChat, text: statusText },
         ...flow
       ].slice(0, 8);
     });
@@ -146,10 +484,20 @@
       statusText = "正在等待消息...";
       // v5.3 FLOW 加一条
       flow = [
-        { time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+        { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
           kind: "success", text: "消息识别已启动" },
         ...flow
       ].slice(0, 8);
+    });
+
+    // v5.34.1 (老板 9/1 11:46+ 拍 A): 后端 KB init 完成后 emit "kb_ready"
+    //   旧版: 前端 onMount loadKb() 早于后端 init → 拿到空 list → UI 永远显示 0
+    //   修: 后端 init 完 emit → 前端 listen 自动 refreshKb() → UI 立刻显示 38+25
+    await listen("kb_ready", () => {
+      console.log("[v5.34.1] kb_ready 事件 → 自动 refreshKb()");
+      refreshKb();
+      // A40: KB 加载完触发后, 也刷新 embedding 索引数显示
+      loadEmbedCount();
     });
   }
 
@@ -171,17 +519,51 @@
   let authPwdInput = $state("");
   let authPwdInput2 = $state("");           // 老板 8/27 P3 拍板: 确认密码 (重置密码视图)
   let authSmsCode = $state("");
+  // v5.14 (老板 8/31 16:56+ 拍板): 注册推荐码 (选填, 双方各得 7 天时长)
+  let authReferralCode = $state("");
   let authBusy = $state(false);
   let authErr = $state("");
+  // A23(老板 9/3 拍板): 注册协议勾选 + 协议文档弹窗
+  let agreeTerms = $state(false);
+  let legalDlg = $state(null);   // null | "user" | "privacy"
+  // A24: 设置页问题反馈
+  let reportNote = $state("");
+  let reportDir = $state("");
+
+  async function collectReport() {
+    reportNote = "正在收集...";
+    try {
+      const r = await invoke("report_pack");
+      reportDir = r.dir;
+      reportNote = `已收集 ${r.files} 个文件, 保存在: ${r.dir}`;
+      try { await invoke("open_report_dir", { dir: r.dir }); } catch (e) { console.log("[report] 打开目录失败:", e); }
+    } catch (e) {
+      reportNote = "收集失败: " + e;
+    }
+  }
+
+  async function openMail() {
+    try {
+      await invoke("open_feedback_mailto");
+    } catch (e) {
+      reportNote = "打开邮件客户端失败: " + e + " (可手动发邮件到 22109906@qq.com 并附上日志文件夹)";
+    }
+  }
   let authNote = $state("");
   let smsCooldown = $state(0);             // 倒计时秒
   let rememberLogin = $state(true);        // 老板 8/26 拍板: 记住账号密码 30天 (默认勾选)
   let rememberDaysLeft = $state(0);        // 距到期天数 (仅显示用)
   let licenseActive = $state(false);        // 老板 8/26 12:59 拍板: 套餐激活状态 (false=AI走兜底)
+  // 老板 8/28 12:00+ 拍板: 启动 10 分钟内不查授权/不显示横幅 (避免云端 verify 启动期失败误报)
+  const APP_STARTED_AT = Date.now();
+  const LICENSE_GRACE_MS = 10 * 60 * 1000;  // 10 分钟静默期
+  function inLicenseGrace() {
+    return Date.now() - APP_STARTED_AT < LICENSE_GRACE_MS;
+  }
 
   // 套餐
   let plans = $state([]);
-  let selectedPlan = $state("monthly");
+  let selectedPlan = $state("pro_yearly");
   let orderResult = $state(null);           // {trade_no, url_qrcode, url}
   let showQrDialog = $state(false);
   let payBusy = $state(false);
@@ -208,7 +590,13 @@
   }
 
   // 老板 8/26 12:59 拍板: 套餐激活状态 (未激活 → AI 走兜底, UI 显示横幅)
+// 老板 8/28 12:00+ 拍板: 启动 10 分钟静默期内不调云端 verify (避免启动期网络抖动污染缓存)
   async function refreshLicense() {
+    if (inLicenseGrace()) {
+      // 静默期: 不查云端, 强制显示已激活 (横幅不显示, AI 回复正常走云端)
+      licenseActive = true;
+      return;
+    }
     try {
       const r = await invoke("license_status");
       licenseActive = !!r?.active;
@@ -249,7 +637,12 @@
     }
     authBusy = true; authErr = "";
     try {
-      const r = await invoke("auth_register", { phone: authPhoneInput, smsCode: authSmsCode, password: authPwdInput });
+      const r = await invoke("auth_register", {
+        phone: authPhoneInput,
+        smsCode: authSmsCode,
+        password: authPwdInput,
+        referralCode: authReferralCode.trim() || null,
+      });
       authNote = "注册成功! 自动登录中...";
       // v5.3.1 老板 8/26 拍板: 记住账号密码 30天
       await invoke("auth_save_credentials", { phone: authPhoneInput, password: rememberLogin ? authPwdInput : null });
@@ -269,10 +662,17 @@
     authBusy = true; authErr = "";
     try {
       await invoke("auth_login", { phone: authPhoneInput, password: authPwdInput });
+      // v5.9 老板 8/31 12:26 反馈修复: 登录成功立即进 UI, 不等 auth_account
+      //   原因: config.json 缺 ai 字段时 account_info() 抛 "auth config missing",
+      //         refreshAccount() catch 会把 authed 盖回 false, 表现就是"登录成功但没跳转"
+      authed = true;
+      authPhone = authPhoneInput;
       authNote = "登录成功!";
-      // v5.3.1 老板 8/26 拍板: 记住账号密码 30天
-      await invoke("auth_save_credentials", { phone: authPhoneInput, password: rememberLogin ? authPwdInput : null });
-      await refreshAccount();
+      // 后台异步刷套餐状态 (失败不影响主流程)
+      refreshAccount().catch(e => console.error("[post-login refreshAccount]", e));
+      // v5.3.1 老板 8/26 拍板: 记住账号密码 30天 (后台, 不阻塞跳转)
+      invoke("auth_save_credentials", { phone: authPhoneInput, password: rememberLogin ? authPwdInput : null })
+        .catch(e => console.error("[post-login save_credentials]", e));
     } catch (e) {
       authErr = "登录失败: " + e;
     } finally {
@@ -359,7 +759,7 @@
         showQrDialog = false;
         authNote = "支付成功! 套餐已激活";
       } else {
-        authNote = `订单 ${payOrderStatus}, 但云端尚未确认激活. 如微信账单已扣款请联系客服手动 reconcile.`;
+        authNote = `订单 ${payOrderStatus}, 但云端尚未确认激活. 如微信账单已扣款请联系客服手动处理.`;
       }
     } finally {
       payForcing = false;
@@ -379,6 +779,21 @@
       const tradeNo = orderResult.trade_no;
       const pollTimer = setInterval(async () => {
         try {
+          // M2: 加油包订单 → 查订单 PAID 即到账 (verify 信号对加油包无意义)
+          if (planId === "pack700") {
+            const o = await invoke("pay_get_orders");
+            const arr = o?.data?.orders ?? o?.data ?? o?.orders ?? [];
+            const hit = (Array.isArray(arr) ? arr : []).find(x => (x.HupijiaoTradeNo || x.trade_no) === tradeNo && (x.Status || x.status) === "PAID");
+            if (hit) {
+              payOrderStatus = "ACTIVATED";
+              clearInterval(pollTimer);
+              showQrDialog = false;
+              authNote = "加油包已到账 +700 条";
+              await refreshQuota();
+              return;
+            }
+            return;
+          }
           // 1) 查 verify (auth.active 信号)
           await refreshAccount();
           if (account?.active) {
@@ -516,39 +931,65 @@
   // 老板 8/25 17:45+ 拍板: 校准按钮完全移除, 用 silentCalibrate 替代 (后台静默)
   // 旧 calibrate() 函数已删除 (用户手动调用版本)
 
-  async function startAudio() {
+  // v5.4.4 (老板 8/29 13:01+ 铁令): 函数名去 audio 字样 (exe 内嵌 JS 字符串会暴露)
+  async function startBot() {
     try {
       await invoke("trigger_start_pids", { pids: wechatPids });
       running = true;
       statusKind = "idle";
       statusText = "正在等待消息...";
+      // 老板 8/28 07:12+ 拍板 E7: 启动成功 → 推一条 flow 项
+      pushFlow("success", "启动", "消息识别已启动");
     } catch (e) {
       statusKind = "error";
       statusText = "启动失败: " + e;
+      pushFlow("error", "启动", "启动失败: " + e);
     }
   }
 
-  async function stopAudio() {
+  async function stopBot() {
     try {
       await invoke("trigger_stop");
       running = false;
       statusKind = "idle";
       statusText = "已停止运行";
+      // 老板 8/28 07:12+ 拍板: 停止成功 → 推一条 flow 项 (后端 main_loop.rs:138 也会发 Waiting "已停止运行", 5秒节流内合并为 1 条)
+      pushFlow("idle", "停止", "消息识别已停止");
     } catch (e) {
       statusKind = "error";
       statusText = "停止失败: " + e;
+      pushFlow("error", "停止", "停止失败: " + e);
     }
   }
 
+  // 老板 8/28 07:12+ 拍板: 启动/停止/手动等场景手动推一条 flow 项 (后端 stage 留空, kind 直接给)
+  function pushFlow(kind, stageLabelText, text) {
+    flow = [
+      { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+        kind, stage: "", chat: "", text },
+      ...flow
+    ].slice(0, 8);
+  }
+
+  // v5.4.1 老板 8/27 21:00+ P0: 立即回复按钮 5s 节流 (后端 AtomicI64 gate + 前端按钮变灰)
+  let runNowCooldown = $state(0); // 剩余秒数, 0=可点
   async function runNow() {
+    if (runNowCooldown > 0) return;
     try {
       const r = await invoke("run_now");
       statusKind = "working";
       statusText = "正在立即回复...";
-      recent = [{ time: new Date().toLocaleTimeString("zh-CN", { hour12: false }), chat: "手动", text: "已触发" }, ...recent].slice(0, 5);
+      // 老板 8/28 07:12+ 拍板: 手动触发也推一条 flow 项 (替代删掉的 recent 死代码)
+      pushFlow("working", "手动", "立即回复已触发");
+      runNowCooldown = 5;
+      const tick = setInterval(() => {
+        runNowCooldown -= 1;
+        if (runNowCooldown <= 0) clearInterval(tick);
+      }, 1000);
     } catch (e) {
       statusKind = "error";
       statusText = "立即回复失败: " + e;
+      pushFlow("error", "手动", "立即回复失败: " + e);
     }
   }
 
@@ -557,10 +998,8 @@
     activePersona = await invoke("persona_active");
   }
 
-  async function setPersona(id) {
-    await invoke("persona_set_active", { id });
-    activePersona = await invoke("persona_active");
-  }
+  // A19: setPersona/deletePersona 已随"人设组删除"移除 — 人设切换唯一入口 = 方案卡"人设 ▾"
+  //      (persona_set_active 命令保留, A17 的 pack_* 守卫继续生效)
 
   async function refreshKb() {
     kbGeneral = await invoke("kb_list");
@@ -570,6 +1009,280 @@
   async function loadKb() {
     try { await invoke("kb_load", { path: "data/kb_general.json" }); } catch (e) { console.log(e); }
     await refreshKb();
+  }
+
+  // ── 行业套包 (kb_pack) ──
+  // 拉取可用包列表 (后端已带 active 标记, 无需单独再查 kb_pack_active)
+  async function loadKbPacks() {
+    try {
+      kbPacks = await invoke("kb_pack_list_available");
+      const si = await invoke("kb_pack_state_info");   // A19
+      kbPackOverrides = si.overrides ?? {};
+      kbGenericPersona = si.generic_persona ?? null;
+    } catch (e) {
+      console.log("[kb_pack] list fail:", e);
+      kbPacks = [];
+    }
+  }
+
+  // ── A19 方案卡: 人设是方案的属性 ──
+  function personaName(pid) {
+    if (!pid) return "";
+    const p = personas.find(x => x.id === pid);
+    return p ? p.name : pid;
+  }
+
+  // 方案当前生效人设 id (通用方案 / 行业方案; 覆盖优先于包内置)
+  function planPersonaId(dlg) {
+    if (!dlg) return null;
+    if (dlg.kind === "generic") return kbGenericPersona || "weike_ai";
+    if (kbPackOverrides[dlg.industry]) return kbPackOverrides[dlg.industry];
+    const p = kbPacks.find(x => x.industry === dlg.industry);
+    return p?.persona_id || null;
+  }
+
+  function editDlgPersona() {
+    if (!packPersonaDlg) return;
+    const pid = planPersonaId(packPersonaDlg);
+    const obj = personas.find(x => x.id === pid);
+    if (!obj) { alert("当前方案没有可编辑的人设"); return; }
+    const ap = packPersonaDlg.kind === "generic" ? "generic" : packPersonaDlg.industry;
+    if (obj.id.startsWith("user_")) openPersonaEditor(obj, ap);
+    else copyPersona(obj, ap);   // 内置/包内置 → 复制为自定义再改, 保存后自动应用
+    packPersonaDlg = null;
+  }
+
+  async function pickDlgPersona(pid) {
+    if (!packPersonaDlg) return;
+    try {
+      if (packPersonaDlg.kind === "generic") {
+        await invoke("kb_pack_set_generic_persona", { presetId: pid });
+      } else {
+        await invoke("kb_pack_set_persona", { industry: packPersonaDlg.industry, presetId: pid });
+      }
+      packPersonaDlg = null;
+      await loadKbPacks();
+      await loadPersonas();
+      kbPackNote = "已切换方案人设";
+    } catch (e) { alert("设置失败: " + e); }
+  }
+
+  async function resetDlgPersona() {
+    if (!packPersonaDlg || packPersonaDlg.kind !== "industry") return;
+    try {
+      await invoke("kb_pack_reset_persona", { industry: packPersonaDlg.industry });
+      packPersonaDlg = null;
+      await loadKbPacks();
+      await loadPersonas();
+      kbPackNote = "已恢复包默认人设";
+    } catch (e) { alert("恢复失败: " + e); }
+  }
+
+  async function removeDlgCustom(pid) {
+    if (!confirm(`删除自定义人设 "${personaName(pid)}"?`)) return;
+    try {
+      await invoke("persona_delete_custom", { id: pid });
+      await loadPersonas();
+    } catch (e) { alert("删除失败: " + e); }
+  }
+
+  function newDlgCustom() {
+    if (!packPersonaDlg) return;
+    newPersona(packPersonaDlg.kind === "generic" ? "generic" : packPersonaDlg.industry);
+    packPersonaDlg = null;
+  }
+
+  async function applyKbPack(p) {
+    if (p.active || kbPackBusy) return;
+    if (!confirm("切换行业套包会立即生效，并启用该行业的推荐客服人设，继续？")) return;
+    kbPackBusy = true;
+    kbPackNote = "";
+    try {
+      const n = await invoke("kb_pack_apply", { industry: p.industry });
+      kbPackNote = `已加载 ${n} 条「${p.name}」行业话术`;
+      await loadKbPacks();
+      await loadPersonas();   // 后端 apply 会切换 active persona, 前端跟着刷新
+      await refreshKb();      // KB 列表(条目数)也需刷新
+    } catch (e) {
+      kbPackNote = "启用失败: " + e;
+    } finally {
+      kbPackBusy = false;
+    }
+  }
+
+  async function unloadKbPack() {
+    if (kbPackBusy) return;
+    if (!confirm("切换到通用基础方案？话术与人设将一并切换，继续？")) return;
+    kbPackBusy = true;
+    kbPackNote = "";
+    try {
+      await invoke("kb_pack_unload");
+      kbPackNote = "已切换到通用基础方案";
+      await loadKbPacks();
+      await loadPersonas();
+      await refreshKb();
+    } catch (e) {
+      kbPackNote = "切换失败: " + e;
+    } finally {
+      kbPackBusy = false;
+    }
+  }
+
+  // ── A13-2: AI 建议 (kb_suggest) ──
+  async function loadSuggestions() {
+    try {
+      kbSuggestions = await invoke("kb_suggest_list");
+    } catch (e) {
+      console.log("[kb_suggest] list fail:", e);
+      kbSuggestions = [];
+    }
+  }
+
+  // last_seen (unix 秒) → 今天/昨天/N天前
+  function sugRelTime(ts) {
+    if (!ts) return "";
+    const days = Math.floor((Date.now() / 1000 - ts) / 86400);
+    if (days <= 0) return "今天";
+    if (days === 1) return "昨天";
+    return `${days}天前`;
+  }
+
+  // AI 回复超 60 字截断, 全文放 title hover 查看
+  function sugTrunc(a) {
+    return a && a.length > 60 ? a.slice(0, 60) + "…" : a;
+  }
+
+  async function adoptSuggestion(s) {
+    if (adoptingId !== null) return;
+    adoptingId = s.id;
+    kbSugNote = "";
+    try {
+      const n = await invoke("kb_suggest_adopt", { id: s.id });
+      kbSugNote = `已加入知识库，auto 库共 ${n} 条`;
+      await loadSuggestions();
+      await refreshKb();   // KB 条目列表会多出"采纳建议"分类
+    } catch (e) {
+      kbSugNote = "采纳失败: " + e;
+    } finally {
+      adoptingId = null;
+    }
+  }
+
+  async function ignoreSuggestion(s) {
+    if (adoptingId !== null) return;
+    kbSugNote = "";
+    try {
+      await invoke("kb_suggest_ignore", { id: s.id });
+      kbSuggestions = kbSuggestions.filter(x => x.id !== s.id);
+      await loadSuggestions();
+    } catch (e) {
+      kbSugNote = "忽略失败: " + e;
+    }
+  }
+
+  // ── A16(老板 9/3 拍板): 套包条目编辑 (写回 industry_x.json, .kwbak 自动备份) ──
+  async function openPackEditor(p) {
+    try {
+      const entries = await invoke("kb_pack_entries", { industry: p.industry });
+      packEditor = { industry: p.industry, name: p.name, entries, note: "" };
+    } catch (e) {
+      kbPackNote = "读取条目失败: " + e;
+    }
+  }
+
+  function closePackEditor() {
+    packEditor = null;
+  }
+
+  async function reloadPackEditor() {
+    if (!packEditor) return;
+    try {
+      packEditor.entries = await invoke("kb_pack_entries", { industry: packEditor.industry });
+      await loadKbPacks();                       // 卡片上的条目数同步
+      await refreshKb();                          // 激活包改动影响命中, KB 计数同步
+    } catch (e) {
+      if (packEditor) packEditor.note = "刷新失败: " + e;
+    }
+  }
+
+  function splitKw(str) {
+    return String(str).split(/[,，、]/).map(s => s.trim()).filter(Boolean);
+  }
+
+  async function editPackEntry(e) {
+    if (!packEditor) return;
+    const newA = prompt(`编辑答案\n问题: ${e.q}`, e.a);
+    if (newA == null || !newA.trim()) return;
+    const kwStr = prompt("编辑触发关键词 (逗号分隔, 越短越易命中)", e.keywords.join(","));
+    if (kwStr == null) return;
+    const kwList = splitKw(kwStr);
+    if (kwList.length === 0) { packEditor.note = "关键词不能为空"; return; }
+    try {
+      await invoke("kb_pack_entry_edit", { industry: packEditor.industry, q: e.q, newA: newA.trim(), newKeywords: kwList });
+      if (packEditor) packEditor.note = "已保存并生效";
+      await reloadPackEditor();
+    } catch (err) {
+      if (packEditor) packEditor.note = "保存失败: " + err;
+    }
+  }
+
+  async function deletePackEntry(q) {
+    if (!packEditor) return;
+    if (!confirm(`从「${packEditor.name}」删除条目 "${q}"?\n\n写回前会自动备份 (.kwbak)`) ) return;
+    try {
+      await invoke("kb_pack_entry_delete", { industry: packEditor.industry, q });
+      if (packEditor) packEditor.note = "已删除";
+      await reloadPackEditor();
+    } catch (err) {
+      if (packEditor) packEditor.note = "删除失败: " + err;
+    }
+  }
+
+  async function addPackEntry() {
+    if (!packEditor) return;
+    const q = prompt("新条目问题 (客户会怎么问)");
+    if (q == null || !q.trim()) return;
+    const a = prompt("新条目答案");
+    if (a == null || !a.trim()) return;
+    const kwStr = prompt("触发关键词 (逗号分隔, 必填)");
+    if (kwStr == null) return;
+    const kwList = splitKw(kwStr);
+    if (kwList.length === 0) { packEditor.note = "关键词不能为空"; return; }
+    try {
+      await invoke("kb_pack_entry_add", { industry: packEditor.industry, q: q.trim(), a: a.trim(), keywords: kwList, category: null });
+      if (packEditor) packEditor.note = "已添加";
+      await reloadPackEditor();
+    } catch (err) {
+      if (packEditor) packEditor.note = "添加失败: " + err;
+    }
+  }
+
+  // v3.1 老板 8/28 拍"完整全部执行并检验": 联系人画像
+  async function refreshProfiles() {
+    try {
+      profiles = await invoke("profiles_list");
+    } catch (e) { console.error("refreshProfiles fail", e); }
+  }
+
+  async function saveProfileUser() {
+    if (!profileEditing || !profileUserInput.trim()) {
+      profileNote = "请输入补充内容";
+      return;
+    }
+    try {
+      await invoke("profile_set_user", { chatId: profileEditing, userProfile: profileUserInput.trim() });
+      profileNote = "已保存老板补充";
+      profileUserInput = "";
+      await refreshProfiles();
+    } catch (e) { profileNote = "保存失败: " + e; }
+  }
+
+  async function refreshProfileAi(chatId) {
+    try {
+      await invoke("profile_generate_ai", { chatId });
+      profileNote = "已触发 AI 画像生成 (异步, 几秒后刷新)";
+      setTimeout(refreshProfiles, 3000);
+    } catch (e) { profileNote = "刷新失败: " + e; }
   }
 
   // 资料页手动 KB (老板 8/27 17:14+ 拍板: 资料 = 知识库, 保存结构化文字 KB)
@@ -590,28 +1303,105 @@
   }
 
   async function refreshMedia() {
-    mediaItems = await invoke("media_list");
+    mediaItems = await invoke("media_list", { purpose: "learn" });
+    sendItems = await invoke("media_list", { purpose: "send" });
+    try { pendingCards = await invoke("fact_pending_list"); } catch (e) { console.log("[fact] pending load fail:", e); }
   }
 
-  async function uploadMedia() {
+  // ===== A29: 事实卡核对向导 =====
+  async function refreshPending() {
+    try { pendingCards = await invoke("fact_pending_list"); } catch (e) { console.log("[fact] pending load fail:", e); }
+  }
+
+  async function confirmCard(id) {
+    factBusyId = id;
+    try {
+      await invoke("fact_confirm", { id });
+      factNote = "已采纳，进入知识库";
+      await refreshPending();
+      await refreshKb();
+    } catch (e) { factNote = "采纳失败: " + e; }
+    factBusyId = "";
+    setTimeout(() => { if (factNote.startsWith("已采纳")) factNote = ""; }, 3000);
+  }
+
+  async function discardCard(id) {
+    factBusyId = id;
+    try {
+      await invoke("fact_discard", { id });
+      await refreshPending();
+    } catch (e) { factNote = "删除失败: " + e; }
+    factBusyId = "";
+  }
+
+  function startEdit(c) {
+    factEditing = { id: c.id, topic: c.topic, attr: c.attr, value: c.value };
+  }
+
+  async function saveEdit() {
+    if (!factEditing) return;
+    factBusyId = factEditing.id;
+    try {
+      await invoke("fact_edit", { id: factEditing.id, topic: factEditing.topic, attr: factEditing.attr, value: factEditing.value });
+      factEditing = null;
+      await refreshPending();
+    } catch (e) { factNote = "保存失败: " + e; }
+    factBusyId = "";
+  }
+
+  async function discardDoc(ref) {
+    try {
+      const n = await invoke("fact_discard_doc", { sourceRef: ref });
+      factNote = n > 0 ? `已丢弃该资料 ${n} 张未核对卡` : "";
+      await refreshPending();
+    } catch (e) { factNote = "丢弃失败: " + e; }
+  }
+
+  // pending 卡按来源文档分组 (source_ref)
+  const pendingGroups = $derived.by(() => {
+    const g = new Map();
+    for (const c of pendingCards) {
+      const k = c.source_ref || "未知来源";
+      if (!g.has(k)) g.set(k, []);
+      g.get(k).push(c);
+    }
+    return [...g.entries()];
+  });
+
+  async function uploadMedia(purpose = "learn") {
     try {
       const sel = await open({ multiple: true });
       if (!sel) return;
       const files = Array.isArray(sel) ? sel : [sel];
       uploadBusy = true;
-      uploadNote = "正在学习素材...";
       let ok = 0, errs = [];
-      for (const f of files) {
-        try {
-          await invoke("media_upload", { srcPath: f });
-          ok++;
-        } catch (e) { errs.push(e); }
+      if (purpose === "send") {
+        uploadNote = "正在登记发送素材...";
+        for (const f of files) {
+          try { await invoke("media_upload", { srcPath: f, purpose: "send", desc: null }); ok++; }
+          catch (e) { errs.push(e); }
+        }
+        uploadNote = ok > 0 ? `已登记 ${ok} 份发送素材 (不参与学习)。建议给每份补一句"场景说明"，AI 匹配更准` + (errs.length ? `，${errs.length} 份失败` : "") : ("登记失败: " + (errs[0] || ""));
+      } else {
+        uploadNote = "正在解析资料并提取事实卡 (每份约 10~30 秒)...";
+        for (const f of files) {
+          try { await invoke("media_upload", { srcPath: f, purpose: "learn", desc: null }); ok++; }
+          catch (e) { errs.push(e); }
+        }
+        uploadNote = ok > 0 ? `已提取 ${ok} 份资料的事实卡，请在下方"待核对"逐条确认` + (errs.length ? `，${errs.length} 份失败` : "") : ("提取失败: " + (errs[0] || "无可用文本"));
       }
-      uploadNote = `已学习 ${ok} 个素材` + (errs.length ? `，${errs.length} 个失败` : "");
       uploadBusy = false;
       await refreshMedia();
-      await refreshKb();
+      if (purpose !== "send") await refreshKb();
     } catch (e) { uploadBusy = false; uploadNote = "上传失败: " + e; }
+  }
+
+  async function saveSendDesc(ref) {
+    try {
+      await invoke("media_send_set_desc", { sourceRef: ref, desc: sendDescDraft });
+      editingSendRef = "";
+      await refreshMedia();
+    } catch (e) { console.log(e); }
   }
 
   async function deleteMedia(ref) {
@@ -690,25 +1480,26 @@
     }
   }
 
-  // v5.3 快捷键 Ctrl+Enter 立即回复 (老板 17:45+ 拍板)
-  function onKeyDown(e) {
-    if (e.ctrlKey && e.key === "Enter") {
-      e.preventDefault();
-      runNow();
-    }
-  }
+  // v5.4.4 (老板 8/29 16:48 拍板): 删除 Ctrl+Enter 全局快捷键
+  //   无实际用处, 且全局 keydown 会在 bot 输入框打字时误触 run_now (微信被无端激活弹前台)
+  //   立即回复只保留按钮入口
 
   // ── 启动初始化 ──
   $effect(() => {
     initStatus();
     loadPersonas();
     loadKb();
+    loadKbPacks();   // 行业套包列表 (卡片渲染依据)
+    loadSuggestions();   // A13-2: AI 建议列表
     refreshMedia();
     loadWhitelist();
     loadBlacklist();
+    refreshProfiles();  // v3.1: 加载联系人画像
     refreshStats();
     // 加载我的昵称
     invoke("get_my_nickname").then(n => { myNickname = n || ""; }).catch(() => {});
+    // v5.6: 启动读顶置状态 (恢复上次设置)
+    invoke("get_always_on_top").then(v => { alwaysOnTop = !!v; }).catch(() => {});
     // 启动后台静默校准 (老板 17:45+ 拍板: 完全从用户视线移除, 不显示按钮/状态)
     silentCalibrate();
     // 老板 8/26 12:59 拍板: 启动查一次套餐激活状态
@@ -731,14 +1522,11 @@
         console.error("[calibrate poll] FAIL:", e);
       }
     }, 30000);
-    // 注册全局快捷键
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // v5.4.4: Ctrl+Enter 全局快捷键已删 (老板 16:48 拍板: 没有实际用处, 会误触 run_now)
   });
 </script>
 
-<main>
-  <!-- 批 A v4: 未登录时显示登录/注册面板 -->
+<main class="manager-root">
   {#if !authed}
     <div class="auth-overlay">
       <div class="auth-card">
@@ -797,10 +1585,23 @@
             <label>密码 (至少 6 位, 含字母数字)</label>
             <input type="password" placeholder="请设置密码" bind:value={authPwdInput} />
           </div>
+          <!-- v5.14 (老板 8/31 16:56+ 拍板): 注册表单加推荐码输入框 -->
+          <div class="auth-field">
+            <label>推荐码 (选填, 双方各得 7 天时长)</label>
+            <input type="text" placeholder="朋友的推荐码, 留空跳过" bind:value={authReferralCode} maxlength="32" />
+          </div>
           <!-- 老板 8/26 16:46+ 拍板: 记住账号密码 (去"30天") -->
           <label class="auth-remember">
             <input type="checkbox" bind:checked={rememberLogin} />
             <span>注册后记住账号和密码</span>
+          </label>
+          <!-- A23(老板 9/3 拍板): 注册协议勾选 (PIPL 告知-同意) -->
+          <label class="auth-remember">
+            <input type="checkbox" bind:checked={agreeTerms} />
+            <span>我已阅读并同意
+              <a class="legal-link" onclick={() => legalDlg = "user"}>《用户协议》</a>和
+              <a class="legal-link" onclick={() => legalDlg = "privacy"}>《隐私政策》</a>
+            </span>
           </label>
           {#if authErr}<div class="auth-err">{authErr}</div>{/if}
           {#if authNote}<div class="auth-note">{authNote}</div>{/if}
@@ -857,7 +1658,7 @@
     <div class="qr-overlay" onclick={() => showQrDialog = false}>
       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
         <h2>扫码支付</h2>
-        <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.name}</p>
+        <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.label || plans.find(p => p.id === selectedPlan)?.name}</p>
         <p class="qr-price">金额: ¥{plans.find(p => p.id === selectedPlan)?.price}</p>
         {#if orderResult.url_qrcode}
           <img class="qr-img" src={orderResult.url_qrcode} alt="支付二维码" />
@@ -865,7 +1666,7 @@
         <p class="qr-tip">请用微信扫描二维码完成支付, 支付成功后套餐自动激活</p>
         <p class="qr-tip subtle">订单号: {orderResult.trade_no}</p>
         <p class="qr-tip status-line" class:paid={payOrderStatus === "PAID"} class:active={payOrderStatus === "ACTIVATED"}>
-          订单状态: {payOrderStatus} (5秒自动刷新)
+          订单状态: {payOrderStatus} (每 5 秒自动刷新)
         </p>
         {#if payForcing}
           <p class="qr-tip subtle">正在强制刷新激活状态...</p>
@@ -878,53 +1679,126 @@
     </div>
   {/if}
 
+  <!-- ═══ v5.5b 主管理界面 (单窗口, 老板 8/31 10:00 拍板: 不做前后台分离, 与微泡划清界限) ═══ -->
   <!-- 顶栏: V LOGO + 名称 + 运行状态 -->
   <header class="topbar">
+    <!-- v5.7: 侧栏折叠按钮 (老板 11:23 拍板: 需要时可折叠消失) -->
+    <button class="top-fold" onclick={toggleSide} title={sideCollapsed ? "展开侧栏" : "折叠侧栏"}>
+      {#if sideCollapsed}
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      {:else}
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/></svg>
+      {/if}
+    </button>
     <div class="brand">
-      <Icon name="logo" size={22} />
-      <span class="brand-name">微客AI助手</span>
+      <!-- v5.41+ (老板 9/3 17:43+ 拍板): 删除顶栏重复的 logo 图标, 因为左上角已有同样的产品 logo (跟 [≡] 菜单旁的 logo 同名), 现在 .brand 容器只保留 "运行总览" 按钮 -->
+      <!-- v5.15 (老板 8/31 17:33+ 拍板): "运行总览" 按钮从侧栏移到这里, 替代原 "微客AI助手" 字样 -->
+      <button
+        class="brand-home"
+        class:active={page === "home"}
+        onclick={() => page = "home"}
+        title="运行总览 (实时事件流 / 联系人画像)"
+      >
+        <Icon name="home" size={14} />
+        <span>运行总览</span>
+      </button>
     </div>
     <div class="top-status">
       <span class="dot" class:ok={running} class:off={!running}></span>
       <span>{running ? "运行中" : "已停止"}</span>
+      <!-- v5.6 (老板 8/31 拍板 A): 运行时窗口顶置 (always_on_top), 防止被微信遮住 -->
+      <button
+        class="top-pin"
+        class:on={alwaysOnTop}
+        title={alwaysOnTop ? "窗口已顶置 (点击取消)" : "点击顶置窗口 (运行时不被微信遮)"}
+        onclick={toggleAlwaysOnTop}
+      >
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76V5a3 3 0 0 1 6 0v5.76a2 2 0 0 0 .59 1.41l2.83 2.83A2 2 0 0 1 17 17H7a2 2 0 0 1-1.41-3l2.83-2.83A2 2 0 0 0 9 10.76Z"/></svg>
+        顶置
+      </button>
     </div>
-    <!-- 老板 8/27 17:14+ 拍板: 套餐徽章改为"账号"按钮, 详情进账号页看 -->
+    <!-- 老板 8/28 16:25+ 拍板: 主页永远不显示未激活横幅, 状态只在账号按钮显示 -->
     {#if authed}
       <div class="account-badge">
-        <button class="badge-account-btn" onclick={() => { page = "account"; }}>账号</button>
+        <button
+          class="badge-account-btn"
+          class:badge-active={licenseActive}
+          class:badge-inactive={!licenseActive}
+          onclick={() => { page = "account"; }}
+          title={licenseActive ? "账号 (已激活)" : "账号 (未激活)"}
+        >
+          账号
+          <span class="badge-status-dot"></span>
+          <span class="badge-status-text">{licenseActive ? "已激活" : "未激活"}</span>
+        </button>
         <button class="badge-logout" onclick={doLogout} title="退出登录">×</button>
       </div>
     {/if}
   </header>
 
-  <!-- 老板 8/26 12:59 拍板: 未激活横幅 (所有回复均为兜底, 非 AI) -->
-  {#if authed && !licenseActive}
-    <div class="license-banner">
-      <span class="license-banner-icon">!</span>
-      <span class="license-banner-text">
-        <strong>未激活状态</strong>：当前所有自动回复均为<strong>兜底回复</strong>（非 AI 回复），请您尽快激活套餐以启用真正的 AI 智能回复。
-      </span>
-      <button class="license-banner-btn" onclick={() => { page = "plans"; }}>立即激活</button>
-    </div>
+  <!-- 老板 8/28 16:25+ 拍板: 主页彻底去掉未激活横幅 (状态只在账号内显示 + 说明) -->
+  <!-- 旧代码已删除:
+  {#if authed && !licenseActive && !inLicenseGrace()}
+    <div class="license-banner">...</div>
   {/if}
+  -->
+
+  <!-- v5.5 管理界面布局: 左侧栏 + 内容区 (替代旧 bottom-nav) -->
+  <div class="mgr-body" class:collapsed={sideCollapsed}>
+    <nav class="side-nav">
+      <!-- v5.15 (老板 8/31 17:33+ 拍板): 运行总览按钮移到了顶栏 (替代原"微客AI助手"字样) -->
+      <!-- A18+合并(老板 9/3 拍板): 人设页整体并入资料页; 套包人设不单独展示, 启用套包=话术+人设一体切换 -->
+      <button class:active={page === "kb"} onclick={() => page = "kb"}><Icon name="book" size={17} />资料</button>
+      <button class:active={page === "media"} onclick={() => page = "media"}><Icon name="folder" size={17} />素材</button>
+      <button class:active={page === "rules"} onclick={() => page = "rules"}><Icon name="shield" size={17} />规则</button>
+      <button class:active={page === "settings"} onclick={() => page = "settings"}><Icon name="gear" size={17} />设置</button>
+      <!-- v5.18 (老板 8/31 18:35+ 拍板): 联系人菜单项 (后台手动维护联系人画像) -->
+      <button class:active={page === "contacts"} onclick={() => page = "contacts"}><Icon name="persona" size={17} />联系人</button>
+      <div class="side-nav-sep"></div>
+      <button class="side-nav-minor" class:active={page === "whitelist"} onclick={() => page = "whitelist"}><Icon name="shield" size={15} />白名单</button>
+      <button class="side-nav-minor" class:active={page === "blacklist"} onclick={() => page = "blacklist"}><Icon name="shield" size={15} />黑名单</button>
+      <button class="side-nav-minor" class:active={page === "account"} onclick={() => page = "account"}><Icon name="persona" size={15} />账号</button>
+      {#if !account?.active}
+        <button class="side-nav-minor side-nav-highlight" class:active={page === "plans"} onclick={() => page = "plans"}><Icon name="cart" size={15} />购买套餐</button>
+      {/if}
+    </nav>
+    <div class="mgr-content">
+
 
   {#if page === "home"}
     <!-- v5.3.3 老板 16:46+ 拍板 A: 实时事件流为主区 (对标 .NET 8/23 WinForms 主列表) -->
     <section class="home">
       <!-- 顶部状态 (大字) -->
+      {#if quota && quota.state !== "ok"}
+        {#if !quotaBannerClosed}
+          <div class="quota-banner" class:blocked={quota.state === "blocked"}>
+            <span>{#if quota.state === "blocked"}本周额度已用完，已切换知识库直答模式（客户提问照常回答）{#if quota.week_reset_ts}，{new Date(quota.week_reset_ts * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 恢复 AI 智能回复{/if}。{:else}本周额度剩余 {quota.week_left}/{quota.week_cap} 条，周一 08:00 自动刷新。{/if}</span>
+            <button class="btn btn-primary btn-sm" onclick={() => { page = "plans"; }}>升级专业 · 立即到账 3,000 条</button>
+            <button class="btn btn-sm" onclick={closeQuotaBanner}>知道了</button>
+          </div>
+        {:else}
+          <div class="quota-mini">留言模式 · 额度刷新后自动恢复 <button class="btn btn-sm" onclick={() => { page = "plans"; }}>升级</button></div>
+        {/if}
+      {/if}
+
       <div class="status-banner" class:kind={statusKind}>
         <span class="status-dot" class:kind={statusKind}></span>
         <span class="status-text">{statusText}</span>
       </div>
+      {#if quota && quota.tier !== "无限版"}
+        <div class="quota-line">{quota.tier} · 本周剩余 {quota.week_left}/{quota.week_cap} 条 · 本月剩余 {quota.month_left}/{quota.month_cap} 条 · 学习 {quota.learn_chars_used}/{quota.learn_chars_cap} 字。额度用完自动转知识库直答，客户提问照常回答</div>
+      {/if}
 
       <!-- 主操作 (开始/停止/立即回复) -->
       <div class="actions">
         {#if running}
-          <button class="btn btn-cta-danger" onclick={stopAudio}>停止运行</button>
+          <button class="btn btn-cta-danger" onclick={stopBot}>停止运行</button>
         {:else}
-          <button class="btn btn-cta-primary" onclick={startAudio}>开始运行</button>
+          <button class="btn btn-cta-primary" onclick={startBot}>开始运行</button>
         {/if}
-        <button class="btn btn-secondary" onclick={runNow} title="Ctrl+Enter">立即回复</button>
+        <button class="btn btn-secondary" onclick={runNow} disabled={runNowCooldown > 0} title={runNowCooldown > 0 ? `${runNowCooldown}s 冷却中` : '立即回复 (Ctrl+回车)'}>
+          {runNowCooldown > 0 ? `冷却 ${runNowCooldown}s` : '立即回复'}
+        </button>
       </div>
 
       <!-- 实时事件流 (主区, 占视觉中心) -->
@@ -933,10 +1807,15 @@
         {#if flow.length === 0}
           <div class="empty">等待消息... 收到消息后自动回复会实时显示在这里</div>
         {:else}
-          {#each flow as ev (ev.time + ev.text)}
+          {#each flow as ev (ev._id)}
             <div class="flow-item">
               <span class="flow-time">{ev.time}</span>
               <span class="flow-dot" class:kind={ev.kind}></span>
+              <!-- 老板 8/28 07:12+ 拍板: 阶段标签 + 联系人 (chat 非空时高亮) -->
+              <span class="flow-stage">{stageLabel(ev.stage)}</span>
+              {#if ev.chat}
+                <span class="flow-chat">[{ev.chat}]</span>
+              {/if}
               <span class="flow-text">{ev.text}</span>
             </div>
           {/each}
@@ -949,6 +1828,35 @@
           跳过: 黑名单 {stats.today.blacklist_skips || 0} · 群聊未@ {stats.today.group_skips || 0} · 死循环 {stats.today.dead_loops || 0} · 防抖 {stats.today.dedup_skips || 0}
         </div>
       {/if}
+
+      <!-- A30-6 计量: 老板 9/3 拍板"用户用不着看" — UI 撤除, 数据仍记 stats.json 供开发侧对账 -->
+
+      <!-- v3.1 老板 8/28 拍"完整全部执行并检验": 联系人会话画像 -->
+      <div class="flow flow-profile">
+        <div class="section-title">联系人画像 <span class="profile-count">({profiles.length})</span></div>
+        {#if profiles.length === 0}
+          <div class="empty">暂无画像。开始聊天后 AI 会自动生成 (聊 5/10/20 轮触发刷新)</div>
+        {:else}
+          {#each profiles.slice(0, 8) as p (p.chat_id)}
+            <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profile || ""; profileNote = ""; }}>
+              <div class="profile-info">
+                <span class="profile-name">{p.chat_id.replace(/^wechat:/, '')}</span>
+                <span class="profile-count-tag">{p.message_count} 轮</span>
+              </div>
+              <div class="profile-preview">
+                {#if p.ai_profile}
+                  {p.ai_profile.slice(0, 50)}{p.ai_profile.length > 50 ? '...' : ''}
+                {:else}
+                  <span class="hint">暂无 AI 画像</span>
+                {/if}
+              </div>
+              {#if p.user_profile}
+                <div class="profile-supplement">📝 {p.user_profile.slice(0, 30)}{p.user_profile.length > 30 ? '...' : ''}</div>
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </div>
 
       <!-- 底部状态条 (对标 .NET 8/23 WinForms 状态栏) -->
       <div class="status-bar">
@@ -964,6 +1872,80 @@
         <span class="status-bar-sep">|</span>
         <span class="status-bar-item">命中 {(stats.today.hit_rate || 0).toFixed(0)}%</span>
       </div>
+    </section>
+
+  {:else if page === "contacts"}
+    <!-- v5.18 (老板 8/31 18:35+ 拍板): 联系人菜单项 - 客户可手动维护联系人画像
+         支持手动添加新联系人 (无需聊天触发), 编辑身份/爱好/职业等基本信息, 删除联系人 -->
+    <section class="contacts-section">
+      <div class="section-title">联系人画像</div>
+      <p class="hint">手动维护联系人基本信息 (身份 / 爱好 / 职业 / 备注)。AI 也会在聊天 5/10/20 轮后自动生成画像。</p>
+
+      <!-- 添加联系人按钮 -->
+      <div style="margin-bottom: 12px;">
+        {#if !contactCreating}
+          <button class="btn btn-secondary btn-sm" onclick={() => { contactCreating = true; contactNewId = ""; contactNewProfile = ""; }}>
+            + 添加联系人
+          </button>
+        {:else}
+          <div class="card" style="padding: 12px;">
+            <div class="card-title" style="font-size: 13px; margin-bottom: 8px;">新建联系人</div>
+            <input
+              type="text"
+              bind:value={contactNewId}
+              placeholder="联系人名称 (例如: 李女士 / 张老板)"
+              style="width: 100%; padding: 6px 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 4px;"
+            />
+            <textarea
+              bind:value={contactNewProfile}
+              placeholder="基本信息 (身份 / 爱好 / 职业 / 备注)&#10;例如: 工程师, 35岁, 喜欢户外运动, 已复购3次"
+              rows="3"
+              style="width: 100%; padding: 6px 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 4px; resize: vertical; font-family: var(--font);"
+            ></textarea>
+            <div style="display: flex; gap: 6px;">
+              <button class="btn btn-primary btn-sm" onclick={saveNewContact}>保存</button>
+              <button class="btn btn-secondary btn-sm" onclick={() => { contactCreating = false; }}>取消</button>
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      {#if contactNote}
+        <div class="note" style="margin-bottom: 12px;">{contactNote}</div>
+      {/if}
+
+      <!-- 联系人列表 -->
+      {#if profiles.length === 0}
+        <div class="empty" style="padding: 24px; text-align: center; color: var(--text-hint);">
+          暂无联系人。点击上方"+ 添加联系人"手动创建。
+        </div>
+      {:else}
+        <div class="card-grid">
+          {#each profiles as p (p.chat_id)}
+            <div class="card">
+              <div class="card-icon"><Icon name="persona" size={20} /></div>
+              <div class="card-title">{p.chat_id.replace(/^wechat:/, '')}</div>
+              <div class="card-desc">
+                {#if p.ai_profile}
+                  AI: {p.ai_profile.slice(0, 60)}{p.ai_profile.length > 60 ? '...' : ''}
+                {:else}
+                  <span class="hint">暂无 AI 画像</span>
+                {/if}
+              </div>
+              {#if p.user_profile}
+                <div class="card-desc" style="color: var(--accent); font-size: 12px;">
+                  老板补充: {p.user_profile.slice(0, 40)}{p.user_profile.length > 40 ? '...' : ''}
+                </div>
+              {/if}
+              <div class="card-meta">{p.message_count || 0} 轮</div>
+              <div style="display: flex; gap: 4px; margin-top: 6px;">
+                <button class="btn btn-secondary btn-sm" onclick={() => editContact(p)}>编辑</button>
+                <button class="btn btn-danger btn-sm" onclick={() => deleteContact(p.chat_id)}>删除</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </section>
 
   {:else if page === "rules"}
@@ -1008,12 +1990,12 @@
           <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
           <span class="rule-card-title">严格白名单模式</span>
           <label class="rule-switch">
-            <input type="checkbox" bind:checked={rules.strictWhitelist} onchange={saveRules} />
+            <input type="checkbox" bind:checked={rules.strict_whitelist} onchange={saveRules} />
             <span class="rule-switch-slider"></span>
           </label>
         </div>
         <p class="rule-card-desc">开启后，仅对白名单联系人自动回复；非白名单一律不回复 (默认关闭 = 全部回复)</p>
-        {#if rules.strictWhitelist}
+        {#if rules.strict_whitelist}
           <div class="rule-warn">当前白名单共 {whitelist.length} 人，未在白名单的客户将被跳过</div>
         {/if}
       </div>
@@ -1024,39 +2006,37 @@
           <span class="rule-card-icon"><Icon name="folder" size={18} /></span>
           <span class="rule-card-title">工作时段</span>
           <label class="rule-switch">
-            <input type="checkbox" bind:checked={rules.timeWindow.enabled} onchange={saveRules} />
+            <input type="checkbox" bind:checked={rules.time_window.enabled} onchange={saveRules} />
             <span class="rule-switch-slider"></span>
           </label>
         </div>
         <p class="rule-card-desc">仅在指定时段自动回复，其他时段静默 (避免深夜打扰)</p>
-        {#if rules.timeWindow.enabled}
+        {#if rules.time_window.enabled}
           <div class="rule-time-row">
             <span class="rule-time-label">开始</span>
-            <input class="rule-input rule-input-time" type="time" bind:value={rules.timeWindow.start} onchange={saveRules} />
+            <input class="rule-input rule-input-time" type="time" bind:value={rules.time_window.start} onchange={saveRules} />
             <span class="rule-time-label">结束</span>
-            <input class="rule-input rule-input-time" type="time" bind:value={rules.timeWindow.end} onchange={saveRules} />
+            <input class="rule-input rule-input-time" type="time" bind:value={rules.time_window.end} onchange={saveRules} />
           </div>
         {/if}
       </div>
-    </section>
 
-  {:else if page === "persona"}
-    <section>
-      <div class="section-title">人设</div>
-      <p class="hint">选择 AI 的说话风格</p>
-      <div class="card-grid">
-        {#each personas as p}
-          <button class="card card-select {p.id === activePersona?.id ? 'active' : ''}" onclick={() => setPersona(p.id)}>
-            <div class="card-icon"><Icon name="persona" size={20} /></div>
-            <div class="card-title">{p.name}</div>
-            <div class="card-desc">{p.scene}</div>
-          </button>
-        {/each}
+      <!-- 规则 4: 回复节奏 (A27 老板拍板 D8) -->
+      <div class="rule-card">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="gear" size={18} /></span>
+          <span class="rule-card-title">回复节奏</span>
+        </div>
+        <p class="rule-card-desc">从容自然 = 按真人打字速度稍作停顿再回 (默认)；快速响应 = 缩短等待，适合接待高峰</p>
+        <div class="rule-time-row">
+          <button class="rule-input" class:active={replyPace === "natural"} onclick={() => setReplyPace("natural")}>从容自然</button>
+          <button class="rule-input" class:active={replyPace === "fast"} onclick={() => setReplyPace("fast")}>快速响应</button>
+        </div>
       </div>
     </section>
 
   {:else if page === "account"}
-    <!-- 老板 8/27 17:14+ 拍板: 账号页 (账号/有效期/推荐码/剩余时长/套餐/推荐人数/奖励时长) -->
+<!-- 老板 8/27 17:14+ 拍板: 账号页 (账号/有效期/推荐码/剩余时长/套餐/推荐人数/奖励时长) -->
     <section>
       <div class="section-title">账号</div>
       <div class="account-detail">
@@ -1076,28 +2056,186 @@
       {#if account?.referral_code}
         <p class="hint">把推荐码分享给朋友, 朋友购买套餐后双方都获得奖励时长</p>
       {/if}
+
+      <!-- 老板 8/28 16:25+ 拍板: 账号页加未激活说明 (主页不放横幅, 详情只在这里看) -->
+      {#if !licenseActive}
+        <div class="account-status-card account-status-inactive">
+          <div class="account-status-title">当前为「未激活」状态</div>
+          <p class="account-status-desc">
+            自动回复使用<strong>预设模板（兜底回复）</strong>，不是 AI 智能回复。
+            激活套餐后, 自动回复将启用真正的 AI 智能回复（基于您配置的提示词 + 知识库 + LLM）。
+          </p>
+          <p class="account-status-desc">
+            <strong>什么是兜底回复？</strong><br/>
+            • 命中本地知识库（资料）时, 直接发送资料里的预设答案<br/>
+            • 未命中知识库时, 发送通用友好话术（如"您好, 客服稍后回复"）<br/>
+            • 不调用任何 LLM, 完全本地运行, 不消耗云端额度
+          </p>
+          <p class="account-status-desc">
+            <strong>激活后</strong>：每条消息都会调 AI 实时生成回复, 支持多轮上下文、个性化人设、行业知识库匹配等。
+          </p>
+          <button class="btn btn-primary account-status-btn" onclick={() => { page = "plans"; }}>立即激活套餐</button>
+        </div>
+      {:else}
+        <div class="account-status-card account-status-active">
+          <div class="account-status-title">当前为「已激活」状态</div>
+          <p class="account-status-desc">
+            AI 智能回复已启用。所有自动回复由本地 LLM（您配置的 AI 服务商）实时生成,
+            支持多家主流 AI 模型、知识库匹配、人设风格、上下文记忆。
+          </p>
+        </div>
+      {/if}
     </section>
 
   {:else if page === "kb"}
     <section>
       <div class="section-title">资料</div>
-      <!-- 老板 8/27 17:14+ 拍板: 资料 = 知识库, 手动添加结构化文字 KB -->
+      <!-- A20(老板 9/3 拍板): 统一"方案/知识库"叙事 -->
+      <p class="hint">
+        方案 = AI 是谁（人设 + 行业话术，一键整套切换）；知识库 = AI 的记忆，回复时永远参考它、用自己的口吻作答。优先级：你手写的 &gt; 它学到的 &gt; 方案预装的 &gt; 通用基础。
+      </p>
+
+      <!-- A40: 词库坐标检索 (embedding) — 状态 + 测试问题 -->
+      <div class="kb-group">
+        <div class="kb-group-h">
+          <span class="kb-group-title">🧠 词库坐标检索</span>
+          <span class="kb-group-hint">
+            {#if embedIndexedCount === null}
+              状态加载中...
+            {:else}
+              已索引 {embedIndexedCount} 条 · 双路并行 (关键词 + 语义) · 云端 DashScope text-embedding-v3
+            {/if}
+          </span>
+          <button class="btn btn-secondary btn-sm" style="margin-left:auto" onclick={rebuildEmbedIndex} disabled={embedRebuilding}>
+            {embedRebuilding ? "重建中..." : "重建索引"}
+          </button>
+        </div>
+        <div class="card" style="display:flex; gap:8px; align-items:center; padding:10px 14px;">
+          <input
+            type="text"
+            placeholder="输入问题,看 top-5 候选 + 相似度 (云端算 embedding, 3s 超时)"
+            bind:value={embedTestQuery}
+            onkeydown={(e) => e.key === "Enter" && testEmbedSearch()}
+            style="flex:1;"
+          />
+          <button class="btn btn-primary btn-sm" onclick={testEmbedSearch} disabled={!embedTestQuery.trim() || embedTesting}>
+            {embedTesting ? "查询中..." : "测试"}
+          </button>
+        </div>
+        {#if embedTestResults.length > 0}
+          <div class="embed-results">
+            {#each embedTestResults as r, idx}
+              <div class="embed-result">
+                <div class="embed-meta">#{idx+1} 相似度 {(r.score * 100).toFixed(1)}% · {r.source_ref}</div>
+                <div class="embed-q">问: {r.q}</div>
+                <div class="embed-a">答: {r.a}</div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if embedTestNote}
+          <p class="hint">{embedTestNote}</p>
+        {/if}
+      </div>
+
+      <!-- 行业套包 (kb_pack): 三选一激活; 列表完全由 kb_pack_list_available 驱动, 未来加新行业包无需改前端 -->
+      <div class="kb-group">
+        <div class="kb-group-h">
+          <span class="kb-group-title">行业套包</span>
+          <span class="kb-group-hint">选择行业方案：话术 + 人设一键换；下方知识库始终作为 AI 的参考</span>
+        </div>
+        <div class="card-grid">
+          <!-- A19 方案卡: 通用基础 = 第 8 张卡, "卸载行业包"被它取代 -->
+          <div class="card card-select {!kbPacks.some(x => x.active) ? 'active' : ''}" style="cursor: default;">
+            <div class="card-title">通用基础方案</div>
+            <div class="card-desc">通用话术 + 基础客服人设，未选行业时的默认方案</div>
+            <div class="card-meta">人设: {personaName(kbGenericPersona || "weike_ai") || "微信 AI 客服"}</div>
+            <div class="card-actions">
+              {#if !kbPacks.some(x => x.active)}
+                <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>
+              {:else}
+                <button class="btn btn-primary btn-sm" onclick={unloadKbPack} disabled={kbPackBusy}>
+                  {kbPackBusy ? "切换中…" : "启用"}
+                </button>
+              {/if}
+              <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "generic", picking: false }}>人设 ▾</button>
+            </div>
+          </div>
+          {#each kbPacks as p (p.industry)}
+            <div class="card card-select {p.active ? 'active' : ''}" style="cursor: default;">
+              <div class="card-title">{p.name}</div>
+              <div class="card-desc">{p.description}</div>
+              <div class="card-meta">{p.entry_count} 条 · 人设: {personaName(kbPackOverrides[p.industry] || p.persona_id) || "包内置"}</div>
+              <div class="card-actions">
+                {#if p.active}
+                  <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>
+                {:else}
+                  <button class="btn btn-primary btn-sm" onclick={() => applyKbPack(p)} disabled={kbPackBusy}>
+                    {kbPackBusy ? "切换中…" : "启用"}
+                  </button>
+                {/if}
+                <button class="btn btn-secondary btn-sm" onclick={() => openPackEditor(p)}>条目管理</button>
+                <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "industry", industry: p.industry, picking: false }}>人设 ▾</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+        {#if kbPacks.length === 0}
+          <div class="empty-sm">暂无可用行业套包</div>
+        {/if}
+        {#if kbPackNote}<div class="row" style="margin-top: 10px; margin-bottom: 0;"><span class="hint" style="margin: 0;">{kbPackNote}</span></div>{/if}
+      </div>
+
+      <!-- A13-2: AI 建议 (kb_suggest): 未命中问答对自动积累, 采纳后永久进 auto 知识库 -->
+      <div class="kb-group">
+        <div class="kb-group-h">
+          <span class="kb-group-title">AI 建议</span>
+          <span class="kb-group-hint">客户问了、知识库没答上的问题会攒在这里；点采纳 → 永久进入知识库（来源: 它学到的）</span>
+        </div>
+        <div class="card-grid" style="grid-template-columns: 1fr;">
+          {#each kbSuggestions as s (s.id)}
+            <div class="card" style="cursor: default;">
+              <div class="card-title">「{s.q}」</div>
+              <div class="card-meta">{#if s.count >= 3}高频 · {/if}问了 {s.count} 次 · {sugRelTime(s.last_seen)}</div>
+              <div class="card-desc" title={s.a}>{sugTrunc(s.a)}</div>
+              <div class="card-actions">
+                <button class="btn btn-primary btn-sm" onclick={() => adoptSuggestion(s)}
+                        disabled={adoptingId !== null}>
+                  {adoptingId === s.id ? "生成中…" : "采纳"}
+                </button>
+                <button class="btn btn-secondary btn-sm" onclick={() => ignoreSuggestion(s)}
+                        disabled={adoptingId !== null}>忽略</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+        {#if kbSuggestions.length === 0}
+          <div class="empty-sm">客户问了 AI 没把握的问题，会自动攒在这里</div>
+        {/if}
+        {#if kbSugNote}<p class="hint" style="margin: 8px 0 0;">{kbSugNote}</p>{/if}
+      </div>
+
+      <!-- 老板 8/27 17:14+ 拍板: 资料 = 知识库, 手动添加结构化文字 KB; A20 统一叙事 -->
       <div class="kb-add-card">
-        <div class="sub-title">添加资料 (问题 + 答案)</div>
+        <div class="sub-title">教 AI 一条知识（问题 + 答案）</div>
         <input bind:value={kbQInput} placeholder="问题, 如: 你们的退货政策是什么" />
         <textarea bind:value={kbAInput} rows="3" placeholder="答案, 如: 支持7天无理由退货, 请在收到商品后联系客服"></textarea>
         <div class="row">
-          <button class="btn btn-primary" onclick={addManualKb}>保存</button>
+          <button class="btn btn-primary" onclick={addManualKb}>保存到知识库</button>
           <button class="btn btn-secondary" onclick={loadKb}>刷新</button>
           {#if kbNote}<span class="hint">{kbNote}</span>{/if}
         </div>
+        <p class="hint" style="margin: 8px 0 0;">保存后进入知识库（来源: 你手写的，优先级最高）。素材页上传图片/文件、AI 建议点采纳，也会进入同一个知识库。</p>
       </div>
-      <div class="sub-title">已保存 ({kbGeneral.length + kbAuto.length})</div>
+
+      <!-- A16(老板 9/3): 内置方法论/内置业务兜底两组已整体移除 (63 条不再加载, 见 kb.rs A16 注释) -->
+
+      <div class="sub-title">知识库 · 我教它的 ({kbGeneral.length + kbAuto.length})</div>
       {#each kbGeneral as e}
         <div class="kb-item">
           <div class="kb-q">{e.q}</div>
           <div class="kb-a">{e.a}</div>
-          <div class="kb-tag">手动</div>
+          <div class="kb-tag">手写</div>
           <button class="btn btn-danger btn-sm" onclick={() => removeManualKb(e.q)}>删除</button>
         </div>
       {/each}
@@ -1105,36 +2243,120 @@
         <div class="kb-item">
           <div class="kb-q">{e.q}</div>
           <div class="kb-a">{e.a}</div>
-          <div class="kb-tag">自动学习</div>
+          <div class="kb-tag">学到</div>
         </div>
       {/each}
       {#if kbGeneral.length + kbAuto.length === 0}
-        <div class="empty">暂无资料。可在上方手动添加, 或在素材页上传图片/文件自动学习</div>
+        <div class="empty">知识库还空着。可在上方手写, 或在素材页上传图片/文件让 AI 学, AI 建议点采纳也会进这里</div>
       {/if}
     </section>
 
   {:else if page === "media"}
     <section>
       <div class="section-title">素材</div>
-      <p class="hint">上传图片/文件，AI 自动学习并可按需发送</p>
-      <div class="row">
-        <button class="btn btn-primary" onclick={uploadMedia} disabled={uploadBusy}>
-          {uploadBusy ? "学习中..." : "上传素材"}
-        </button>
+      <div class="row" style="margin-bottom: 8px;">
+        <button class="btn btn-sm" class:btn-primary={mediaTab === "learn"} onclick={() => { mediaTab = "learn"; refreshMedia(); }}>资料学习</button>
+        <button class="btn btn-sm" class:btn-primary={mediaTab === "send"} onclick={() => { mediaTab = "send"; refreshMedia(); }}>发送资料</button>
       </div>
       {#if uploadNote}<div class="note">{uploadNote}</div>{/if}
+      {#if mediaTab === "learn"}
+      <p class="hint">上传图片/PDF/Word 等资料 → AI 自动拆成一条条"事实卡"（一卡一个价格/规格/时间）→ 您在下面核对确认 → 确认后才会用于回复。数字对不上的卡会红字提醒。</p>
+      <div class="row">
+        <button class="btn btn-primary" onclick={() => uploadMedia("learn")} disabled={uploadBusy}>
+          {uploadBusy ? "学习中..." : "上传学习素材"}
+        </button>
+      </div>
       <div class="card-grid">
         {#each mediaItems as m}
-          <div class="card">
-            <div class="card-icon"><Icon name="folder" size={20} /></div>
+          <div class="card" class:card-missing={m.file_missing}>
+            <div class="card-icon"><Icon name={m.file_missing ? "warn" : "folder"} size={20} /></div>
             <div class="card-title">{m.filename}</div>
             <div class="card-desc">{m.kb_q || "学习中..."}</div>
+            <!-- v5.14 (老板 8/31 16:56+ 拍板): 文件丢失提示 + 修复建议 -->
+            {#if m.file_missing}
+              <div class="card-warn">⚠️ 源文件已丢失，请重新上传</div>
+            {/if}
             <button class="btn btn-danger btn-sm" onclick={() => deleteMedia(m.source_ref)}>删除</button>
           </div>
         {/each}
       </div>
       {#if mediaItems.length === 0}
         <div class="empty">暂无素材</div>
+      {/if}
+
+      <!-- A29: 事实卡核对向导 -->
+      {#if pendingCards.length > 0}
+        <div class="section-title" style="margin-top: 24px;">待核对事实卡 ({pendingCards.length})</div>
+        <p class="hint">逐条确认后才能用于自动回复；数字存疑的卡必须先修正才能采纳。</p>
+        {#if factNote}<div class="note">{factNote}</div>{/if}
+        {#each pendingGroups as [ref, cards]}
+          {@const fname = (ref.split('/').pop() || ref).replace(/^doc:/, '').replace(/^image:/, '')}
+          <div class="card" style="margin-bottom: 12px; padding: 12px;">
+            <div class="row" style="justify-content: space-between; align-items: center;">
+              <div class="card-title" style="margin: 0;">来源: {fname}</div>
+              <button class="btn btn-danger btn-sm" onclick={() => discardDoc(ref)}>整份丢弃</button>
+            </div>
+            <div class="list" style="margin-top: 8px;">
+              {#each cards as c}
+                <div class="list-item" style="flex-direction: column; align-items: stretch;">
+                  {#if factEditing && factEditing.id === c.id}
+                    <div class="row" style="gap: 6px; flex-wrap: wrap;">
+                      <input class="rule-input" bind:value={factEditing.topic} placeholder="主题" style="width: 130px;" />
+                      <input class="rule-input" bind:value={factEditing.attr} placeholder="属性" style="width: 90px;" />
+                      <input class="rule-input" bind:value={factEditing.value} placeholder="值" style="flex: 1; min-width: 160px;" />
+                      <button class="btn btn-primary btn-sm" onclick={saveEdit} disabled={factBusyId === c.id}>保存</button>
+                      <button class="btn btn-sm" onclick={() => factEditing = null}>取消</button>
+                    </div>
+                  {:else}
+                    <div class="row" style="justify-content: space-between; align-items: center; gap: 8px;">
+                      <div style="flex: 1;">
+                        <strong>{c.topic}</strong> · {c.attr}：<span style={c.num_ok ? "" : "color: var(--danger); font-weight: 600;"}>{c.value}</span>
+                        {#if !c.num_ok}<span style="color: var(--danger);">（数字与原文对不上，请修正）</span>{/if}
+                        {#if c.aliases && c.aliases.length}<div class="hint" style="margin: 2px 0 0;">也叫: {c.aliases.join("、")}</div>{/if}
+                        {#if c.source}<div class="hint" style="margin: 0;">出处: {c.source} · 置信 {Math.round(c.conf * 100)}%</div>{/if}
+                      </div>
+                      <div class="row" style="gap: 6px;">
+                        <button class="btn btn-primary btn-sm" onclick={() => confirmCard(c.id)} disabled={factBusyId === c.id || !c.num_ok}>对</button>
+                        <button class="btn btn-sm" onclick={() => startEdit(c)}>改</button>
+                        <button class="btn btn-danger btn-sm" onclick={() => discardCard(c.id)} disabled={factBusyId === c.id}>删</button>
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/each}
+      {/if}
+      {:else}
+      <p class="hint">客户索要资料（公司介绍/产品彩页/公开价格表/客户须知等）时，AI 自动向客户发送这里的文件。<b>发送素材不参与学习</b>；学习资料请传"资料学习"库。</p>
+      <div class="row">
+        <button class="btn btn-primary" onclick={() => uploadMedia("send")} disabled={uploadBusy}>
+          {uploadBusy ? "登记中..." : "上传发送素材"}
+        </button>
+      </div>
+      {#if uploadNote}<div class="note">{uploadNote}</div>{/if}
+      <div class="card-grid">
+        {#each sendItems as m}
+          <div class="card">
+            <div class="card-icon"><Icon name="folder" size={20} /></div>
+            <div class="card-title">{m.filename}</div>
+            {#if editingSendRef === m.source_ref}
+              <div class="row" style="margin-top: 6px;">
+                <input class="input" style="flex: 1;" bind:value={sendDescDraft} placeholder="场景说明: 什么情况下发这份, 如 公司简介/彩页/公开价" />
+                <button class="btn btn-primary btn-sm" onclick={() => saveSendDesc(m.source_ref)}>保存</button>
+              </div>
+            {:else}
+              <div class="card-desc">{m.kb_q}</div>
+              <button class="btn btn-sm" onclick={() => { editingSendRef = m.source_ref; sendDescDraft = m.kb_q; }}>改场景说明</button>
+            {/if}
+            <button class="btn btn-danger btn-sm" onclick={() => deleteMedia(m.source_ref)}>删除</button>
+          </div>
+        {/each}
+      </div>
+      {#if sendItems.length === 0}
+        <div class="empty">发送库还是空的。客户索要的公司介绍/彩页/公开价格表等文件传这里</div>
+      {/if}
       {/if}
     </section>
 
@@ -1183,25 +2405,56 @@
   {:else if page === "plans"}
     <section>
       <div class="section-title">购买套餐</div>
-      <p class="hint">选择套餐并使用微信扫码支付，支付成功后自动激活</p>
-
+      <p class="hint">微信扫码支付，支付成功立即到账，无须重启。上传价目表/产品手册，AI 自动拆成一条条可核对的事实卡——报价数字对不上会红字提醒。</p>
       {#if plans.length === 0}
         <div class="empty">套餐加载中...</div>
       {:else}
+        {@const byId = Object.fromEntries(plans.map(p => [p.id, p]))}
+        {#if quota && quota.tier !== "无限版"}
+          <div class="quota-pack">
+            <div><b>加油包 ¥19.8 / 700 条</b><div class="hint">当月有效 · 不受周窗口限制 · 相当于标准版一周用量，救急够厚</div></div>
+            <button class="btn btn-primary btn-sm" disabled={payBusy} onclick={() => buyPlan("pack700")}>购买加油包</button>
+          </div>
+        {/if}
+        <div class="year-block">
+          <div class="year-tag">年卡 · 只付半年钱</div>
+          <div class="year-cards">
+            {#each ["std_yearly", "pro_yearly", "unl_yearly"] as pid}
+              {@const p = byId[pid]}
+              {#if p}
+                <div class="plan-card year" class:selected={selectedPlan === pid} class:hot={pid === "pro_yearly"} onclick={() => selectedPlan = pid}>
+                  {#if pid === "pro_yearly"}<div class="plan-badge">超值首选</div>{/if}
+                  <div class="plan-name">{p.tier}年卡</div>
+                  <div class="plan-price">¥{p.price}</div>
+                  <div class="plan-days">折合每月 ¥{(p.price / 12).toFixed(2)} · {p.quota}</div>
+                </div>
+              {/if}
+            {/each}
+          </div>
+        </div>
         <div class="plans-grid">
           {#each plans as p}
-            <div class="plan-card" class:selected={selectedPlan === p.id} onclick={() => selectedPlan = p.id}>
-              <div class="plan-name">{p.name}</div>
-              <div class="plan-price">¥{p.price}</div>
-              <div class="plan-days">{p.days} 天</div>
-              <div class="plan-label">{p.label}</div>
-            </div>
+            {#if p.id !== "pack700" && !p.id.endsWith("yearly")}
+              <div class="plan-card" class:selected={selectedPlan === p.id} onclick={() => selectedPlan = p.id}>
+                <div class="plan-name">{p.tier} · {p.period}</div>
+                <div class="plan-price">¥{p.price}</div>
+                <div class="plan-label">{p.label}</div>
+              </div>
+            {/if}
           {/each}
         </div>
         {#if authErr}<div class="auth-err">{authErr}</div>{/if}
         <button class="auth-btn primary buy-btn" disabled={payBusy} onclick={() => buyPlan(selectedPlan)}>
-          {payBusy ? "创建订单中..." : `立即购买 ${plans.find(p => p.id === selectedPlan)?.name}`}
+          {payBusy ? "创建订单中..." : `立即购买 ${plans.find(p => p.id === selectedPlan)?.label || ""}`}
         </button>
+        <details class="plan-faq">
+          <summary>额度规则说明</summary>
+          <p>· 每周额度按开通日每 7 天释放，当周未用完不累计；月额度为硬顶</p>
+          <p>· 只计 AI 智能回复条数；知识库直答、寒暄、留言模式不扣条数</p>
+          <p>· 额度用完自动转知识库直答，客户提问照常回答，周/月自动刷新</p>
+          <p>· 资料学习：标准 2 万字+15 图/月，专业 8 万字+50 图/月，年卡再 +50%</p>
+          <p>· 年卡 7 天内且用量未超 50 条可退</p>
+        </details>
         <p class="plans-tip">支付完成后套餐自动激活，无须刷新页面</p>
       {/if}
     </section>
@@ -1260,6 +2513,29 @@
           <button class="btn btn-secondary" onclick={testConnect}>测试连接</button>
         </div>
       </div>
+      <!-- A24(老板 9/3): 问题反馈 — 收集日志+截图, 发邮件给技术支持 -->
+      <div class="card">
+        <div class="setting-row">
+          <span>问题反馈</span>
+          <span class="hint">遇到异常? 收集日志包发给我们, 方便定位问题</span>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" onclick={collectReport}>收集日志</button>
+          <button class="btn btn-secondary" onclick={openMail}>写邮件反馈</button>
+        </div>
+        {#if reportNote}<p class="hint" style="margin: 8px 0 0;">{reportNote}{#if reportDir} — 已尝试打开文件夹, 请把里面的文件作为附件发到 22109906@qq.com{/if}</p>{/if}
+      </div>
+      <!-- A23: 用户协议与隐私政策查看入口 -->
+      <div class="card">
+        <div class="setting-row">
+          <span>用户协议与隐私</span>
+          <span class="hint">数据本地存储; 消息文本仅用于生成回复</span>
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary" onclick={() => legalDlg = "user"}>用户协议</button>
+          <button class="btn btn-secondary" onclick={() => legalDlg = "privacy"}>隐私政策</button>
+        </div>
+      </div>
       {#if settingNote}<div class="note">{settingNote}</div>{/if}
       <div class="card">
         <div class="setting-row">
@@ -1281,20 +2557,8 @@
     </section>
   {/if}
 
-  <!-- 底部功能入口 (7 个, v5.3 加黑名单) -->
-  <nav class="bottom-nav">
-    <button class:active={page === "home"} onclick={() => page = "home"}><Icon name="home" size={18} />工作台</button>
-    <button class:active={page === "rules"} onclick={() => page = "rules"}><Icon name="book" size={18} />规则</button>
-    <button class:active={page === "persona"} onclick={() => page = "persona"}><Icon name="persona" size={18} />人设</button>
-    <button class:active={page === "kb"} onclick={() => page = "kb"}><Icon name="book" size={18} />资料</button>
-    <button class:active={page === "media"} onclick={() => page = "media"}><Icon name="folder" size={18} />素材</button>
-    <button class:active={page === "whitelist"} onclick={() => page = "whitelist"}><Icon name="shield" size={18} />白名单</button>
-    <button class:active={page === "blacklist"} onclick={() => page = "blacklist"}><Icon name="shield" size={18} />黑名单</button>
-    {#if !account?.active}
-      <button class:active={page === "plans"} onclick={() => page = "plans"} class="highlight"><Icon name="cart" size={18} />购买套餐</button>
-    {/if}
-    <button class:active={page === "settings"} onclick={() => page = "settings"}><Icon name="gear" size={18} />设置</button>
-  </nav>
+  </div><!-- /mgr-content -->
+  </div><!-- /mgr-body -->
 
   <!-- X 关闭确认弹窗 (老板 8/25 12:33+ 拍板: 最小化/退出 + 记住选择) -->
   {#if closeDialog}
@@ -1310,6 +2574,139 @@
           <button class="btn btn-secondary close-btn" onclick={() => chooseClose("minimize")}>最小化</button>
           <button class="btn btn-danger close-btn" onclick={() => chooseClose("exit")}>退出</button>
         </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v3.1 老板 8/28 拍"完整全部执行并检验": 联系人画像编辑弹窗 -->
+  {#if profileEditing}
+    {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+    <div class="close-overlay" onclick={() => profileEditing = null}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+        <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+        <div class="close-text" style="text-align: left;">
+          <div class="profile-section-label">AI 自动总结 ({profileObj.message_count || 0} 轮)</div>
+          <div class="profile-ai-box">{profileObj.ai_profile || '暂无 AI 画像。点击下方"刷新"按钮生成。'}</div>
+          <button class="btn btn-secondary btn-sm" style="margin-top: 8px;" onclick={() => refreshProfileAi(profileEditing)}>刷新 AI 画像</button>
+        </div>
+        <div class="profile-section-label" style="margin-top: 16px;">老板手动补充</div>
+        <textarea bind:value={profileUserInput} rows="3" placeholder="如: 已下单未付款 / 关注外观颜色 / 复购客户"></textarea>
+        <div class="close-actions" style="margin-top: 12px;">
+          <button class="btn btn-primary" onclick={saveProfileUser}>保存补充</button>
+          <button class="btn btn-secondary" onclick={() => profileEditing = null}>关闭</button>
+        </div>
+        {#if profileNote}<div class="note">{profileNote}</div>{/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- v3.1: 人设编辑器弹窗 -->
+  {#if personaEditing}
+    <div class="close-overlay" onclick={() => personaEditing = null}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+        <div class="close-title">{personaEditing._copy ? '复制人设 (另存为自定义)' : '编辑自定义人设'}</div>
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          <input bind:value={personaEditing.name} placeholder="人设名称" />
+          <input bind:value={personaEditing.scene} placeholder="场景 (如: 销售 / 客服)" />
+          <input bind:value={personaEditing.description} placeholder="一句话描述" />
+          <textarea bind:value={personaEditing.system_prompt} rows="12" placeholder="系统提示词 (已预填通用客服底稿, 可自由修改)"></textarea>
+          <!-- v5.14 (老板 8/31 16:56+ 拍板): 字数限制 5000 → 1000 -->
+          <div class="hint" style:color={(personaEditing.system_prompt.length > 1000) ? 'var(--danger)' : 'var(--text-3)'}>
+            {personaEditing.system_prompt.length}/1000 字 {(personaEditing.system_prompt.length > 1000) ? '⚠️ 超过限制, 无法保存' : ''}
+          </div>
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-primary" onclick={savePersonaEditor} disabled={personaEditing.system_prompt.length > 1000}>保存</button>
+          <button class="btn btn-secondary" onclick={() => personaEditing = null}>取消</button>
+        </div>
+        {#if personaEditing._applyPack}<div class="hint">保存后将自动应用为该方案的人设</div>{/if}
+        {#if personaNote}<div class="note">{personaNote}</div>{/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- A19 方案卡: 人设弹层 (编辑此人设 / 换风格 / 恢复默认) -->
+  {#if packPersonaDlg}
+    <div class="close-overlay" onclick={() => packPersonaDlg = null}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(680px, 90vw);">
+        <div class="close-title">
+          方案人设 — {packPersonaDlg.kind === "generic" ? "通用基础方案" : (kbPacks.find(p => p.industry === packPersonaDlg.industry)?.name || "")}
+        </div>
+        <div class="hint" style="margin-bottom: 8px;">
+          当前人设: {personaName(planPersonaId(packPersonaDlg)) || "未设置"}
+        </div>
+        <div class="row">
+          <button class="btn btn-primary btn-sm" onclick={editDlgPersona}>编辑此人设</button>
+          <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg.picking = !packPersonaDlg.picking}>
+            {packPersonaDlg.picking ? "收起列表" : "换个风格…"}
+          </button>
+          {#if packPersonaDlg.kind === "industry" && kbPackOverrides[packPersonaDlg.industry]}
+            <button class="btn btn-secondary btn-sm" onclick={resetDlgPersona}>恢复包默认</button>
+          {/if}
+        </div>
+        {#if packPersonaDlg.picking}
+          <div style="max-height: 40vh; overflow-y: auto; margin-top: 10px;">
+            <div class="sub-title">通用人设</div>
+            {#each personas.filter(p => p.is_builtin && !p.id.startsWith("pack_")) as p (p.id)}
+              <div class="kb-item">
+                <div class="kb-q">{p.name}</div>
+                <div class="kb-a">{p.scene}</div>
+                <button class="btn btn-secondary btn-sm" onclick={() => pickDlgPersona(p.id)}>选这个</button>
+              </div>
+            {/each}
+            <div class="sub-title" style="margin-top: 10px;">我的自定义</div>
+            {#if personas.filter(p => !p.is_builtin && !p.id.startsWith("pack_")).length === 0}
+              <div class="empty-sm">还没有自定义人设，可点下方按钮从底稿新建</div>
+            {:else}
+              {#each personas.filter(p => !p.is_builtin && !p.id.startsWith("pack_")) as p (p.id)}
+                <div class="kb-item">
+                  <div class="kb-q">{p.name}</div>
+                  <div class="kb-a">{p.scene}</div>
+                  <button class="btn btn-secondary btn-sm" onclick={() => pickDlgPersona(p.id)}>选这个</button>
+                  <button class="btn btn-danger btn-sm" onclick={() => removeDlgCustom(p.id)}>删除</button>
+                </div>
+              {/each}
+            {/if}
+            <div class="row" style="margin-top: 8px;">
+              <button class="btn btn-secondary btn-sm" onclick={newDlgCustom}>+ 新建自定义（带底稿，保存后自动应用）</button>
+            </div>
+          </div>
+        {/if}
+        <div class="hint" style="margin-top: 8px;">
+          启用方案时话术与人设一并切换；换过的风格跟方案走（重启保留）。
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- A21 方案话术编辑: 独立大弹窗 (与内容区同宽), 条目三行清晰布局, 不再嵌在页面里 -->
+  {#if packEditor}
+    <div class="close-overlay" onclick={() => packEditor = null}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(920px, 94vw);">
+        <div class="close-title">
+          「{packEditor.name}」方案话术（知识库 · 方案预装，{packEditor.entries.length} 条）
+        </div>
+        <div class="row">
+          <button class="btn btn-primary btn-sm" onclick={addPackEntry}>添加条目</button>
+          <button class="btn btn-secondary btn-sm" onclick={() => packEditor = null}>收起</button>
+          {#if packEditor.note}<span class="hint" style="margin: 0;">{packEditor.note}</span>{/if}
+        </div>
+        <div style="max-height: 60vh; overflow-y: auto; margin-top: 10px;">
+          {#each packEditor.entries as e (e.q)}
+            <div style="background: var(--card); border-radius: var(--radius-sm, 8px); padding: 10px 12px; margin-bottom: 8px;">
+              <div style="font-weight: 500; font-size: 13px;">{e.q}</div>
+              <div style="font-size: 13px; color: var(--text-2); margin-top: 4px; white-space: pre-wrap;">{e.a}</div>
+              <div style="font-size: 11px; color: var(--text-3); margin-top: 4px;">关键词: {e.keywords.join("、")}</div>
+              <div class="row" style="margin-top: 6px; margin-bottom: 0;">
+                <button class="btn btn-secondary btn-sm" onclick={() => editPackEntry(e)}>编辑</button>
+                <button class="btn btn-danger btn-sm" onclick={() => deletePackEntry(e.q)}>删除</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+        <p class="hint" style="margin: 10px 0 0;">
+          这些是方案预装话术（知识库来源之一）。修改写回方案文件并立即生效（启用中的方案改完无需重新启用）；每次写回前自动备份 .kwbak。你手写的知识库内容优先级更高。
+        </p>
       </div>
     </div>
   {/if}
@@ -1377,14 +2774,15 @@
 
           <!-- 三、怎么开始使用 -->
           <h3 class="help-h2">三、怎么开始使用(快速上手)</h3>
-          <p>按顺序完成下面 5 步就能开始使用:</p>
+          <p>按顺序完成下面 6 步就能开始使用:</p>
           <ol>
             <li><strong>下载并安装软件</strong>(找卖家或官网下载)</li>
-            <li><strong>注册一个账号</strong>(用手机号 + 验证码注册,设置密码)</li>
+            <li><strong>注册一个账号</strong>(手机号 + 验证码, 需勾选同意《用户协议》和《隐私政策》)</li>
             <li><strong>登录账号</strong>(用刚才注册的手机号和密码登录)</li>
             <li><strong>打开微信并登录</strong>(微信要保持登录状态)</li>
-            <li><strong>设置自动回复名单</strong>(在"自动回复名单"页面输入你想要自动回复的联系人名字)</li>
-            <li><strong>点击"开始运行"</strong>(回到"工作台"页面,点击"开始运行"按钮)</li>
+            <li><strong>选一个行业方案</strong>(在"资料"页选择您的行业, 话术和人设一键换好; 没有合适行业就用"通用基础方案")</li>
+            <li><strong>设置自动回复名单</strong>(在"白名单"页添加联系人名字, 必须和微信里完全一致)</li>
+            <li><strong>点击"开始运行"</strong>(回到"运行总览", 点击"开始运行"按钮)</li>
           </ol>
           <p>完成后,你就可以不管它了。软件会在后台安静运行,有人发消息过来就自动回复。</p>
 
@@ -1398,6 +2796,7 @@
             <li>输入手机号</li>
             <li>点击"获取验证码",收到短信后输入 6 位验证码</li>
             <li>设置一个密码(至少 6 位,必须同时包含字母和数字)</li>
+            <li><strong>勾选同意《用户协议》和《隐私政策》</strong>(点文字可查看全文)</li>
             <li>点击"注册"</li>
           </ol>
           <h4 class="help-h3">登录</h4>
@@ -1412,11 +2811,40 @@
 
           <hr class="help-hr" />
 
-          <!-- 五、各页面说明 -->
-          <h3 class="help-h2">五、各页面说明</h3>
-          <p>软件底部有 9 个标签按钮可以切换页面。下面挨个介绍。</p>
+          <!-- 五、核心概念 (A23 重写) -->
+          <h3 class="help-h2">五、先懂两个词: 方案与知识库</h3>
+          <p>整个软件只需要理解两个概念,其余都是它们的细节:</p>
+          <h4 class="help-h3">方案 = AI 是谁</h4>
+          <ul>
+            <li>"资料"页顶部有 <strong>8 张方案卡</strong>: 1 张"通用基础方案" + 7 张行业方案(电商/到店/上门/B2B批发/教培/定制/房产)</li>
+            <li>每个方案 = <strong>行业话术 + 专属说话风格(人设)</strong>, 点"启用"一键整套切换</li>
+            <li>方案卡上的 <strong>"人设 ▾"</strong>: 编辑当前说话风格 / 换个风格 / 恢复默认。换过的风格跟方案走,重启保留</li>
+            <li>方案卡上的 <strong>"条目管理"</strong>: 查看/修改/增删这个方案自带的话术,改完立即生效</li>
+          </ul>
+          <h4 class="help-h3">知识库 = AI 的记忆</h4>
+          <ul>
+            <li>AI 回复时<strong>永远参考知识库</strong>,再用自己的口吻组织成自然的话发给客户(不会生硬照搬)</li>
+            <li>知识库有 4 个来源,优先级从高到低:
+              <ol>
+                <li><strong>你手写的</strong> —— 资料页"教 AI 一条知识"</li>
+                <li><strong>它学到的</strong> —— 素材页上传学习、"AI 建议"点采纳</li>
+                <li><strong>方案预装的</strong> —— 行业方案自带话术(可编辑)</li>
+                <li><strong>通用基础</strong> —— 软件自带通用话术</li>
+              </ol>
+            </li>
+            <li>你手写的永远排在最前——想改 AI 的回答,手写一条最有效</li>
+          </ul>
+          <h4 class="help-h3">AI 建议 = 知识库自动成长</h4>
+          <ul>
+            <li>客户问了、知识库没答上的问题,会自动攒在资料页"AI 建议"里</li>
+            <li>点"采纳",AI 会把这条回复收进知识库,下次同样的问题就能答上</li>
+          </ul>
 
-          <h4 class="help-h3">1. 工作台(打开软件默认进入的页面)</h4>
+          <!-- 六、各页面说明 -->
+          <h3 class="help-h2">六、各页面说明</h3>
+          <p>左侧栏切换页面,顶栏"运行总览"随时回到主页。下面挨个介绍。</p>
+
+          <h4 class="help-h3">1. 运行总览(打开软件默认进入的页面)</h4>
           <p><strong>作用</strong>:控制软件的启动和停止,查看实时运行情况。</p>
           <p><strong>能看到什么</strong>:</p>
           <ul>
@@ -1456,39 +2884,28 @@
             <li>其他时间段<strong>不回复</strong>(避免深夜打扰别人)</li>
           </ul>
 
-          <h4 class="help-h3">3. 人设</h4>
-          <p><strong>作用</strong>:选择人工智能的说话风格。</p>
-          <p><strong>能看到什么</strong>:多张卡片,每张卡片是一个风格:</p>
+          <h4 class="help-h3">3. 资料(方案 + 知识库)</h4>
+          <p><strong>作用</strong>: 选择行业方案、管理知识库——这是最重要的页面。页面从上到下:</p>
           <ul>
-            <li><strong>专业客服</strong>:礼貌、正式、回答详细</li>
-            <li><strong>热情销售</strong>:积极主动、推荐产品</li>
-            <li><strong>温柔朋友</strong>:亲切自然、像朋友聊天</li>
-            <li>(根据软件版本可能还有更多)</li>
-          </ul>
-          <p><strong>怎么用</strong>:点击你想要的卡片,卡片会高亮,就选好了。</p>
-
-          <h4 class="help-h3">4. 资料(知识库)</h4>
-          <p><strong>作用</strong>:查看人工智能"学过"的知识。</p>
-          <ul>
-            <li>这些资料是从"素材"页面上传图片和文件后,人工智能自动学到的</li>
-            <li>列表显示学到的"问题 → 答案"对</li>
-            <li>标"自动学习"的是从素材学的,标"手动"的是手动添加的</li>
-            <li>空的就去"素材"页上传文件让它学</li>
+            <li><strong>行业套包(方案卡)</strong>: 启用/切换方案(话术+人设一起换); "条目管理"编辑方案自带话术; "人设 ▾"调整说话风格</li>
+            <li><strong>AI 建议</strong>: 客户问过、知识库没答上的问题,点"采纳"自动进知识库</li>
+            <li><strong>教 AI 一条知识</strong>: 手写"问题 + 答案",保存进知识库(你手写的优先级最高)</li>
+            <li><strong>知识库 · 我教它的</strong>: 查看已入库条目(标"手写"=你写的, 标"学到"=AI 学的; 方案预装的在方案卡"条目管理"里看)</li>
           </ul>
           <p><strong>刷新按钮</strong>:重新读取一遍资料。</p>
 
-          <h4 class="help-h3">5. 素材</h4>
+          <h4 class="help-h3">4. 素材</h4>
           <p><strong>作用</strong>:上传图片和文件,让人工智能学习。</p>
           <p><strong>怎么用</strong>:</p>
           <ol>
             <li>点击"上传素材"按钮</li>
             <li>选择一个或多个文件(图片、文档、表格等常见文件都行)</li>
             <li>等几秒,显示"已学习 X 个素材"就成功了</li>
-            <li>学完之后,人工智能回复时就能用到这些资料</li>
+            <li>学完之后,人工智能回复时就能用到这些资料(学到的内容在资料页"知识库 · 我教它的"列表)</li>
           </ol>
           <p><strong>删除</strong>:点击素材卡片上的"删除"按钮就能移除。</p>
 
-          <h4 class="help-h3">6. 自动回复名单(白名单)</h4>
+          <h4 class="help-h3">5. 白名单(自动回复名单)</h4>
           <p><strong>作用</strong>:设置哪些联系人的消息需要自动回复。</p>
           <p><strong>默认</strong>:软件自带 3 个示例联系人(可改成你自己的)</p>
           <p><strong>添加新联系人</strong>:</p>
@@ -1504,7 +2921,7 @@
             <li>名字必须<strong>精确匹配</strong>,比如微信里是"张三",名单也要写"张三",不能写"张"</li>
           </ul>
 
-          <h4 class="help-h3">7. 黑名单</h4>
+          <h4 class="help-h3">6. 黑名单</h4>
           <p><strong>作用</strong>:设置哪些联系人<strong>永远不自动回复</strong>(直接跳过)。</p>
           <p>和"自动回复名单"的区别:</p>
           <ul>
@@ -1513,7 +2930,7 @@
           </ul>
           <p>适合:竞争对手、骚扰用户、不想回复的联系人。</p>
 
-          <h4 class="help-h3">8. 购买套餐</h4>
+          <h4 class="help-h3">7. 购买套餐</h4>
           <p><strong>作用</strong>:购买或续费软件使用时长。</p>
           <p><strong>怎么买</strong>:</p>
           <ol>
@@ -1530,7 +2947,7 @@
             <li>套餐都是<strong>月卡制</strong>(按月、季、年),<strong>不需要按条数充值</strong></li>
           </ul>
 
-          <h4 class="help-h3">9. 设置</h4>
+          <h4 class="help-h3">8. 设置</h4>
           <p><strong>作用</strong>:调整软件的各种参数。</p>
           <p><strong>主题</strong>:</p>
           <ul>
@@ -1565,8 +2982,16 @@
           <ul>
             <li>就是你现在看到的这个页面</li>
           </ul>
+          <p><strong>问题反馈</strong>:</p>
+          <ul>
+            <li>遇到异常,点"收集日志"(自动打包日志和调试截图)再点"写邮件反馈",发到技术支持邮箱 22109906@qq.com</li>
+          </ul>
+          <p><strong>用户协议与隐私政策</strong>:</p>
+          <ul>
+            <li>设置页可随时查看全文</li>
+          </ul>
 
-          <h4 class="help-h3">10. 关闭软件</h4>
+          <h4 class="help-h3">9. 关闭软件</h4>
           <ul>
             <li>点窗口右上角的 <strong>×</strong></li>
             <li>弹出选择:"最小化"或"退出"
@@ -1627,35 +3052,55 @@
 
           <h4 class="help-h3">4. 怎么让回复更准确?</h4>
           <ul>
+            <li>在"资料"页选择贴近您行业的<strong>方案</strong>(话术+人设一键到位)</li>
             <li>上传相关素材到"素材"页(产品介绍、常见问题等),让软件学习</li>
-            <li>在"人设"页选择合适的说话风格</li>
+            <li>在资料页"教 AI 一条知识"手写高频问答(手写的优先级最高)</li>
+            <li>在方案卡"人设 ▾"调整说话风格</li>
             <li>添加"关键词触发"规则,固定话术走快捷回复</li>
           </ul>
 
           <h4 class="help-h3">5. 软件会泄露我的聊天记录吗?</h4>
-          <p><strong>不会</strong>。所有数据(知识库、聊天记录、文件)都存在你电脑本地。服务器只负责账号授权,不存你的聊天内容。</p>
+          <p>聊天记录、知识库、素材文件都存在<strong>你电脑本地</strong>,不会被上传保存。需要说明的是:当自动回复触发时,被回复的那条<strong>消息文本</strong>会通过运营方的 AI 代理服务发送给大模型,用于生成回复(详见《隐私政策》,设置页可查看全文)。</p>
 
           <h4 class="help-h3">6. 软件会偷偷操作微信吗?</h4>
           <p><strong>不会</strong>。软件不会修改微信、不会注入代码、不会读取你的微信账号密码。所有操作都通过真实的鼠标和键盘完成,和您自己点击是一样的。</p>
 
           <hr class="help-hr" />
 
-          <!-- 八、数据与隐私 -->
+          <!-- 八、数据与隐私 (A23: 如实描述数据流) -->
           <h3 class="help-h2">八、数据与隐私</h3>
           <ul>
             <li><strong>本地存储</strong>:知识库、聊天记录、上传的素材都存在你电脑本地</li>
-            <li><strong>云端只管授权</strong>:注册、登录、有效期、支付信息存在云端(用于验证你买了套餐)</li>
-            <li><strong>不上传聊天内容</strong>:你的微信消息不会被传到服务器</li>
+            <li><strong>消息文本的处理</strong>:自动回复触发时,该条消息文本会经运营方的 AI 代理服务发送给大模型,用于生成回复;完整说明见《隐私政策》(设置页可查看全文)</li>
+            <li><strong>云端只管账号</strong>:注册、登录、有效期、支付信息存在云端(用于验证你买了套餐)</li>
             <li><strong>不挂钩任何程序</strong>(英文术语叫 hook):不修改微信客户端,不挂钩、不注入,合规安全</li>
             <li><strong>完全模拟人类操作</strong>:所有自动化操作都是通过真实的鼠标和键盘完成</li>
+            <li><strong>你的控制权</strong>:点"停止运行"立即停止一切读取和操作;知识库和聊天记录随时可自行删除</li>
           </ul>
 
           <hr class="help-hr" />
 
-          <!-- 九、关于 -->
-          <h3 class="help-h2">九、关于</h3>
-          <p>微客AI助手 v5.4.0</p>
-          <p class="help-foot">如有问题,联系软件卖家或客服。</p>
+          <!-- 九、协议与关于 -->
+          <h3 class="help-h2">九、用户协议与关于</h3>
+          <ul>
+            <li><strong>《用户协议》《隐私政策》</strong>:在"设置"页可随时查看全文;注册时需勾选同意</li>
+            <li><strong>问题反馈</strong>:设置页"收集日志"+"写邮件反馈",技术支持邮箱 22109906@qq.com</li>
+          </ul>
+          <p>微客AI助手 v5.4.0 · 运营方: 上海由杉信息技术中心</p>
+          <p class="help-foot">如有问题,联系软件卖家或客服,或发邮件至 22109906@qq.com。</p>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- A23: 用户协议/隐私政策文档弹窗 -->
+  {#if legalDlg}
+    <div class="close-overlay" onclick={() => legalDlg = null}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+        <div class="close-title">{legalDlg === "user" ? "用户协议" : "隐私政策"}</div>
+        <div style="max-height: 65vh; overflow-y: auto; font-size: 13px; line-height: 1.9; white-space: pre-wrap; color: var(--text-2);">{legalDlg === "user" ? USER_AGREEMENT : PRIVACY_POLICY}</div>
+        <div class="row" style="margin-top: 10px;">
+          <button class="btn btn-primary btn-sm" onclick={() => legalDlg = null}>我知道了</button>
         </div>
       </div>
     </div>
@@ -1666,15 +3111,18 @@
 /* 批 A v4: 登录/注册/购买 (老板 8/25 拍板, 走云端账号) */
 .auth-overlay {
   position: fixed; inset: 0; z-index: 9999;
-  background: linear-gradient(135deg, #06b6d4 0%, #0891b2 100%);
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-active) 100%);
   display: flex; align-items: center; justify-content: center;
   padding: 20px;
 }
+/* A23: 注册页协议链接 */
+.legal-link { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .auth-card {
   background: var(--bg-card, #fff);
   border-radius: 16px;
-  padding: 32px 28px;
+  padding: 28px 24px;            /* v5.6 紧凑: 32/28 → 28/24 (右内减 4px 修 forgot 贴边) */
   width: 100%; max-width: 380px;
+  box-sizing: border-box;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
 }
 .auth-logo {
@@ -1706,7 +3154,7 @@
   color: var(--text-primary, #111);
   outline: none; transition: border-color 0.15s;
 }
-.auth-field input:focus { border-color: #06b6d4; }
+.auth-field input:focus { border-color: var(--accent); }
 .auth-field.sms .sms-row {
   display: flex; gap: 8px;
 }
@@ -1719,27 +3167,27 @@
   border-radius: 8px; cursor: pointer;
   white-space: nowrap;
 }
-.sms-btn:disabled { color: var(--text-tertiary, #999); cursor: not-allowed; }
+.sms-btn:disabled { color: var(--text-tertiary, var(--text-3)); cursor: not-allowed; }
 .auth-err {
-  font-size: 13px; color: #dc2626; margin: 8px 0;
+  font-size: 13px; color: var(--danger); margin: 8px 0;
 }
 .auth-note {
-  font-size: 13px; color: #059669; margin: 8px 0;
+  font-size: 13px; color: var(--success); margin: 8px 0;
 }
 .auth-note.subtle {
-  color: #6b7280;
+  color: var(--text-3);
   font-size: 12px;
 }
 /* 老板 8/26 17:19 拍板: 对勾必须左对齐到上面的输入框左边缘 */
 .auth-remember {
   display: inline-flex;  /* 关键: 不撑满容器, 内容宽, 整组自然左对齐到 input 左边缘 */
   align-items: center; gap: 6px;
-  font-size: 13px; color: #4b5563;
+  font-size: 13px; color: var(--text-2);
   margin: 8px 0; cursor: pointer; user-select: none;
 }
 .auth-remember input[type="checkbox"] {
   width: 16px; height: 16px; cursor: pointer;
-  accent-color: var(--brand-500, #06b6d4);
+  accent-color: var(--brand-500, var(--accent));
   order: 2;  /* 老板要求"记住账号和密码"在对勾左边: 文字在 checkbox 左边 */
 }
 .auth-remember span {
@@ -1755,7 +3203,7 @@
 .auth-btn:hover:not(:disabled) { opacity: 0.85; }
 .auth-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .auth-btn.primary {
-  background: #06b6d4; color: #fff;
+  background: var(--accent); color: #fff;
   margin-top: 8px;
 }
 .auth-switch {
@@ -1763,17 +3211,19 @@
   margin-top: 14px;
 }
 .auth-switch a {
-  color: #06b6d4; cursor: pointer; text-decoration: none;
+  color: var(--accent); cursor: pointer; text-decoration: none;
 }
 .auth-forgot {
-  text-align: right; margin: -4px 0 8px; font-size: 13px;
+  text-align: right; margin: 12px 0 0; font-size: 12px;     /* v5.9: 12px 上推开登录按钮, 不再被遮挡 */
+  padding-right: 2px;
 }
 .auth-forgot a {
-  color: #06b6d4; cursor: pointer; text-decoration: none;
+  color: var(--accent); cursor: pointer; text-decoration: none;
+  display: inline-block;
 }
 .auth-forgot a:hover { text-decoration: underline; }
 .auth-footer {
-  text-align: center; font-size: 11px; color: var(--text-tertiary, #999);
+  text-align: center; font-size: 11px; color: var(--text-tertiary, var(--text-3));
   margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-color, #e5e7eb);
 }
 
@@ -1795,34 +3245,34 @@
   border: 1px solid #fcd34d;
   border-radius: 10px;
   font-size: 13px;
-  color: #92400e;
+  color: var(--warn);
 }
 .license-banner-icon {
   flex-shrink: 0;
   width: 20px; height: 20px;
   display: flex; align-items: center; justify-content: center;
-  background: #f59e0b; color: #fff;
+  background: var(--warn); color: #fff;
   border-radius: 50%;
   font-weight: 700; font-size: 13px;
 }
 .license-banner-text { flex: 1; line-height: 1.5; }
-.license-banner-text strong { color: #b45309; }
+.license-banner-text strong { color: var(--warn); }
 .license-banner-btn {
   flex-shrink: 0;
   padding: 6px 16px;
-  background: #f59e0b; color: #fff;
+  background: var(--warn); color: #fff;
   border: none; border-radius: 8px;
   font-size: 13px; font-weight: 600;
   cursor: pointer;
   transition: background 0.15s;
 }
-.license-banner-btn:hover { background: #d97706; }
+.license-banner-btn:hover { background: var(--warn); }
 
-.account-badge.active { border-color: #10b981; color: #059669; }
+.account-badge.active { border-color: var(--success); color: var(--success); }
 .account-badge .badge-icon { font-size: 10px; }
 .account-badge .badge-action {
   padding: 2px 8px; font-size: 11px;
-  background: #06b6d4; color: #fff; border: none;
+  background: var(--accent); color: #fff; border: none;
   border-radius: 6px; cursor: pointer;
 }
 .account-badge .badge-logout {
@@ -1830,20 +3280,47 @@
   background: transparent; color: var(--text-secondary, #666);
   border: none; cursor: pointer; line-height: 1;
 }
-.account-badge .badge-logout:hover { color: #dc2626; }
+.account-badge .badge-logout:hover { color: var(--danger); }
 /* 老板 8/27 17:14+ 拍板: 徽章改为简洁"账号"按钮 */
 .account-badge {
   display: flex; align-items: center; gap: 6px;
 }
 .badge-account-btn {
   padding: 4px 14px; font-size: 13px; font-weight: 600;
-  background: rgba(6, 182, 212, 0.12); color: #06b6d4;
-  border: 1px solid rgba(6, 182, 212, 0.3);
+  background: var(--accent-dim); color: var(--accent);
+  border: 1px solid var(--accent-dim);
   border-radius: 999px; cursor: pointer; line-height: 1.4;
   transition: all 0.15s;
+  display: inline-flex; align-items: center; gap: 6px;
 }
 .badge-account-btn:hover {
-  background: #06b6d4; color: #fff;
+  background: var(--accent); color: #fff;
+}
+/* 老板 8/28 16:25+ 拍板: 账号按钮根据激活状态显示颜色 + 状态文字 */
+.badge-account-btn.badge-active {
+  background: var(--success-dim);
+  color: var(--success);
+  border-color: var(--success-dim);
+}
+.badge-account-btn.badge-active:hover {
+  background: var(--success); color: #fff;
+}
+.badge-account-btn.badge-inactive {
+  background: var(--warn-dim);
+  color: var(--warn);
+  border-color: var(--warn-dim);
+}
+.badge-account-btn.badge-inactive:hover {
+  background: var(--warn); color: #fff;
+}
+.badge-status-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+.badge-status-text {
+  font-size: 12px; font-weight: 500;
+  opacity: 0.85;
 }
 
 /* 老板 8/27 17:14+ 拍板: 账号页 */
@@ -1872,11 +3349,41 @@
 .account-row .mono {
   font-family: 'Cascadia Code', Consolas, monospace;
   font-size: 13px;
-  background: rgba(6, 182, 212, 0.08);
+  background: var(--accent-dim);
   padding: 2px 8px;
   border-radius: 4px;
 }
-.ok-text { color: #10b981 !important; font-weight: 600 !important; }
+.ok-text { color: var(--success) !important; font-weight: 600 !important; }
+
+/* 老板 8/28 16:25+ 拍板: 账号页状态说明卡 (已激活绿色 / 未激活橙色) */
+.account-status-card {
+  background: var(--bg-card, #fff);
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-top: 16px;
+}
+.account-status-card.account-status-inactive {
+  background: var(--warn-dim);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.account-status-card.account-status-active {
+  background: var(--success-dim);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.account-status-title {
+  font-size: 15px; font-weight: 600;
+  margin-bottom: 10px;
+}
+.account-status-inactive .account-status-title { color: var(--warn); }
+.account-status-active .account-status-title { color: var(--success); }
+.account-status-desc {
+  font-size: 13px; line-height: 1.7;
+  color: var(--text-primary, #374151);
+  margin: 6px 0;
+}
+.account-status-desc strong { color: var(--text-primary, #111827); font-weight: 600; }
+.account-status-btn { margin-top: 12px; }
 
 /* 资料页添加卡片 (老板 8/27 17:14+ 拍板) */
 .kb-add-card {
@@ -1910,22 +3417,22 @@
   transition: all 0.15s;
   background: var(--bg-card, #fff);
 }
-.plan-card:hover { border-color: #06b6d4; transform: translateY(-2px); }
+.plan-card:hover { border-color: var(--accent); transform: translateY(-2px); }
 .plan-card.selected {
-  border-color: #06b6d4;
-  background: rgba(6, 182, 212, 0.05);
+  border-color: var(--accent);
+  background: var(--accent-dim);
 }
 .plan-name { font-size: 14px; color: var(--text-secondary, #666); }
-.plan-price { font-size: 24px; font-weight: 600; color: #06b6d4; margin: 6px 0; }
-.plan-days { font-size: 12px; color: var(--text-tertiary, #999); }
+.plan-price { font-size: 24px; font-weight: 600; color: var(--accent); margin: 6px 0; }
+.plan-days { font-size: 12px; color: var(--text-tertiary, var(--text-3)); }
 .plan-label { font-size: 11px; color: var(--text-secondary, #666); margin-top: 4px; }
 .buy-btn { margin-top: 16px; }
 .plans-tip {
-  text-align: center; font-size: 12px; color: var(--text-tertiary, #999);
+  text-align: center; font-size: 12px; color: var(--text-tertiary, var(--text-3));
   margin-top: 12px;
 }
 .empty { padding: 32px; text-align: center; color: var(--text-secondary, #666); }
-.highlight { color: #06b6d4; }
+.highlight { color: var(--accent); }
 
 /* 二维码支付弹窗 */
 .qr-overlay {
@@ -1946,7 +3453,7 @@
   display: block; border: 1px solid var(--border-color, #e5e7eb);
 }
 .qr-tip { font-size: 13px; color: var(--text-secondary, #666); margin: 8px 0; }
-.qr-tip.subtle { font-size: 11px; color: var(--text-tertiary, #999); }
+.qr-tip.subtle { font-size: 11px; color: var(--text-tertiary, var(--text-3)); }
   :global(body) {
     font-family: var(--font);
     margin: 0;
@@ -1962,11 +3469,48 @@
   /* 顶栏 */
   .topbar {
     display: flex; justify-content: space-between; align-items: center;
-    padding: 10px 20px; background: var(--card); border-bottom: 1px solid var(--border);
+    padding: 0 14px; background: var(--card); border-bottom: 1px solid var(--border);
+    height: var(--topbar-h, 40px);              /* v5.6 紧凑: 56→40 */
+    flex-shrink: 0;
   }
   .brand { display: flex; align-items: center; gap: 8px; }
-  .brand-name { font-size: 15px; font-weight: 600; }
-  .top-status { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+  /* v5.15 (老板 8/31 17:33+ 拍板): 顶栏"运行总览"按钮 (替代原 brand-name "微客AI助手" 字样) */
+  .brand-home {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 26px; padding: 0 10px; border-radius: 6px;
+    background: transparent; border: 1px solid transparent;
+    color: var(--text-2); font-size: 13px; font-weight: 600;
+    cursor: pointer; font-family: var(--font);
+    transition: background var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast);
+  }
+  .brand-home:hover { background: var(--surface-2); color: var(--fg); border-color: var(--border); }
+  .brand-home.active {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  }
+  /* v5.7: 顶栏左侧侧栏折叠按钮 (双箭头 ↞↞ / 汉堡 ☰) */
+  .top-fold {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; padding: 0;
+    border-radius: 6px; color: var(--text-2);
+    background: transparent; border: 1px solid transparent; cursor: pointer;
+    transition: all var(--motion-fast);
+  }
+  .top-fold:hover { color: var(--fg); background: var(--surface-2); border-color: var(--border); }
+  .topbar > .top-fold { margin-right: 8px; }
+  .top-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }  /* v5.6: 13→12 */
+  /* v5.6: 顶置按钮 (运行时不让微信遮窗口) */
+  .top-pin {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px 8px; border-radius: 6px;
+    font-size: 11px; line-height: 1; color: var(--text-3);
+    background: transparent; border: 1px solid var(--border);
+    cursor: pointer; margin-left: 6px; font-family: var(--font);
+    transition: all var(--motion-fast);
+  }
+  .top-pin:hover { color: var(--fg); border-color: var(--border-strong); background: var(--surface-2); }
+  .top-pin.on { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
 
   /* 状态点 */
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
@@ -1983,7 +3527,7 @@
   .status-banner {
     display: flex; align-items: center; gap: 10px;
     padding: 14px 16px; background: var(--card); border-radius: var(--radius);
-    box-shadow: var(--shadow); margin-bottom: 16px;
+    box-shadow: var(--shadow); margin-bottom: 16px; flex-shrink: 0;
   }
   .status-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
   .status-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
@@ -1994,8 +3538,10 @@
   .status-text { font-size: 15px; font-weight: 500; }
 
   /* 主操作 */
-  .actions { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
-  .home { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .actions { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; flex-shrink: 0; }
+  /* v5.4.4 (老板 8/29 13:56+ 拍板): 首页重排版 — 锁定一屏高, 事件流弹性伸缩,
+     画像卡固定上限内部滚动, 状态条钉底; 修复画像卡被挤出只剩标题条 */
+  .home { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; }
 
   /* 按钮 */
   .btn {
@@ -2011,7 +3557,7 @@
   .btn-secondary { background: var(--card); color: var(--text); border: 1px solid var(--border); }
   .btn-secondary:hover { background: var(--bg); }
   .btn-danger { background: var(--wx-red); color: #fff; }
-  .btn-danger:hover { background: #e04545; }
+  .btn-danger:hover { background: var(--danger); }
   .btn-sm { padding: 4px 10px; font-size: 12px; }
 
   /* v5.3 (老板 8/25 17:45+ 拍板): 大红色 CTA + 大尺寸主操作 */
@@ -2019,45 +3565,61 @@
     flex: 1; min-height: 52px; font-size: 16px; font-weight: 600;
     border-radius: var(--radius); border: none; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    transition: all .15s; box-shadow: 0 2px 8px rgba(220,38,38,.25);
+    transition: all .15s; box-shadow: 0 2px 8px var(--accent-glow);
   }
   .btn-cta-primary {
-    background: linear-gradient(135deg, #FA5151 0%, #E04545 100%);
+    background: linear-gradient(135deg, #FA5151 0%, color-mix(in srgb, var(--danger) 85%, black) 100%);
     color: #fff;
   }
-  .btn-cta-primary:hover:not(:disabled) { background: linear-gradient(135deg, #E04545 0%, #C03838 100%); }
+  .btn-cta-primary:hover:not(:disabled) { background: linear-gradient(135deg, color-mix(in srgb, var(--danger) 85%, black) 0%, color-mix(in srgb, var(--danger) 70%, black) 100%); }
   .btn-cta-danger {
-    background: linear-gradient(135deg, #999 0%, #777 100%);
+    background: linear-gradient(135deg, var(--text-3) 0%, color-mix(in srgb, var(--text-3) 90%, black) 100%);
     color: #fff;
   }
-  .btn-cta-danger:hover:not(:disabled) { background: linear-gradient(135deg, #777 0%, #555 100%); }
+  .btn-cta-danger:hover:not(:disabled) { background: linear-gradient(135deg, color-mix(in srgb, var(--text-3) 90%, black) 0%, color-mix(in srgb, var(--text-3) 65%, black) 100%); }
   .btn-cta-primary:active, .btn-cta-danger:active { transform: scale(.97); }
 
-  /* v5.3 CURRENT FLOW 时间线 - 老板 8/26 16:46+ 拍板: 扩大窗口 (180→360) */
+  /* v5.3 CURRENT FLOW 时间线 - 老板 8/26 16:46+ 拍板: 扩大窗口 (180→360)
+     v5.18 (老板 18:35+ 拍板): 减小底部空白宽边 — 8/10px padding + 8px margin */
   .flow {
-    background: var(--card); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px;
+    background: var(--card); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 8px;
     max-height: 360px; overflow-y: auto;
   }
-  /* v5.3.3 老板 16:46+ 拍板 A: 实时事件流为主区, 不限 max */
+  /* v5.3.3 老板 16:46+ 拍板 A: 实时事件流为主区, 弹性伸缩 (v5.4.4: min-height 280→140 给画像卡腾位)
+     v5.18: margin-bottom 10→6 */
   .flow-main {
-    flex: 1; min-height: 280px; max-height: none; margin-bottom: 10px;
+    flex: 1 1 auto; min-height: 140px; max-height: none; margin-bottom: 6px;
+  }
+  /* v5.4.4 (老板 8/29 13:56+ 拍板): 画像卡固定上限内部滚动, 不再被挤出视口
+     v5.18: margin-bottom 10→6 */
+  .flow-profile {
+    flex: 0 0 auto; min-height: 0; max-height: 180px; overflow-y: auto; margin-bottom: 6px;
   }
 
-  /* v5.3.3 状态条 (对标 .NET WinForms 状态栏) */
+  /* v5.3.3 状态条 (对标 .NET WinForms 状态栏)
+     v5.18: 减小底部宽边 — padding 8/12→6/10, margin-bottom 12→6 */
   .status-bar {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    padding: 8px 12px; font-size: 12px; color: var(--text-2);
-    background: var(--card); border-radius: var(--radius); margin-bottom: 12px;
+    padding: 6px 10px; font-size: 12px; color: var(--text-2);
+    background: var(--card); border-radius: var(--radius); margin-bottom: 6px;
     border-top: 1px solid var(--border-color, #e5e7eb);
+    flex-shrink: 0;
   }
   .status-bar-item { display: inline-flex; align-items: center; gap: 5px; }
-  .status-bar-sep { color: var(--text-3, #cbd5e1); font-weight: 300; }
+  .status-bar-sep { color: var(--text-3, var(--border-strong)); font-weight: 300; }
   .status-bar .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
-  .status-bar .dot.ok { background: #10b981; }
-  .status-bar .dot.off { background: #ef4444; }
+  .status-bar .dot.ok { background: var(--success); }
+  .status-bar .dot.off { background: var(--danger); }
 
   /* v5.3.3 规则系统样式 */
   .rules-section { display: flex; flex-direction: column; gap: 12px; }
+  /* v5.18 (老板 18:35+ 拍板): 联系人菜单项 section */
+  .contacts-section { display: flex; flex-direction: column; gap: 10px; }
+  .contacts-section .card-grid { grid-template-columns: 1fr; gap: 8px; }
+  .contacts-section .card { padding: 10px 12px; }
+  .contacts-section .card-title { font-size: 14px; }
+  .contacts-section .card-desc { font-size: 12px; line-height: 1.5; }
+  .contacts-section .card-meta { font-size: 11px; color: var(--text-hint); }
   .rule-card {
     background: var(--card); border-radius: var(--radius); padding: 14px 16px;
     border: 1px solid var(--border-color, #e5e7eb);
@@ -2065,21 +3627,21 @@
   .rule-card-head {
     display: flex; align-items: center; gap: 10px; margin-bottom: 8px;
   }
-  .rule-card-icon { color: var(--brand-500, #06b6d4); display: inline-flex; }
+  .rule-card-icon { color: var(--brand-500, var(--accent)); display: inline-flex; }
   .rule-card-title { font-size: 15px; font-weight: 600; flex: 1; }
   .rule-card-desc { font-size: 13px; color: var(--text-2); margin: 4px 0 10px; }
   /* 开关 */
   .rule-switch { position: relative; display: inline-block; width: 36px; height: 20px; cursor: pointer; }
   .rule-switch input { opacity: 0; width: 0; height: 0; }
   .rule-switch-slider {
-    position: absolute; inset: 0; background: #cbd5e1; border-radius: 999px;
+    position: absolute; inset: 0; background: var(--border-strong); border-radius: 999px;
     transition: 0.2s;
   }
   .rule-switch-slider::before {
     content: ""; position: absolute; width: 16px; height: 16px;
     left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: 0.2s;
   }
-  .rule-switch input:checked + .rule-switch-slider { background: var(--brand-500, #06b6d4); }
+  .rule-switch input:checked + .rule-switch-slider { background: var(--brand-500, var(--accent)); }
   .rule-switch input:checked + .rule-switch-slider::before { transform: translateX(16px); }
   /* 关键词列表 */
   .rule-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
@@ -2088,7 +3650,7 @@
     padding: 8px 10px; background: var(--bg-page, #f8fafc);
     border-radius: var(--radius-sm, 6px); font-size: 13px;
   }
-  .rule-list-key { font-weight: 600; color: var(--brand-500, #06b6d4); white-space: nowrap; }
+  .rule-list-key { font-weight: 600; color: var(--brand-500, var(--accent)); white-space: nowrap; }
   .rule-list-arrow { color: var(--text-3, #94a3b8); }
   .rule-list-val { flex: 1; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; }
   .rule-del {
@@ -2096,7 +3658,7 @@
     color: var(--text-3); font-size: 18px; line-height: 1;
     border-radius: 50%; cursor: pointer; transition: 0.15s;
   }
-  .rule-del:hover { background: #fee2e2; color: #ef4444; }
+  .rule-del:hover { background: var(--danger-dim); color: var(--danger); }
   /* 添加行 */
   .rule-add { display: flex; gap: 6px; align-items: center; }
   .rule-add .rule-input { flex: 1; }
@@ -2109,10 +3671,18 @@
     border-radius: var(--radius-sm, 6px); font-size: 13px; outline: none;
     background: var(--bg-page, #f8fafc); color: var(--text-1);
   }
-  .rule-input:focus { border-color: var(--brand-500, #06b6d4); }
+  .rule-input:focus { border-color: var(--brand-500, var(--accent)); }
   .rule-input-time { width: 110px; }
+  /* A27: 回复节奏切换按钮 (rule-input 复用样式 + 选中态) */
+  button.rule-input { cursor: pointer; }
+  button.rule-input.active {
+    border-color: var(--brand-500, var(--accent));
+    background: var(--brand-50, var(--accent-dim, #eef2ff));
+    color: var(--brand-600, var(--accent));
+    font-weight: 600;
+  }
   .rule-warn {
-    font-size: 12px; color: #92400e; background: #fef3c7;
+    font-size: 12px; color: var(--warn); background: var(--warn-dim);
     padding: 8px 10px; border-radius: var(--radius-sm, 6px);
   }
   .flow-item {
@@ -2128,6 +3698,15 @@
   .flow-dot.kind-warn { background: var(--status-warn); }
   .flow-dot.kind-error { background: var(--wx-red); }
   .flow-dot.kind-idle { background: var(--status-idle); }
+  /* 老板 8/28 07:12+ 拍板: 阶段标签 + 联系人高亮 */
+  .flow-stage {
+    color: var(--text-3); font-size: 11px; flex-shrink: 0;
+    background: var(--bg-elev); padding: 1px 6px; border-radius: 3px;
+    min-width: 32px; text-align: center;
+  }
+  .flow-chat {
+    color: var(--brand); font-size: 12px; flex-shrink: 0; font-weight: 600;
+  }
   .flow-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* v5.3 统计驾驶舱 4 宫格 */
@@ -2183,9 +3762,55 @@
 
   /* 资料条目 */
   .kb-item { background: var(--card); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 8px; position: relative; }
+  .kb-item.locked { opacity: 0.78; border-left: 2px solid var(--text-3); }
+  .kb-item.locked .kb-tag { background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
+  .kb-item .btn { margin-left: 4px; }
   .kb-q { font-weight: 500; font-size: 13px; }
-  .kb-a { font-size: 13px; color: var(--text-2); margin-top: 2px; }
+  .kb-a { font-size: 13px; color: var(--text-2); margin-top: 2px; padding-right: 80px; }
   .kb-tag { position: absolute; top: 8px; right: 10px; font-size: 11px; color: var(--text-3); }
+  .kb-tag.locked { color: var(--text-3); }
+  .kb-tag.business { color: var(--warn); }
+
+  /* 2026-08-31: KB 分组 (内置方法论 / 内置兜底) */
+  .kb-group {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    margin: 14px 0;
+  }
+  .kb-group-h {
+    display: flex; align-items: center; gap: 8px;
+    padding-bottom: 8px; border-bottom: 1px solid var(--border-soft);
+    margin-bottom: 10px;
+  }
+  .kb-group-icon { font-size: 14px; }
+  .kb-group-title { font-weight: 600; font-size: 13px; }
+  .kb-group-hint { font-size: 11px; color: var(--text-3); flex: 1; }
+
+  /* A40: embedding 检索结果 */
+  .embed-results { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+  .embed-result {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+  .embed-meta { font-weight: 600; color: var(--text-2); margin-bottom: 4px; font-size: 11px; }
+  .embed-q { color: var(--text); }
+  .embed-a { color: var(--text-3); margin-top: 2px; }
+  .kb-toggle {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; color: var(--text-2); cursor: pointer; user-select: none;
+    padding: 2px 6px; border-radius: 4px;
+  }
+  .kb-toggle:hover { background: var(--surface-2); }
+  .kb-toggle input { margin: 0; width: 14px; height: 14px; cursor: pointer; }
+  .empty-sm { color: var(--text-3); font-size: 12px; padding: 8px 0; text-align: center; }
+
+  /* 行业套包卡片: 条目数/人设标注 (与 contacts-section 内同名 class 的样式保持一致) */
+  .card-meta { font-size: 11px; color: var(--text-hint); margin-top: 6px; }
 
   /* 名单 */
   .row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
@@ -2240,6 +3865,57 @@
   .close-actions { display: flex; gap: 12px; margin-top: 4px; }
   .close-btn { flex: 1; }
 
+  /* v3.1 老板 8/28 拍"完整全部执行并检验": 联系人画像样式 */
+  /* v5.4.4 (老板 8/29 13:56+ 拍板): max-height 280→180, 一屏内完整可见 (与 .flow-profile 主规则一致) */
+  .flow-profile { max-height: 180px; overflow-y: auto; }
+  .profile-count { color: var(--text-hint); font-size: 12px; font-weight: normal; margin-left: 6px; }
+  .profile-row {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-color);
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .profile-row:hover { background: var(--hover-bg); }
+  .profile-row:last-child { border-bottom: none; }
+  .profile-info { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .profile-name { font-weight: 600; font-size: 14px; }
+  .profile-count-tag {
+    background: var(--brand-500);
+    color: #fff;
+    border-radius: 10px;
+    padding: 1px 8px;
+    font-size: 11px;
+  }
+  .profile-preview { font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
+  .profile-supplement { font-size: 12px; color: var(--text-hint); margin-top: 4px; }
+  .profile-section-label { font-size: 12px; font-weight: 600; color: var(--text-hint); margin-bottom: 6px; }
+  .profile-ai-box {
+    background: var(--bg-secondary);
+    border-radius: 6px;
+    padding: 10px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--text-primary);
+    max-height: 150px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+  }
+
+  /* v3.1: 自定义人设卡片编辑/删除按钮 */
+  .card-inner {
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    width: 100%;
+    padding: 0;
+    color: inherit;
+  }
+  .card-actions {
+    display: flex;
+    gap: 6px;
+    padding: 6px 12px 12px;
+  }
+
   /* 帮助弹窗 (老板 8/27 02:30+ 拍板: P0 轻量变更) */
   .help-overlay {
     position: fixed; inset: 0; z-index: 10001;
@@ -2282,7 +3958,7 @@
   .help-body h3 {
     font-size: 15px; font-weight: 600;
     margin: 16px 0 8px;
-    color: var(--brand-500, #06b6d4);
+    color: var(--brand-500, var(--accent));
   }
   .help-body h3:first-child { margin-top: 0; }
   .help-body ol, .help-body ul {
@@ -2309,7 +3985,7 @@
     padding: 10px 12px;
     background: var(--bg-input, #f3f4f6);
     border-radius: 6px;
-    border-left: 3px solid var(--brand-500, #06b6d4);
+    border-left: 3px solid var(--brand-500, var(--accent));
   }
   .help-h2 {
     font-size: 16px !important;
@@ -2317,7 +3993,7 @@
     margin: 24px 0 10px !important;
     color: var(--text-primary, #111) !important;
     padding-bottom: 6px;
-    border-bottom: 2px solid var(--brand-500, #06b6d4);
+    border-bottom: 2px solid var(--brand-500, var(--accent));
   }
   .help-h2:first-of-type { margin-top: 0 !important; }
   .help-h3 {
@@ -2336,9 +4012,9 @@
     color: var(--text-primary, #111);
     margin: 0 0 12px;
     padding: 10px 12px;
-    background: rgba(245, 158, 11, 0.1);
+    background: var(--warn-dim);
     border-radius: 6px;
-    border-left: 3px solid #f59e0b;
+    border-left: 3px solid var(--warn);
     font-weight: 500;
   }
   .help-foot {
@@ -2347,4 +4023,244 @@
     font-size: 12px;
     margin-top: 20px;
   }
+
+  /* ============================================================
+     v5.5 「深空监控台」(老板 8/31 01:26 拍板)
+     前台面板 380x640 + 后台管理窗口 + 现代光感皮肤
+     ============================================================ */
+
+  /* ---- 全局背景光斑 (双窗口通用) ---- */
+  :global(body) {
+    background: var(--brand-soft-glow), var(--bg);
+  }
+
+  /* ═══════════ 后台管理窗口 (side-nav + content) ═══════════ */
+  main.manager-root { max-width: none; display: block; height: 100vh; overflow: hidden; }
+  .mgr-body {
+    display: grid; grid-template-columns: 156px 1fr;     /* v5.6 紧凑: 188→156 */
+    height: calc(100vh - var(--topbar-h, 40px)); overflow: hidden;
+    transition: grid-template-columns var(--motion-base) var(--ease-out);
+  }
+  /* v5.7: 侧栏折叠 (老板 11:23 拍板: 完全消失) */
+  .mgr-body.collapsed { grid-template-columns: 0 1fr; }
+  .mgr-body.collapsed .side-nav { padding: 0; border-right: none; pointer-events: none; opacity: 0; }
+  .side-nav {
+    padding: 8px 6px; border-right: 1px solid var(--border);   /* v5.6 紧凑: 14/10→8/6 */
+    background: color-mix(in srgb, var(--card) 40%, transparent);
+    display: flex; flex-direction: column; gap: 1px; overflow-y: auto;
+  }
+  .side-nav button {
+    position: relative; display: flex; align-items: center; gap: 8px;
+    height: 30px; padding: 0 10px; border-radius: 7px;          /* v5.6 紧凑: 36→30, 12→10 */
+    color: var(--text-2); font-size: 12px; cursor: pointer;     /* v5.6 紧凑: 13→12 */
+    border: none; background: transparent; text-align: left; font-family: var(--font);
+    transition: background var(--motion-fast), color var(--motion-fast);
+  }
+  .side-nav button:hover { background: var(--surface-2); color: var(--fg); }
+  .side-nav button.active {
+    color: var(--accent); font-weight: 600;
+    background: linear-gradient(90deg, var(--accent-dim), transparent 85%);
+  }
+  .side-nav button.active::before {
+    content: ""; position: absolute; left: -6px; top: 6px; bottom: 6px; width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: linear-gradient(180deg, var(--accent), var(--accent-2));
+    box-shadow: 0 0 10px var(--accent-glow);
+  }
+  .side-nav-sep { height: 1px; background: var(--border-soft); margin: 6px 4px; }
+  /* v5.14 (老板 8/31 16:56+ 拍板): 素材丢失卡片样式 */
+  .card-missing { opacity: 0.7; border: 1px dashed var(--warn, #ff8c00) !important; }
+  .card-missing .card-icon { color: var(--warn, #ff8c00); }
+  .card-warn { font-size: 11.5px; color: var(--warn, #ff8c00); margin: 4px 0; padding: 4px 6px; background: rgba(255, 140, 0, 0.08); border-radius: 4px; }
+  .side-nav-minor { font-size: 11.5px !important; color: var(--text-3) !important; }   /* v5.6: 12.5→11.5 */
+  .side-nav-highlight { color: var(--warn) !important; }
+  .mgr-content { overflow-y: auto; padding: 0; }
+  /* v5.18 (老板 18:35+ 拍板): 减小底部宽边 — section padding 14/16→10/12 */
+  .mgr-content section { height: auto; padding: 10px 12px; }
+
+  /* topbar 玻璃化 (manager) */
+  main.manager-root .topbar {
+    background: color-mix(in srgb, var(--card) 72%, transparent);
+    backdrop-filter: blur(18px) saturate(1.4);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .topbar .dot.ok { background: var(--success); box-shadow: 0 0 8px var(--success-dim); }
+  .topbar .dot.off { background: var(--status-idle); }
+
+  /* ---- v3 卡片/按钮/输入 皮肤覆盖 (后置覆盖旧规则) ---- */
+  .card, .rule-card, .flow, .status-banner, .status-bar, .kb-item, .list-item,
+  .account-detail, .account-status-card, .kb-add-card, .help-dialog, .close-dialog, .qr-card {
+    background: var(--card-grad), var(--card);
+    border: 1px solid var(--border);
+    box-shadow: var(--card-shadow);
+    border-radius: var(--radius-lg);
+  }
+  .card.active { border-color: var(--accent); }
+  .card:hover { box-shadow: var(--card-shadow); }
+
+  .btn-primary {
+    background: linear-gradient(180deg, var(--accent), var(--accent-active));
+    color: var(--accent-on);
+    box-shadow: 0 2px 10px var(--accent-glow);
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); filter: brightness(1.05); }
+  .btn-secondary {
+    background: var(--bg-button-secondary); color: var(--fg);
+    border: 1px solid var(--border);
+  }
+  .btn-secondary:hover { background: var(--surface-2); border-color: var(--border-strong); }
+  .btn-danger { background: var(--danger); color: #fff; }
+  .btn-danger:hover { background: var(--wx-red-hover); }
+  .btn-cta-primary {
+    background: linear-gradient(180deg, var(--accent), var(--accent-active));
+    color: var(--accent-on);
+    box-shadow: 0 4px 18px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.28);
+  }
+  .btn-cta-primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn-cta-danger {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--danger) 82%, white), color-mix(in srgb, var(--danger) 88%, black));
+    box-shadow: 0 4px 18px rgba(255,84,112,.30), inset 0 1px 0 rgba(255,255,255,.22);
+  }
+  .btn-cta-danger:hover:not(:disabled) { filter: brightness(1.08); }
+
+  input:focus { border-color: var(--accent) !important; }
+  input {
+    background: var(--bg-input); color: var(--fg);
+    border: 1px solid var(--border) !important;
+    border-radius: var(--radius-sm) !important;
+  }
+  textarea {
+    background: var(--bg-input); color: var(--fg);
+    border: 1px solid var(--border);
+  }
+  .rule-input {
+    background: var(--bg-input) !important; color: var(--fg) !important;
+    border: 1px solid var(--border) !important;
+  }
+  .rule-input:focus { border-color: var(--accent) !important; }
+
+  /* 统计条/事件流 mono */
+  .flow-time { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .skip-stats { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  /* auth 登录卡 (深色适配) */
+  .auth-overlay {
+    background:
+      radial-gradient(800px 400px at 20% -10%, var(--accent-glow), transparent 60%),
+      var(--bg);
+  }
+  .auth-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: 0 30px 80px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.05);
+  }
+  .auth-logo h1 { color: var(--fg); }
+  .auth-sub, .auth-field label, .auth-switch, .auth-footer { color: var(--text-2); }
+  .auth-title { color: var(--fg); }
+  .auth-field input {
+    background: var(--bg-input); color: var(--fg);
+    border: 1px solid var(--border);
+  }
+  .auth-field input:focus { border-color: var(--accent); }
+  .auth-remember { color: var(--text-2); }
+  .auth-btn { background: var(--bg-button-secondary); color: var(--fg); }
+  .auth-btn.primary {
+    background: linear-gradient(180deg, var(--accent), var(--accent-active));
+    color: var(--accent-on);
+    box-shadow: 0 2px 12px var(--accent-glow);
+  }
+  .auth-switch a, .auth-forgot a { color: var(--accent); }
+  .auth-note { color: var(--success); }
+  .auth-err { color: var(--danger); }
+  .auth-note.subtle { color: var(--text-3); }
+  .sms-btn {
+    background: var(--bg-button-secondary); color: var(--fg);
+    border: 1px solid var(--border);
+  }
+
+  /* 登录页 V logo 换渐变色 (旧 #00A0C0 → token) */
+  .auth-logo :global(svg path), .brand :global(svg path) { stroke: var(--accent); }
+
+  /* 帮助/弹窗深色适配 */
+  .help-body { color: var(--fg); }
+  .help-title, .help-body strong, .help-h3, .help-h2 { color: var(--fg); }
+  .help-body h3 { color: var(--accent); }
+  .help-lead { background: var(--surface-2); color: var(--text-2); border-left: 3px solid var(--accent); }
+  .help-h2 { border-bottom: 2px solid var(--accent-dim); }
+  .help-warn { background: var(--warn-dim); border-left: 3px solid var(--warn); color: var(--fg); }
+  .help-close { color: var(--text-2); }
+  .help-close:hover { background: var(--surface-2); }
+  .profile-ai-box { background: var(--bg-secondary); color: var(--fg); }
+  .close-title, .close-text { color: var(--fg); }
+  .close-text { color: var(--text-2); }
+  .profile-name { color: var(--fg); }
+  .profile-preview { color: var(--text-2); }
+  .profile-count-tag { background: var(--accent-dim); color: var(--accent); }
+  .account-row span:last-child { color: var(--fg); }
+  .account-label { color: var(--text-2); }
+  .account-status-desc { color: var(--text-2); }
+  .account-status-desc strong { color: var(--fg); }
+  .account-status-inactive .account-status-title { color: var(--warn); }
+  .account-status-active .account-status-title { color: var(--success); }
+  .account-status-inactive { background: var(--warn-dim); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+  .account-status-active { background: var(--success-dim); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
+  .ok-text { color: var(--success) !important; }
+  .license-banner { background: var(--warn-dim); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); color: var(--warn); }
+  .license-banner-text strong { color: var(--warn); }
+
+  /* 计划卡 */
+  .plan-card { background: var(--card-grad), var(--card); border: 2px solid var(--border); }
+  .plan-card:hover { border-color: var(--accent); }
+  .plan-card.selected { border-color: var(--accent); background: var(--accent-dim); }
+  .plan-price { color: var(--accent); }
+  .highlight { color: var(--accent); }
+
+  /* 主题切换按钮 */
+  .theme-btn.active { background: var(--accent); color: var(--accent-on); border-color: var(--accent); }
+  .toggle.on { background: var(--success); }
+
+  /* 徽章 */
+  .badge-account-btn { border-radius: var(--radius-pill); }
+  .badge-account-btn.badge-active {
+    background: var(--success-dim); color: var(--success);
+    border-color: color-mix(in srgb, var(--success) 40%, transparent);
+  }
+  .badge-account-btn.badge-active:hover { background: var(--success); color: #fff; }
+  .badge-account-btn.badge-inactive {
+    background: var(--warn-dim); color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  }
+  .badge-account-btn.badge-inactive:hover { background: var(--warn); color: #fff; }
+
+  /* 状态灯 (呼吸) */
+  .status-dot.kind-working, .dot.kind-working { background: var(--accent); animation: pulse 1s infinite; }
+  .status-dot.kind-success, .dot.kind-success { background: var(--success); box-shadow: 0 0 8px var(--success-dim); }
+  .status-dot.kind-error, .dot.kind-error { background: var(--danger); }
+  .status-dot.kind-warn, .dot.kind-warn { background: var(--warn); }
+
+  /* reduced-motion 兜底 (P0 动效红线) */
+  @media (prefers-reduced-motion: reduce) {
+    .p-status.run .dot, .p-flow-h .live .dot, .status-dot.kind-working, .dot.kind-working {
+      animation: none !important;
+    }
+    .p-ev { animation: none !important; }
+  }
+
+  /* M2 额度/套餐 */
+  .quota-banner { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 10px; border: 1px solid #f0c36d; background: #fff8e6; border-radius: 8px; font-size: 13px; }
+  .quota-banner.blocked { border-color: #e08585; background: #fdecec; }
+  .quota-mini { font-size: 12px; padding: 6px 10px; border: 1px solid #e08585; border-radius: 8px; margin-bottom: 10px; display: flex; gap: 10px; align-items: center; }
+  .quota-line { font-size: 12px; opacity: 0.75; margin: 4px 0 10px; }
+  .quota-pack { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px dashed #aaa; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+  .year-block { border: 1.5px solid #d9a441; background: #fdf6e3; border-radius: 10px; padding: 12px; margin: 10px 0; }
+  .year-tag { font-weight: 600; margin-bottom: 8px; }
+  .year-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .plan-card.year { position: relative; }
+  .plan-card.hot { border-color: #2f6fed; }
+  .plan-badge { position: absolute; top: -9px; right: 8px; background: #2f6fed; color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 9px; }
+  .plan-faq { margin-top: 12px; font-size: 12px; }
+  .plan-faq summary { cursor: pointer; }
+
 </style>

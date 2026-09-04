@@ -1,15 +1,16 @@
 <script>
   // SVG 图标集 - 生产版 v5.2 (P0-1: 不用 emoji 作功能图标)
-  // V 字 LOGO (品牌锚点, 色 #00A0C0) + 8 功能图标 (stroke=currentColor)
+  // V 字 LOGO (品牌锚点) + 8 功能图标 (stroke=currentColor)
+  // 老板 9/1 23:08 拍板: logo 换即梦绿底 V+气泡图, 各处统一引用
+  import logoUrl from './assets/logo.png';
+  export let name = "";
   export let size = 20;
   export let color = "currentColor";
 </script>
 
-<!-- V 字 LOGO (品牌, 来自老款 weikeai-v3) -->
+<!-- 品牌 LOGO (绿底 V + 微信气泡) -->
 {#if name === "logo"}
-  <svg width={size} height={size} viewBox="0 0 32 32" fill="none">
-    <path d="M4 8 L16 28 L28 8" stroke="#00A0C0" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-  </svg>
+  <img src={logoUrl} width={size} height={size} alt="微客AI助手" style="border-radius:{Math.round(size*0.22)}px; display:block; object-fit:cover;" />
 {:else if name === "home"}
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>
@@ -58,6 +59,13 @@
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <circle cx="12" cy="12" r="10"/>
     <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
+    <line x1="12" y1="17" x2="12.01" y2="17"/>
+  </svg>
+{:else if name === "warn"}
+  <!-- v5.14 (老板 8/31 16:56+ 拍板): 三角形警告图标, 素材丢失提示用 -->
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+    <line x1="12" y1="9" x2="12" y2="13"/>
     <line x1="12" y1="17" x2="12.01" y2="17"/>
   </svg>
 {/if}

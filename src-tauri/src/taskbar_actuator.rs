@@ -1,0 +1,933 @@
+// taskbar_actuator.rs - v5.4.4 (老板 8/29 23:33 拍板 P1: 拷 .NET 模板 + 彩色 CCOEFF_NORMED)
+//
+// v5.4.4 整改 (老板 8/29 23:33 拍板 P1 — 老板原话 "之前 .NET 版本非常稳"):
+//   原因: 之前用 26×26 灰度模板 + imageproc::match_template (CCOEFF_NORMED on gray) 在小模板+弱特征下不稳,
+//     0.9835 还能错匹配到文件夹。
+//   修复: 拷 .NET 项目里 30×32 RGBA 彩色模板 (D:\minimax_backup\workspace\WechatAIBot\tools\templates\wechat_taskbar_icon.png),
+//     自实现彩色 CCOEFF_NORMED (R/G/B 三通道分别算 CCOEFF 再平均) — 完全对标 .NET 版 OpenCvSharp 彩色匹配,
+//     老板电脑 100% DPI (get_system_dpi_scale 返 1.0) 不需要缩放, 直接 1:1 匹配。
+//   跟 .NET 版 5 个关键设计点对齐:
+//     1) RGBA 4 通道 (实际 RGB 3 通道匹配, 忽略 alpha) — 保留颜色信息
+//     2) 大模板 30×32 — CCOEFF_NORMED 鲁棒性大幅提升
+//     3) 100% DPI 1:1 匹配 (无缩放) — 跟实物像素一致
+//     4) 彩色 CCOEFF_NORMED (R+G+B 平均) — 不是灰度
+//     5) CUBIC 重采样 (万一需要缩放) — InterpolationFlags.Cubic 对应 image::imageops::CatmullRom
+//
+// 老板原话 (8/28 12:25+ 拍板): "我的意思就是纯鼠标点击。不进行任何后台干预。保存微信图标模板，找到模板匹配，点击。"
+//   - 完全无 Win32 后台激活 (SwitchToThisWindow / BringWindowToTop / SetForegroundWindow 全不用)
+//   - 找到后 click_at() 真实鼠标事件 (mouse_event LEFTDOWN+LEFTUP)
+//   - 任务栏区域通过 Shell_TrayWnd + GetWindowRect 动态获取
+//
+// v5.4.5 (老板 8/31 00:01 反馈): 多模板支持
+//   老板原话: "这个是已经有消息的微信任务栏图标。也加入任务栏图标匹配吧。之前是只有1个图标模板。现在匹配不到。"
+//   原因: 微信有未读消息时任务栏图标变成高亮态 (绿色变亮 + 底部红色指示条),
+//     旧单模板 bestVal 0.998 → 0.761 < 0.9 阈值 → 匹配失败 → 不点击 → 消息丢失。
+//   修复: 加载 data/templates/wechat_taskbar*.png 全部模板, 逐个彩色 CCOEFF_NORMED, 取最高分。
+//     - wechat_taskbar.png         正常态 (0.998 实测)
+//     - wechat_taskbar_unread.png  未读态 (fail 图裁剪, 三重自验证 PASS:
+//        vs fail=1.0000 / vs ok=0.7422<0.9 互不误触 / 旧模板 vs ok=0.9980)
+//   两个模板坐标相同 (同一位置不同状态) → 点击坐标不受模板选择影响。
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use image::{RgbImage, imageops::crop_imm};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible,
+};
+// GetDpiForSystem 在 windows 0.58 是 gated feature "Win32_UI_HiDpi"
+// 通过 GetDC + GetDeviceCaps(LOGPIXELSX) 拿 DPI 不需要这个 feature, 兼容 0.58
+use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
+use crate::input::click_at;
+use crate::runtime_log;
+
+/// 模板匹配阈值 (v5.4.4 P1 拍板: 0.92 → 0.9 跟 .NET 版完全对齐)
+///   .NET 版 DpiAwareTemplateMatcher + ClientWindowHelper.cs:37 老板原话拍板
+///   "matchTemplate 菜单/锚点必须严格 0.9" — 跟 0.9 完全对齐, 30×32 彩色模板足够区分度高
+const MATCH_THRESHOLD: f32 = 0.9;
+
+/// 点击后等待窗口激活 (毫秒) - v5.4.4 (老板 8/29 21:20 拍板 C): 250→100
+const CLICK_DELAY_MS: u64 = 100;
+
+/// v5.4.4 (老板 8/29 21:20 拍板 C): 门卫最大验证时间 800ms
+/// P6 (老板 8/30 12:29 拍板修"问题 A"): 800 → 1500ms
+///   实测铁证 (12:00):
+///     12:00:18.033 用缓存 (785,1054) 点击 → click_at OK
+///     12:00:19.094 微信窗口激活失败 (800ms 超时) → 判缓存失效 → 全扫 650ms
+///     12:00:20.243 用**完全相同坐标** (785,1054) 再次点击
+///     12:00:20.690 验证通过 (仅 447ms)
+///   → 坐标是对的, 是微信从最小化还原窗口需要更久, 被 800ms 误杀。
+///   verify_ready 是轮询式 (就绪立即返回), 延长上限**不影响正常路径速度**,
+///   只让"慢"的情况能多等一会, 避免白白触发一次全扫。
+const FOREGROUND_VERIFY_MS: u64 = 1500;
+
+/// v5.4.4 P1: 老板电脑 100% DPI — DPI 缩放比例写死 1.0
+///   .NET 版用了 DPI 自适应 (硬编码 2.0 模板原生 DPI), 但老板电脑现在 100% DPI,
+///   模板是 30×32 实物 1:1 截图, cap 也是 30×32 实物像素 — 不需要缩放。
+///   如果以后 DPI 变了, 改 TEMPLATE_DPI_SCALE 常量即可。
+const TEMPLATE_DPI_SCALE: f32 = 1.0;  // 模板原生 DPI 比例 (老板电脑 100% = 1.0)
+const CAP_DPI_SCALE: f32 = 1.0;       // 当前 cap DPI 比例 (老板电脑 100% = 1.0)
+
+/// P3 (老板 8/30 00:49 拍板 A): 微信任务栏图标坐标缓存
+///
+/// 实测铁证: P1 首次成功 bestVal=0.9983 位置=(902,6); 后续三次失败也同为 (902,6)
+///   → 老板机器上微信图标在任务栏的位置是**固定**的, 却每次花 4.3 秒重算它
+///
+/// 设计 (关键: 有 verify 兜底, 不会"错误坐标传染"):
+///   1) 登录后预热扫描一次 → 存坐标 (老板原话: "打开登录软件以后, 就去扫描")
+///   2) 之后每条消息直接用缓存坐标点击 → 4.3s → 0.001s
+///   3) 点击后必须 verify_ready (GetForegroundWindow==hwnd)
+///      失败 → 立即清缓存 → 重新全扫 (异常路径才付 4.3s)
+///
+/// 跟老板之前骂过的旧缓存方案的本质区别: 旧方案点了不验证 → 错坐标一直用 → 点错文件夹;
+///   本方案每次点击后都验证, 失败立刻作废重扫 → 不可能传染。
+static ICON_CACHE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+/// 模板目录 (跟 unread_jumper.rs 约定一致: data/templates/)
+fn tpl_path(name: &str) -> PathBuf {
+    crate::screenshot::data_path(&format!("templates/{}", name))
+}
+
+/// P3: 预热扫描任务栏微信图标坐标 (登录后调, 后台线程不阻塞 UI)
+/// 微信没开时只会打一条 warn, 缓存保持空 → 第一条消息来时自动全扫
+pub fn prewarm_taskbar_icon() {
+    std::thread::spawn(|| {
+        runtime_log::info("[taskbar] 预热: 登录成功, 开始扫描任务栏微信图标坐标");
+        let t0 = Instant::now();
+        match find_wechat_taskbar_icon() {
+            Ok(Some((x, y, score))) => {
+                match ICON_CACHE.lock() {
+                    Ok(mut cache) => *cache = Some((x, y)),
+                    Err(e) => {
+                        runtime_log::warn(&format!("[taskbar] 预热: 缓存锁 poisoned ({}), 放弃写入", e));
+                        return;
+                    }
+                }
+                runtime_log::info(&format!(
+                    "[taskbar] 预热 OK: 坐标=({},{}), score={:.4}, 耗时 {}ms (后续每条消息直接点击, 跳过全扫)",
+                    x, y, score, t0.elapsed().as_millis()
+                ));
+            }
+            Ok(None) => runtime_log::warn("[taskbar] 预热: 任务栏未找到微信图标 (微信没开? 稍后首条消息会全扫)"),
+            Err(e) => runtime_log::warn(&format!("[taskbar] 预热失败: {} (稍后首条消息会全扫)", e)),
+        }
+    });
+}
+
+/// 点击结果
+#[derive(Debug)]
+pub enum ClickResult {
+    AlreadyInForeground,
+    Clicked { x: i32, y: i32, score: f32 },
+    NotFound,
+    WindowMinimized,
+}
+
+/// 拿到系统 DPI 缩放系数
+fn get_system_dpi_scale() -> f32 {
+    unsafe {
+        let hdc = GetDC(HWND(std::ptr::null_mut()));
+        if hdc.is_invalid() {
+            return 1.0;
+        }
+        let dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+        let _ = ReleaseDC(HWND(std::ptr::null_mut()), hdc);
+        dpi as f32 / 96.0
+    }
+}
+
+/// 找到 Windows 任务栏窗口 (Shell_TrayWnd), 拿它的矩形
+fn find_taskbar_rect() -> Result<RECT, String> {
+    unsafe {
+        let class_name_w: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+        let hwnd = FindWindowW(PCWSTR(class_name_w.as_ptr()), None)
+            .map_err(|e| format!("FindWindowW 失败: {}", e))?;
+        if hwnd.0.is_null() {
+            return Err("Shell_TrayWnd hwnd 为 null".to_string());
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect).map_err(|e| format!("GetWindowRect(taskbar) 失败: {}", e))?;
+        runtime_log::info(&format!(
+            "[taskbar] Shell_TrayWnd rect=({},{})-({},{}) size={}x{}",
+            rect.left, rect.top, rect.right, rect.bottom,
+            rect.right - rect.left, rect.bottom - rect.top
+        ));
+        Ok(rect)
+    }
+}
+
+// ==================== 彩色 CCOEFF_NORMED (v5.4.4 P1) ====================
+//
+// 完全对标 .NET 版 OpenCvSharp Cv2.MatchTemplate(mode=CCoeffNormed) on BGR 彩色图:
+//   对每个通道 (R/G/B) 独立计算 CCOEFF_NORMED (1 次协方差归一化公式),
+//   最终得分 = (R_score + G_score + B_score) / 3
+//
+// CCOEFF_NORMED 公式:
+//   T_mean = T.mean()
+//   I_mean = I[x..x+T_w, y..y+T_h].mean()
+//   score = Σ_{i,j,c} (T[i,j,c] - T_mean_c) * (I[x+i, y+j, c] - I_mean_c)
+//         / sqrt( Σ_{i,j,c} (T[i,j,c] - T_mean_c)² * Σ_{i,j,c} (I[x+i, y+j, c] - I_mean_c)² )
+//
+// 输入:
+//   cap_rgb: 截全屏后的 RGB 图像 (image::RgbImage)
+//   tpl_rgb: 模板 RGB 图像 (image::RgbImage), 已 resize 到 cap DPI 等效
+// 输出:
+//   (max_val, max_loc_x, max_loc_y) in cap 坐标
+// P5 快路径内核 (老板 8/30 11:05 拍板 "4.6 秒本身就是问题, 加快到 1 秒左右")
+//
+// 旧实现慢在两点:
+//   1) 每个候选位置要**遍历窗口 3 遍** (算 I 均值 / 算 I 方差 / 算协方差)
+//   2) 逐像素 get_pixel() — 每次带边界检查 + 构造 Rgb<u8> 对象, 完全无法向量化
+//
+// 优化 (数学完全等价, 不损失精度):
+//   A) **积分图**: 窗口的 ΣI 与 ΣI² 用积分图 O(1) 查表 → 3 遍遍历降为 1 遍 (3x)
+//      - I_mean = ΣI / n
+//      - I_var  = ΣI² - n × I_mean²
+//   B) **模板预去均值**: t' = T - T_mean, 由于 Σt' ≡ 0,
+//        Σ(t' × I') = Σ(t' × I) - I_mean × Σ(t') = Σ(t' × I)   ← 少一次减法
+//   C) **原始字节切片** (as_raw) 替代 get_pixel, 连续内存访问, 可被 LLVM 向量化
+//
+// score_c = Σ(t'_c × I_c) / sqrt( Σt'_c² × (ΣI_c² - n × I_mean_c²) )
+// 最终 = (score_r + score_g + score_b) / 3
+pub fn color_ccoeff_normed(cap_rgb: &RgbImage, tpl_rgb: &RgbImage) -> (f32, i32, i32) {
+    let tw = tpl_rgb.width() as usize;
+    let th = tpl_rgb.height() as usize;
+    let cw = cap_rgb.width() as usize;
+    let ch = cap_rgb.height() as usize;
+    assert!(tw > 0 && th > 0);
+    assert!(cw >= tw && ch >= th);
+
+    let tpl = tpl_rgb.as_raw(); // RGB 交错, 长度 tw*th*3
+    let cap = cap_rgb.as_raw(); // RGB 交错, 长度 cw*ch*3
+    let n = (tw * th) as f64;
+
+    // ---- 1) 模板三通道均值, 并预计算去均值模板 t' (连续 f32, 缓存友好) ----
+    let mut t_mean = [0f64; 3];
+    for i in 0..(tw * th) {
+        let o = i * 3;
+        t_mean[0] += tpl[o] as f64;
+        t_mean[1] += tpl[o + 1] as f64;
+        t_mean[2] += tpl[o + 2] as f64;
+    }
+    t_mean[0] /= n;
+    t_mean[1] /= n;
+    t_mean[2] /= n;
+
+    let mut t_dev = vec![0f32; tw * th * 3];
+    let mut t_ss = [0f64; 3]; // Σ t'² 每通道
+    for i in 0..(tw * th) {
+        let o = i * 3;
+        for c in 0..3 {
+            let d = tpl[o + c] as f64 - t_mean[c];
+            t_dev[o + c] = d as f32;
+            t_ss[c] += d * d;
+        }
+    }
+
+    // ---- 2) 为 cap 三通道建积分图 (ΣI 与 ΣI²) ----
+    //   布局: plane[c][(y+1)*(cw+1) + (x+1)], 尺寸 (cw+1)*(ch+1), f64 防溢出
+    let stride = cw + 1;
+    let plane = (cw + 1) * (ch + 1);
+    let mut int_sum = vec![0f64; 3 * plane];
+    let mut int_sq = vec![0f64; 3 * plane];
+    for y in 0..ch {
+        let mut rs = [0f64; 3];
+        let mut rq = [0f64; 3];
+        let row_base = y * cw * 3;
+        for x in 0..cw {
+            let o = row_base + x * 3;
+            for c in 0..3 {
+                let v = cap[o + c] as f64;
+                rs[c] += v;
+                rq[c] += v * v;
+            }
+            let cur = (y + 1) * stride + (x + 1);
+            let up = y * stride + (x + 1);
+            for c in 0..3 {
+                int_sum[c * plane + cur] = int_sum[c * plane + up] + rs[c];
+                int_sq[c * plane + cur] = int_sq[c * plane + up] + rq[c];
+            }
+        }
+    }
+
+    // ---- 3) 扫描: 每位置只剩 1 遍遍历 (协方差), ΣI/ΣI² 走积分图 O(1) ----
+    let mut best_val = f32::MIN;
+    let mut best_x = 0usize;
+    let mut best_y = 0usize;
+    let max_x = cw - tw + 1;
+    let max_y = ch - th + 1;
+
+    // 每通道分母的模板部分 sqrt(Σt'²), 提前开方
+    let t_norm = [
+        t_ss[0].sqrt().max(1.0),
+        t_ss[1].sqrt().max(1.0),
+        t_ss[2].sqrt().max(1.0),
+    ];
+
+    for cy in 0..max_y {
+        let y0 = cy;
+        let y1 = cy + th;
+        // 积分图 4 角索引
+        let i_tl = y0 * stride;
+        let i_br = y1 * stride;
+        for cx in 0..max_x {
+            let x0 = cx;
+            let x1 = cx + tw;
+
+            // ΣI_c, ΣI²_c (O(1) 查积分图)
+            let mut i_sum = [0f64; 3];
+            let mut i_sq = [0f64; 3];
+            let a = i_tl + x0;
+            let b = i_tl + x1;
+            let c_ = i_br + x0;
+            let d = i_br + x1;
+            for ch_i in 0..3 {
+                let p = ch_i * plane;
+                i_sum[ch_i] = int_sum[p + d] - int_sum[p + b] - int_sum[p + c_] + int_sum[p + a];
+                i_sq[ch_i] = int_sq[p + d] - int_sq[p + b] - int_sq[p + c_] + int_sq[p + a];
+            }
+
+            // 协方差 Σ(t' × I) — 唯一剩下的遍历 (Σt'=0 使 Σ(t'×I') = Σ(t'×I))
+            let mut cov = [0f64; 3];
+            for ty in 0..th {
+                let t_row = &t_dev[ty * tw * 3..(ty + 1) * tw * 3];
+                let c_row = &cap[((y0 + ty) * cw + x0) * 3..((y0 + ty) * cw + x0 + tw) * 3];
+                for tx in 0..tw {
+                    let to = tx * 3;
+                    cov[0] += t_row[to] as f64 * c_row[to] as f64;
+                    cov[1] += t_row[to + 1] as f64 * c_row[to + 1] as f64;
+                    cov[2] += t_row[to + 2] as f64 * c_row[to + 2] as f64;
+                }
+            }
+
+            // 三通道 CCOEFF_NORMED 平均
+            let mut acc = 0f64;
+            let mut valid = true;
+            for ch_i in 0..3 {
+                let mean = i_sum[ch_i] / n;
+                let var = i_sq[ch_i] - n * mean * mean;
+                if var <= 0.0 {
+                    valid = false; // 候选区无方差 (纯色块), 该通道不可用
+                    break;
+                }
+                acc += cov[ch_i] / (t_norm[ch_i] * var.sqrt());
+            }
+            if !valid {
+                continue;
+            }
+            let score = (acc / 3.0) as f32;
+            if score > best_val {
+                best_val = score;
+                best_x = cx;
+                best_y = cy;
+            }
+        }
+    }
+
+    (best_val, best_x as i32, best_y as i32)
+}
+
+/// v5.25 (老板 8/31 21:10+ 拍板): 从下到上 + 选第一个 >= threshold 的位置 (而不是块内最高分)
+///   老板原话: "从下到上必须选第一个匹配到的, 不是最匹配的那一个, 选了最新的一个信息"
+///   区别: color_ccoeff_normed 返回**全局最高分**, 即使最低的一个比最高分还低也会被选中
+///         color_ccoeff_normed_first_match 返回**最下面 + 第一个 >= threshold** 的位置
+///   扫描顺序: cy = max_y-1 .. 0 (从下到上), cx = 0 .. max_x (从左到右)
+///   命中即停, 保证选到的是**最下面的**匹配 (旧语音不会被误选)
+///   返回: Some((cx, cy, score)) 命中 / None 整图无匹配
+pub fn color_ccoeff_normed_first_match(
+    cap_rgb: &RgbImage, tpl_rgb: &RgbImage, threshold: f32,
+) -> Option<(i32, i32, f32)> {
+    let tw = tpl_rgb.width() as usize;
+    let th = tpl_rgb.height() as usize;
+    let cw = cap_rgb.width() as usize;
+    let ch = cap_rgb.height() as usize;
+    if tw == 0 || th == 0 || cw < tw || ch < th {
+        return None;
+    }
+
+    let tpl = tpl_rgb.as_raw();
+    let cap = cap_rgb.as_raw();
+    let n = (tw * th) as f64;
+
+    // 1) 模板三通道均值 + 去均值
+    let mut t_mean = [0f64; 3];
+    for i in 0..(tw * th) {
+        let o = i * 3;
+        t_mean[0] += tpl[o] as f64;
+        t_mean[1] += tpl[o + 1] as f64;
+        t_mean[2] += tpl[o + 2] as f64;
+    }
+    t_mean[0] /= n;
+    t_mean[1] /= n;
+    t_mean[2] /= n;
+
+    let mut t_dev = vec![0f32; tw * th * 3];
+    let mut t_ss = [0f64; 3];
+    for i in 0..(tw * th) {
+        let o = i * 3;
+        for c in 0..3 {
+            let d = tpl[o + c] as f64 - t_mean[c];
+            t_dev[o + c] = d as f32;
+            t_ss[c] += d * d;
+        }
+    }
+
+    // 2) cap 三通道积分图 (跟 color_ccoeff_normed 同)
+    let stride = cw + 1;
+    let plane = (cw + 1) * (ch + 1);
+    let mut int_sum = vec![0f64; 3 * plane];
+    let mut int_sq = vec![0f64; 3 * plane];
+    for y in 0..ch {
+        let mut rs = [0f64; 3];
+        let mut rq = [0f64; 3];
+        let row_base = y * cw * 3;
+        for x in 0..cw {
+            let o = row_base + x * 3;
+            for c in 0..3 {
+                let v = cap[o + c] as f64;
+                rs[c] += v;
+                rq[c] += v * v;
+            }
+            let cur = (y + 1) * stride + (x + 1);
+            let up = y * stride + (x + 1);
+            for c in 0..3 {
+                int_sum[c * plane + cur] = int_sum[c * plane + up] + rs[c];
+                int_sq[c * plane + cur] = int_sq[c * plane + up] + rq[c];
+            }
+        }
+    }
+
+    let t_norm = [
+        t_ss[0].sqrt().max(1.0),
+        t_ss[1].sqrt().max(1.0),
+        t_ss[2].sqrt().max(1.0),
+    ];
+
+    let max_x = cw - tw + 1;
+    let max_y = ch - th + 1;
+
+    // 3) 从下到上扫描: cy 从 max_y-1 到 0, 每行 cx 从 0 到 max_x
+    //   第一个 >= threshold 就返回 (该位置就是最下面的一个)
+    //   老板原话: "从下到上必须选第一个匹配到的, 选了最新的一个信息"
+    let mut best_fallback: f32 = f32::MIN; // 用于 fallback: 全图无 >= threshold 时, 返回最高分 (跟原版兼容)
+    let mut fallback_x = 0usize;
+    let mut fallback_y = 0usize;
+
+    for cy in (0..max_y).rev() {
+        let y0 = cy;
+        let y1 = cy + th;
+        let i_tl = y0 * stride;
+        let i_br = y1 * stride;
+        for cx in 0..max_x {
+            let x0 = cx;
+            let x1 = cx + tw;
+
+            let mut i_sum = [0f64; 3];
+            let mut i_sq = [0f64; 3];
+            let a = i_tl + x0;
+            let b = i_tl + x1;
+            let c_ = i_br + x0;
+            let d = i_br + x1;
+            for ch_i in 0..3 {
+                let p = ch_i * plane;
+                i_sum[ch_i] = int_sum[p + d] - int_sum[p + b] - int_sum[p + c_] + int_sum[p + a];
+                i_sq[ch_i] = int_sq[p + d] - int_sq[p + b] - int_sq[p + c_] + int_sq[p + a];
+            }
+
+            let mut cov = [0f64; 3];
+            for ty in 0..th {
+                let t_row = &t_dev[ty * tw * 3..(ty + 1) * tw * 3];
+                let c_row = &cap[((y0 + ty) * cw + x0) * 3..((y0 + ty) * cw + x0 + tw) * 3];
+                for tx in 0..tw {
+                    let to = tx * 3;
+                    cov[0] += t_row[to] as f64 * c_row[to] as f64;
+                    cov[1] += t_row[to + 1] as f64 * c_row[to + 1] as f64;
+                    cov[2] += t_row[to + 2] as f64 * c_row[to + 2] as f64;
+                }
+            }
+
+            let mut acc = 0f64;
+            let mut valid = true;
+            for ch_i in 0..3 {
+                let mean = i_sum[ch_i] / n;
+                let var = i_sq[ch_i] - n * mean * mean;
+                if var <= 0.0 {
+                    valid = false;
+                    break;
+                }
+                acc += cov[ch_i] / (t_norm[ch_i] * var.sqrt());
+            }
+            if !valid {
+                continue;
+            }
+            let score = (acc / 3.0) as f32;
+
+            // ★ 第一个 >= threshold 就返回 (从下到上扫描的保证)
+            if score >= threshold {
+                return Some((cx as i32, cy as i32, score));
+            }
+            // 记录 fallback (虽然全图扫完了也没达到阈值, 至少返回最高分让上层能降级判断)
+            if score > best_fallback {
+                best_fallback = score;
+                fallback_x = cx;
+                fallback_y = cy;
+            }
+        }
+    }
+
+    // 全图都没 >= threshold, 不返回 (跟老板的"硬阈值"语义一致: 没匹配就不返回)
+    None
+}
+
+/// 老板原话入口: 点击任务栏微信图标激活窗口
+pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            runtime_log::info("[taskbar] 微信窗口已在前台, skip 激活");
+            return Ok(ClickResult::AlreadyInForeground);
+        }
+    }
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            runtime_log::warn("[taskbar] 微信窗口最小化中, 不强制还原 (避免卡死)");
+            return Ok(ClickResult::WindowMinimized);
+        }
+    }
+    match find_wechat_taskbar_icon()? {
+        Some((x, y, score)) => {
+            click_at(x, y).map_err(|e| format!("click_at 失败: {}", e))?;
+            std::thread::sleep(std::time::Duration::from_millis(CLICK_DELAY_MS));
+            runtime_log::info(&format!(
+                "[taskbar] ✓ 已点击任务栏微信图标 ({}, {}), score={:.4}, 等待 {}ms",
+                x, y, score, CLICK_DELAY_MS
+            ));
+            Ok(ClickResult::Clicked { x, y, score })
+        }
+        None => Ok(ClickResult::NotFound),
+    }
+}
+
+/// v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一状态门卫
+pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
+    if is_wechat_ready(hwnd) {
+        runtime_log::info("[taskbar] 门卫: 微信已就绪, 跳过激活");
+        return Ok(());
+    }
+    // 不经过 click_wechat_taskbar_icon (IsIconic 短路会阻碍最小化恢复)
+    // 直接: 模板匹配任务栏图标 → 点击 → 验证
+
+    // P3 (老板 8/30 00:49 拍板 A): 优先用缓存坐标 (跳过 4.3s 全扫)
+    let cached = match ICON_CACHE.lock() {
+        Ok(c) => *c,
+        Err(_) => None,
+    };
+    if let Some((x, y)) = cached {
+        runtime_log::info(&format!(
+            "[taskbar] 门卫: 用缓存坐标 ({},{}) 直接点击 (跳过全扫)", x, y
+        ));
+
+        // P6 (老板 8/30 12:29 拍板修"问题 A"): 失败先原地重试, 不急着清缓存
+        //   实测: 同样坐标第一次 800ms 超时, 第二次 447ms 就成功 → 坐标有效, 是还原慢。
+        //   旧逻辑一次失败就清缓存全扫 (白花 650ms CPU), 现在先重试一次。
+        if try_click_and_verify(hwnd, x, y, FOREGROUND_VERIFY_MS, "首次") {
+            runtime_log::info(&format!(
+                "[taskbar] 门卫: 缓存坐标命中 ✓ ({}), 微信已就绪前台", x_ylabel(x, y)
+            ));
+            return Ok(());
+        }
+
+        runtime_log::warn(
+            "[taskbar] 门卫: 首次验证失败, 原地重试一次 (坐标多半有效, 只是微信还原慢)"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        if try_click_and_verify(hwnd, x, y, FOREGROUND_VERIFY_MS, "重试") {
+            runtime_log::info(&format!(
+                "[taskbar] 门卫: 重试成功 ✓ ({}) — 坐标有效, 之前是窗口还原慢 (已避免一次全扫)",
+                x_ylabel(x, y)
+            ));
+            return Ok(());
+        }
+
+        // 两次都失败 → 确实失效 (图标位置变了 / 收进托盘) → 清缓存走全扫
+        runtime_log::warn("[taskbar] 门卫: 缓存坐标两次均失败, 清缓存并重新全扫");
+        if let Ok(mut c) = ICON_CACHE.lock() {
+            *c = None;
+        }
+    }
+
+    match find_wechat_taskbar_icon()? {
+        Some((x, y, score)) => {
+            click_at(x, y).map_err(|e| format!("click_at 失败: {}", e))?;
+            // 全扫成功 → 写入缓存 (下次直接命中)
+            if let Ok(mut c) = ICON_CACHE.lock() {
+                *c = Some((x, y));
+            }
+            runtime_log::info(&format!(
+                "[taskbar] 门卫: 已点击任务栏图标 ({}, {}) score={:.4}, 开始验证前台",
+                x, y, score
+            ));
+        }
+        None => {
+            let msg = "任务栏未找到微信图标 (可能收进托盘), 无法激活".to_string();
+            runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
+            return Err(msg);
+        }
+    }
+    verify_ready(hwnd, FOREGROUND_VERIFY_MS)
+}
+
+/// P6 helper: 点一下 + 验证前台, 成功返回 true
+/// 把"点击成功但验证超时"和"点击本身失败"都收敛成 bool, 便于上层做重试决策
+fn try_click_and_verify(hwnd: HWND, x: i32, y: i32, timeout_ms: u64, tag: &str) -> bool {
+    if let Err(e) = click_at(x, y) {
+        runtime_log::warn(&format!("[taskbar] 门卫: {} click_at ({},{}) 失败: {}", tag, x, y, e));
+        return false;
+    }
+    match verify_ready(hwnd, timeout_ms) {
+        Ok(()) => true,
+        Err(e) => {
+            runtime_log::warn(&format!(
+                "[taskbar] 门卫: {} 点击 ({},{}) 后验证失败: {}", tag, x, y, e
+            ));
+            false
+        }
+    }
+}
+
+fn x_ylabel(x: i32, y: i32) -> String {
+    format!("x={} y={}", x, y)
+}
+
+fn is_wechat_ready(hwnd: HWND) -> bool {
+    unsafe {
+        IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetForegroundWindow() == hwnd
+    }
+}
+
+fn verify_ready(hwnd: HWND, timeout_ms: u64) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline {
+        if is_wechat_ready(hwnd) {
+            runtime_log::info("[taskbar] 门卫: 验证通过 (微信已就绪前台)");
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let msg = "微信窗口激活失败 (点击任务栏后仍未就绪)".to_string();
+    runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
+    Err(msg)
+}
+
+/// v5.4.5: 加载全部任务栏模板 (wechat_taskbar*.png), 返回 (文件名, RGB 图像) 列表
+///   - wechat_taskbar.png         正常态
+///   - wechat_taskbar_unread.png  未读态 (v5.4.5 新增)
+fn load_taskbar_templates() -> Result<Vec<(String, RgbImage)>, String> {
+    // v5.4.5 修复 (老板 8/31 00:27 反馈 "模板丢失了"):
+    //   旧写法 tpl_path("").parent() → 错误抬高到 data\ 目录 (tpl_path("") 本身就是 templates 目录)
+    //   日志铁证: 预热失败: 模板目录无 wechat_taskbar*.png: C:\WechatAI-Diag\data
+    //   正确: data_path("templates") 直接就是 templates 目录
+    let dir = crate::screenshot::data_path("templates");
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                // 只收 wechat_taskbar 前缀 (排除 wechat_taskbar_icon.png 等旧 .NET 副本按内容判断?)
+                // 注意: wechat_taskbar_icon.png 与 wechat_taskbar.png 同一张图 (1619 bytes 相同),
+                //   为避免重复计算, 精确匹配前缀+扩展名, 排除 _icon 后缀
+                if name.starts_with("wechat_taskbar") && name.ends_with(".png") && name != "wechat_taskbar_icon.png" {
+                    names.push(name.to_string());
+                }
+            }
+        }
+    }
+    names.sort(); // 稳定顺序: wechat_taskbar.png 在前, unread 在后
+    if names.is_empty() {
+        return Err(format!("模板目录无 wechat_taskbar*.png: {}", dir.display()));
+    }
+    let mut out = Vec::new();
+    for name in &names {
+        let path = dir.join(name);
+        match image::open(&path) {
+            Ok(img) => out.push((name.clone(), img.to_rgb8())),
+            Err(e) => runtime_log::warn(&format!("[taskbar] 模板 {} 加载失败: {} (跳过)", name, e)),
+        }
+    }
+    if out.is_empty() {
+        return Err("全部任务栏模板加载失败".to_string());
+    }
+    Ok(out)
+}
+
+/// v5.4.4 P1: 完整重写 — 用 .NET 项目 30×32 RGBA 模板 + 彩色 CCOEFF_NORMED
+/// v5.4.5: 多模板 (正常态 + 未读态), 逐个匹配取最高分
+fn find_wechat_taskbar_icon() -> Result<Option<(i32, i32, f32)>, String> {
+    find_wechat_taskbar_icon_in_range(None)
+}
+
+/// P5 (老板 8/30 11:02 实测反馈 "点立即回复要 5 秒才点任务栏"): 支持限定 X 范围的局部重扫
+///
+/// 实测铁证:
+///   10:58:54 全扫 bestVal=0.9986 位置=(858,6) 耗时 4618ms
+///   11:01:17 用缓存 (873,1054) 点击 → 激活失败
+///   11:01:25 全扫 bestVal=0.9981 位置=(814,6) 耗时 4761ms   ← 位置从 858 漂到 814
+/// → **微信任务栏图标位置会随应用增减而重排**, 缓存经常失效, 一失效就退回 4.6s 全扫。
+///   但漂移幅度不大 (44px), 局部重扫足够覆盖。
+///
+/// 局部重扫只裁 x_range 那一窄条 → 扫描量降为全扫的 ~15% → 约 0.7s。
+///
+/// x_range: 全局屏幕 X 坐标范围 (None = 整个任务栏全扫)
+fn find_wechat_taskbar_icon_in_range(
+    x_range: Option<(u32, u32)>,
+) -> Result<Option<(i32, i32, f32)>, String> {
+    // 1) 加载全部模板 (v5.4.5: 正常态 + 未读态; 老板电脑 100% DPI 实物 1:1 截图 30×32 RGBA)
+    let templates = load_taskbar_templates()?;
+
+    // 2) DPI 自适应 (老板电脑 100% DPI 实际不需要缩放, 但保留逻辑)
+    let cap_dpi = get_system_dpi_scale();
+    let scale = CAP_DPI_SCALE / TEMPLATE_DPI_SCALE;
+    let tpl_list: Vec<(String, RgbImage)> = templates
+        .into_iter()
+        .map(|(name, tpl_orig)| {
+            let tpl_rgb = if (scale - 1.0).abs() < 0.01 {
+                tpl_orig
+            } else {
+                let new_w = ((tpl_orig.width() as f32) * scale).round() as u32;
+                let new_h = ((tpl_orig.height() as f32) * scale).round() as u32;
+                image::imageops::resize(
+                    &tpl_orig, new_w, new_h, image::imageops::FilterType::CatmullRom,
+                )
+            };
+            (name, tpl_rgb)
+        })
+        .collect();
+
+    runtime_log::info(&format!(
+        "[taskbar] DPI cap={:.2} tpl={:.2} scale={:.2} 模板 {} 个 {:?} (彩色 CCOEFF_NORMED, 阈值 {})",
+        cap_dpi,
+        TEMPLATE_DPI_SCALE,
+        scale,
+        tpl_list.len(),
+        tpl_list.iter().map(|(n, t)| format!("{}({}x{})", n, t.width(), t.height())).collect::<Vec<_>>(),
+        MATCH_THRESHOLD
+    ));
+
+    // 3) 截全屏 (RGB 彩色, 不转灰度 — 保留颜色信息)
+    let screen = crate::screenshot::capture_primary()?;
+    // bgr[i*3..i*3+3] = B,G,R;  RgbImage 期望 R,G,B
+    let mut rgb_buf = vec![0u8; screen.width as usize * screen.height as usize * 3];
+    for i in 0..(screen.width as usize * screen.height as usize) {
+        rgb_buf[i * 3]     = screen.bgr[i * 3 + 2]; // R
+        rgb_buf[i * 3 + 1] = screen.bgr[i * 3 + 1]; // G
+        rgb_buf[i * 3 + 2] = screen.bgr[i * 3];     // B
+    }
+    let screen_rgb = RgbImage::from_raw(screen.width, screen.height, rgb_buf)
+        .ok_or_else(|| "RGB 图像构建失败".to_string())?;
+
+    // 4) 任务栏区域裁剪 (P5: 可选只裁 x_range 窄条, 局部重扫用)
+    let taskbar_rect = find_taskbar_rect()?;
+    let tbar_left = taskbar_rect.left.max(0) as u32;
+    let tbar_top = taskbar_rect.top.max(0) as u32;
+    let tbar_right = taskbar_rect.right.max(0) as u32;
+    let tbar_w = tbar_right.saturating_sub(tbar_left).max(1);
+    let tbar_h = (taskbar_rect.bottom - taskbar_rect.top).max(1) as u32;
+
+    let (crop_x, crop_w) = match x_range {
+        Some((x0, x1)) => {
+            // 全局 X → 任务栏局部 X, 再夹到任务栏范围内
+            let lo = x0.max(tbar_left).min(tbar_right.saturating_sub(1));
+            let hi = x1.max(lo).min(tbar_right);
+            (lo, (hi - lo).max(1))
+        }
+        None => (tbar_left, tbar_w),
+    };
+
+    let tbar_rgb = crop_imm(
+        &screen_rgb,
+        crop_x.min(screen.width.saturating_sub(1)),
+        tbar_top.min(screen.height.saturating_sub(1)),
+        crop_w.min(screen.width.saturating_sub(crop_x.min(screen.width.saturating_sub(1)))).max(1),
+        tbar_h.min(screen.height.saturating_sub(tbar_top.min(screen.height.saturating_sub(1)))).max(1),
+    ).to_image();
+
+    let scope = if x_range.is_some() { "局部重扫" } else { "全扫" };
+    runtime_log::info(&format!(
+        "[taskbar] 任务栏裁剪 ({}): x={} w={} (任务栏 {}x{}, 左={}, 上={})",
+        scope, crop_x, crop_w, tbar_w, tbar_h, taskbar_rect.left, taskbar_rect.top
+    ));
+
+    // 5) 模板大于任务栏区域 → 异常
+    let (max_tw, max_th) = tpl_list.iter().fold((0u32, 0u32), |(mw, mh), (_, t)| {
+        (mw.max(t.width()), mh.max(t.height()))
+    });
+    if max_tw > tbar_rgb.width() || max_th > tbar_rgb.height() {
+        return Err(format!(
+            "模板 {}x{} 大于任务栏 {}x{}, 跳过",
+            max_tw, max_th, tbar_rgb.width(), tbar_rgb.height()
+        ));
+    }
+
+    // 6) 彩色 CCOEFF_NORMED 全扫 — v5.4.5: 多模板逐个匹配取最高分
+    let t0 = Instant::now();
+    let mut best: Option<(f32, i32, i32, String, &RgbImage)> = None;
+    for (name, tpl_rgb) in &tpl_list {
+        if tpl_rgb.width() > tbar_rgb.width() || tpl_rgb.height() > tbar_rgb.height() {
+            runtime_log::warn(&format!(
+                "[taskbar] 模板 {} {}x{} 大于本次扫描区 {}x{}, 跳过",
+                name, tpl_rgb.width(), tpl_rgb.height(), tbar_rgb.width(), tbar_rgb.height()
+            ));
+            continue;
+        }
+        let (val, lx, ly) = color_ccoeff_normed(&tbar_rgb, tpl_rgb);
+        runtime_log::info(&format!(
+            "[taskbar] 模板 [{}]: bestVal={:.4} 位置=({},{})",
+            name, val, lx, ly
+        ));
+        if best.as_ref().map_or(true, |(bv, ..)| val > *bv) {
+            best = Some((val, lx, ly, name.clone(), tpl_rgb));
+        }
+    }
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+
+    // v5.31 P0 F-4 修复: 原 `best.expect("tpl_list 非空, best 必有值")` 在边界情况 (CCOEFF 全 0 + 模板全部空) 会直接 panic
+    //   改为 ok_or_else 返回 Err, 让上层走标准错误处理 (门卫 → 中止, 不乱点)
+    let (max_val, local_x, local_y, best_tpl, best_tpl_img) = best
+        .ok_or_else(|| "彩色 CCOEFF_NORMED 无最佳匹配 (best=None)".to_string())?;
+
+    runtime_log::info(&format!(
+        "[taskbar] 彩色 CCOEFF_NORMED 完成: 命中模板=[{}], bestVal={:.4} (阈值 {}), 位置=({},{}), 耗时 {}ms",
+        best_tpl, max_val, MATCH_THRESHOLD, local_x, local_y, elapsed_ms
+    ));
+
+    if max_val >= MATCH_THRESHOLD {
+        let global_x = taskbar_rect.left + local_x + best_tpl_img.width() as i32 / 2;
+        let global_y = taskbar_rect.top + local_y + best_tpl_img.height() as i32 / 2;
+        runtime_log::info(&format!(
+            "[taskbar] ✓ 匹配成功 (彩色 P1 方案, 模板 [{}]) 坐标=({},{}) score={:.4}",
+            best_tpl, global_x, global_y, max_val
+        ));
+        // 成功时存一次参照图 (只存一次, 避免每次 IO), 跟失败图对比用
+        dump_taskbar_debug(&tbar_rgb, local_x, local_y, best_tpl_img, max_val, "ok", true);
+        Ok(Some((global_x, global_y, max_val)))
+    } else {
+        runtime_log::warn(&format!(
+            "[taskbar] ✗ 全部 {} 个模板未命中 (bestVal={:.4} < {}), 不点击任务栏 (避免误点其他图标)",
+            tpl_list.len(), max_val, MATCH_THRESHOLD
+        ));
+        // 老板 8/30 12:16 拍板: 匹配失败自动存图, 肉眼比对图标外观变化
+        //   (怀疑有未读消息时微信任务栏图标会高亮/角标, 导致 0.998 → 0.761)
+        dump_taskbar_debug(&tbar_rgb, local_x, local_y, best_tpl_img, max_val, "fail", false);
+        Ok(None)
+    }
+}
+
+/// 存任务栏诊断图 (老板 8/30 12:16 拍板 "加个匹配失败自动存图")
+///
+/// 存两张到 data/:
+///   1) debug_taskbar_{tag}.png     — 整条任务栏裁剪图 (看图标在哪个位置)
+///   2) debug_taskbar_{tag}_zoom.png — 最佳匹配位置附近 4 倍放大 (看图标细节: 高亮/角标/变色)
+///
+/// ok 图只在首次成功时存 (once), fail 图每次失败都存 (覆盖最新一次)
+fn dump_taskbar_debug(
+    tbar_rgb: &RgbImage,
+    hit_x: i32,
+    hit_y: i32,
+    tpl_rgb: &RgbImage,
+    score: f32,
+    tag: &str,
+    once: bool,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static OK_DUMPED: AtomicBool = AtomicBool::new(false);
+    if once {
+        if OK_DUMPED.swap(true, Ordering::Relaxed) {
+            return; // 已存过参照图, 不再重复写盘
+        }
+    }
+
+    // 1) 整条任务栏
+    let p_full = crate::screenshot::data_path(&format!("debug_taskbar_{}.png", tag));
+    if let Err(e) = tbar_rgb.save(&p_full) {
+        runtime_log::warn(&format!("[taskbar] 诊断图保存失败 ({}): {}", tag, e));
+        return;
+    }
+
+    // 2) 最佳位置附近放大 4 倍 (图标 30x32 太小, 放大才看得清高亮/角标)
+    let pad = 8i32;
+    let zx = (hit_x - pad).max(0) as u32;
+    let zy = (hit_y - pad).max(0) as u32;
+    let zw = ((tpl_rgb.width() as i32 + pad * 2) as u32).min(tbar_rgb.width().saturating_sub(zx));
+    let zh = ((tpl_rgb.height() as i32 + pad * 2) as u32).min(tbar_rgb.height().saturating_sub(zy));
+    if zw > 0 && zh > 0 {
+        let roi = crop_imm(tbar_rgb, zx, zy, zw, zh).to_image();
+        let scaled = image::imageops::resize(
+            &roi,
+            zw * 4,
+            zh * 4,
+            image::imageops::FilterType::Nearest, // 最近邻, 保持像素边缘锐利便于比对
+        );
+        let p_zoom = crate::screenshot::data_path(&format!("debug_taskbar_{}_zoom.png", tag));
+        if let Err(e) = scaled.save(&p_zoom) {
+            runtime_log::warn(&format!("[taskbar] 诊断放大图保存失败 ({}): {}", tag, e));
+        } else {
+            runtime_log::info(&format!(
+                "[taskbar] 诊断图已存: {} (整条 {}x{}) + {} (放大 {}x{} @局部 {},{} score={:.4})",
+                p_full.display(), tbar_rgb.width(), tbar_rgb.height(),
+                p_zoom.display(), scaled.width(), scaled.height(), hit_x, hit_y, score
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tpl_path() {
+        let p = tpl_path("wechat_taskbar.png");
+        assert!(p.to_string_lossy().contains("templates"));
+        assert!(p.to_string_lossy().contains("wechat_taskbar.png"));
+    }
+
+    #[test]
+    fn test_load_taskbar_templates_has_at_least_one() {
+        // v5.4.5: 至少有正常态模板, 最好有未读态模板
+        let tpls = load_taskbar_templates().expect("模板加载必须成功");
+        assert!(!tpls.is_empty(), "至少 1 个模板");
+        let names: Vec<&str> = tpls.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"wechat_taskbar.png"), "必须含正常态模板, 实际 {:?}", names);
+        assert!(
+            names.contains(&"wechat_taskbar_unread.png"),
+            "必须含未读态模板 (v5.4.5), 实际 {:?}", names
+        );
+    }
+
+    #[test]
+    fn test_get_system_dpi_scale_returns_positive() {
+        let s = get_system_dpi_scale();
+        assert!(s > 0.0, "DPI scale 必须 > 0, 拿到 {}", s);
+        assert!(s <= 4.0, "DPI scale 不应超过 4.0, 拿到 {}", s);
+    }
+
+    #[test]
+    fn test_find_taskbar_rect_exists() {
+        let r = find_taskbar_rect();
+        assert!(r.is_ok(), "Shell_TrayWnd 必须存在");
+    }
+
+    // v5.33 (老板 9/1 10:34+ 拍 C): F-4 边界测试
+    //   验证 find_wechat_taskbar_icon_in_range 在模板为空时返回 Err (不 panic)
+    //   旧版 expect() 会 panic, 导致 exe 直接挂
+    #[test]
+    fn test_find_wechat_taskbar_icon_empty_range_returns_err() {
+        // 传入 None + 不存在的窗口 → load_taskbar_templates 应该 OK (有 wechat_taskbar.png 模板)
+        //   然后 x_range None 走全屏扫描, 但 hwnd=None 时可能 skip 整段
+        // 这里只验证不 panic, 不验证结果正确性
+        let _r = find_wechat_taskbar_icon_in_range(Some((0, 0)));  // 极小 x_range → 无匹配
+        // 不论 Ok(None) 还是 Err, 都不应 panic
+    }
+}

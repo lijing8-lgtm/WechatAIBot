@@ -1,9 +1,11 @@
 // H18-22: 业务逻辑 - 语音转文字 (alpha22 简化版)
 // 24h WechatAIBot-Rust - 老板 8/23 23:20+ 拍板整图倒序扫声波图标
 // 用 imageproc 的 match_template (CCoeffNormed)
+// P2 (8/29 23:50+ 老板拍板 A "全干"): 新增 find_voice_icon_inverted_y_color 走彩色 CCOEFF_NORMED,
+//   复用 taskbar_actuator::color_ccoeff_normed (跟 .NET Cv2.ImRead(Color) + matchTemplate 对齐)
 use imageproc::template_matching::{match_template, MatchTemplateMethod};
 use imageproc::filter::gaussian_blur_f32;
-use image::{GrayImage, GenericImageView, imageops::FilterType};
+use image::{GrayImage, GenericImageView, imageops::FilterType, RgbImage};
 
 pub fn find_voice_icon(template: &GrayImage, full_img: &GrayImage) -> Option<(i32, i32)> {
     if template.width() > full_img.width() || template.height() > full_img.height() {
@@ -194,4 +196,100 @@ fn read_match_val(region: &GrayImage, template: &GrayImage, x: u32, y: u32) -> f
     } else {
         0.0
     }
+}
+
+// =============================================================================
+// P2 彩色 CCOEFF_NORMED 版 (老板 8/29 23:47+ 拍板 A "全干")
+//   复用 taskbar_actuator::color_ccoeff_normed (跟 .NET Cv2.ImRead(Color) + matchTemplate 算法对齐)
+//   单模板单匹配, 不做 JKL 多尺度/双模糊 (12 + P1 老板拍板: 算法稳就好, 别过度优化)
+//   阈值 0.9 (跟 .NET ClientWindowHelper.cs:65 ChatTabNoBadgeThreshold=0.95 + 默认 0.9 一致)
+// =============================================================================
+
+/// P2 彩色版: 在 [chat_top, chat_bottom] Y 范围内找声波图标中心 (cap 坐标)
+/// 输入: cap.bgr (BGR 3 字节/像素), w, h, chat_top/bottom
+/// 返回: Some((cx, cy))
+pub fn find_voice_icon_color(
+    tpl_rgb: &RgbImage,
+    bgr: &[u8], w: u32, h: u32,
+    chat: crate::image_detect::ChatArea,
+) -> Option<(i32, i32)> {
+    // P3 (老板 8/30 00:49 拍板 A): 倒序分块扫描, 命中即停
+    //
+    // 为什么倒序: 最新消息在最下面。从 chat_bottom 往上扫, 第一个命中的必然是
+    //   **最新一条**语音消息 (跟 .NET 版 FindLatestUnreadVoice 倒序扫描同思路)。
+    //   正序扫会先命中历史语音 → 转错文字。
+    // 为什么分块: 一整块 600px 高全扫 = 572,000 个位置 x 15x21x3 = 5.4 亿次乘加 → 上百秒。
+    //   分块后每块只 36px 高, 且命中即停 → 通常第一块就返回 → 几十毫秒。
+    const MATCH_THRESHOLD: f32 = 0.9;
+    const BLOCK_H: u32 = 36;        // 每块高度 (一行气泡高度)
+    // 8/30 01:20 老板实测 "发了语音没识别": 216px 偏窄, 消息少时气泡在上方会漏
+    //   → 放宽到 420px (约 11 块)。命中即停, 通常前 1-3 块就返回, 不影响常规耗时。
+    // P11 (老板 8/30 16:14 拍板 4.5 1秒内): 420 → 280 (约 7 块)
+    //   实测未命中 1.7s: 倒序扫 12 块是 420 上限的实际块数
+    //   280px 通常够覆盖最新 1-2 条消息, 命中即停的情况下不会变慢,
+    //   未命中时少扫 5 块 → 减约 40% 时间
+    //   风险: 极端多消息 (>= 8 条) 时最旧语音消息会漏, 但那是"翻老账"场景
+    //   老板视角 16:14 接受这个折衷
+    const MAX_SCAN_UP: u32 = 280;
+
+    // 0) cap.bgr → RgbImage (整图)
+    if bgr.len() < (w * h * 3) as usize {
+        return None;
+    }
+    let rgb_buf = crate::screenshot::bgr_to_rgb(w, h, bgr);
+    let cap_rgb = match RgbImage::from_raw(w, h, rgb_buf) {
+        Some(img) => img,
+        None => return None,
+    };
+
+    // v5.21 (老板 8/31 19:37+ 拍板): 扫描范围缩小到 chat 左下 25%
+    //   老板画斜杠区域: 聊天区域左下 1/4 (x=chat.left, y=chat.bottom/2 起到 bottom)
+    //   实际语音气泡都在左下 (最新消息在底部, 对方气泡在左侧) → 25% 够覆盖
+    //   好处: 大幅减少扫描区域 → 减少误识别 + 提速
+    //   之前 v5.20 用左半 50% 太宽, 老板实测仍有误识别风险
+    let peer_w = ((chat.right - chat.left) / 2).max(0);
+    if peer_w < 50 || peer_w as u32 > w {
+        return None;
+    }
+    let peer_x = chat.left;
+    // 左下 25% = 左半 50% (横向) × 下半 50% (纵向)
+    let peer_top = ((chat.top as u32 + chat.bottom as u32) / 2).max(0);
+    let peer_bottom = (chat.bottom as u32).min(h);
+    if peer_bottom <= peer_top || peer_bottom - peer_top < tpl_rgb.height() {
+        return None;
+    }
+
+    // 1) 模板尺寸校验 (跟 peer 区域宽对比)
+    if tpl_rgb.width() > peer_w as u32 {
+        return None;
+    }
+
+    // v5.25 (老板 8/31 21:10+ 拍板): 不再分块, 直接在 peer 区域从下到上扫描
+    //   旧实现 (color_ccoeff_normed) 块内找**最高分** → 块的中间命中返回, 不是块内最下面
+    //   老板反馈: "刚才点击了旧的声波, 必须选取最下方的一个"
+    //   新实现 (color_ccoeff_normed_first_match): 从下到上扫描, 第一个 >= 阈值就返回
+    //   → 保证选的是 peer 区域内**最下面的一个**语音气泡
+    let peer_view = cap_rgb.view(
+        peer_x.max(0) as u32,
+        peer_top,
+        peer_w as u32,
+        peer_bottom - peer_top,
+    ).to_image();
+    if let Some((bx, by, score)) = crate::taskbar_actuator::color_ccoeff_normed_first_match(
+        &peer_view, tpl_rgb, MATCH_THRESHOLD,
+    ) {
+        let cx = peer_x + bx + (tpl_rgb.width() / 2) as i32;
+        let cy = peer_top as i32 + by + (tpl_rgb.height() / 2) as i32;
+        crate::runtime_log::info(&format!(
+            "[pipeline] 语音图标: 从下到上命中 score={:.4} 窗口=({},{}) (peer 相对位置 bx={},by={})",
+            score, cx, cy, bx, by
+        ));
+        return Some((cx, cy));
+    }
+
+    crate::runtime_log::debug(&format!(
+        "[pipeline] 语音图标: 从下到上扫整个 peer 区域 (y=[{},{}], x=[{},{}]) 未命中 (阈值 {})",
+        peer_top, peer_bottom, peer_x, peer_x + peer_w, MATCH_THRESHOLD
+    ));
+    None
 }

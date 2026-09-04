@@ -1,0 +1,717 @@
+// A13(老板 9/2 拍板 A): 行业 KB 套包加载器
+// 设计: base_common 常驻 + 同时只激活一个行业包 (单套包激活)
+// 链路: boot() 启动恢复 → load_base() 常驻 → apply(industry) 激活行业包
+//       → kb.rs kb_entries_snapshot() 挂载 (行业包在 base 包之前, 稳定排序插入序即同分优先级)
+// persona 联动: 行业包 persona 非 null → upsert persona.json + 设 active + 刷新 AI_CLIENT 缓存
+// 注意: kb_search_unified 是死代码, 本模块不接入; 任何失败返回 Err(String), 不 panic
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+
+use crate::ai::PersonaPreset;
+use crate::kb::KbEntry;
+
+/// 套包 JSON 文件结构 (data/packs/base_common.json / industry_*.json)
+/// pack_version/updated_at/created_at/priority 均为数字 (i64/i32), entries 与 kb.rs KbEntry 完全兼容
+/// 条目里的 locked 等未知字段由 serde 默认忽略
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct IndustryPackFile {
+    pub pack_version: i64,
+    pub industry: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub persona: Option<PersonaPreset>,
+    #[serde(default)]
+    pub entries: Vec<KbEntry>,
+}
+
+/// 激活状态文件 data/pack_state.json
+/// A19(老板 9/3 拍板 方案卡模型): 人设是方案的属性 —
+///   persona_overrides: {industry -> preset_id} 覆盖包内置人设 (跟包走);
+///   generic_persona: 通用基础方案的人设 (null=weike_ai)
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PackState {
+    #[serde(default)]
+    active: Option<String>,
+    #[serde(default)]
+    persona_overrides: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    generic_persona: Option<String>,
+}
+
+/// 套包元信息 (前端"套包中心"列表用, 契约类型)
+#[derive(Clone, Debug, Serialize)]
+pub struct PackMeta {
+    pub industry: String,
+    pub name: String,
+    pub description: String,
+    pub entry_count: usize,
+    pub has_persona: bool,
+    pub persona_id: Option<String>,   // A19: 包内置人设 id (无则 None)
+    pub persona_name: Option<String>, // A19: 包内置人设名
+    pub active: bool,
+}
+
+// ====== 内存容器 (参照 kb.rs:60 写法) ======
+
+/// base_common 常驻条目 (启动加载, 常驻不卸)
+static KB_PACK_BASE: once_cell::sync::Lazy<RwLock<Vec<KbEntry>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(Vec::new()));
+
+/// 当前激活行业包条目
+static KB_PACK_ACTIVE: once_cell::sync::Lazy<RwLock<Vec<KbEntry>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(Vec::new()));
+
+/// 当前激活 industry 代号
+static ACTIVE_PACK_INDUSTRY: once_cell::sync::Lazy<RwLock<Option<String>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(None));
+
+// ====== 路径 ======
+
+/// 套包目录: exe 同级 data/packs/
+pub fn packs_dir() -> std::path::PathBuf {
+    crate::screenshot::data_path("packs")
+}
+
+fn state_path() -> std::path::PathBuf {
+    crate::screenshot::data_path("pack_state.json")
+}
+
+// ====== 纯逻辑 (无 IO, 供单测) ======
+
+/// industry 代号校验: 只允许 ^[a-z_]{2,20}$ (防路径穿越)
+fn industry_valid(s: &str) -> bool {
+    (2..=20).contains(&s.chars().count())
+        && s.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+}
+
+/// 纯解析: JSON 文本 → IndustryPackFile
+pub(crate) fn parse_pack(text: &str) -> Result<IndustryPackFile, String> {
+    serde_json::from_str(text).map_err(|e| format!("parse pack json: {}", e))
+}
+
+fn meta_of(pack: &IndustryPackFile, active: Option<&str>) -> PackMeta {
+    PackMeta {
+        industry: pack.industry.clone(),
+        name: pack.name.clone(),
+        description: pack.description.clone(),
+        entry_count: pack.entries.len(),
+        has_persona: pack.persona.is_some(),
+        persona_id: pack.persona.as_ref().map(|p| p.id.clone()),
+        persona_name: pack.persona.as_ref().map(|p| p.name.clone()),
+        active: active == Some(pack.industry.as_str()),
+    }
+}
+
+/// 扫描指定目录下的 industry_*.json (排除 base_common / .kwbak), 单文件解析失败跳过不炸整表
+fn metas_from_dir(dir: &std::path::Path, active: Option<&str>) -> Vec<PackMeta> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let fname = entry.file_name().to_string_lossy().to_string();
+        // 只收 industry_<代号>.json (base_common.json 与 *.kwbak 天然排除)
+        if !fname.starts_with("industry_") || !fname.ends_with(".json") {
+            continue;
+        }
+        let ind = &fname["industry_".len()..fname.len() - ".json".len()];
+        if !industry_valid(ind) {
+            continue;
+        }
+        let text = match std::fs::read_to_string(entry.path()) {
+            Ok(t) => t,
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[pack] 读取失败跳过 {}: {}", fname, e));
+                continue;
+            }
+        };
+        match parse_pack(&text) {
+            Ok(pack) => out.push(meta_of(&pack, active)),
+            Err(e) => crate::runtime_log::warn(&format!("[pack] 跳过损坏套包 {}: {}", fname, e)),
+        }
+    }
+    out.sort_by(|a, b| a.industry.cmp(&b.industry));
+    out
+}
+
+// ====== 对外 API ======
+
+/// base_common.json 缺失 → warn + Ok(0) (不阻塞启动); 解析失败 → Err
+pub fn load_base() -> Result<usize, String> {
+    let path = packs_dir().join("base_common.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => {
+            crate::runtime_log::warn(&format!("[pack] base_common.json 缺失: {}", path.display()));
+            return Ok(0);
+        }
+    };
+    let pack = parse_pack(&text).map_err(|e| format!("{} ({})", e, path.display()))?;
+    let n = pack.entries.len();
+    *KB_PACK_BASE.write() = pack.entries;
+    crate::runtime_log::info(&format!("[pack] base loaded: {} 条", n));
+    Ok(n)
+}
+
+/// 激活行业套包 (前端命令入口, 含 persona 联动)
+pub fn apply(industry: String) -> Result<usize, String> {
+    apply_inner(industry, true)
+}
+
+/// persona_sync=false 用于 boot 恢复: KB 装载即可, 不重复写 persona.json
+fn apply_inner(industry: String, persona_sync: bool) -> Result<usize, String> {
+    if !industry_valid(&industry) {
+        return Err(format!(
+            "非法 industry 代号: {} (只允许 2-20 位小写字母/下划线)",
+            industry
+        ));
+    }
+    let path = packs_dir().join(format!("industry_{}.json", industry));
+    if !path.is_file() {
+        return Err(format!("套包不存在: {}", path.display()));
+    }
+    let pack = read_pack_recover(&industry)?;
+    let n = pack.entries.len();
+    *KB_PACK_ACTIVE.write() = pack.entries;
+    *ACTIVE_PACK_INDUSTRY.write() = Some(industry.clone());
+    if persona_sync {
+        // A19 方案卡模型: 启用方案 = 话术 + 人设一体。人设来源优先级: 用户覆盖 > 包内置
+        let ov = read_state().persona_overrides.get(&industry).cloned();
+        match ov {
+            Some(pid) => {
+                if set_persona_active(&pid).is_err() {
+                    // 覆盖人设已被删除 → 回退包内置
+                    crate::runtime_log::warn(&format!("[pack] 覆盖人设 {} 不存在, 回退包内置", pid));
+                    if let Some(p) = &pack.persona {
+                        let _ = sync_persona(p);
+                    }
+                } else {
+                    crate::runtime_log::info(&format!("[pack] apply persona(override): {}", pid));
+                }
+            }
+            None => {
+                if let Some(p) = &pack.persona {
+                    // persona.json 读写失败只 warn, 不让 apply 失败 (KB 装载才是主目标)
+                    if let Err(e) = sync_persona(p) {
+                        crate::runtime_log::warn(&format!("[pack] persona 同步失败(不影响 KB): {}", e));
+                    }
+                }
+            }
+        }
+    }
+    save_state();
+    crate::runtime_log::info(&format!("[pack] apply {}: {} 条", industry, n));
+    Ok(n)
+}
+
+/// 套包 persona upsert 进 persona.json 并设 active + 刷新内存缓存
+/// A17(老板 9/3 拍板): 镜像人设强制 is_builtin=true (包 JSON 里写成 false 属内容瑕疵, 代码层兜底),
+///   人设页将其渲染为只读"行业套包人设"组, 手动切换/删除在 lib.rs 命令层拒绝
+fn sync_persona(p: &PersonaPreset) -> Result<(), String> {
+    let mut preset = p.clone();
+    preset.is_builtin = true;
+    let path = crate::screenshot::data_path("persona.json");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("read persona.json: {}", e))?;
+    let mut store: crate::ai::PersonaStore = serde_json::from_str(&text)
+        .map_err(|e| format!("parse persona.json: {}", e))?;
+    match store.presets.iter_mut().find(|x| x.id == preset.id) {
+        Some(existing) => *existing = preset.clone(),
+        None => store.presets.push(preset.clone()),
+    }
+    store.active = preset.id.clone();
+    let json = serde_json::to_string_pretty(&store).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("write persona.json: {}", e))?;
+    crate::ai::AI_CLIENT.load_personas();
+    crate::runtime_log::info(&format!("[pack] persona upsert+active: {}", preset.id));
+    Ok(())
+}
+
+/// 切换到通用基础方案 (原"卸载"): 话术退回 base, 人设切到通用方案人设 (A19 方案卡模型)
+pub fn unload() -> Result<(), String> {
+    KB_PACK_ACTIVE.write().clear();
+    *ACTIVE_PACK_INDUSTRY.write() = None;
+    save_state();
+    activate_generic_persona();
+    crate::runtime_log::info("[pack] unload: 已切换到通用基础方案");
+    Ok(())
+}
+
+/// A19: 通用方案人设 = generic_persona ?? weike_ai; 校验失败回退 weike_ai
+fn activate_generic_persona() {
+    let pid = read_state()
+        .generic_persona
+        .unwrap_or_else(|| "weike_ai".to_string());
+    if set_persona_active(&pid).is_err() {
+        let _ = set_persona_active("weike_ai");
+    }
+}
+
+/// 校验 preset_id 存在于 persona.json, 存在则设为 active (AI_CLIENT 持久化)
+fn set_persona_active(pid: &str) -> Result<(), String> {
+    let path = crate::screenshot::data_path("persona.json");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("read persona.json: {}", e))?;
+    let store: crate::ai::PersonaStore = serde_json::from_str(&text)
+        .map_err(|e| format!("parse persona.json: {}", e))?;
+    if !store.presets.iter().any(|p| p.id == pid) {
+        return Err(format!("人设不存在: {}", pid));
+    }
+    crate::ai::AI_CLIENT.set_active(pid);
+    Ok(())
+}
+
+/// A19: 设置某行业包的人设覆盖。包在激活态则立即生效, 否则只记覆盖 (下次启用生效)
+pub fn set_persona(industry: String, preset_id: String) -> Result<(), String> {
+    if !industry_valid(&industry) {
+        return Err(format!("非法 industry 代号: {}", industry));
+    }
+    // 先校验 preset 存在 (不动当前 active)
+    {
+        let path = crate::screenshot::data_path("persona.json");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("read persona.json: {}", e))?;
+        let store: crate::ai::PersonaStore = serde_json::from_str(&text)
+            .map_err(|e| format!("parse persona.json: {}", e))?;
+        if !store.presets.iter().any(|p| p.id == preset_id) {
+            return Err(format!("人设不存在: {}", preset_id));
+        }
+    }
+    let is_active = active_industry().as_deref() == Some(industry.as_str());
+    if is_active {
+        crate::ai::AI_CLIENT.set_active(&preset_id);
+    }
+    let mut st = read_state();
+    st.persona_overrides.insert(industry.clone(), preset_id.clone());
+    write_state_obj(&st)?;
+    crate::runtime_log::info(&format!(
+        "[pack] set persona override: {} → {} (立即生效={})", industry, preset_id, is_active
+    ));
+    Ok(())
+}
+
+/// A19: 清除某行业包的人设覆盖, 回退包内置。包在激活态则立即切回内置人设
+pub fn reset_persona(industry: String) -> Result<(), String> {
+    if !industry_valid(&industry) {
+        return Err(format!("非法 industry 代号: {}", industry));
+    }
+    let mut st = read_state();
+    st.persona_overrides.remove(&industry);
+    write_state_obj(&st)?;
+    if active_industry().as_deref() == Some(industry.as_str()) {
+        let path = packs_dir().join(format!("industry_{}.json", industry));
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(pack) = parse_pack(&text) {
+                if let Some(p) = &pack.persona {
+                    let _ = sync_persona(p);
+                }
+            }
+        }
+    }
+    crate::runtime_log::info(&format!("[pack] reset persona override: {}", industry));
+    Ok(())
+}
+
+/// A19: 设置通用基础方案的人设。当前无激活包则立即生效, 否则只记 (下次切到通用时生效)
+pub fn set_generic_persona(preset_id: String) -> Result<(), String> {
+    // 校验 preset 存在 (不动当前 active)
+    {
+        let path = crate::screenshot::data_path("persona.json");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("read persona.json: {}", e))?;
+        let store: crate::ai::PersonaStore = serde_json::from_str(&text)
+            .map_err(|e| format!("parse persona.json: {}", e))?;
+        if !store.presets.iter().any(|p| p.id == preset_id) {
+            return Err(format!("人设不存在: {}", preset_id));
+        }
+    }
+    if active_industry().is_none() {
+        crate::ai::AI_CLIENT.set_active(&preset_id);
+    }
+    let mut st = read_state();
+    st.generic_persona = Some(preset_id.clone());
+    write_state_obj(&st)?;
+    crate::runtime_log::info(&format!("[pack] set generic persona: {}", preset_id));
+    Ok(())
+}
+
+/// A19: 给前端的方案状态 (overrides 表 + 通用方案人设 id)
+#[derive(Clone, Debug, Serialize)]
+pub struct PackStateInfo {
+    pub overrides: std::collections::HashMap<String, String>,
+    pub generic_persona: Option<String>,
+    pub active: Option<String>,
+}
+
+pub fn state_info() -> PackStateInfo {
+    let st = read_state();
+    PackStateInfo { overrides: st.persona_overrides, generic_persona: st.generic_persona, active: st.active }
+}
+
+/// 写激活状态 (失败只 warn) — 保留 persona_overrides/generic_persona, 只更新 active
+pub fn save_state() {
+    let mut st = read_state();
+    st.active = ACTIVE_PACK_INDUSTRY.read().clone();
+    if let Err(e) = write_state_obj(&st) {
+        crate::runtime_log::warn(&format!("[pack] save_state: {}", e));
+    }
+}
+
+fn write_state_obj(st: &PackState) -> Result<(), String> {
+    let path = state_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let s = serde_json::to_string_pretty(st).map_err(|e| format!("serialize pack_state: {}", e))?;
+    std::fs::write(&path, s).map_err(|e| format!("write {}: {}", path.display(), e))
+}
+
+fn read_state() -> PackState {
+    std::fs::read_to_string(state_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// 启动入口 (lib.rs setup 后台线程调用): base → 恢复激活包; 一切失败只 warn 不阻塞
+pub fn boot() {
+    let base_n = match load_base() {
+        Ok(n) => n,
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[pack] base 加载失败: {}", e));
+            0
+        }
+    };
+    let mut active_name = "none".to_string();
+    if let Some(ind) = read_state().active.filter(|a| industry_valid(a)) {
+        match apply_inner(ind.clone(), false) {
+            Ok(n) => {
+                crate::runtime_log::info(&format!("[pack] boot apply {}: {} 条", ind, n));
+                active_name = ind;
+            }
+            Err(e) => crate::runtime_log::warn(&format!("[pack] boot apply FAIL: {}", e)),
+        }
+    }
+    // warn 级别: release 也可见 (runtime_log INFO 在 release 是 no-op)
+    crate::runtime_log::warn(&format!("[pack] boot: base={} 条, active={}", base_n, active_name));
+}
+
+/// 当前激活行业包条目快照 (kb.rs 挂载用)
+pub fn pack_entries_industry() -> Vec<KbEntry> {
+    KB_PACK_ACTIVE.read().clone()
+}
+
+/// base 常驻条目快照 (kb.rs 挂载用)
+pub fn pack_entries_base() -> Vec<KbEntry> {
+    KB_PACK_BASE.read().clone()
+}
+
+/// 当前激活 industry 代号 (无则 None)
+pub fn active_industry() -> Option<String> {
+    ACTIVE_PACK_INDUSTRY.read().clone()
+}
+
+/// 可激活套包列表 (扫 packs_dir, 目录不存在返回空)
+pub fn list_available() -> Vec<PackMeta> {
+    metas_from_dir(&packs_dir(), active_industry().as_deref())
+}
+
+// ====== A16(老板 9/3 拍板): 套包条目编辑 (商家可改回复/关键词, 增删条目) ======
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 规整 keywords: 去首尾空白 / 去空串 / 去重 (保持原顺序)
+fn clean_keywords(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for k in raw {
+        let t = k.trim().to_string();
+        if !t.is_empty() && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// 读包文件, 含损坏自愈: 解析失败自动用 .kwbak 回滚后重试 (写坏包=静默丢包的防线)
+fn read_pack_recover(industry: &str) -> Result<IndustryPackFile, String> {
+    let path = packs_dir().join(format!("industry_{}.json", industry));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("read {}: {}", path.display(), e))?;
+    match parse_pack(&text) {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            let bak = packs_dir().join(format!("industry_{}.json.kwbak", industry));
+            if !bak.is_file() {
+                return Err(format!("{} (无 .kwbak 备份可回滚)", e));
+            }
+            let bak_text = std::fs::read_to_string(&bak)
+                .map_err(|e| format!("读备份失败 {}: {}", bak.display(), e))?;
+            let pack = parse_pack(&bak_text)
+                .map_err(|e| format!("{} ; 备份 {} 也损坏", e, bak.display()))?;
+            std::fs::copy(&bak, &path).map_err(|e| format!("回滚拷贝失败: {}", e))?;
+            crate::runtime_log::warn(&format!("[pack] {} 损坏, 已自动回滚 .kwbak: {}", path.display(), e));
+            Ok(pack)
+        }
+    }
+}
+
+/// 原子写回: 现文件先备份 .kwbak → 写 .tmp → rename → 回读校验, 校验失败自动回滚
+/// 任何一步失败都保证磁盘上的原包文件不被写坏
+fn write_pack(industry: &str, pack: &IndustryPackFile) -> Result<(), String> {
+    let path = packs_dir().join(format!("industry_{}.json", industry));
+    let bak = packs_dir().join(format!("industry_{}.json.kwbak", industry));
+    let tmp = packs_dir().join(format!("industry_{}.json.tmp", industry));
+    std::fs::copy(&path, &bak).map_err(|e| format!("备份失败 (未写入, 原文件未动): {}", e))?;
+    let json = serde_json::to_string_pretty(pack).map_err(|e| format!("serialize: {}", e))?;
+    std::fs::write(&tmp, &json).map_err(|e| format!("写临时文件失败 (原文件未动): {}", e))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename 失败 (原文件未动): {}", e));
+    }
+    if let Err(e) = std::fs::read_to_string(&path)
+        .map_err(|e| format!("回读失败: {}", e))
+        .and_then(|t| parse_pack(&t))
+    {
+        let _ = std::fs::copy(&bak, &path);
+        return Err(format!("写后校验失败, 已从 .kwbak 回滚: {}", e));
+    }
+    Ok(())
+}
+
+/// 编辑的包若正处激活态, 同步刷新内存容器 (立即生效, 无需重新启用)
+fn refresh_active_memory(industry: &str, pack: &IndustryPackFile) {
+    if active_industry().as_deref() == Some(industry) {
+        *KB_PACK_ACTIVE.write() = pack.entries.clone();
+    }
+}
+
+/// 列出指定行业包全部条目 (直接读文件, 非激活包也可查看)
+pub fn entry_list(industry: String) -> Result<Vec<KbEntry>, String> {
+    if !industry_valid(&industry) {
+        return Err(format!("非法 industry 代号: {}", industry));
+    }
+    let pack = read_pack_recover(&industry)?;
+    Ok(pack.entries)
+}
+
+/// 编辑条目 (按 q 定位): 改答案 + keywords
+pub fn entry_edit(industry: String, q: String, new_a: String, new_keywords: Vec<String>) -> Result<usize, String> {
+    let a = new_a.trim().to_string();
+    if a.is_empty() {
+        return Err("答案不能为空".into());
+    }
+    let keywords = clean_keywords(new_keywords);
+    if keywords.is_empty() {
+        return Err("keywords 不能为空 (至少 1 个触发词)".into());
+    }
+    let mut pack = read_pack_recover(&industry)?;
+    let mut found = false;
+    for e in pack.entries.iter_mut() {
+        if e.q == q {
+            e.a = a;
+            e.keywords = keywords;
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Err(format!("条目不存在: {}", q));
+    }
+    pack.updated_at = now_secs();
+    write_pack(&industry, &pack)?;
+    refresh_active_memory(&industry, &pack);
+    crate::runtime_log::info(&format!("[pack] entry edit {}: {}", industry, q));
+    Ok(1)
+}
+
+/// 新增条目 (q 不可重复; source=manual, source_ref=pack:{industry}, priority=5)
+pub fn entry_add(industry: String, q: String, a: String, keywords: Vec<String>, category: Option<String>) -> Result<usize, String> {
+    let q = q.trim().to_string();
+    if q.is_empty() {
+        return Err("问题不能为空".into());
+    }
+    let a = a.trim().to_string();
+    if a.is_empty() {
+        return Err("答案不能为空".into());
+    }
+    let keywords = clean_keywords(keywords);
+    if keywords.is_empty() {
+        return Err("keywords 不能为空 (至少 1 个触发词)".into());
+    }
+    let mut pack = read_pack_recover(&industry)?;
+    if pack.entries.iter().any(|e| e.q == q) {
+        return Err(format!("已有同问题条目: {}", q));
+    }
+    let cat = category
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "自定义".to_string());
+    pack.entries.push(KbEntry {
+        q,
+        a,
+        keywords,
+        category: cat,
+        priority: 5,
+        source: "manual".to_string(),
+        created_at: now_secs(),
+        source_ref: format!("pack:{}", industry),
+    });
+    let n = pack.entries.len();
+    pack.updated_at = now_secs();
+    write_pack(&industry, &pack)?;
+    refresh_active_memory(&industry, &pack);
+    crate::runtime_log::info(&format!("[pack] entry add {} → 共 {} 条", industry, n));
+    Ok(1)
+}
+
+/// 删除条目 (按 q)
+pub fn entry_delete(industry: String, q: String) -> Result<usize, String> {
+    let mut pack = read_pack_recover(&industry)?;
+    let before = pack.entries.len();
+    pack.entries.retain(|e| e.q != q);
+    let removed = before - pack.entries.len();
+    if removed == 0 {
+        return Err(format!("条目不存在: {}", q));
+    }
+    pack.updated_at = now_secs();
+    write_pack(&industry, &pack)?;
+    refresh_active_memory(&industry, &pack);
+    crate::runtime_log::info(&format!("[pack] entry delete {}: 剩 {} 条", industry, pack.entries.len()));
+    Ok(removed)
+}
+
+// ====== 单测 (纯逻辑, 无 exe 相对 IO) ======
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = r#"{
+        "pack_version": 1, "industry": "testind", "name": "测试包", "icon": "x",
+        "description": "d", "author": "a", "updated_at": 1788359174, "persona": null,
+        "entries": [
+            {"q": "在吗", "a": "在的", "keywords": ["在吗", "你好"], "category": "寒暄",
+             "priority": 5, "source": "manual", "created_at": 1788359174,
+             "source_ref": "pack:common", "locked": false}
+        ]
+    }"#;
+
+    #[test]
+    fn parse_pack_ok_with_numeric_fields_and_unknown_locked() {
+        let pack = parse_pack(GOOD).expect("合法 JSON 应解析成功");
+        assert_eq!(pack.pack_version, 1);
+        assert_eq!(pack.updated_at, 1788359174);
+        assert_eq!(pack.entries.len(), 1);
+        assert_eq!(pack.entries[0].priority, 5);
+        assert_eq!(pack.entries[0].created_at, 1788359174);
+        // locked 字段 KbEntry 没有 → serde 忽略未知字段不报错
+        assert_eq!(pack.entries[0].keywords, vec!["在吗".to_string(), "你好".to_string()]);
+    }
+
+    #[test]
+    fn clean_keywords_trims_dedups_and_drops_empty() {
+        let out = clean_keywords(vec![
+            " 发货 ".into(), "发货".into(), "".into(), "  ".into(), "现货".into(), "发货 ".into(),
+        ]);
+        assert_eq!(out, vec!["发货".to_string(), "现货".to_string()]);
+        assert!(clean_keywords(vec!["  ".into(), "".into()]).is_empty());
+    }
+
+    #[test]
+    fn industry_valid_rejects_traversal_and_bad_chars() {
+        assert!(!industry_valid("../x"));
+        assert!(!industry_valid("a/b"));
+        assert!(!industry_valid("ECOMMERCE")); // 大写拒绝
+        assert!(!industry_valid("e1")); // 数字拒绝
+        assert!(!industry_valid("a")); // 长度 <2 拒绝
+        assert!(!industry_valid(""));
+        assert!(industry_valid("ecommerce"));
+        assert!(industry_valid("local_store"));
+        assert!(industry_valid("onsite"));
+    }
+
+    #[test]
+    fn persona_null_and_missing_both_tolerated() {
+        // persona: null
+        let p1 = parse_pack(GOOD).expect("persona null 应容错");
+        assert!(p1.persona.is_none());
+        // persona 字段整体缺失
+        let no_persona = r#"{"pack_version":1,"industry":"ab","name":"x"}"#;
+        let p2 = parse_pack(no_persona).expect("persona 缺失应容错");
+        assert!(p2.persona.is_none());
+        assert!(p2.entries.is_empty());
+    }
+
+    #[test]
+    fn persona_present_parsed_into_preset() {
+        let with_persona = r#"{
+            "pack_version": 1, "industry": "testind", "name": "测试包",
+            "persona": {"id": "pack_testind", "name": "测试客服", "scene": "s",
+                        "icon": "i", "description": "d",
+                        "system_prompt": "你是测试客服", "is_builtin": true},
+            "entries": []
+        }"#;
+        let pack = parse_pack(with_persona).expect("persona 非 null 应解析");
+        let p = pack.persona.expect("persona 应存在");
+        assert_eq!(p.id, "pack_testind");
+        assert_eq!(p.system_prompt, "你是测试客服");
+        assert!(p.is_builtin);
+    }
+
+    #[test]
+    fn pack_version_must_be_number_not_string() {
+        // 契约: pack_version 是数字; 旧 spec 文档写 String 是错的 → 字符串应解析失败
+        let bad = r#"{"pack_version":"1","industry":"ab","name":"x"}"#;
+        assert!(parse_pack(bad).is_err());
+    }
+
+    #[test]
+    fn metas_from_dir_skips_corrupt_and_kwbak() {
+        let dir = std::env::temp_dir().join(format!(
+            "kbpack_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        // 合法包
+        std::fs::write(dir.join("industry_testind.json"), GOOD).unwrap();
+        // 损坏 JSON → 应跳过不炸整表
+        std::fs::write(dir.join("industry_broken.json"), "{ not json").unwrap();
+        // 备份文件 → 应被扩展名过滤
+        std::fs::write(dir.join("industry_testind.json.kwbak"), GOOD).unwrap();
+        // base_common → 应被前缀过滤
+        std::fs::write(dir.join("base_common.json"), GOOD).unwrap();
+
+        let metas = metas_from_dir(&dir, Some("testind"));
+        assert_eq!(metas.len(), 1, "只应剩 1 个合法套包: {:?}", metas);
+        assert_eq!(metas[0].industry, "testind");
+        assert_eq!(metas[0].entry_count, 1);
+        assert!(metas[0].active, "active 应按传入代号比对");
+        assert!(!metas[0].has_persona);
+
+        let metas_none = metas_from_dir(&dir, None);
+        assert_eq!(metas_none.len(), 1);
+        assert!(!metas_none[0].active);
+
+        // 目录不存在 → 空 Vec
+        assert!(metas_from_dir(&dir.join("no_such_dir"), None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,6 +1,6 @@
 {
   "ai": {
-    "endpoint": "https://dingdang.asia/license-server",
+    "endpoint": "https://dingdang.asia/ai-proxy",
     "license_key": "d89d2c1a-98b3-11f1-a641-00163e556df1",
     "hwid": "BOSS-HWID-NEW-001",
     "reply_style": "warm",

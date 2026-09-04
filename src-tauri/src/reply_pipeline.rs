@@ -5,7 +5,7 @@
 // 保留链路 (9 步, 对标 alpha9):
 //   0. 名单检查 (LookupAutoReply → 不在名单 skip)
 //   0.5 dedup (md5 整段去重 60s + 买家冷却 30s + 短确认<8字放行)
-//   1. KB 三档 (score>=0.85 Direct 直接用 KB 答案跳 LLM / 0.5-0.85 InPrompt 拼 prompt / None)
+//   1. KB 两档 (A10 老板 9/2 拍板废除 Direct: score>=0.35 InPrompt 拼 prompt 喂 LLM 总结 / None)
 //   2. RAG 历史相似 (SearchSimilar topK=5)
 //   3. build prompt (persona + KB context + RAG)
 //   4. LLM 调用 (maxTokens 256)
@@ -19,9 +19,10 @@ use crate::dedup::{DedupFilter, DedupResult};
 use crate::history_store::{HistoryItem, HistoryStore};
 use crate::kb_context_builder::{KbContext, KbContextBuilder, KbMode};
 use crate::kb_matcher::{KbEntry, KbMatcher, KbMatchResult};
+use crate::status::{BotStage, STATUS};
 
-/// LLM 最大 token (对标 alpha9 L209 maxTokens: 256)
-const MAX_TOKENS: usize = 256;
+// A30-D16(老板 9/3 拍板): 旧死常量 MAX_TOKENS: usize = 256 已删 —
+//   实际生效值在 ai.rs ai_call_media 的 inner JSON (256→128), 此处只留注释防漂移
 /// 回复最大字符数 (对标 alpha9 L229-232)
 const MAX_REPLY_CHARS: usize = 300;
 /// dead-loop 窗口 (对标 alpha9 L33)
@@ -31,6 +32,8 @@ const DEAD_LOOP_WINDOW: usize = 10;
 #[derive(Clone, Debug)]
 pub struct ReplyResult {
     /// "reply" | "kb_direct" | "skip" | "block" | "dead_loop"
+    /// 注: A10 后 kb_direct 实际只有 keywords 关键词 fixed_reply 命中会用 (复用 watcher 发送路径);
+    ///   KB 命中本身已不再直出, 全部走 reply (LLM 总结)
     pub action: String,
     pub reply: Option<String>,
     pub reason: String,
@@ -67,8 +70,6 @@ pub struct ReplyPipeline {
     auto_reply_list: Vec<AutoReplyEntry>,
     /// dead-loop 检测: 最近 N 条回复
     recent_replies: Vec<String>,
-    /// 是否为 KB Direct 命中 (用于后续计数)
-    pub last_kb_direct: bool,
 }
 
 impl ReplyPipeline {
@@ -80,8 +81,14 @@ impl ReplyPipeline {
             history,
             auto_reply_list,
             recent_replies: Vec::new(),
-            last_kb_direct: false,
         }
+    }
+
+    /// P10 (老板 8/30 15:56 拍板 B): 热重载白名单
+    /// PIPELINE 启动时把白名单拷了一份在自己字段里, 文件改了它不知道 — 这个方法补救
+    pub fn set_whitelist(&mut self, list: Vec<AutoReplyEntry>) {
+        crate::runtime_log::info(&format!("[reply_pipeline] 热重载白名单: {} 条", list.len()));
+        self.auto_reply_list = list;
     }
 
     /// 兼容旧 List<String> 白名单 → AutoReplyList (Persona 空)
@@ -101,7 +108,7 @@ impl ReplyPipeline {
         &mut self,
         chat_title: &str,
         user_text: &str,
-        image_path: Option<&str>,
+        bubble_png: Option<&[u8]>,
     ) -> ReplyResult {
         let sw = std::time::Instant::now();
         let mut result = ReplyResult::new();
@@ -109,6 +116,19 @@ impl ReplyPipeline {
             "[pipeline] process START chat='{}' user='{}'",
             chat_title, user_text
         ));
+
+        // A4(老板 9/2): 空文本守卫 — 修每条消息双发/连发
+        //   runtime.log 00:31:28/41/46 实测: OCR 只剩时间戳 → has_text=true 不走 vision
+        //   → extract_peer_latest_line 排除时间戳后 peer_latest="" → 本函数照跑
+        //   → LLM 对空消息生成回复 → 发出后聊天区又剩时间戳 → 下一轮再空 → 循环连发
+        //   (短文本 "<8 字放行" 的 dedup 豁免救不了空串; 宁可不回不乱回)
+        if user_text.trim().is_empty() {
+            result.action = "skip".to_string();
+            result.reason = "empty_user_text (OCR 无对方有效文本, 不回复防连发)".to_string();
+            result.latency_ms = sw.elapsed().as_millis() as u64;
+            crate::runtime_log::warn(&format!("[pipeline] 步骤0.1 SKIP: {}", result.reason));
+            return result;
+        }
 
         // 0. 名单检查 (对标 alpha9 L77-90) — 空名单最严模式, 全部 skip
         let (in_list, persona) = self.lookup_auto_reply(chat_title);
@@ -130,8 +150,29 @@ impl ReplyPipeline {
         }
         crate::runtime_log::info(&format!("[pipeline] 步骤0 OK: 名单命中, persona='{}'", persona));
 
+        // 0.3 严格白名单模式 (P12-B 老板 8/30 18:59 拍板)
+        //   如果用户在 settings 里启用 strict_whitelist, 那不在 auto_reply_list 的一律 skip
+        //   注意: 步骤 0 已经过滤掉不在名单的 chat, 这里主要是防御性逻辑
+        //   (前端严格模式开启 + 名单为空 → 步骤 0 已经 skip 全部)
+        if !crate::rules::is_strict_whitelist_mode() {
+            crate::runtime_log::info("[pipeline] 步骤0.3 OK: 严格白名单模式未启用");
+        } else {
+            crate::runtime_log::info(&format!(
+                "[pipeline] 步骤0.3 OK: 严格白名单模式启用, '{}' 已在名单中",
+                chat_title
+            ));
+        }
+
         // 0.5 dedup + cooldown (对标 alpha9 L118-126)
-        let dedup_result = self.dedup.check("wechat_user", user_text);
+        // A11-A(老板 9/2 17:15 拍板): 图片直答后 user_text 固定 "[图片消息]" 占位,
+        //   内容 dedup 会把连发的第 2 张图误杀 (A10 实战连发 5 张每条都回, 靠描述文本不同区分)
+        //   → 带图消息跳过内容 dedup (气泡检测本身就是独立的新消息事件)
+        let dedup_result = if bubble_png.is_some() {
+            crate::runtime_log::info("[pipeline] 步骤0.5: 带图消息跳过内容 dedup (A11-A 看图直答)");
+            crate::dedup::DedupResult::Allow
+        } else {
+            self.dedup.check("wechat_user", user_text)
+        };
         if dedup_result == DedupResult::SkipDuplicate || dedup_result == DedupResult::SkipCooldown {
             result.action = "block".to_string();
             result.reason = format!("dedup_{:?}", dedup_result);
@@ -141,9 +182,76 @@ impl ReplyPipeline {
         }
         crate::runtime_log::info("[pipeline] 步骤0.5 OK: 通过 dedup");
 
-        // 1. KB 三档 (对标 alpha9 L160-197)
-        // 老板 8/15 02:56+ 拍板: 关键词命中优先; 8/15 03:00+ 拍板: Direct 直接采用跳 LLM
-        let mut kb_prompt_context: Option<String> = None;
+        // A9(老板 9/2 13:06 铁令): 删除 pair_dedup_30s — "每条信息都必须回复, 不要乱设置去重和冷却"
+        //   实测误伤: 连发不同图片, vision 占位文本相同 → hash 相同 → 第 2/3 张被 block。
+        //   真连发问题已由 A4 空文本守卫 + v5.17 死循环剔除兜住, 不需要内容级冷却。
+
+        // 0.6 关键词规则 (P12-B 老板 8/30 18:59 拍板 A+B+C)
+        //   借鉴 WePulse "single_host_fixed_reply": 某些触发条件用固定回复, 不调 LLM
+        //   命中即返回 fixed_reply, 跳过后续 KB/RAG/LLM 全链路, 节省 token
+        if let Some(fixed_reply) = crate::rules::check_keyword_match(user_text) {
+            result.action = "kb_direct".to_string();  // 复用 reply 已有的发送路径
+            result.reply = Some(strip_trailing_periods(&fixed_reply));
+            result.reason = format!("keyword_match: '{}' (跳过 LLM, 节省 token)", fixed_reply);
+            result.confidence = 1.0;
+            result.latency_ms = sw.elapsed().as_millis() as u64;
+            crate::runtime_log::info(&format!(
+                "[pipeline] 步骤0.6 OK: 关键词命中, 直接返回 fixed_reply='{}' (latency={}ms)",
+                fixed_reply, result.latency_ms
+            ));
+            return result;
+        }
+        crate::runtime_log::info("[pipeline] 步骤0.6 OK: 无关键词命中, 走 LLM");
+
+        // 0.7 工作时段 (P12-B 老板 8/30 18:59 拍板)
+        //   借鉴 WePulse "auto_pause": 时段外静默, 不打扰
+        if !crate::rules::is_in_time_window() {
+            result.action = "block".to_string();
+            result.reason = "time_window: 当前不在工作时段, 静默不回复".to_string();
+            result.latency_ms = sw.elapsed().as_millis() as u64;
+            crate::runtime_log::info(&format!("[pipeline] 步骤0.7 BLOCK: {}", result.reason));
+            return result;
+        }
+
+        // 0.8 A30-D12 语义缓存查询 (老板 9/3 拍板): 7 天内同店问过归一化相同的问题,
+        //   且当时是基于商家盖章卡生成的真实回复 (写入侧把关) → 直接复用, 零 token.
+        //   命中后仍走 history/回环防线记录, 与正常回复路径同等对待
+        if let Some(cached) = crate::semantic_cache::get(user_text) {
+            let cached = strip_trailing_periods(&cached);
+            result.action = "reply".to_string();
+            result.reply = Some(cached.clone());
+            result.reason = "semantic_cache_hit: 复用 7 天内已核对答案 (0 token)".to_string();
+            result.confidence = 0.9;
+            result.latency_ms = sw.elapsed().as_millis() as u64;
+            let _ = self.history.save(user_text, &cached, "auto");
+            let _ = self.history.save_last_reply(chat_title, &cached);
+            // 同步上下文窗口 (正常路径由 ai.rs 写入, 缓存路径跳过 LLM 需手动补,
+            //   否则后续轮次看不到这次问答)
+            let cid = format!("wechat:{}", chat_title);
+            crate::context::CONTEXT.push(&cid, crate::context::ChatMessage { role: "user".into(), content: user_text.to_string() });
+            crate::context::CONTEXT.push(&cid, crate::context::ChatMessage { role: "assistant".into(), content: cached.clone() });
+            self.dedup.mark_replied("wechat_user", Some(user_text));
+            crate::stats::record_cache_hit();
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 步骤0.8 CACHE HIT: reply='{}' latency={}ms",
+                cached, result.latency_ms
+            ));
+            return result;
+        }
+
+        // 0.9 A30 分层路由 (老板 9/3 拍板): 寒暄/确认类 → 极短 prompt 不注 KB/RAG/画像,
+        //   输入 token 大头 (KB 块 + 3条RAG + 画像 + 近况) 全部跳过, 省 ~60% 输入
+        let smalltalk = is_smalltalk(user_text);
+        if smalltalk {
+            crate::stats::record_smalltalk();
+            crate::runtime_log::info(&format!(
+                "[pipeline] 步骤0.9 寒暄路由: user='{}' → 短 prompt (不注 KB/RAG/画像)",
+                user_text
+            ));
+        }
+
+        // 1. KB 两档 (A10 老板 9/2 14:42 拍板 "不直出KB": Direct 已废, 命中一律 InPrompt 喂 LLM)
+        // 老板 8/15 02:56+ 拍板: 关键词命中优先; A10 推翻 8/15 03:00 的 Direct 拍板
         let kb_entries = self.load_kb_entries();
         let kb_matches = KbMatcher::search(&kb_entries, user_text, 3);
         let kb_ctx = KbContextBuilder::build(kb_matches);
@@ -153,29 +261,18 @@ impl ReplyPipeline {
             kb_ctx.mode,
             kb_ctx.top_match.as_ref().map(|m| m.score).unwrap_or(0.0)
         ));
-
-        if kb_ctx.mode == KbMode::Direct {
-            if let Some(answer) = &kb_ctx.direct_answer {
-                result.reply = Some(answer.clone());
-                result.action = "kb_direct".to_string();
-                result.reason = format!(
-                    "kb_direct:{}({:.2})",
-                    kb_reason_name(&kb_ctx),
-                    kb_ctx.top_match.as_ref().map(|m| m.score).unwrap_or(0.0)
-                );
-                result.confidence = kb_ctx.top_match.as_ref().map(|m| m.score).unwrap_or(1.0);
-                result.latency_ms = sw.elapsed().as_millis() as u64;
-                self.last_kb_direct = true;
-                self.dedup.mark_replied("wechat_user", Some(user_text));
-                crate::runtime_log::info(&format!(
-                    "[pipeline] 步骤1 KB Direct: '{}' (跳过 LLM)",
-                    answer
-                ));
-                return result;
-            }
+        // A7-4(老板 9/2 拍板): KB 命中升级 WARN — release 只剩 WARN/ERROR,
+        //   本轮"回复质量差"诊断全靠猜 INFO 缺失; 命中模式+分数+问题必须生产可见
+        if kb_ctx.mode != KbMode::None {
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 步骤1 KB 命中: mode={:?} score={:.2} Q='{}'",
+                kb_ctx.mode,
+                kb_ctx.top_match.as_ref().map(|m| m.score).unwrap_or(0.0),
+                kb_ctx.top_match.as_ref().map(|m| m.entry.question.chars().take(30).collect::<String>()).unwrap_or_default()
+            ));
         }
+
         if kb_ctx.mode == KbMode::InPrompt {
-            kb_prompt_context = kb_ctx.prompt_block.clone();
             result.reason = format!(
                 "kb_inprompt:{}({:.2})",
                 kb_reason_name(&kb_ctx),
@@ -191,25 +288,161 @@ impl ReplyPipeline {
             .unwrap_or_default();
         crate::runtime_log::info(&format!("[pipeline] 步骤2 RAG: 拿到 {} 条历史相似", rag_items.len()));
 
-        // 3. build prompt (persona + KB context + RAG, 对标 alpha9 L203)
+        // P11-B (老板 8/30 16:43 拍板 B): TextDiffer 拼多行消息
+        //   watcher::extract_peer_latest_line 拿的是"对方最新一条" (P9 老板同意每次只取 1 条)
+        //   但 OCR 可能返回多行, 这次取的最新一行可能跟上次 OCR 抓到的最新一行不一样
+        //   TextDiffer 用 history.db 里上次 OCR 文本对比, 找出"上次没出现的新行" → 拼成多行
+        //   例: 上次 OCR="你在哪里?", 本次 OCR="你在哪里?\n我在安徽"
+        //       → 新行 = "我在安徽" → user_text = "我在安徽" (但单独回答)
+        //   真正要 LLM 看到 3 条, 仍要靠 RAG (5 条历史相似) + KB + persona 完整 prompt
+        let last_ocr_text = self
+            .history
+            .load_last_ocr(chat_title)
+            .unwrap_or(None)
+            .unwrap_or_default();
+        let differ = crate::dedup::TextDiffer::new();
+        let new_lines = differ.extract_new_lines(Some(&last_ocr_text), user_text);
+        let combined_user_text = if new_lines.is_empty() {
+            user_text.to_string()
+        } else {
+            // user_text 末尾 = 最新一行; new_lines 是新增行 (保序)
+            // 把"新增行 + 最新一行"拼起来给 LLM, 让它感知到"这一波发了多条"
+            let new_count = new_lines.len();
+            let mut all = new_lines;
+            let last_line = user_text.lines().last().unwrap_or(user_text).trim().to_string();
+            if !last_line.is_empty() && !all.iter().any(|l| l == &last_line) {
+                all.push(last_line);
+            }
+            all.join("\n")
+        };
+        let final_user_text = if combined_user_text != user_text {
+            // 已超出 user_text 范围: 至少 1 个新行
+            crate::runtime_log::info(&format!(
+                "[pipeline] 步骤2.5: TextDiffer 拼出多行 → 合并 user_text (长度 {} → {})",
+                user_text.chars().count(),
+                combined_user_text.chars().count()
+            ));
+            // 把"整段 OCR 文本"存回 history, 下次 OCR 时 diff 找新增
+            // (load_last_ocr / save_last_ocr 是新加的方法, 见 history_store.rs)
+            let _ = self.history.save_last_ocr(chat_title, user_text);
+            combined_user_text
+        } else {
+            user_text.to_string()
+        };
+
+        // 3. build prompt (persona + 客户长期画像 + KB context + RAG, 对标 alpha9 L203)
+        //   v3.1 老板 8/28 拍"完整全部执行并检验": 接入联系人画像, 让 AI 越聊越懂客户
+        //   P11 (老板 8/30 16:14 拍板 B): 原 fallback "你是微信 AI 助手, 模仿真人语气, 简短回复"
+        //     只有 17 字符, LLM 拿不到任何指令约束 → 答非所问 (例: "你在哪里?" → "我在为您服务")
+        //   修: 加载 persona.json 的 `active` 预设作 fallback, 给 LLM 完整约束
+        let chat_id_key = format!("wechat:{}", chat_title);
+        let profile = crate::profile::profile_get(&chat_id_key);
+        let persona_text = if persona.is_empty() {
+            // A12-1A(老板 9/2 18:13 拍板): 同一 chat 首次 WARN, 后续降 debug
+            //   release 日志只剩 WARN/ERROR, 17:00~17:04 实锤 4 分钟 18 条同内容刷屏淹真信号
+            use std::collections::HashSet;
+            static WARNED_PERSONA_EMPTY: once_cell::sync::Lazy<std::sync::Mutex<HashSet<String>>> =
+                once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashSet::new()));
+            let first_time = WARNED_PERSONA_EMPTY
+                .lock()
+                .unwrap()
+                .insert(chat_title.to_string());
+            let msg = format!(
+                "[pipeline] 白名单 '{}' persona 字段空, 用 persona.json 的 active 预设 (老板 8/30 16:14 拍板 B)",
+                chat_title
+            );
+            if first_time {
+                crate::runtime_log::warn(&msg);
+            } else {
+                crate::runtime_log::debug(&msg);
+            }
+            // 读 persona.json 的 active 预设 system_prompt; 文件不存在则硬编码兜底
+            crate::ai::AI_CLIENT.get_active_system_prompt_or_default()
+        } else {
+            persona.to_string()
+        };
+        // P13-D (老板 8/30 22:21 拍板): 注入 chat 元信息 (今日/总条数 + 上次回复时间)
+        // 生命周期: metadata 必须提到 block 外, 否则 &m 借用在 build_prompt_v2 调用结束后才释放
+        let metadata = {
+            let m = self.history.get_metadata(chat_title);
+            if m.total_count > 0 || !m.last_reply_at.is_empty() { Some(m) } else { None }
+        };
+        // A30 分层路由: 寒暄类不注 KB 块 / RAG / 画像 / 近况 (E0716 修复:
+        //   空值先落局部变量, 不能在三元里造临时值再借用)
+        let empty_ctx = KbContext::empty();
+        let empty_rag: Vec<HistoryItem> = Vec::new();
         let (system_prompt, user_prompt) = ai::build_prompt_v2(
-            if persona.is_empty() { "你是微信 AI 助手, 模仿真人语气, 简短回复" } else { &persona },
-            user_text,
-            &kb_ctx,
-            &rag_items,
+            &persona_text,
+            &final_user_text,
+            if smalltalk { &empty_ctx } else { &kb_ctx },
+            if smalltalk { &empty_rag } else { &rag_items },
+            // 长期画像对"在吗"毫无增益 → 寒暄轮跳过
+            if smalltalk || (profile.ai_profile.is_empty() && profile.user_profile.is_empty()) {
+                None
+            } else {
+                Some((profile.ai_profile.as_str(), profile.user_profile.as_str()))
+            },
+            if smalltalk { None } else { metadata.as_ref() },
         );
+        // v5.34 (老板 9/1 11:09+ 拍 C): 检测 user_text 是时间戳/数字 (OCR 误识别聊天最新行)
+        //   旧版: user_text='11:03' → LLM 看不到任何上下文 → 永远套开场白 "您好, 有什么可以帮您?"
+        //   修: 检测短消息 + 时间戳模式, 给 LLM 加 hint "消息不清晰, 请礼貌确认而不是套开场白"
+        //   实锤: 11:02:34~11:03:48 多次 '您好, 有什么可以帮您?' (peer_latest='11:03')
+        // A30(老板 9/3 拍板): hint 含当轮 OCR 文本, 属动态段 — 改拼 user 而不是 system,
+        //   保住"system 会话内恒定"的前缀缓存不变量
+        let (system_prompt, user_prompt) = inject_ambiguous_msg_hint(system_prompt, &final_user_text, user_prompt);
         crate::runtime_log::debug(&format!("[pipeline] 步骤3: system_prompt.len={}, user_prompt.len={}", system_prompt.len(), user_prompt.len()));
 
         // 4. LLM 调用 (对标 alpha9 L206-217, maxTokens 256)
         crate::runtime_log::info("[pipeline] 步骤4: LLM 调用开始");
-        let llm_resp = self.call_llm(&system_prompt, &user_prompt);
+        // 老板 8/28 07:12+ E1: AI 思考阶段发布 (chat_title 在 process() 入参能拿到)
+        STATUS.publish(BotStage::AiThinking, chat_title, "AI 正在思考回复...");
+        // v3.1 老板 8/28 拍"完整全部执行并检验": LLM 调用前先匹配素材, 命中则发送
+        let _ = try_match_and_send_asset(chat_title, user_text);
+        // M2 额度三闸 (老板 9/4 拍板): 月池/周释放撞墙 → 不走 LLM。
+        //   三级降级: KB 命中 → KB 直出 (0 token, 实质答案); 未命中 → 留言模式。
+        //   客户微信永不沉默; 客户侧永不出现额度字样。降级回复 degraded=true 禁入语义缓存。
+        let quota_blocked = crate::limits::reply_blocked();
+        let llm_resp = if quota_blocked.is_some() {
+            let kb_ans = if kb_ctx.mode == KbMode::InPrompt {
+                kb_ctx.top_match.as_ref().map(|m| m.entry.answer.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let kb_direct = crate::limits::wrap_kb_direct(&kb_ans);
+            if !kb_direct.is_empty() {
+                crate::runtime_log::warn("[pipeline] 额度撞墙 → KB 直出模式 (0 token 实质回复)");
+                result.reason = if result.reason.is_empty() {
+                    "quota_kb_direct".to_string()
+                } else {
+                    format!("{}+quota_kb_direct", result.reason)
+                };
+                Some((kb_direct, true))
+            } else {
+                crate::runtime_log::warn("[pipeline] 额度撞墙 → 留言模式 (KB 未命中)");
+                result.reason = if result.reason.is_empty() {
+                    "quota_message_mode".to_string()
+                } else {
+                    format!("{}+quota_message_mode", result.reason)
+                };
+                Some((crate::limits::message_mode_text(), true))
+            }
+        } else {
+            self.call_llm(&system_prompt, &user_prompt, &format!("wechat:{}", chat_title), bubble_png)
+        };
         crate::runtime_log::info(&format!(
             "[pipeline] 步骤4: LLM 返回 {}",
             if llm_resp.is_some() { "OK" } else { "FAIL → mock fallback" }
         ));
 
-        let llm_resp = match llm_resp {
-            Some(text) => text,
+        let (llm_resp, llm_degraded) = match llm_resp {
+            Some((text, degraded)) => {
+                // M2 计费口径: 只有真实 LLM 成功回复才计数 (降级/缓存/寒暄不计)
+                if !degraded && quota_blocked.is_none() {
+                    crate::limits::note_llm_reply();
+                }
+                (text, degraded)
+            }
             None => {
                 // LLM 失败 → mock reply (对标 alpha9 L214-217)
                 result.reason = if result.reason.is_empty() {
@@ -217,12 +450,20 @@ impl ReplyPipeline {
                 } else {
                     format!("{}+llm_fallback_mock", result.reason)
                 };
-                "好的, 收到您的消息~".to_string()
+                // A26(老板 9/3 拍板 A+B): 兜底文案拟人化 —— 旧 "好的, 收到您的消息~"
+                //   固定句式一眼模板; 换自然短句变体轮换, 不引 rand 依赖
+                (crate::ai::rot_pick(&[
+                    "行 我看到啦",
+                    "收到收到",
+                    "嗯嗯 稍等我看下",
+                ]).to_string(), true) // mock 也是兜底 → 禁入缓存
             }
         };
 
         // 5. 300 字符截断 (对标 alpha9 L229-232)
         let reply_text = truncate_chars(&llm_resp, MAX_REPLY_CHARS);
+        // A9-4(老板 9/2 14:05 铁令 "句尾不写句号"): 代码级兜底剥尾, 不依赖 LLM 自觉
+        let reply_text = strip_trailing_periods(&reply_text);
         crate::runtime_log::info(&format!("[pipeline] 步骤5: 截断后 {} 字符", reply_text.chars().count()));
 
         result.reply = Some(reply_text.clone());
@@ -235,18 +476,66 @@ impl ReplyPipeline {
         if self.detect_dead_loop() {
             result.action = "dead_loop".to_string();
             result.reason = "dead_loop_detected".to_string();
-            result.reply = Some("自动回复已暂停, 请稍后再试~".to_string());
+            // A26(老板 9/3 拍板 A+B): 兜底文案拟人化 —— 旧文案含"自动回复"直接自曝机器人
+            //   身份(绝对红线), 换口语短句变体轮换
+            result.reply = Some(crate::ai::rot_pick(&[
+                "这会儿有点事 晚点仔细回你",
+                "刚在忙别的 我缓一下再接着聊",
+                "手头有点事 稍后回来细说",
+            ]).to_string());
             crate::runtime_log::warn("[pipeline] 步骤6: DEAD LOOP 检测, 暂停");
             return result;
         }
         crate::runtime_log::info("[pipeline] 步骤6: 无 dead_loop");
 
-        // 7. 存 history + dedup mark (对标 alpha9 L250-251)
+        // 7. 存 history + dedup mark + 联系人画像 touch (对标 alpha9 L250-251)
+        //   v3.1 老板 8/28 拍"完整全部执行并检验": 画像接入主链路
         if let Err(e) = self.history.save(user_text, &reply_text, "auto") {
             crate::runtime_log::warn(&format!("[pipeline] 步骤7: history.save 失败: {}", e));
         }
+        // v5.17 (老板 8/31 18:10+ 拍板 B): 存 LLM 最后回复, watcher OCR 比对剔除死循环
+        //   即使 sample_bubble_color 修了颜色判断, OCR 仍可能漏判 AI 自己的绿色气泡,
+        //   这里把 reply 也存下来做最后一道防线
+        if let Err(e) = self.history.save_last_reply(chat_title, &reply_text) {
+            crate::runtime_log::warn(&format!("[pipeline] 步骤7: history.save_last_reply 失败: {}", e));
+        }
         self.dedup.mark_replied("wechat_user", Some(user_text));
-        crate::runtime_log::info("[pipeline] 步骤7: 存 history + dedup mark OK");
+        let chat_id_key = format!("wechat:{}", chat_title);
+        crate::profile::profile_touch(&chat_id_key);
+        // 阈值触发 AI 画像 (5/10/20 轮) — 对标 WePulse 自动生成
+        let updated_profile = crate::profile::profile_get(&chat_id_key);
+        if updated_profile.message_count > 0 && updated_profile.ai_profile.is_empty() {
+            crate::profile::profile_generate_ai(&chat_id_key);
+            crate::runtime_log::info(&format!("[pipeline] 步骤7: 首次画像生成触发 chat='{}'", chat_title));
+        } else if [5, 10, 20, 50].contains(&updated_profile.message_count) {
+            crate::profile::profile_generate_ai(&chat_id_key);
+            crate::runtime_log::info(&format!("[pipeline] 步骤7: 阈值触发表={} 画像刷新 chat='{}'", updated_profile.message_count, chat_title));
+        }
+        crate::runtime_log::info("[pipeline] 步骤7: 存 history + dedup mark + profile touch OK");
+
+        // A13-2(老板 9/3 拍板): 未命中成长闭环 — KB None 且本轮真实 AI 回复 → 记候选（零额外 token）
+        if kb_ctx.mode == KbMode::None && !result.reason.contains("llm_fallback_mock")
+            && !result.reason.starts_with("quota_") {
+            // M2: 额度撞墙的 KB 未命中/留言模式不算真实未命中 (LLM 没跑), 不入候选池
+            crate::kb_suggest::record_miss(&final_user_text, &reply_text);
+        }
+
+        // 7.5 A30-D12 语义缓存写入 (老板 9/3 拍板): 只缓存"商家核对盖章的答案"派生回复.
+        //   资格 = KB top 命中 stamped=true 且 score >= 0.6 且本轮 LLM 真实回复 且非寒暄轮
+        //   (寒暄轮本身不注 KB, 无盖章依据; 蹭词低分命中直返有答非所问风险 → 门槛挡住)
+        if !smalltalk && !llm_degraded && !result.reason.contains("llm_fallback_mock") {
+            if let Some(top) = &kb_ctx.top_match {
+                if top.entry.stamped && top.score >= crate::semantic_cache::WRITE_MIN_SCORE {
+                    crate::semantic_cache::put(
+                        user_text,
+                        &reply_text,
+                        &top.entry.question,
+                        &top.entry.kb_source_ref,
+                    );
+                    crate::stats::record_cache_put();
+                }
+            }
+        }
 
         crate::runtime_log::info(&format!(
             "[pipeline] process DONE action={} latency={}ms reply='{}'",
@@ -281,14 +570,25 @@ impl ReplyPipeline {
     }
 
     /// LLM 调用 (对标 alpha9 LlmClient.ChatAsync, 走现有 ai.rs AI_CLIENT)
-    fn call_llm(&self, system_prompt: &str, user_prompt: &str) -> Option<String> {
+    /// A11-A(老板 9/2 17:15 拍板 "看图直答"): image 有值时气泡 PNG base64 进 AiRequest,
+    /// 主 LLM 直接看图回复 (省掉 vision 30 字描述这一跳, 端到端更快).
+    /// 带图调用失败 → 自动退回"描述两跳": vision 拿 30 字描述拼进 prompt 纯文本重试.
+    /// A30: 返回 (text, degraded) — degraded=true 表示兜底文案 (biz error/空content),
+    ///   禁入语义缓存
+    fn call_llm(&self, system_prompt: &str, user_prompt: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
+        use base64::{engine::general_purpose, Engine as _};
+        let images: Vec<String> = match image {
+            Some(png) => vec![general_purpose::STANDARD.encode(png)],
+            None => vec![],
+        };
         let request = ai::AiRequest {
             query: user_prompt.to_string(),
             kb_answer: None,
             persona: system_prompt.to_string(),
-            chat_id: "wechat_main".to_string(),
+            chat_id: chat_id.to_string(),  // v3.1 老板 8/28 拍: 修硬编码, 让 history/profile 按联系人分组
             reply_style: "warm".to_string(),
             ai_name: "小智".to_string(),
+            images,
         };
         // ai.rs 的 ai_call_media 接收 &str query, 返回 AiReply
         let reply: AiReply = match ai::AI_CLIENT.ai_call_media(request) {
@@ -297,11 +597,48 @@ impl ReplyPipeline {
                 r
             }
             Err(e) => {
-                crate::runtime_log::err(&format!("[pipeline] LLM FAIL: {}", e));
-                return None;
+                // A11-A 兜底: 带图失败 → 退回"描述两跳" (peer_latest 里只有占位符, 需补描述)
+                if let Some(png) = image {
+                    crate::runtime_log::warn(&format!(
+                        "[pipeline] LLM 带图调用失败: {} → 自动退回 vision 描述两跳兜底", e
+                    ));
+                    let desc = crate::vision::describe_image(
+                        png,
+                        "这是微信聊天对方发的图片。请用 30 字以内描述这张图的内容。",
+                        100,
+                    )
+                    .unwrap_or_default();
+                    let fallback_prompt = if desc.trim().is_empty() {
+                        user_prompt.to_string()
+                    } else {
+                        format!("{}\n(图片内容: {})", user_prompt, desc.trim())
+                    };
+                    let request2 = ai::AiRequest {
+                        query: fallback_prompt,
+                        kb_answer: None,
+                        persona: system_prompt.to_string(),
+                        chat_id: chat_id.to_string(),
+                        reply_style: "warm".to_string(),
+                        ai_name: "小智".to_string(),
+                        images: vec![],
+                    };
+                    match ai::AI_CLIENT.ai_call_media(request2) {
+                        Ok(r2) => {
+                            crate::runtime_log::warn("[pipeline] A11-A 兜底生效: 描述两跳纯文本重试成功");
+                            r2
+                        }
+                        Err(e2) => {
+                            crate::runtime_log::err(&format!("[pipeline] LLM FAIL (带图+兜底都失败): {}", e2));
+                            return None;
+                        }
+                    }
+                } else {
+                    crate::runtime_log::err(&format!("[pipeline] LLM FAIL: {}", e));
+                    return None;
+                }
             }
         };
-        Some(reply.text)
+        Some((reply.text, reply.degraded))
     }
 
     fn trim_recent(&mut self) {
@@ -319,7 +656,68 @@ impl ReplyPipeline {
     }
 }
 
+/// A30 分层路由(老板 9/3 拍板): 寒暄/确认类判定 — 纯函数可 probe 验证
+///   判据: 归一化(去空白+标点, 保留字)后 ≤6 字 且命中寒暄词表 (全句等价, 不是包含 —
+///   "你好 这个多少钱" 归一化后是"你好这个多少钱"≠表词 → 正常走 KB, 防误伤业务问题)
+///   词表: 在吗/在么/有人吗/你好/您好/哈喽/嗨/早上好/晚上好/谢谢/谢了/好的/好滴/
+///         收到/嗯/哦/行/OK/ok/嗯嗯/噢/哇/厉害/辛苦了/麻烦你了
+pub fn is_smalltalk(user_text: &str) -> bool {
+    // 复用语义缓存同一归一化 (去空白/标点, 小写)
+    let norm = crate::semantic_cache::normalize_query(user_text);
+    if norm.is_empty() || norm.chars().count() > 6 {
+        return false;
+    }
+    const SMALLTALK: [&str; 28] = [
+        "在吗", "在么", "在吗在", "有人吗", "有人在吗", "你好", "您好", "哈喽", "嗨",
+        "早上好", "晚上好", "中午好", "谢谢", "谢了", "感谢", "好的", "好滴", "好哒",
+        "收到", "嗯", "嗯嗯", "哦", "噢", "行", "ok", "辛苦了", "麻烦你了", "晚安",
+    ];
+    SMALLTALK.contains(&norm.as_str())
+}
+
+/// v5.34 (老板 9/1 11:09+ 拍 C): 检测 user_text 模糊 (短/只是时间戳), 给 LLM 加 hint
+///   避免 LLM 套开场白循环发送 (runtime.log 实锤: 11:02:34~11:03:48 多次 '您好, 有什么可以帮您?')
+///   返回 (system_prompt, user_prompt + hint)
+///   A30(老板 9/3 拍板): hint 改拼 user 段 — 它含当轮原始文本逐轮变化, 拼 system 会打断
+///   前缀缓存 (A30 缓存友好排序的核心不变量: system 会话内恒定)
+fn inject_ambiguous_msg_hint(system: String, user_text: &str, user_prompt: String) -> (String, String) {
+    let trimmed = user_text.trim();
+    // 模式 1: 纯时间戳 (HH:MM 或 HH:MM:SS, 4-8 字符, 全数字 + 冒号)
+    let is_time = {
+        let bytes = trimmed.as_bytes();
+        bytes.len() >= 4 && bytes.len() <= 8
+            && bytes.iter().all(|&b| b.is_ascii_digit() || b == b':')
+            && bytes.contains(&b':')
+    };
+    // 模式 2: 短消息 (≤ 2 个 alphanumeric 字符)
+    let is_short = trimmed.chars().filter(|c| c.is_alphanumeric()).count() <= 2;
+    if !is_time && !is_short {
+        return (system, user_prompt);
+    }
+    let pattern = if is_time { "时间戳" } else { "短文本" };
+    let hint = format!(
+        "\n\n## 消息上下文提示\n客户最新一条消息解析为 `{}` ({}). 内容可能不清晰 (OCR 误识别或客户只发了时间/单字).\n\
+         不要套开场白 (如 '您好, 有什么可以帮您'), 礼貌问一句: '亲, 您是想了解 X 吗?' 或 '方便说下您的具体需求吗?' 等, 引导客户明确意图.",
+        trimmed, pattern
+    );
+    crate::runtime_log::warn(&format!(
+        "[pipeline] v5.34 检测模糊消息: pattern={}, user_text=`{}`, 加 hint 避免套开场白",
+        pattern, trimmed
+    ));
+    (system, format!("{}{}", user_prompt, hint))
+}
+
 /// 截断到 max_chars 字符 (对标 alpha9 L229-232: llmResp[..300])
+/// A9-4(老板 9/2 14:05 铁令 "句尾不写句号"): 剥掉回复末尾的句号 (。．和英文 .)
+///   只处理尾部 — 正文中的小数 ("5.3")、问号/叹号/~ 等真人会用的结尾全部保留
+fn strip_trailing_periods(s: &str) -> String {
+    let mut out = s.trim_end().to_string();
+    while out.ends_with('。') || out.ends_with('．') || out.ends_with('.') {
+        out.pop();
+    }
+    out.trim_end().to_string()
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() > max_chars {
         s.chars().take(max_chars).collect()
@@ -335,8 +733,77 @@ fn kb_reason_name(ctx: &KbContext) -> String {
             crate::kb_matcher::KbMatchReason::KeywordHit => "关键词".to_string(),
             crate::kb_matcher::KbMatchReason::ExactMatch => "精确".to_string(),
             crate::kb_matcher::KbMatchReason::FuzzyMatch => "模糊".to_string(),
+            crate::kb_matcher::KbMatchReason::CoverageMatch => "覆盖度".to_string(),
+            crate::kb_matcher::KbMatchReason::EmbeddingHit => "语义".to_string(),
         },
         None => "无".to_string(),
+    }
+}
+
+/// v3.1 老板 8/28 拍"完整全部执行并检验": 文件素材智能匹配
+///   算法: 基于 MediaItem.kb_q 包含匹配, 取最高命中数
+///   命中则用 send_image/send_file 发送
+fn try_match_and_send_asset(chat_title: &str, user_text: &str) -> Option<String> {
+    let items = crate::media::media_list();
+    if items.is_empty() { return None; }
+
+    // 评分: kb_q 中包含的关键词数 * 类型权重
+    let user_lower = user_text.to_lowercase();
+    let mut best: Option<(&crate::media::MediaItem, usize)> = None;
+    for item in &items {
+        let mut score = 0usize;
+        // 1) kb_q 包含匹配
+        if !item.kb_q.is_empty() && user_lower.contains(&item.kb_q.to_lowercase()) {
+            score += item.kb_q.chars().count();
+        }
+        // 2) kb_keywords 命中加分
+        for kw in &item.kb_keywords {
+            if !kw.is_empty() && user_lower.contains(&kw.to_lowercase()) {
+                score += kw.chars().count() * 2;
+            }
+        }
+        // 3) 文件名命中加分
+        if !item.filename.is_empty() && user_lower.contains(&item.filename.to_lowercase()) {
+            score += item.filename.chars().count();
+        }
+        if score == 0 { continue; }
+        if best.map(|(_, s)| score > s).unwrap_or(true) {
+            best = Some((item, score));
+        }
+    }
+
+    let (item, score) = best?;
+    crate::runtime_log::info(&format!(
+        "[pipeline] 素材匹配命中: {} (kind={}, score={})", item.filename, item.kind, score
+    ));
+
+    // 解析 source_ref: "image:relative/path" -> 取相对路径
+    let rel_path = item.source_ref.splitn(2, ':').nth(1)?;
+    let full_path = crate::screenshot::data_path(rel_path);
+    let path_str = full_path.to_string_lossy().to_string();
+
+    let send_result = match item.kind.as_str() {
+        "image" => crate::input::send_image(&path_str),
+        _ => {
+            let p = vec![path_str.as_str()];
+            crate::input::send_file(&p)
+        }
+    };
+
+    match send_result {
+        Ok(_) => {
+            crate::runtime_log::info(&format!("[pipeline] 素材自动发送 OK: {}", item.filename));
+            crate::status::STATUS.publish(
+                crate::status::BotStage::FileSent,
+                chat_title.to_string(),
+                format!("自动发送素材: {}", item.filename),
+            );
+            Some(item.filename.clone())
+        }
+        Err(e) => {
+            crate::runtime_log::err(&format!("[pipeline] 素材自动发送 FAIL: {}", e));
+            None
+        }
     }
 }
 
@@ -398,12 +865,18 @@ mod tests {
             answer: "99元".into(),
             keywords: "价格,多少钱".into(),
             hit_count: 0,
+            ref_text: String::new(),
+            stamped: false,
+            kb_source_ref: String::new(),
         }];
         let matches = KbMatcher::search(&entries, "多少钱", 3);
         assert!(!matches.is_empty());
         let ctx = KbContextBuilder::build(matches);
-        assert_eq!(ctx.mode, KbMode::Direct);
-        assert_eq!(ctx.direct_answer.as_deref(), Some("99元"));
+        // A10(老板 9/2 14:42): 高分命中也不再直出, 走 InPrompt 拼 prompt 喂 LLM
+        assert_eq!(ctx.mode, KbMode::InPrompt);
+        assert!(ctx.has_prompt_context());
+        let block = ctx.prompt_block.unwrap();
+        assert!(block.contains("99元"));
     }
 
     #[test]

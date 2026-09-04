@@ -1,18 +1,19 @@
 // KB 上下文构建器 - 严格对标 alpha9 WechatAIBot.Kb/KbContextBuilder.cs
 // 8/15 02:56+ 老板拍板: KB 命中, 提示词 + KB 一起给 AI 作为上下文
 // 8/15 02:59+ 老板拍板: KB 存本地, 不外传
+// A10(老板 9/2 14:42 拍板 "不直出KB"): 废除 Direct 模式 —
+//   KB 内容本身有问题 (63/63 条带双引号污染 + 方法论笔记文体), 原文照发 = 客户看到杂文
+//   所有命中 (score >= 0.35) 一律 InPrompt, 作为参考资料喂 LLM 总结改写成自然回复
+//   实测病灶: vision 图片描述被 KB"客户发图片不说话"(0.90) Direct 劫持原文照发
 // 命中分支:
-//   - Score >= 0.85 (关键词命中) → Mode=Direct, 直接用 KB 答案, 不调 LLM (省钱 + 准)
-//   - 0.5 <= Score < 0.85 (模糊命中) → Mode=InPrompt, 拼到 system prompt 让 AI 参照
-//   - Score < 0.5 → Mode=None, 不拼
+//   - Score >= 0.35 → Mode=InPrompt, 拼到 system prompt 让 AI 参照改写
+//   - Score < 0.35 → Mode=None, 不拼
 
 use crate::kb_matcher::{KbMatchReason, KbMatchResult};
 
-/// 直接采用 KB 答案的分数阈值 (默认 0.85, 关键词命中 0.7+ 即可)
-pub const DIRECT_THRESHOLD: f64 = 0.85;
-
-/// 拼到 prompt 的分数阈值 (默认 0.5)
-pub const PROMPT_THRESHOLD: f64 = 0.5;
+/// 拼到 prompt 的分数阈值
+/// A7-1(老板 9/2 拍板): 0.5 → 0.35, 让覆盖度匹配 (最低 0.47) 也能进 prompt
+pub const PROMPT_THRESHOLD: f64 = 0.35;
 
 /// 拼到 prompt 时的最大条目数 (避免 prompt 过长)
 pub const MAX_PROMPT_ITEMS: usize = 3;
@@ -24,21 +25,19 @@ pub const Q_TRUNC: usize = 100;
 pub const A_TRUNC: usize = 200;
 
 /// KB 命中模式
+/// A10(老板 9/2 14:42 拍板): Direct 变体已删除 — KB 一律不直出, 全部喂 LLM 总结
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KbMode {
-    /// 无 KB 命中 (score < 0.5 或没条目)
+    /// 无 KB 命中 (score < 0.35 或没条目)
     None = 0,
-    /// KB 命中分数高 (>= 0.85), 直接用 KB 答案, 不调 LLM
-    Direct = 1,
-    /// KB 模糊命中 (0.5-0.85), 拼到 prompt 给 AI 参照
+    /// KB 命中 (>= 0.35), 拼到 prompt 给 AI 参照改写
     InPrompt = 2,
 }
 
-/// KB 上下文 (从 KbMatcher 命中 → 决策模式 + Direct 答案 / Prompt 块)
+/// KB 上下文 (从 KbMatcher 命中 → 决策模式 + Prompt 块)
 #[derive(Debug, Clone)]
 pub struct KbContext {
     pub mode: KbMode,
-    pub direct_answer: Option<String>,
     pub prompt_block: Option<String>,
     pub top_match: Option<KbMatchResult>,
 }
@@ -47,14 +46,9 @@ impl KbContext {
     pub const fn empty() -> Self {
         Self {
             mode: KbMode::None,
-            direct_answer: None,
             prompt_block: None,
             top_match: None,
         }
-    }
-
-    pub fn has_answer(&self) -> bool {
-        self.mode == KbMode::Direct && self.direct_answer.is_some()
     }
 
     pub fn has_prompt_context(&self) -> bool {
@@ -71,28 +65,21 @@ impl KbContextBuilder {
         Self
     }
 
-    /// 根据 KB 命中结果决策上下文模式 (对标 alpha9 L61-93)
+    /// 根据 KB 命中结果决策上下文模式
+    /// A10(老板 9/2 14:42 拍板 "不直出KB"): 只剩 InPrompt / None 两档 —
+    ///   任何命中都作为参考资料拼进 prompt, 由 LLM 总结改写成自然话术
     pub fn build(matches: Vec<KbMatchResult>) -> KbContext {
         if matches.is_empty() {
             return KbContext::empty();
         }
         let best = &matches[0];
 
-        // 高分命中 → 直接用 KB 答案
-        if best.score >= DIRECT_THRESHOLD {
-            return KbContext {
-                mode: KbMode::Direct,
-                direct_answer: Some(best.entry.answer.clone()),
-                prompt_block: None,
-                top_match: Some(best.clone()),
-            };
-        }
-
-        // 中分命中 → 拼到 prompt
+        // 命中 → 拼到 prompt (A10: 不再有 Direct 原文照发分支)
+        // A7-1(老板 9/2 拍板): 阈值 0.5 → 0.35 — 覆盖度匹配 (0.3+0.5*coverage, 最低 0.47)
+        //   必须能进 prompt, 否则上传文档知识永远用不上
         if best.score >= PROMPT_THRESHOLD {
             return KbContext {
                 mode: KbMode::InPrompt,
-                direct_answer: None,
                 prompt_block: Some(Self::build_prompt_block(&matches)),
                 top_match: Some(best.clone()),
             };
@@ -101,11 +88,17 @@ impl KbContextBuilder {
         KbContext::empty()
     }
 
-    /// 构建拼到 system prompt 的 KB 块 (对标 alpha9 L99-124)
-    /// 格式: "知识库参考(可借鉴,不必照搬):\n1. Q: ... | 关键词: ...\n   A: ...\n"
+    /// 构建拼到 system prompt 的 KB 块
+    /// A28(老板拍板): KB 头注改"事实表纪律" — KB 是商家录入的事实清单,
+    /// 数字必须与表一致, 表里没有的不说出口, 拿不准就稳一句"我确认下回您准信"
     fn build_prompt_block(matches: &[KbMatchResult]) -> String {
         let mut sb = String::new();
-        sb.push_str("知识库参考(可借鉴,不必照搬,按需改写):\n");
+        sb.push_str("知识库参考(商家录入的事实清单):\n\
+- 下面是商家登记的业务事实, 回复里的价格、时长、范围等数字必须和表里写的一致\n\
+- 表里没有的信息不要说出口, 不要自己补全或猜测\n\
+- 客户问到表里没有的内容, 就稳一句\"我确认一下, 回头给您准信\", 不要现编\n\
+- 用你自己的口吻组织成一句自然的话, 符合上面标点规范\n\
+- 资料里的占位符 (比如 X 小时) 不要写进回复, 改成模糊说法或按上下文补全\n");
         let mut n = 0;
         for m in matches {
             if n >= MAX_PROMPT_ITEMS {
@@ -147,6 +140,8 @@ impl KbContextBuilder {
             KbMatchReason::KeywordHit => "关键词",
             KbMatchReason::ExactMatch => "精确",
             KbMatchReason::FuzzyMatch => "模糊",
+            KbMatchReason::CoverageMatch => "覆盖度",
+            KbMatchReason::EmbeddingHit => "语义",
         }
     }
 }
@@ -169,6 +164,9 @@ mod tests {
             answer: a.to_string(),
             keywords: kw.to_string(),
             hit_count: 0,
+            ref_text: String::new(),
+            stamped: false,
+            kb_source_ref: String::new(),
         }
     }
 
@@ -185,19 +183,21 @@ mod tests {
     fn test_empty_matches() {
         let ctx = KbContextBuilder::build(vec![]);
         assert_eq!(ctx.mode, KbMode::None);
-        assert!(!ctx.has_answer());
         assert!(!ctx.has_prompt_context());
     }
 
     #[test]
-    fn test_direct_mode_high_score() {
-        // 关键词命中 (score=0.9) → Direct
+    fn test_high_score_no_longer_direct() {
+        // A10(老板 9/2 14:42): 关键词高分命中 (0.9) 也不直出 — 走 InPrompt 喂 LLM 总结
         let e = entry(1, "多少钱", "99元", "价格");
-        let m = match_at(0.9, e.clone(), KbMatchReason::KeywordHit);
+        let m = match_at(0.9, e, KbMatchReason::KeywordHit);
         let ctx = KbContextBuilder::build(vec![m]);
-        assert_eq!(ctx.mode, KbMode::Direct);
-        assert!(ctx.has_answer());
-        assert_eq!(ctx.direct_answer.unwrap(), "99元");
+        assert_eq!(ctx.mode, KbMode::InPrompt);
+        assert!(ctx.has_prompt_context());
+        let block = ctx.prompt_block.unwrap();
+        assert!(block.contains("99元"));
+        assert!(block.contains("事实清单"));
+        assert!(block.contains("我确认一下"));
     }
 
     #[test]
@@ -207,16 +207,15 @@ mod tests {
         let m = match_at(0.6, e, KbMatchReason::FuzzyMatch);
         let ctx = KbContextBuilder::build(vec![m]);
         assert_eq!(ctx.mode, KbMode::InPrompt);
-        assert!(!ctx.has_answer());
         assert!(ctx.has_prompt_context());
         assert!(ctx.prompt_block.unwrap().contains("知识库参考"));
     }
 
     #[test]
     fn test_none_mode_low_score() {
-        // score=0.4 → None
+        // score=0.2 < PROMPT_THRESHOLD 0.35 → None
         let e = entry(1, "test", "ans", "");
-        let m = match_at(0.4, e, KbMatchReason::FuzzyMatch);
+        let m = match_at(0.2, e, KbMatchReason::FuzzyMatch);
         let ctx = KbContextBuilder::build(vec![m]);
         assert_eq!(ctx.mode, KbMode::None);
     }

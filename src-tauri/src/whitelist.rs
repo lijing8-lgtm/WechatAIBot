@@ -111,6 +111,43 @@ pub fn get_auto_reply_list() -> Vec<AutoReplyEntry> {
     WHITELIST.read().auto_reply.clone()
 }
 
+/// A12-2A(老板 9/2 18:13 拍板): OCR 标题杂质归一化
+/// runtime.log 17:01:10 实锤: OCR 标题 '李女士目、' (比真名多 2 个杂质字符)。
+/// contains 匹配让白名单/KB 侥幸通过, 但 history(profile/last_ocr/last_reply)/context
+/// 5 个持久化 key 全用原始标题 → 画像断层 + TextDiffer 失效 + v5.17 死循环防线减弱。
+/// 规则: 标题 contains 某白名单名 (取最长匹配) 且杂质 (多出字符数) <= 2 → 归一为名单名。
+/// 护栏: 只处理"标题比名单名长"(杂质=多出的字); OCR 漏字 (标题比名单名短) 不碰, 保持现状。
+pub fn canonical_chat_title(chat_title: &str) -> String {
+    if chat_title.is_empty() {
+        return chat_title.to_string();
+    }
+    let w = WHITELIST.read();
+    let ct = chat_title.to_lowercase();
+    // 取最长匹配的名单名 (防 'XX群2' → 'XX群' 误映射: 若 'XX群2' 本身在名单则匹配更长的)
+    let mut best: Option<(usize, String)> = None; // (名单名 char 长度, 名单名)
+    for entry in &w.auto_reply {
+        let name = entry.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let kw = name.to_lowercase();
+        if ct.contains(&kw) {
+            let n = name.chars().count();
+            if best.as_ref().map_or(true, |(bn, _)| n > *bn) {
+                best = Some((n, name.to_string()));
+            }
+        }
+    }
+    if let Some((name_len, name)) = best {
+        let title_len = chat_title.chars().count();
+        let extra = title_len.saturating_sub(name_len);
+        if extra > 0 && extra <= 2 {
+            return name;
+        }
+    }
+    chat_title.to_string()
+}
+
 /// 批 D3: 写回 data/whitelist.json
 pub fn wl_save(path: String, list: Vec<String>) -> Result<(), String> {
     let cfg = WhitelistConfig {

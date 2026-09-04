@@ -1,0 +1,266 @@
+// kb_embedding.rs - A40 词库坐标检索 (embedding)
+//   老板 9/4 拍板: 双路并行取高分 (关键词 + embedding 都跑, 取较高分胜出)
+//   远程 DashScope text-embedding-v3 (512 维) 通过老板 wechatai /api/embed 路由
+//   索引: KB 条目 (id, source_ref, text) → embed → sqlite-vec (cosine top-k)
+//   降级: 远程超时/失败 → 静默返回空 (上层 kb_matcher 走关键词路径)
+//   老板钉死: 客户端零 key; 所有 key 在云端 wechatbot-ai .env
+//
+// 全模块无 panic: 网络/IO 错误一律吞错返空
+use parking_lot::RwLock;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+const EMBED_DIM: usize = 512;
+const EMBED_TABLE: &str = "kb_embed_idx";  // 单表存所有 KB 来源的向量
+const HTTP_TIMEOUT_MS: u64 = 3000;          // 单次远程 embed 超时 3s
+const CACHE_FRESH_HOURS: i64 = 24 * 30;     // 30 天内同 text 复用向量 (避免反复算)
+const COSINE_THRESHOLD: f64 = 0.70;         // A40 阈值: 老板拍板双路并行取高分
+const TOP_K: usize = 5;                     // 取 top-5 候选
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EmbedMatch {
+    pub source_ref: String,  // "kb:123" / "suggest:45" / "pack:abc"
+    pub text: String,        // 原 q + a 拼接文本 (debug 用)
+    pub score: f64,          // cosine 相似度 0-1
+    pub q: String,           // KB 原问题
+    pub a: String,           // KB 原答案
+}
+
+static HTTP: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+fn http() -> &'static reqwest::blocking::Client {
+    HTTP.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_millis(HTTP_TIMEOUT_MS))
+            .build()
+            .expect("reqwest build")
+    })
+}
+
+/// 内存: (text, dimension) -> Vec<f32> 单次请求缓存 (老板多次问同一问, 不重复打云端)
+static EMBED_CACHE: OnceLock<RwLock<std::collections::HashMap<String, Vec<f32>>>> = OnceLock::new();
+fn embed_cache() -> &'static RwLock<std::collections::HashMap<String, Vec<f32>>> {
+    EMBED_CACHE.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
+}
+
+/// 老板 wechatai endpoint (config.json ai.auth_url 同根域)
+fn embed_url() -> String {
+    // ai.endpoint 是 ai-proxy; auth 走 auth_url; embed 跟 ai 走
+    if let Ok(s) = std::fs::read_to_string(crate::screenshot::data_path("config.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+            if let Some(ep) = v.get("ai").and_then(|a| a.get("endpoint")).and_then(|e| e.as_str()) {
+                return format!("{}/api/embed", ep.trim_end_matches('/'));
+            }
+        }
+    }
+    // 默认走 base64 解码 (A38 加固)
+    String::from_utf8_lossy(&base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        "aHR0cHM6Ly9kaW5nZGFuZy5hc2lhL2FpLXByb3h5L2FwaS9lbWJlZA==",
+    ).unwrap_or_default()).into_owned()
+}
+
+/// 远程调云端 /api/embed, 返回 [f32; EMBED_DIM]
+/// A40: 失败/超时一律返 None (上层走关键词)
+pub fn embed_remote(text: &str) -> Option<Vec<f32>> {
+    if text.is_empty() || text.len() > 2048 {
+        return None;
+    }
+    // 缓存 key
+    let key = format!("{}|{}", text, EMBED_DIM);
+    if let Some(v) = embed_cache().read().get(&key) {
+        return Some(v.clone());
+    }
+    // A38: 拿 JWT 复用现有 ai 客户端鉴权
+    let token = crate::auth::AUTH_CLIENT.ensure_token().ok()?;
+
+    // 找 endpoint
+    let url = embed_url();
+
+    let body = serde_json::json!({
+        "texts": [text],
+        "dimension": EMBED_DIM,
+    });
+
+    let resp = http().post(&url)
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .ok()?;
+
+    if !resp.status().is_success() {
+        crate::runtime_log::warn(&format!("[kb_embed] embed HTTP {}", resp.status().as_u16()));
+        return None;
+    }
+    let parsed: serde_json::Value = resp.json().ok()?;
+    let vectors = parsed.get("vectors")?.as_array()?;
+    let first = vectors.first()?.as_array()?;
+    if first.len() != EMBED_DIM {
+        crate::runtime_log::warn(&format!("[kb_embed] dim mismatch: got {}", first.len()));
+        return None;
+    }
+    let v: Vec<f32> = first.iter()
+        .filter_map(|x| x.as_f64().map(|f| f as f32))
+        .collect();
+    if v.len() != EMBED_DIM {
+        return None;
+    }
+    embed_cache().write().insert(key, v.clone());
+    Some(v)
+}
+
+/// cosine 相似度
+fn cosine_sim(a: &[f32], b: &[f32]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let x = *x as f64;
+        let y = *y as f64;
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom < 1e-9 { 0.0 } else { dot / denom }
+}
+
+/// 打开 kb 数据 sqlite, 在同库追加向量索引表 (老板用 sqlite + history_store 已在用)
+fn open_conn() -> Option<Connection> {
+    let path = crate::screenshot::data_path("history.db");
+    Connection::open(&path).ok()
+}
+
+/// 确保向量索引表存在
+pub fn ensure_table() {
+    if let Some(conn) = open_conn() {
+        let _ = conn.execute(
+            &format!(
+                "CREATE TABLE IF NOT EXISTS {EMBED_TABLE} (
+                    source_ref TEXT PRIMARY KEY,
+                    text TEXT NOT NULL,
+                    q TEXT,
+                    a TEXT,
+                    vec BLOB NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )"
+            ),
+            [],
+        );
+        let _ = conn.execute(
+            &format!("CREATE INDEX IF NOT EXISTS idx_{EMBED_TABLE}_updated ON {EMBED_TABLE}(updated_at)"),
+            [],
+        );
+    }
+}
+
+/// 写入/更新 KB 条目向量 (source_ref 是 KB 内唯一键, e.g. "kb:123")
+pub fn upsert(source_ref: &str, q: &str, a: &str) {
+    // q 与 a 拼接成单一文本做语义向量 (业界标准)
+    let text = if a.is_empty() { q.to_string() } else { format!("{}\n{}", q, a) };
+    let vec = match embed_remote(&text) {
+        Some(v) => v,
+        None => return,
+    };
+    if let Some(conn) = open_conn() {
+        let blob: Vec<u8> = vec.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let _ = conn.execute(
+            &format!(
+                "INSERT OR REPLACE INTO {EMBED_TABLE} (source_ref, text, q, a, vec, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+            ),
+            params![source_ref, text, q, a, blob, now],
+        );
+    }
+}
+
+/// 删除 KB 条目向量 (删除时调用)
+pub fn remove(source_ref: &str) {
+    if let Some(conn) = open_conn() {
+        let _ = conn.execute(
+            &format!("DELETE FROM {EMBED_TABLE} WHERE source_ref = ?"),
+            params![source_ref],
+        );
+    }
+}
+
+/// 查询: 给定 query 文本, 返回 top-K cosine 相似候选 (含 q/a)
+/// A40: query_text 与 KB 已索引条目比对, 老板拍板 cosine ≥ 0.70 才返回
+pub fn search(query_text: &str) -> Vec<EmbedMatch> {
+    let query_vec = match embed_remote(query_text) {
+        Some(v) => v,
+        None => return vec![],  // 远程失败 → 静默返空 (降级)
+    };
+    let conn = match open_conn() {
+        Some(c) => c,
+        None => return vec![],
+    };
+    // 老板拍板: 30 天内的条目才比 (旧数据让位新资料)
+    let cutoff = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+        - CACHE_FRESH_HOURS * 3600;
+
+    let mut stmt = match conn.prepare(
+        &format!("SELECT source_ref, text, q, a, vec FROM {EMBED_TABLE} WHERE updated_at > ?")
+    ) {
+        Ok(s) => s,
+        Err(_) => return vec![],
+    };
+
+    let rows = match stmt.query_map(params![cutoff], |row| {
+        let blob: Vec<u8> = row.get(4)?;
+        let vec: Vec<f32> = blob.chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            vec,
+        ))
+    }) {
+        Ok(r) => r,
+        Err(_) => return vec![],
+    };
+
+    let mut scored: Vec<EmbedMatch> = rows
+        .filter_map(|r| r.ok())
+        .map(|(source_ref, text, q, a, vec)| EmbedMatch {
+            source_ref: source_ref.clone(),
+            text: text.clone(),
+            score: cosine_sim(&query_vec, &vec),
+            q: q.clone(),
+            a: a.clone(),
+        })
+        .filter(|m| m.score >= COSINE_THRESHOLD)
+        .collect();
+    // 老板钉: 取 top-K
+    scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(TOP_K);
+    scored
+}
+
+/// 索引条目总数 (供前端状态显示)
+pub fn count_indexed() -> i64 {
+    if let Some(conn) = open_conn() {
+        conn.query_row::<i64, _, _>(
+            &format!("SELECT COUNT(*) FROM {EMBED_TABLE}"),
+            [],
+            |r| r.get(0),
+        ).unwrap_or(0)
+    } else { 0 }
+}
+
+/// 删除所有向量索引 (老板手工"重建索引"按钮用)
+pub fn clear_all() {
+    if let Some(conn) = open_conn() {
+        let _ = conn.execute(&format!("DELETE FROM {EMBED_TABLE}"), []);
+    }
+}

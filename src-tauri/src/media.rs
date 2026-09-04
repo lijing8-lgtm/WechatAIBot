@@ -7,6 +7,12 @@
 //   data/media/index.json     - 素材索引 {items: [{source_ref, kind, hash, kb_q, kb_a, ...}]}
 //
 // AI 发文件/图片触发: Phase D 解析 AI 回复中的 [SEND_FILE:相对路径] 标记
+//
+// v5.14 (老板 8/31 16:56+ 拍板, 老板原话 "上传过的素材不见了"):
+//   现象: data/media/ 整个目录被某次清理/部署误删, 但 kb_auto.json 里的 KB 残留还在
+//   修法: media_list 取 index.json ∪ kb_auto.json 并集 (缺失文件项标 file_missing=true)
+//         media_delete 兼容 file_missing (无文件可删, 仅删索引/KB)
+//   副作用: 即便以后 index.json 又丢, 素材列表仍能显示所有学过的素材
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -21,7 +27,8 @@ pub struct MediaItem {
     /// "image" / "txt" / "pdf"
     pub kind: String,
     pub filename: String,
-    /// SHA1, 防重复
+    /// SHA1, 防重复 (从 kb_auto 推导时为空)
+    #[serde(default)]
     pub hash: String,
     #[serde(default)]
     pub kb_q: String,
@@ -31,6 +38,9 @@ pub struct MediaItem {
     pub kb_keywords: Vec<String>,
     pub uploaded_at: i64,
     pub size: u64,
+    /// v5.14: 源文件是否还在 (从 kb_auto 推导时, 源文件被删 → true)
+    #[serde(default)]
+    pub file_missing: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -70,7 +80,199 @@ pub fn media_save() -> Result<(), String> {
 }
 
 pub fn media_list() -> Vec<MediaItem> {
-    MEDIA_INDEX.read().items.clone()
+    let mut items = MEDIA_INDEX.read().items.clone();
+
+    // v5.14 (老板 8/31 16:56+ 拍板): 并集模式 — index.json 丢了也能显示所有学过的素材
+    // 从 data/kb_auto.json 推导, 凡是 source 以 auto_ 开头且 source_ref 不在已有列表里的
+    let existing_refs: std::collections::HashSet<String> =
+        items.iter().map(|i| i.source_ref.clone()).collect();
+
+    let kb_path = crate::screenshot::data_path("kb_auto.json");
+    if let Ok(s) = std::fs::read_to_string(&kb_path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+            if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
+                for entry in entries {
+                    let source = entry.get("source").and_then(|s| s.as_str()).unwrap_or("");
+                    // 只取 auto_image / auto_doc (其他是聊天历史生成, 不算素材)
+                    if source != "auto_image" && source != "auto_doc" { continue; }
+                    let source_ref = entry.get("source_ref").and_then(|s| s.as_str()).unwrap_or("");
+                    if source_ref.is_empty() { continue; }
+                    if existing_refs.contains(source_ref) { continue; }
+
+                    // 推导 MediaItem 字段
+                    let rel_path = source_ref.splitn(2, ':').nth(1).unwrap_or("");
+                    let abs_path = crate::screenshot::data_path(rel_path);
+                    let file_missing = !Path::new(&abs_path).exists();
+                    let filename = Path::new(rel_path).file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| rel_path.to_string());
+                    let size = if file_missing { 0 }
+                        else { std::fs::metadata(&abs_path).map(|m| m.len()).unwrap_or(0) };
+                    let kind = if source == "auto_image" { "image".to_string() }
+                        else { Path::new(rel_path).extension()
+                            .and_then(|e| e.to_str()).unwrap_or("txt").to_lowercase() };
+                    let kb_q = entry.get("q").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                    let kb_a = entry.get("a").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                    let kb_keywords = entry.get("keywords").and_then(|k| k.as_array())
+                        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let uploaded_at = entry.get("created_at").and_then(|v| v.as_i64()).unwrap_or(0);
+
+                    items.push(MediaItem {
+                        source_ref: source_ref.to_string(),
+                        kind,
+                        filename,
+                        hash: String::new(),
+                        kb_q,
+                        kb_a,
+                        kb_keywords,
+                        uploaded_at,
+                        size,
+                        file_missing,
+                    });
+                }
+            }
+        }
+    }
+
+    items
+}
+
+// ====== A33 发送资料库 (老板 9/4 拍板双库分离: 物理隔绝"学习素材误发客户") ======
+// 学习库 = data/media/ (本文件原有全部逻辑, 永不外发)
+// 发送库 = data/media_send/ (独立目录+独立索引, 只登记不学习, 供 [SEND_FILE] 外发)
+// 三层隔绝: ①目录/索引物理分开 ②AI 提示词只注入发送库 (ai.rs media_hint 换源)
+//           ③watcher 步骤9.5 发送前 is_sendable_ref 末闸, 学习库路径一律拦截
+const SEND_ROOT: &str = "data/media_send";
+const SEND_INDEX_PATH: &str = "data/media_send/index.json";
+
+static SEND_INDEX: once_cell::sync::Lazy<RwLock<MediaIndex>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(MediaIndex::default()));
+
+pub fn media_send_load() -> Result<usize, String> {
+    let path = crate::screenshot::data_path(SEND_INDEX_PATH);
+    match std::fs::read_to_string(&path) {
+        Ok(s) => {
+            let parsed: MediaIndex =
+                serde_json::from_str(&s).map_err(|e| format!("parse send index: {}", e))?;
+            let n = parsed.items.len();
+            *SEND_INDEX.write() = parsed;
+            Ok(n)
+        }
+        Err(_) => {
+            *SEND_INDEX.write() = MediaIndex::default();
+            Ok(0)
+        }
+    }
+}
+
+fn media_send_save() -> Result<(), String> {
+    let idx = SEND_INDEX.read();
+    let json = serde_json::to_string_pretty(&*idx).map_err(|e| format!("serialize: {}", e))?;
+    let path = crate::screenshot::data_path(SEND_INDEX_PATH);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&path, json).map_err(|e| format!("write send index: {}", e))?;
+    Ok(())
+}
+
+/// 上传发送素材: 只登记不学习 (老板 9/4: "发送的材料内容不需要学习, 只需要匹配好发送场景")
+/// desc = 场景说明 (空则用文件名), 复用 kb_q 字段存
+pub fn media_upload_send(src_path: &str, desc: &str) -> Result<MediaItem, String> {
+    let src = Path::new(src_path);
+    if !src.exists() {
+        return Err(format!("file not found: {}", src_path));
+    }
+    let bytes = std::fs::read(src).map_err(|e| format!("read {}: {}", src_path, e))?;
+    let hash = sha1_hash(&bytes);
+    let size = bytes.len() as u64;
+    let filename = src
+        .file_name()
+        .ok_or("invalid filename")?
+        .to_string_lossy()
+        .to_string();
+    let ext = src
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let (kind, subdir, src_prefix) = match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif" => ("image", "images", "image"),
+        "txt" | "md" => ("txt", "files", "doc"),
+        "pdf" => ("pdf", "files", "doc"),
+        "docx" => ("docx", "files", "doc"),
+        "xlsx" => ("xlsx", "files", "doc"),
+        "pptx" => ("pptx", "files", "doc"),
+        "mp4" | "mov" | "avi" | "mkv" => ("video", "videos", "video"),
+        _ => return Err(format!("unsupported extension: .{}", ext)),
+    };
+    // 去重 (发送库内独立, 与学习库互不影响)
+    {
+        let idx = SEND_INDEX.read();
+        if let Some(existing) = idx.items.iter().find(|i| i.hash == hash && i.kind == kind) {
+            return Ok(existing.clone());
+        }
+    }
+    let target_dir = crate::screenshot::data_path(&format!("{}/{}", SEND_ROOT, subdir));
+    std::fs::create_dir_all(&target_dir).map_err(|e| format!("create dir: {}", e))?;
+    let target_path = target_dir.join(&filename);
+    std::fs::copy(src, &target_path).map_err(|e| format!("copy: {}", e))?;
+    let rel_path = format!("{}/{}/{}", SEND_ROOT, subdir, filename);
+    let source_ref = format!("{}:{}", src_prefix, rel_path);
+    let desc_clean = desc.trim();
+    let item = MediaItem {
+        source_ref,
+        kind: kind.into(),
+        filename: filename.clone(),
+        hash,
+        kb_q: if desc_clean.is_empty() {
+            filename
+        } else {
+            desc_clean.chars().take(60).collect()
+        },
+        kb_a: "(发送库素材, 不参与学习)".into(),
+        kb_keywords: vec![],
+        uploaded_at: now_unix(),
+        size,
+        file_missing: false,
+    };
+    SEND_INDEX.write().items.push(item.clone());
+    media_send_save()?;
+    Ok(item)
+}
+
+pub fn media_list_send() -> Vec<MediaItem> {
+    SEND_INDEX.read().items.clone()
+}
+
+/// 改发送素材的场景说明 (复用 kb_q 字段)
+pub fn media_send_set_desc(source_ref: &str, desc: &str) -> Result<(), String> {
+    let d = desc.trim().chars().take(60).collect::<String>();
+    {
+        let mut idx = SEND_INDEX.write();
+        let item = idx
+            .items
+            .iter_mut()
+            .find(|i| i.source_ref == source_ref)
+            .ok_or_else(|| format!("not found: {}", source_ref))?;
+        item.kb_q = d;
+    }
+    media_send_save()
+}
+
+/// A33 发送末闸: watcher 步骤9.5 发送前强制校验 — 相对路径必须是发送库在册素材。
+/// 学习库 data/media/ 的任何路径在这里都过不去 (物理隔绝的最后一道)。
+pub fn is_sendable_ref(rel: &str) -> bool {
+    if !rel.starts_with(SEND_ROOT) {
+        return false;
+    }
+    if rel.contains("..") {
+        return false; // 防路径穿越
+    }
+    let idx = SEND_INDEX.read();
+    idx.items
+        .iter()
+        .any(|i| i.source_ref.splitn(2, ':').nth(1) == Some(rel))
 }
 
 pub fn media_get(source_ref: &str) -> Option<MediaItem> {
@@ -88,10 +290,15 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
     let filename = src.file_name().ok_or("invalid filename")?.to_string_lossy().to_string();
 
     let ext = src.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // v3.1 老板 8/28 拍"完整全部执行并检验": 扩 docx/xlsx/pptx/mp4 等文件类型
     let (kind, subdir, src_prefix) = match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "bmp" | "webp" => ("image", "images", "image"),
+        "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif" => ("image", "images", "image"),
         "txt" | "md" => ("txt", "files", "doc"),
         "pdf" => ("pdf", "files", "doc"),
+        "docx" => ("docx", "files", "doc"),
+        "xlsx" => ("xlsx", "files", "doc"),
+        "pptx" => ("pptx", "files", "doc"),
+        "mp4" | "mov" | "avi" | "mkv" => ("video", "videos", "video"),
         _ => return Err(format!("unsupported extension: .{}", ext)),
     };
 
@@ -113,18 +320,39 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
 
     // OCR/extract 文本
     let text = match kind {
-        "image" => ocr_image(&target_path)?,
+        "image" => image_to_text(&target_path)?,
         "txt" => std::fs::read_to_string(&target_path).map_err(|e| format!("read txt: {}", e))?,
         "pdf" => extract_pdf_text(&target_path)?,
+        "docx" => extract_docx_text(&target_path).unwrap_or_else(|e| format!("[docx 无文本: {}]", e)),
+        "xlsx" => extract_xlsx_text(&target_path).unwrap_or_else(|e| format!("[xlsx 无文本: {}]", e)),
+        "pptx" => extract_pptx_text(&target_path).unwrap_or_else(|e| format!("[pptx 无文本: {}]", e)),
+        "video" => extract_video_meta(&target_path),
         _ => unreachable!(),
     };
 
-    // LLM 总结 → auto KB
+    // M2 学习额度闸 (标准 2 万字+15 图/月, 专业 8 万字+50 图/月): 超限不烧 token, 报错带升级出口
+    crate::limits::gate_learn(kind == "image", text.chars().count() as u64)?;
+
+    // LLM 结构化 → pending 事实卡 (A29 老板 9/3 拍板: 摘要直入库升级为原子卡+数字回比+商家核对)
+    //   卡暂存 kb_pending.json, 资料页核对向导逐条 [对/改/删], 盖章后才进 kb_auto
+    //   索引 kb_q/kb_a 降级为显示辅助: 填文档标题 + 卡数摘要
     let source_kind = match kind {
         "image" => "auto_image",
         _ => "auto_doc",
     };
-    let entry = crate::ai::llm_summarize_to_kb(&text, source_kind, &source_ref)?;
+    let staged = crate::fact_card::extract_and_stage(&text, &filename, &source_ref)?;
+    // M2: 抽取成功才计入本月学习额度
+    crate::limits::record_learn(kind == "image", text.chars().count() as u64);
+    let entry = crate::kb::KbEntry {
+        q: filename.clone(),
+        a: format!("(已提取 {} 条事实卡, 待核对)", staged.len()),
+        keywords: vec![],
+        category: String::new(),
+        priority: 0,
+        source: source_kind.to_string(),
+        created_at: now_unix(),
+        source_ref: source_ref.clone(),
+    };
 
     let item = MediaItem {
         source_ref: source_ref.clone(),
@@ -136,6 +364,7 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
         kb_keywords: entry.keywords.clone(),
         uploaded_at: now_unix(),
         size,
+        file_missing: false,
     };
     MEDIA_INDEX.write().items.push(item.clone());
     media_save()?;
@@ -143,21 +372,47 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
 }
 
 /// 删除素材 (文件 + 索引 + auto KB)
+/// v5.14: 兼容 file_missing — 没文件可删直接跳过, 仅清理 KB / 索引
 pub fn media_delete(source_ref: &str) -> Result<(), String> {
-    let item = media_get(source_ref).ok_or_else(|| format!("not found: {}", source_ref))?;
+    // A33 双库: 发送库素材分流 — 只删文件+索引, 无 KB/事实卡/缓存联动 (发送库不参与学习)
+    if source_ref.contains("/media_send/") {
+        let rel = source_ref.splitn(2, ':').nth(1).unwrap_or("").to_string();
+        SEND_INDEX.write().items.retain(|i| i.source_ref != source_ref);
+        media_send_save()?;
+        if !rel.is_empty() {
+            let abs = crate::screenshot::data_path(&rel);
+            if abs.exists() {
+                let _ = std::fs::remove_file(abs);
+            }
+        }
+        return Ok(());
+    }
+    // 先在 index.json 里找, 找不到再去 kb_auto 推导列表里找 (file_missing 项)
+    let in_index = MEDIA_INDEX.read().items.iter().any(|i| i.source_ref == source_ref);
+    if !in_index {
+        // 校验是否真的在 kb_auto 里有 (防止误删)
+        let list = media_list();
+        if !list.iter().any(|i| i.source_ref == source_ref) {
+            return Err(format!("not found: {}", source_ref));
+        }
+    }
 
-    // 删文件
+    // 删文件 (有就删, 没有就跳过 — 不报错)
     if let Some(rel) = source_ref.splitn(2, ':').nth(1) {
         let path = crate::screenshot::data_path(rel);
         let _ = std::fs::remove_file(&path);
     }
 
-    // 从索引删
+    // 从索引删 (如果有)
     MEDIA_INDEX.write().items.retain(|i| i.source_ref != source_ref);
     media_save()?;
 
     // 删 auto KB
     let _ = crate::kb::kb_auto_remove(source_ref);
+    // A29: 联动丢弃该文档未核对的 pending 事实卡
+    let _ = crate::fact_card::discard_doc(source_ref);
+    // A30-D12: 联动清该素材派生的语义缓存 (资料删了, 基于它盖章的答案不能再直返)
+    let _ = crate::semantic_cache::purge_by_source_ref(source_ref);
 
     Ok(())
 }
@@ -169,6 +424,29 @@ fn sha1_hash(bytes: &[u8]) -> String {
     let mut h = Sha1::new();
     h.update(bytes);
     format!("{:x}", h.finalize())
+}
+
+/// A31(老板 9/4 拍板): 图片素材视觉直读 — qwen3.7-flash 多模态抄图 (实测 3s, 保表格版式,
+///   数字-价格对应关系不乱), 失败/空结果回退本地 PaddleOCR。
+///   未激活套餐不调云端, 直接走本地 OCR (同 8/26 "未激活不调云端 AI" 铁令)。
+fn image_to_text(path: &Path) -> Result<String, String> {
+    if crate::auth::license_active_cached() {
+        match crate::vision::transcribe_document_image(path) {
+            Ok(t) if t.chars().count() >= 8 => {
+                crate::runtime_log::info("[media] 图片走视觉直读");
+                return Ok(t);
+            }
+            Ok(t) => {
+                crate::runtime_log::warn(&format!(
+                    "[media] 视觉直读结果过短({} 字), 回退本地 OCR", t.chars().count()
+                ));
+            }
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[media] 视觉直读失败: {}, 回退本地 OCR", e));
+            }
+        }
+    }
+    ocr_image(path)
 }
 
 fn ocr_image(path: &Path) -> Result<String, String> {
@@ -186,6 +464,88 @@ fn ocr_image(path: &Path) -> Result<String, String> {
 
 fn extract_pdf_text(path: &Path) -> Result<String, String> {
     pdf_extract::extract_text(path).map_err(|e| format!("pdf extract: {}", e))
+}
+
+// v3.1 老板 8/28 拍"完整全部执行并检验": docx/xlsx/pptx/video 文本提取
+// docx/xlsx/pptx 是 zip+xml, 自己解压读 document.xml 文本部分
+fn extract_docx_text(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read docx: {}", e))?;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes))
+        .map_err(|e| format!("open docx zip: {}", e))?;
+    let mut doc = zip.by_name("word/document.xml")
+        .map_err(|e| format!("read document.xml: {}", e))?;
+    let mut xml = String::new();
+    use std::io::Read;
+    doc.read_to_string(&mut xml).map_err(|e| format!("read xml: {}", e))?;
+    // 简单去标签: 提取 <w:t> 之间的文本
+    let mut out = String::new();
+    let mut in_tag = false;
+    let mut current = String::new();
+    for c in xml.chars() {
+        match c {
+            '<' => { if !current.is_empty() { out.push_str(&current); out.push('\n'); current.clear(); } in_tag = true; }
+            '>' => { in_tag = false; }
+            _ if !in_tag => current.push(c),
+            _ => {}
+        }
+    }
+    if !current.is_empty() { out.push_str(&current); }
+    Ok(out.trim().chars().take(3000).collect())
+}
+
+fn extract_xlsx_text(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read xlsx: {}", e))?;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes))
+        .map_err(|e| format!("open xlsx zip: {}", e))?;
+    let mut out = String::new();
+    use std::io::Read;
+    // 简单遍历 sheet*.xml
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| format!("xlsx file: {}", e))?;
+        if f.name().starts_with("xl/worksheets/sheet") {
+            let mut xml = String::new();
+            f.read_to_string(&mut xml).map_err(|e| format!("read sheet: {}", e))?;
+            for line in xml.lines() {
+                if line.contains("<t") {
+                    let s: String = line.chars().filter(|c| !c.is_whitespace() && *c != '<').collect();
+                    out.push_str(&s);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    Ok(out.trim().chars().take(3000).collect())
+}
+
+fn extract_pptx_text(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read pptx: {}", e))?;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes))
+        .map_err(|e| format!("open pptx zip: {}", e))?;
+    let mut out = String::new();
+    use std::io::Read;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| format!("pptx file: {}", e))?;
+        if f.name().starts_with("ppt/slides/slide") && f.name().ends_with(".xml") {
+            let mut xml = String::new();
+            f.read_to_string(&mut xml).map_err(|e| format!("read slide: {}", e))?;
+            for line in xml.lines() {
+                if line.contains("<a:t") {
+                    let s: String = line.chars().filter(|c| !c.is_whitespace() && *c != '<').collect();
+                    out.push_str(&s);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    Ok(out.trim().chars().take(3000).collect())
+}
+
+fn extract_video_meta(path: &Path) -> String {
+    // 视频文件二进制大, 不抽帧; 只返回文件名 + 大小, LLM 总结时会用
+    let meta = std::fs::metadata(path).ok();
+    let size_kb = meta.as_ref().map(|m| m.len() / 1024).unwrap_or(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    format!("视频文件: {} ({} KB) — 内容无法直接提取, 凭文件名语义识别", name, size_kb)
 }
 
 fn now_unix() -> i64 {
@@ -229,6 +589,7 @@ mod tests {
             kb_keywords: vec!["k1".into()],
             uploaded_at: 1234567890,
             size: 1024,
+            file_missing: false,
         };
         let json = serde_json::to_string(&item).unwrap();
         let item2: MediaItem = serde_json::from_str(&json).unwrap();

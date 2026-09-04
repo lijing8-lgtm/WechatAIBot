@@ -21,6 +21,12 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+// A38 发布安全: base64 解码 (替代硬编码域名)
+fn base64_decode(s: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(s).unwrap_or_default()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthConfig {
     pub endpoint: String,           // AI endpoint (e.g. https://dingdang.asia/license-server)
@@ -40,38 +46,80 @@ pub struct AuthConfig {
 }
 
 impl AuthConfig {
+    /// A38 发布安全: 域名 base64 编码 (防止 strings 工具直接提取 dingdang.asia 暴露品牌/云端)
+    /// 启动时解码; 用户 config.json 显式 endpoint/auth_url 时优先 (老板/代理可改)
+    const DEFAULT_ENDPOINT_B64: &'static str = "aHR0cHM6Ly9kaW5nZGFuZy5hc2lhL2xpY2Vuc2Utc2VydmVy";
+    const DEFAULT_AUTH_URL_B64: &'static str = "aHR0cHM6Ly9kaW5nZGFuZy5hc2lhL3dlY2hhdGJvdC9hdXRo";
+
+    fn decode_b64(s: &str) -> String {
+        // 简单 base64; 不需要强加密 (反编译可还原), 仅防 strings 静态提取
+        String::from_utf8_lossy(&base64_decode(s)).into_owned()
+    }
+
     pub fn from_config_json() -> Option<Self> {
         let path = crate::screenshot::data_path("config.json");
         let s = std::fs::read_to_string(&path).ok()?;
         let v: serde_json::Value = serde_json::from_str(&s).ok()?;
-        let ai = v.get("ai")?;
+        // A32(老板 9/4 拍板 A 治本): ai 段缺失不再归零凭证 —— 凭证一律读 auth 子对象
+        //   (兼容回退老 ai 残留), 只有 endpoint/auth_url 缺失才用默认。
+        //   旧实现: 重建分支 return 空凭证, 而 ai 段早已丢失且无人重建 →
+        //   每次启动登录页预填空白, 老板被迫重输 (磁盘上密码其实一直在)。
+        let ai = v.get("ai");
+        let auth = v.get("auth");
+        if ai.is_none() {
+            crate::runtime_log::warn("[auth] config.json 缺 ai 字段, endpoint/auth_url 用默认 (凭证从 auth 段照常读取)");
+        }
+        let g_str = |node: Option<&serde_json::Value>, key: &str| -> Option<String> {
+            node.and_then(|n| n.get(key)).and_then(|x| x.as_str()).map(|s| s.to_string())
+        };
+        let g_int = |node: Option<&serde_json::Value>, key: &str| -> Option<i64> {
+            node.and_then(|n| n.get(key)).and_then(|x| x.as_i64())
+        };
+        // v5.9 老板 8/31 12:26 反馈修复: ai 字段缺失时也返回 cfg (不再 None 导致 AUTH_CLIENT.config
+        //   永远为 None → account_info 抛 "auth config missing" → doLogin "登录成功"但没跳转)
         Some(Self {
-            endpoint: ai.get("endpoint")?.as_str()?.to_string(),
-            auth_url: ai.get("auth_url").and_then(|x| x.as_str()).unwrap_or("https://dingdang.asia/wechatbot/auth").to_string(),
-            phone: ai.get("phone").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            password: ai.get("password").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            license_key: ai.get("license_key").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            hwid: ai.get("hwid").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            auth_jwt: ai.get("auth_jwt").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            auth_jwt_at: ai.get("auth_jwt_at").and_then(|x| x.as_i64()).unwrap_or(0),
-            remember_until: ai.get("remember_until").and_then(|x| x.as_i64()).unwrap_or(0),
+            endpoint: g_str(ai, "endpoint").unwrap_or_else(|| Self::decode_b64(Self::DEFAULT_ENDPOINT_B64)),
+            auth_url: g_str(ai, "auth_url").unwrap_or_else(|| Self::decode_b64(Self::DEFAULT_AUTH_URL_B64)),
+            // v5.42+ (老板 9/3 17:55+ 拍板): credentials 字段从 auth 子对象读, 旧版写进了 ai 但启动也读 ai → ai 被反复覆写, phone/password 从来没真存过
+            //   兼容回退: 老用户 ai 里若残留 phone/password 字段也读一次, 保证老数据不被丢
+            phone: g_str(auth, "phone").or_else(|| g_str(ai, "phone")).unwrap_or_default(),
+            password: g_str(auth, "password").or_else(|| g_str(ai, "password")).unwrap_or_default(),
+            license_key: g_str(ai, "license_key").unwrap_or_default(),
+            hwid: g_str(ai, "hwid").unwrap_or_default(),
+            auth_jwt: g_str(auth, "auth_jwt").or_else(|| g_str(ai, "auth_jwt")).unwrap_or_default(),
+            auth_jwt_at: g_int(auth, "auth_jwt_at").or_else(|| g_int(ai, "auth_jwt_at")).unwrap_or(0),
+            remember_until: g_int(auth, "remember_until").or_else(|| g_int(ai, "remember_until")).unwrap_or(0),
         })
     }
 
-    /// 第一次启动自动生成 hwid (CPU + hostname), 写回 config.json
+    /// 第一次启动自动生成 hwid (CPU + hostname)
+    /// A38 发布安全: 不再写回 config.json (hwid 是设备指纹, 写盘会泄露; 现在 ai 调用走 JWT 不再校验 hwid, 内存 hwid 够用)
     pub fn ensure_hwid(cfg: &mut Self) {
         if !cfg.hwid.is_empty() { return; }
         cfg.hwid = generate_hwid();
-        let _ = write_field_to_config("hwid", &cfg.hwid);
+        // 不再写盘 — config.json 干净模板
     }
 }
 
 fn generate_hwid() -> String {
     #[cfg(windows)]
     {
+        // v5.4.5 上线审计 P1-5 (老板 9/1 晚拍 A+B): hwid 加强
+        //   旧: hash(计算机名+CPU) — 可枚举伪造
+        //   新: 拼入注册表 MachineGuid (系统安装唯一 GUID, HKLM 普通用户可读, 无需管理员)
         let computer = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into());
         let processor = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "unknown".into());
-        let raw = format!("WIN:{}:{}", computer, processor);
+        let machine_guid = std::process::Command::new("reg")
+            .args(["query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default()
+            .lines()
+            .find(|l| l.contains("MachineGuid"))
+            .and_then(|l| l.split_whitespace().last().map(|s| s.to_string()))
+            .unwrap_or_else(|| "noguid".into());
+        let raw = format!("WIN:{}:{}:{}", computer, processor, machine_guid);
         let h: u64 = raw.bytes().fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
         return format!("{:016x}", h);
     }
@@ -84,17 +132,64 @@ fn generate_hwid() -> String {
     }
 }
 
+// v5.31 P1-3 修复: 全局 Mutex 保护 config.json read-modify-write 原子性
+//   旧版多线程并发 (register + verify 同时触发) 会损坏 config.json
+//   用 std::sync::Mutex (不需要异步, 文件 IO 也同步)
+static CONFIG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn write_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
+    let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::screenshot::data_path("config.json");
     let s = std::fs::read_to_string(&path)?;
     let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-    if let Some(ai) = v.get_mut("ai") {
-        if let Some(obj) = ai.as_object_mut() {
+    // A32(治本): ai 缺失时自动创建空对象再写 —— 旧实现 if let Some(ai) 静默跳过,
+    //   hwid/auth_jwt 缓存从此永久丢 (ai 段一旦丢没人重建)
+    {
+        let root = v.as_object_mut().ok_or_else(|| std::io::Error::other("config.json 顶层不是 object".to_string()))?;
+        if !root.contains_key("ai") {
+            root.insert("ai".to_string(), Value::Object(serde_json::Map::new()));
+        }
+        if let Some(obj) = root.get_mut("ai").and_then(|a| a.as_object_mut()) {
             obj.insert(field.to_string(), Value::String(value.to_string()));
         }
     }
     let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
     std::fs::write(path, out)
+}
+
+/// v5.42+ (老板 9/3 17:55+ 拍板): 写顶层 auth 子对象, 不复用 ai 写盘函数
+/// 旧实现 save_credentials 调 write_field_to_config, 实际把 phone/password 写进 ai 对象里, 启动没人读 → config.json 永远没 credentials 字段
+fn write_auth_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
+    let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path)?;
+    let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let auth_obj = ensure_auth_object_mut(&mut v)?;
+    auth_obj.insert(field.to_string(), Value::String(value.to_string()));
+    let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    std::fs::write(path, out)
+}
+
+fn write_auth_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
+    let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path)?;
+    let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let auth_obj = ensure_auth_object_mut(&mut v)?;
+    auth_obj.insert(field.to_string(), Value::Number(value.into()));
+    let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    std::fs::write(path, out)
+}
+
+/// 提取 auth 子对象 &mut, 缺失则建空对象 (避免调用方类型推断地狱)
+fn ensure_auth_object_mut(v: &mut Value) -> std::io::Result<&mut serde_json::Map<String, Value>> {
+    let root = v.as_object_mut().ok_or_else(|| std::io::Error::other("config.json 顶层不是 object".to_string()))?;
+    if !root.contains_key("auth") {
+        root.insert("auth".to_string(), Value::Object(serde_json::Map::new()));
+    }
+    root.get_mut("auth")
+        .and_then(|a| a.as_object_mut())
+        .ok_or_else(|| std::io::Error::other("auth 字段不是 object".to_string()))
 }
 
 // ========================================================================
@@ -142,6 +237,10 @@ impl AuthClient {
     pub fn new(mut config: Option<AuthConfig>) -> Self {
         if let Some(cfg) = config.as_mut() {
             AuthConfig::ensure_hwid(cfg);
+            // A32(治本): 补写 ai.endpoint/auth_url, config.json 不再缺 ai 段 ——
+            //   "缺 ai 字段"告警与重建分支从此成为历史 (配合 write_field_to_config 自动建 ai)
+            let _ = write_field_to_config("endpoint", &cfg.endpoint);
+            let _ = write_field_to_config("auth_url", &cfg.auth_url);
         }
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -321,18 +420,27 @@ pub fn send_sms(phone: &str, purpose: &str) -> Result<Value, String> {
     call_wechatbot_auth("POST", "/api/auth/send-sms", Some(&body), None)
 }
 
-pub fn register(phone: &str, sms_code: &str, password: &str) -> Result<Value, String> {
-    let body = serde_json::json!({
+pub fn register(phone: &str, sms_code: &str, password: &str, referral_code: Option<&str>) -> Result<Value, String> {
+    // v5.14 (老板 8/31 16:56+ 拍板): 推荐码透传给云端 (云端负责建立关系 + 双方各得 7 天时长)
+    //   空 / None 时不送字段 (避免云端误把空串当作有效推荐码)
+    let mut body = serde_json::json!({
         "phone": phone,
         "smsCode": sms_code,
         "password": password,
     });
+    if let Some(code) = referral_code {
+        let code = code.trim();
+        if !code.is_empty() {
+            body["referralCode"] = serde_json::Value::String(code.to_string());
+        }
+    }
     let r = call_wechatbot_auth("POST", "/api/auth/register", Some(&body), None)?;
 
-    // 注册成功 → 自动写 phone/password 到 config.json, 缓存 JWT
+    // 注册成功 → 写 phone + 清空 password 到 config.json (与 login 路径一致, 不持久化明文密码)
+    // v5.31 (老板 9/1 10:04+ 拍 A): 修复 P0 F-1 明文密码泄漏 - register 后必须清空密码字段
     if let Some(token) = r.get("token").and_then(|x| x.as_str()) {
         let _ = write_field_to_config("phone", phone);
-        let _ = write_field_to_config("password", password);
+        let _ = write_field_to_config("password", "");  // P0 F-1 修复: 与 login 路径一致
         let _ = write_field_to_config("auth_jwt", token);
         let _ = write_field_to_config("auth_jwt_at", &now_unix().to_string());
 
@@ -346,12 +454,13 @@ pub fn register(phone: &str, sms_code: &str, password: &str) -> Result<Value, St
         } // state 锁 drop
 
         // 同步内存 config: 先取出 cfg → drop → 写回 (拆分嵌套锁)
+        // P0 F-1: 内存 cfg.password 也清空 (避免 reload 时重新写回明文)
         let new_cfg = {
             let cfg_lock = AUTH_CLIENT.config.lock();
             cfg_lock.as_ref().map(|c| {
                 let mut cfg = c.clone();
                 cfg.phone = phone.to_string();
-                cfg.password = password.to_string();
+                cfg.password = "".to_string();  // P0 F-1 修复: 清空密码
                 cfg.auth_jwt = token.to_string();
                 cfg.auth_jwt_at = now_unix();
                 cfg
@@ -465,17 +574,18 @@ pub fn auth_status() -> Value {
 /// 保存登录凭证 (老板 8/26 拍板: 可选记住账号密码 30天)
 /// 修复 2026-08-26 老板拍板: 拆分嵌套锁 — 闭包内 lock 会 deadlock
 pub fn save_credentials(phone: &str, password: Option<&str>) -> Result<(), String> {
-    let _ = write_field_to_config("phone", phone);
+    // v5.42+ (老板 9/3 17:55+ 拍板): 改用 auth 子对象写盘, 旧 write_field_to_config 把 phone 写进了 ai 对象 (没人读, 所以 config.json 永远没 credentials)
+    let _ = write_auth_field_to_config("phone", phone);
     let (stored_pwd, remember_until) = match password {
         Some(p) if !p.is_empty() => {
             let until = now_unix() + 30 * 24 * 3600; // 30 天后过期
-            let _ = write_field_to_config("password", p);
-            let _ = write_field_to_config_int("remember_until", until);
+            let _ = write_auth_field_to_config("password", p);
+            let _ = write_auth_field_to_config_int("remember_until", until);
             (p.to_string(), until)
         }
         _ => {
-            let _ = write_field_to_config("password", "");
-            let _ = write_field_to_config_int("remember_until", 0);
+            let _ = write_auth_field_to_config("password", "");
+            let _ = write_auth_field_to_config_int("remember_until", 0);
             (String::new(), 0)
         }
     };
@@ -531,18 +641,86 @@ pub fn remember_login() -> Result<Value, String> {
 //   - 未激活 → ai.rs 走 fallback 兜底回复, 不调云端 AI
 // ===========================================================================
 
-const FALLBACK_REPLY: &str = "亲，您好！客服暂时不在电脑前，您的消息我们已经收到，看到后会第一时间回复您，感谢您的耐心等待~";
+// A26(老板 9/3 拍板 A+B): 兜底文案拟人化 —— 旧 FALLBACK_REPLY 是经典客服机器人模板
+//   ("亲/您好/感谢您的耐心等待" 全踩人设红线)。改为多变体原子轮换:
+//   保留 &'static str 返回签名 (字符串字面量数组经 rvalue static promotion 为 'static),
+//   对调用方 ai.rs L264 / license_status 零侵入。变体均不用句号结尾、不含 亲/您客气了/感谢,
+//   不出现 AI/自动/人工/机器人 字样。
+const FALLBACK_VARIANTS: &[&str] = &[
+    "在的～这会儿没盯电脑 看到就回您",
+    "刚没在电脑前 这就看您的消息",
+    "在忙点儿小事 稍后仔细回您哈",
+];
 
 /// 兜底回复文案 (未激活套餐时 ai_call 用)
+/// A26: 每次调用原子计数轮换变体, 同一条文案不会连续发两次 (防模板感穿帮)
 pub fn fallback_reply() -> &'static str {
-    FALLBACK_REPLY
+    crate::ai::rot_pick(FALLBACK_VARIANTS)
 }
 
 static LICENSE_CACHE: once_cell::sync::Lazy<Mutex<Option<(bool, i64)>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(None));
 
+/// M2: 档位缓存 (limits.rs 四档额度依据) — 随 license verify 顺带刷新, 60s 一轮
+/// plan 取值 = Licenses.Plan 原文 (trial / std_* / pro_* / unl_*; 老值 monthly/yearly 归标准档)
+static PLAN_CACHE: once_cell::sync::Lazy<Mutex<Option<(String, i64)>>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(None));
+
+/// A37 (修卡死): 后台异步 verify 标志, 防止并发重复触发云端请求
+/// 缓存过期 → 直接返回上次值 + spawn 一个后台刷新线程, 调用方永不阻塞
+static PLAN_REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 当前档位字符串 (limits.rs tier() 解析); 未刷新过时先回上次缓存或标准档, verify 由后台线程异步刷
+/// 老版 cache miss 同步 HTTP GET (reqwest blocking) 跑在 webview 主线程 → 前端 60s 轮询触发 UI stall
+pub fn account_plan_cached() -> String {
+    let cache = PLAN_CACHE.lock();
+    if let Some((plan, at)) = cache.as_ref() {
+        if now_unix() - at < 60 {
+            return plan.clone();
+        }
+    }
+    drop(cache);
+    // 缓存过期: 用 CAS 抢一次刷新权, 抢到才 spawn 后台 verify; 调用方直接回退值(缓存或 std), 不阻塞
+    if PLAN_REFRESHING
+        .compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
+        .is_ok()
+    {
+        std::thread::spawn(|| {
+            let v = AUTH_CLIENT.account_info();
+            let now = now_unix();
+            match v {
+                Ok(payload) => {
+                    let acct = payload.get("data").and_then(|d| d.get("account")).cloned()
+                        .or_else(|| payload.get("account").cloned())
+                        .unwrap_or(serde_json::Value::Null);
+                    let raw = acct.get("plan").and_then(|x| x.as_str()).unwrap_or("");
+                    let plan = if raw.is_empty() { "std".to_string() } else { raw.to_lowercase() };
+                    *PLAN_CACHE.lock() = Some((plan, now));
+                    // 顺手把 active 状态也刷进 license cache, 给 license_active_cached 用
+                    let active_parsed = acct.get("active").map(json_truthy).unwrap_or(true);
+                    let raw_active = acct.get("active").cloned().unwrap_or(serde_json::Value::Null);
+                    crate::runtime_log::info(&format!(
+                        "[plan] async verify plan={} active={} ({})",
+                        raw, active_parsed,
+                        match &raw_active { serde_json::Value::Null => "MISSING".to_string(), x => format!("type={}", type_name_of(x)) },
+                    ));
+                    *LICENSE_CACHE.lock() = Some((active_parsed, now));
+                }
+                Err(e) => {
+                    crate::runtime_log::err(&format!("[plan] async verify FAIL → 沿用缓存/std: {}", e));
+                }
+            }
+            PLAN_REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    // 调用方不阻塞: 返回上次缓存值, 或首次未命中回 std (安全默认: 标准版额度最严格)
+    PLAN_CACHE.lock().as_ref().map(|(p, _)| p.clone()).unwrap_or_else(|| "std".to_string())
+}
+
 /// 查套餐激活状态 (60s 内存缓存, 避免每次 AI 调用都打云端)
 /// true=已激活(正常 AI), false=未激活(兜底回复)
+/// A37 (修卡死): 缓存过期不阻塞调用方, 后台 spawn 异步刷新; 调用方立即返回上次值或 true (乐观)
+/// 老版缓存失效时同步 HTTP GET 在 webview 主线程 → 启动/60s 轮询/AI 触发都卡 UI
 pub fn license_active_cached() -> bool {
     let now = now_unix();
     {
@@ -554,33 +732,44 @@ pub fn license_active_cached() -> bool {
         }
     } // cache 锁 drop
 
-    // 缓存失效 → 调云端 verify 查一次
-    let active = match AUTH_CLIENT.account_info() {
-        Ok(v) => {
-            // verify 返回 {code, message, data:{user_id, account:{active, status, reason}}}
-            // 老板 8/27 17:04+ P0 诊断: 前端徽章与横幅数据源相同但结果不同 → 打原始返回定位
-            let acct = v.get("data").and_then(|d| d.get("account")).cloned()
-                .or_else(|| v.get("account").cloned())
-                .unwrap_or(serde_json::Value::Null);
-            let raw_active = acct.get("active").cloned().unwrap_or(serde_json::Value::Null);
-            let parsed = raw_active.as_ref().map(json_truthy).unwrap_or(false);
-            crate::runtime_log::info(&format!(
-                "[license] verify acct.active raw={} ({}) → parsed={} | acct keys={:?}",
-                raw_active,
-                match &raw_active { serde_json::Value::Null => "MISSING".to_string(), x => format!("type={}", type_name_of(x)) },
-                parsed,
-                acct.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
-            ));
-            parsed
-        }
-        Err(e) => {
-            // 查询失败按未激活处理 (保守, 走兜底) — 但必须留痕, 老板 8/27 反馈横幅误报无法定位
-            crate::runtime_log::err(&format!("[license] verify FAIL → 按未激活: {}", e));
-            false
-        }
-    };
-    *LICENSE_CACHE.lock() = Some((active, now));
-    active
+    // 缓存失效: 抢一次刷新权, 抢到 spawn 后台 verify; 调用方返回乐观 true (上次缓存或首次默认 true)
+    if PLAN_REFRESHING
+        .compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
+        .is_ok()
+    {
+        std::thread::spawn(|| {
+            let v = AUTH_CLIENT.account_info();
+            let now = now_unix();
+            match v {
+                Ok(payload) => {
+                    let acct = payload.get("data").and_then(|d| d.get("account")).cloned()
+                        .or_else(|| payload.get("account").cloned())
+                        .unwrap_or(serde_json::Value::Null);
+                    let raw_active = acct.get("active").cloned().unwrap_or(serde_json::Value::Null);
+                    let parsed = acct.get("active").map(json_truthy).unwrap_or(true);
+                    crate::runtime_log::info(&format!(
+                        "[license] async verify acct.active raw={} ({}) → parsed={} | acct keys={:?}",
+                        raw_active,
+                        match &raw_active { serde_json::Value::Null => "MISSING".to_string(), x => format!("type={}", type_name_of(x)) },
+                        parsed,
+                        acct.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+                    ));
+                    if let Some(plan) = acct.get("plan").and_then(|x| x.as_str()) {
+                        if !plan.is_empty() {
+                            *PLAN_CACHE.lock() = Some((plan.to_lowercase(), now));
+                        }
+                    }
+                    *LICENSE_CACHE.lock() = Some((parsed, now));
+                }
+                Err(e) => {
+                    crate::runtime_log::err(&format!("[license] async verify FAIL → 沿用缓存/乐观 true: {}", e));
+                }
+            }
+            PLAN_REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    // 调用方不阻塞: 乐观返回 true (上次缓存值, 或首次默认 true = 走正常 AI 路径)
+    LICENSE_CACHE.lock().as_ref().map(|(a, _)| *a).unwrap_or(true)
 }
 
 fn type_name_of(v: &serde_json::Value) -> &'static str {
@@ -610,8 +799,11 @@ fn json_truthy(x: &serde_json::Value) -> bool {
 }
 
 /// 强制刷新激活状态缓存 (买完套餐后前端可调)
+/// A37 (修卡死): license_active_cached 已改异步, 原版强制刷会触发同步 HTTP 仍卡
+/// 改 spawn 后台刷, 调用方拿乐观值, 前端可用 60s 内自轮询拿到真值
 pub fn license_refresh_cache() -> bool {
     *LICENSE_CACHE.lock() = None;
+    *PLAN_CACHE.lock() = None;
     license_active_cached()
 }
 
@@ -620,7 +812,8 @@ pub fn license_status() -> Value {
     let active = license_active_cached();
     serde_json::json!({
         "active": active,
-        "fallback_reply": FALLBACK_REPLY,
+        // A26(老板 9/3 拍板 A+B): FALLBACK_REPLY const 已换成变体池, status 接口取一个代表文案
+        "fallback_reply": fallback_reply(),
     })
 }
 

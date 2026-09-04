@@ -46,6 +46,9 @@ pub enum BotStage {
     /// 微信窗口太小 (老板 8/27 02:21+ 拍板: 必须提示用户把窗口拉大到 ≥800x600)
     /// kind=Error, 不暴露校准/OCR/内部机制术语
     WindowTooSmall,
+    /// 老板 8/28 07:12+ 拍板 F-1: 收到的语音消息正在转文字 (working, 不是 Success)
+    /// 区别于 VoiceSent (已发送语音消息, Success)
+    VoiceConverting,
 }
 
 impl BotStage {
@@ -63,6 +66,7 @@ impl BotStage {
             BotStage::VoiceSent => BotStatusKind::Success,
             BotStage::CardSent => BotStatusKind::Success,
             BotStage::WindowTooSmall => BotStatusKind::Error,
+            BotStage::VoiceConverting => BotStatusKind::Working,
         }
     }
 }
@@ -189,6 +193,8 @@ mod tests {
         assert_eq!(BotStage::AiThinking.default_kind(), BotStatusKind::Working);
         assert_eq!(BotStage::Replied.default_kind(), BotStatusKind::Success);
         assert_eq!(BotStage::Skipped.default_kind(), BotStatusKind::Warn);
+        // 老板 8/28 07:12+ F-1: 语音转换是 working (进行中), 不是 success (已发送)
+        assert_eq!(BotStage::VoiceConverting.default_kind(), BotStatusKind::Working);
     }
 
     #[test]

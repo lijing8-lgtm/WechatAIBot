@@ -29,7 +29,9 @@ if (-not (Test-Path $V6DetOonnx) -or -not (Test-Path $V6RecOonnx)) {
 }
 
 $ExeFile = Join-Path $ReleaseDir 'wechat-ai-bot.exe'
-$TriggerDll = Join-Path $SrcTauri 'WechatAIBot.Trigger.Cpp.dll'
+# v5.4.5 上线审计 P0-1 (老板 9/1 晚拍 A): Trigger Cpp DLL 从安装包剔除
+#   原因: DLL 导出名 WAT_* + WasapiMonitor 符号直接暴露音频触发机制 (核心商业机密)
+#   依据: lib.rs 只经 event_source (core_trigger 纯 Rust) 启动, engine_trigger 从未被 try_start
 $OnnxDll = 'D:\WechatAIBot-Rust\onnxruntime.dll'
 $OnnxProvidersDll = 'D:\WechatAIBot-Rust\onnxruntime_providers_shared.dll'
 $WebView2Dll = Join-Path $ReleaseDir 'WebView2Loader.dll'
@@ -51,7 +53,6 @@ if (Test-Path $StagingDir) {
 New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 
 Copy-Item $ExeFile $StagingDir
-Copy-Item $TriggerDll $StagingDir
 Copy-Item $OnnxDll $StagingDir
 Copy-Item $OnnxProvidersDll $StagingDir
 Copy-Item $WebView2Dll $StagingDir

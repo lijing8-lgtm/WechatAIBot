@@ -15,12 +15,13 @@ use std::sync::Mutex;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible,
 };
 
 use crate::ocr::OcrLine;
 use crate::reply_pipeline::ReplyPipeline;
+use crate::status::{BotStage, STATUS};
 
 /// 微信主窗口类名 (微信 4.1, Qt 渲染)
 const WECHAT_CLASS_QT: &str = "Qt51514QWindowIcon";
@@ -29,6 +30,13 @@ const WECHAT_CLASS_OLD: &str = "WeChatMainWndForPC";
 
 /// 微信进程名 (wechat.exe → "Weixin")
 const WECHAT_PROCESS: &str = "Weixin";
+
+/// P6 (老板 8/30 13:18 拍板 A): 上一次成功拿到的 chat title, 供图片消息兜底
+///
+/// 问题: 图片/表情包消息时聊天区无文字 → nav_blocks 为空 → extract_chat_title 返回空
+///   → 步骤5.5 会因"拿不到 chat title"直接 return Err, 图片消息仍然处理不了。
+/// 依据: 同一个会话的标题不会变, 所以用上一次成功拿到的标题兜底是安全的。
+static LAST_CHAT_TITLE: Mutex<Option<String>> = Mutex::new(None);
 
 /// 全局 watcher 状态 (防抖 + 计数, 对标 alpha9 L50-59)
 /// 注意: HWND 不是 Send, 静态存 i64 (raw pointer), 用前转 HWND
@@ -193,49 +201,88 @@ fn sample_bubble_color(
         return (false, 0.0, 0.0, 0.0, 0);
     }
 
-    let offset = 3; // 文字 bbox 外 3 像素 (在气泡 padding 区域)
-    let x1 = center_x - text_w / 2 - offset;
-    let x2 = center_x + text_w / 2 + offset;
-    let y1 = center_y - text_h / 2 - offset;
-    let y2 = center_y + text_h / 2 + offset;
-    let corners = [(x1, y1), (x2, y1), (x1, y2), (x2, y2)];
+    // v5.16 (老板 8/31 18:10+ 拍板 A): 修死循环 bug
+    //   原版: 只在 bbox 4 个角外 3 像素采样 (最多 36 像素) — 易采到白字/背景, 颜色判断不稳定
+    //   runtime.log 实测 (18:08:28): AI 自己绿色气泡 BGR (155,230,165) 在角点采样被判定为灰色,
+    //                                  OCR 把 LLM 自己回复"您好,有什么可以帮您?"当对方消息 → 死循环
+    //   修法: 用整个"气泡区域"采样 (文字 bbox 外扩 6 像素), 跳过白字/黑字像素, 5 条件判断
+    let pad = 6;
+    let x1 = (center_x - text_w / 2 - pad).max(0);
+    let x2 = (center_x + text_w / 2 + pad).min(w - 1);
+    let y1 = (center_y - text_h / 2 - pad).max(0);
+    let y2 = (center_y + text_h / 2 + pad).min(h - 1);
+
+    if x2 <= x1 || y2 <= y1 {
+        return (false, 0.0, 0.0, 0.0, 0);
+    }
 
     let mut sum_r = 0i64;
     let mut sum_g = 0i64;
     let mut sum_b = 0i64;
     let mut count = 0i32;
-
-    for (cx, cy) in corners {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let x = cx + dx;
-                let y = cy + dy;
-                if x < 0 || x >= w || y < 0 || y >= h {
-                    continue;
-                }
-                let idx = (y * w + x) as usize * 3;
-                sum_b += bgr[idx] as i64; // BGR order
-                sum_g += bgr[idx + 1] as i64;
-                sum_r += bgr[idx + 2] as i64;
-                count += 1;
-            }
+    // 步长 2 像素: 减少计算量, 样本量仍足够 (50x50 区域 625 像素)
+    let step = 2i32;
+    let mut y = y1;
+    while y <= y2 {
+        let mut x = x1;
+        while x <= x2 {
+            let idx = (y * w + x) as usize * 3;
+            let b = bgr[idx] as i64; // BGR order
+            let g = bgr[idx + 1] as i64;
+            let r = bgr[idx + 2] as i64;
+            // 跳过"明显是白字"像素 (RGB 都 > 240)
+            if r > 240 && g > 240 && b > 240 { x += step; continue; }
+            // 跳过"明显是黑字"像素 (RGB 都 < 60)
+            if r < 60 && g < 60 && b < 60 { x += step; continue; }
+            sum_r += r;
+            sum_g += g;
+            sum_b += b;
+            count += 1;
+            x += step;
         }
+        y += step;
     }
-    if count == 0 {
+    if count < 4 {
         return (false, 0.0, 0.0, 0.0, 0);
     }
     let avg_r = sum_r as f64 / count as f64;
     let avg_g = sum_g as f64 / count as f64;
     let avg_b = sum_b as f64 / count as f64;
-    // 老板 13:14+ 截图确认: 绿底 BGR ~ (155, 230, 165), G > R+30, G > B+20, G > 200
-    // 灰色背景 BGR ~ (250, 250, 250) 或 (220, 220, 220), G ≈ R ≈ B
-    let is_own = avg_g > avg_r + 30.0 && avg_g > avg_b + 20.0 && avg_g > 200.0;
+    // v5.16 多条件绿色判断 (5 条都满足才认为是 AI 自己):
+    //   1) G > R + 20         -- 绿比红高 20
+    //   2) G > B + 15         -- 绿比蓝高 15
+    //   3) G > 180            -- 绿绝对值要够绿
+    //   4) R ∈ [100, 220]     -- 红必须在合理范围 (排除黑色/纯白背景)
+    //   5) G - min(R, B) > 25 -- 饱和度 (排除灰底)
+    let min_rb = avg_r.min(avg_b);
+    let is_own = avg_g > avg_r + 20.0
+        && avg_g > avg_b + 15.0
+        && avg_g > 180.0
+        && avg_r > 100.0 && avg_r < 220.0
+        && (avg_g - min_rb) > 25.0;
     (is_own, avg_r, avg_g, avg_b, count)
+}
+
+/// A5(老板 9/2 01:25 反馈"图片未识别/答非所问"): 识别微信系统时间戳文本
+///   格式: "01:24" / "昨天 12:34" / "星期二 09:15" / "2026年9月2日 01:24"
+///   判定: trim 后含 ':' 且所有非空格字符都是 数字/冒号/时间汉字
+///   防误杀: 客户消息 "1:30 开会" 含"开会" → 不是全 allowlist → 不误判
+///   根因: OCR 只读出时间戳 → chat_area_has_text=true → 跳过 5.5 vision
+///         → peer_latest="01:24" 喂 LLM → 答非所问 (runtime.log 01:24:16/22)
+pub fn is_timestamp_text(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || !t.contains(':') {
+        return false;
+    }
+    t.chars()
+        .filter(|c| !c.is_whitespace())
+        .all(|c| c.is_ascii_digit() || c == ':' || matches!(c,
+            '昨' | '天' | '今' | '星' | '期' | '一' | '二' | '三' | '四' | '五' | '六' | '日' | '年' | '月'))
 }
 
 /// 提取"对方最新一条" (对标 alpha9 ExtractPeerLatestLine L381-447)
 /// 颜色判断 v3.1: 绿色=自己排除, 灰色=对方保留, 时间戳 Y 孤立排除, 合并同一消息多行
-pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32) -> String {
+pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi_bottom: i32) -> String {
     if blocks.is_empty() {
         return String::new();
     }
@@ -243,13 +290,35 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32) 
     // 1) 过滤: 排除自己 (绿色气泡), 保留对方 (灰色)
     //    老板 8/27 16:18+ P0: 排除左侧聊天列表区 (x < CHAT_LIST_WIDTH=311)
     //    之前左侧栏 "折叠置顶聊天" / 按钮图标 (灰底) 被误判为对方气泡 → 乱码混入
+    //    v5.4.1 老板 8/27 21:00+ P0: 排除 input box 区 (cy >= roi_bottom=702)
+    //    之前 extract_peer_latest_line 没过滤 y → OCR 把 input box 的"发送"按钮识别成消息
+    //    runtime.log 实测 peer_latest='①曰发送曰~φ' 完全乱码 (input box 内容渗入)
+    //    v5.4.2 老板 8/27 22:33+ R9: 排除 nav bar 文字区 (cy < roi.top+NAV_BAR_TEXT_HEIGHT)
+    //    三图实测 nav bar 文字延伸到 y=70, ROI.top=32 但 OCR 拿到 nav_blocks 里 '先生' y=41
+    //    extract_peer_latest_line 不再误把 nav bar '李先生' 当聊天消息
     let chat_left = crate::roi_detector::CHAT_LIST_WIDTH;
+    let nav_text_top = crate::roi_detector::NAV_BAR_HEIGHT; // 32
+    let nav_text_bot = crate::roi_detector::NAV_BAR_TEXT_BOTTOM; // 70
     let mut peer: Vec<(usize, bool)> = Vec::new(); // (block idx, is_own)
     for (i, b) in blocks.iter().enumerate() {
+        // A5(老板 9/2 01:25): 排除系统时间戳块 ("01:24"/"昨天 12:34") —
+        //   实测 image 消息上方时间戳被当消息喂 LLM → 答非所问 + 双发 (log 01:24:16/22)
+        if is_timestamp_text(&b.text) {
+            continue;
+        }
         let cx = b.x + b.w / 2;
         let cy = b.y + b.h / 2;
         if cx < chat_left {
             continue; // 左侧栏 / 顶部 chrome, 不是聊天内容
+        }
+        if cy < nav_text_top {
+            continue; // 顶部 chrome (y<32), 不是聊天内容
+        }
+        if cy < nav_text_bot {
+            continue; // nav bar 文字区 (32<=y<70, 含"李先生"标题), 不是聊天内容
+        }
+        if cy >= roi_bottom {
+            continue; // input box 区 (y >= roi.bottom, 老板 8/27 21:00+ P0 拍板)
         }
         let (is_own, _, _, _, _) = sample_bubble_color(bgr, w, h, cx, cy, b.w, b.h);
         peer.push((i, is_own));
@@ -298,11 +367,17 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32) 
 /// 老板 8/25 13:55+ 反馈: "没有走完整链路-没有双击绿圆，没有点击row1" → 补齐
 ///
 /// 流程 (对标 .NET):
-///   for round in 1..=MAX_ROUNDS (2 轮, 老板 8/18 23:42+ 拍板):
+///   for round in 1..=max_rounds (1 轮=立即回复, 2 轮=事件触发, 老板 8/18 23:42+ 拍板):
 ///     激活微信 → switch_to_unread (双击绿圆 → 角标检查 → 点 row1)
 ///     → 截图 → OCR → (空 → vision 兜底) → 提取对方消息 → 防抖 → pipeline → 发送
 ///     → row1 hash 跟历史比对 (一样 = 双击循环回起点 = 全部未读处理完 → 退出)
-pub fn handle_new_message(pipeline: &mut ReplyPipeline) -> Result<(String, String), String> {
+///
+/// v5.30 (老板 8/31 23:06+ 拍 A): handle_new_message 加 max_rounds 参数
+///   老板反馈"我点击了一次立即回复, 为什么回了两句话" → runtime.log 实锤:
+///   旧 const MAX_ROUNDS=2 写死, 不论 run_now 还是 fire 都跑 2 轮
+///   run_now 场景下第二轮 OCR 把 LLM 自己刚回的"您好"误判为 peer_latest → 又 send 一次
+///   修复: run_now → max_rounds=1 (只处理当前窗口 1 次), fire → max_rounds=2 (保持多未读扫)
+pub fn handle_new_message(pipeline: &mut ReplyPipeline, max_rounds: usize) -> Result<(String, String), String> {
     crate::runtime_log::info("[watcher] handle_new_message START");
     // v5.3 统计埋点: fire 触发
     crate::stats::record_fire();
@@ -342,17 +417,20 @@ pub fn handle_new_message(pipeline: &mut ReplyPipeline) -> Result<(String, Strin
     };
 
     // ===== 多轮循环 (对标 .NET OnNewMessage L256-270, MaxRounds=2) =====
-    const MAX_ROUNDS: usize = 2; // 老板 8/18 23:42+ 拍板: 1 次提示 = 1 轮 + 1 轮遗漏兜底
+    // v5.30 (老板 8/31 23:06+ 拍 A): max_rounds 由调用方传入, 不再硬编码 2
+    //   run_now 传 1 (立即回复只处理当前窗口 1 次)
+    //   fire 传 2 (事件触发扫多个未读)
     let mut row1_hashes: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut final_result: Result<(String, String), String> = Err("未处理任何轮次".to_string());
 
-    for round in 1..=MAX_ROUNDS {
-        crate::runtime_log::info(&format!("[watcher] === 循环第 {}/{} 轮 ===", round, MAX_ROUNDS));
+    for round in 1..=max_rounds {
+        crate::runtime_log::info(&format!("[watcher] === 循环第 {}/{} 轮 ===", round, max_rounds));
 
         // 每轮: 激活 → 切未读 → 处理当前 chat
         let round_result = process_one_round(hwnd, pipeline);
 
         // 记录结果 (最后一轮的结果作为最终返回)
+        let replied = round_result.is_ok();
         match &round_result {
             Ok((chat, reply)) => {
                 crate::runtime_log::info(&format!("[watcher] 第 {} 轮 OK: {} → {}", round, chat, reply));
@@ -363,8 +441,25 @@ pub fn handle_new_message(pipeline: &mut ReplyPipeline) -> Result<(String, Strin
         }
         final_result = round_result;
 
+        // A11-B(老板 9/2 17:15 拍板): 修双回复 — 第 1 轮已成功回复就不再跑第 2 轮
+        //   17:01 日志实锤: fire 触发 max_rounds=2, 第 1 轮回复后客户图被回复气泡顶上去
+        //   (rect y=376→320), 第 2 轮 OCR 把同一张图当新消息又回一次 (同一张图两条回复)
+        //   "每条必回"铁令不变: 第 2 轮只在第 1 轮未回复 (Err) 时才跑 (保留多未读捞漏设计)
+        if replied {
+            crate::runtime_log::info(&format!(
+                "[watcher] A11-B: 第 {} 轮已回复, 终止循环 (防同一条消息双回复)", round
+            ));
+            break;
+        }
+
         // row1 hash 退出检查 (对标 .NET IsRow1Repeated, 老板 8/17 17:42+ 拍板: 跟全部历史比对)
-        if round < MAX_ROUNDS {
+        if round < max_rounds {
+            // v5.4.4 (老板 8/29 16:42 反馈): 用户在两轮之间把微信最小化 = 表达"别打扰"
+            // 旧版 capture_window 会 SW_RESTORE 强行弹回 → 违反用户意愿 (16:37:39 日志实锤)
+            if unsafe { IsIconic(hwnd) }.as_bool() {
+                crate::runtime_log::info("[watcher] 循环中止: 微信已被用户最小化, 不再弹回 (尊重用户意愿)");
+                break;
+            }
             if let Ok(cap) = crate::capture::capture_window(hwnd) {
                 if let Some(h) = crate::unread_jumper::row1_hash(&cap) {
                     if row1_hashes.contains(&h) {
@@ -384,22 +479,50 @@ pub fn handle_new_message(pipeline: &mut ReplyPipeline) -> Result<(String, Strin
     final_result
 }
 
+/// A27: 单条气泡发送 + 失败重试 1 次 (v5.31 P1-4 原逻辑抽函数, 拆条后每条气泡都要走)
+///   第一次失败 → 短暂等 500ms + 重新激活窗口 (防窗口被最小化) + 重试 send
+///   第二次失败 → 返回 Err 中止本轮 (不再继续, 避免重复 send)
+fn send_with_retry(hwnd: HWND, text: &str) -> Result<(), String> {
+    if let Err(e) = send_reply_to_wechat(hwnd, text) {
+        crate::runtime_log::warn(&format!("[watcher] 步骤9 第1次 send 失败: {}, 重试中...", e));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if let Err(e2) = crate::taskbar_actuator::prepare_wechat_foreground(hwnd) {
+            return Err(format!("步骤9 重试前激活失败: {}", e2));
+        }
+        send_reply_to_wechat(hwnd, text)?;
+        crate::runtime_log::warn("[watcher] 步骤9 第2次 send 成功 (重试生效)");
+    }
+    Ok(())
+}
+
+/// A27: 当前触发器 fire 总数 (事件源 + 备用触发器之和)
+///   发送等待前后做差 = 等待期间到达的新触发次数 (排队观测, 全部动作有 log)
+fn trigger_fires_total() -> i64 {
+    let (_, f1) = crate::event_source::stats();
+    let (_, f2) = crate::event_trigger::stats();
+    f1 + f2
+}
+
 /// 单轮处理: 激活 → 切未读 (双击绿圆+row1) → 截图 → OCR → (vision 兜底) → pipeline → 发送
 /// 对标 .NET OnNewMessageInternalAsync (L380-610)
 fn process_one_round(
     hwnd: HWND,
     pipeline: &mut ReplyPipeline,
 ) -> Result<(String, String), String> {
-    // 2) 激活微信窗口 (老板 8/25 17:04+ 拍板 v5.2.4: 用 foreground.rs 的 ensure_in_foreground
-    //    不用 calibrate.rs 的 activate_wechat_window, 避免 minimize+restore 卡顿
-    //    SwitchToThisWindow + BringWindowToTop: 不抢焦点但 z-order 最上, SendInput 仍能精确命中
-    crate::runtime_log::info("[watcher] 步骤2: ensure_in_foreground (SwitchToThisWindow + BringWindowToTop)");
-    if !crate::foreground::ensure_in_foreground(hwnd) {
-        crate::runtime_log::warn("[watcher] 步骤2: ensure_in_foreground 失败 (前台可能被强占), 继续");
+    // A27: 记录本轮开始时刻 (秒回禁令用: 首条气泡发出时刻 - 本轮开始 ≥ 2s)
+    let round_start = std::time::Instant::now();
+    // 2) v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一状态门卫 prepare_wechat_foreground
+    //    激活不成功 → 中止本轮 (旧版"跳过激活继续"是乱点根源: 后续窗口内点击落到用户正在用的窗口上)
+    crate::runtime_log::info("[watcher] 步骤2: prepare_wechat_foreground (统一门卫, 失败即中止)");
+    if let Err(e) = crate::taskbar_actuator::prepare_wechat_foreground(hwnd) {
+        let msg = format!("微信窗口无法激活: {}", e);
+        crate::runtime_log::warn(&format!("[watcher] 步骤2: {} (本轮中止)", msg));
+        STATUS.publish(BotStage::Skipped, "", msg);
+        return Err("微信窗口无法激活".to_string());
     }
 
     // 2.5) 切未读会话 (v5.2.3 老板 8/25 14:07+ 拍 A: 双击绿圆 + 角标检查 + 点 row1)
-    //      v5.2.4 老板 8/25 17:04+ 拍板: switch_to_unread 内部已调 ensure_in_foreground, 这里不再重复
+    //      v3.1.2 老板 8/28 12:25+ 拍板: switch_to_unread 内部已调 taskbar_actuator (纯鼠标点击), 这里不再重复
     //      对标 .NET SwitchToUnreadChat v10 4 步 (ClientWindowHelper L126-249)
     //      NoBadge = 已在最新消息 (继续 OCR 当前 chat); Switched = 切到未读会话
     match crate::unread_jumper::switch_to_unread(hwnd) {
@@ -416,8 +539,9 @@ fn process_one_round(
     }
 
     // 3) 截图微信窗口 (PrintWindow, 对标 alpha9 CaptureWindow)
+    //    v5.22 (老板 8/31 20:19+ 拍板): cap 改成 mut, 让步骤 4.5 语音转文字后能重新 capture
     crate::runtime_log::info("[watcher] 步骤3: capture_window");
-    let cap = crate::capture::capture_window(hwnd)?;
+    let mut cap = crate::capture::capture_window(hwnd)?;
     let w = cap.width as i32;
     let h = cap.height as i32;
     crate::runtime_log::info(&format!("[watcher] 步骤3 OK: 截图 {}x{}, bgr={} bytes", w, h, cap.bgr.len()));
@@ -442,32 +566,154 @@ fn process_one_round(
     };
     crate::runtime_log::info(&format!("[watcher] 步骤3.5 OK: ROI top={} bottom={} left={} right={} method={}", roi.top, roi.bottom, roi.left, roi.right, roi.method));
 
-    // 4) OCR 识别 (窗口截图 → TextBlocks)
-    crate::runtime_log::info("[watcher] 步骤4: ocr_run");
-    let blocks = crate::ocr::ocr_run(&cap.bgr, w, h)?;
-    if blocks.is_empty() {
-        crate::runtime_log::warn("[watcher] 步骤4 FAIL: OCR 无结果");
-        return Err("OCR 无结果".to_string());
+    // 4) OCR 识别 (裁 ROI 内图, 老板 8/27 21:00+ P0 拍板: 省 45% 推理时间)
+    //    整图 1006x845=850k 像素 → ROI (311..1004) x (30..702) = 693x672=465k 像素
+    //    runtime.log 实测整图 OCR 2.4-2.9 秒/次, 老板反复点 run_now 时占微信 CPU → 卡死
+    //    v5.4.4 (老板 8/29 11:44+ 拍板 D): OCR 裁图上移, y 从 CHAT_TITLE_Y_TOP=15 起
+    //    旧 roi.top=32 裁掉标题上半截 (标题 y∈[15,60]) → rec 只见半截字 → '李女士'→'李女十'
+    //    ROI 面积 +3% (602→619 行), 推理时间几乎不变; 标题 det/rec 获得完整字形全上下文
+    // P8 (老板 8/30 14:50 拍板): 只识别【标题带 + 聊天区下半部分】, 跳过中间历史消息段
+    //
+    //   为什么必须留标题带: 标题在**顶部** (y∈[15,60]), 白名单判断完全依赖它。
+    //     若整段裁掉上半部分 → chat_title 为空 → 不在白名单 → 不回复。
+    //     所以只跳"中间历史消息", 顶(标题) 和 底(最新消息) 都保留。
+    //   为什么能跳中间: dedup 用的是 peer_latest **字符串**比对 (TextDiffer),
+    //     不依赖历史 blocks; extract_peer_latest_line 也只看最新一条。
+    //
+    //   面积: 619 行 → 60(标题带) + 310(下半) = 370 行, **减少约 40%**
+    //   叠加 max_side_len=540 (最终 640×384 ≈ 24.6 万像素),
+    //   相比旧配置 (673×619 → 768×704 ≈ 54 万像素) **像素减少约 55%**。
+    crate::runtime_log::info("[watcher] 步骤4: ocr_run (标题带 + 聊天区下半部分, P8 拍板)");
+    let ocr_top = crate::roi_detector::CHAT_TITLE_Y_TOP; // 15 (v5.4.4 D)
+    let roi_w = roi.right - roi.left;
+    let full_h = roi.bottom - ocr_top;                    // 619
+    const TITLE_BAND_H: i32 = 60;                         // 标题带 (y 15..75), 覆盖 y∈[15,60]
+    let split_y = ocr_top + full_h / 2;                   // 下半部分起点 ≈ 324
+    let bottom_h = roi.bottom - split_y;                  // ≈ 310
+    let ocr_h = TITLE_BAND_H + bottom_h;                  // ≈ 370
+
+    let mut roi_bgr = Vec::with_capacity((roi_w * ocr_h * 3) as usize);
+    // 段1: 标题带 y ∈ [ocr_top, ocr_top + TITLE_BAND_H)
+    for y in ocr_top..(ocr_top + TITLE_BAND_H).min(roi.bottom) {
+        let row_start = ((y * w + roi.left) * 3) as usize;
+        let row_end = row_start + (roi_w * 3) as usize;
+        roi_bgr.extend_from_slice(&cap.bgr[row_start..row_end]);
     }
-    crate::runtime_log::info(&format!("[watcher] 步骤4 OK: OCR 识别出 {} 个 block", blocks.len()));
+    // 段2: 聊天区下半部分 y ∈ [split_y, roi.bottom)
+    for y in split_y..roi.bottom {
+        let row_start = ((y * w + roi.left) * 3) as usize;
+        let row_end = row_start + (roi_w * 3) as usize;
+        roi_bgr.extend_from_slice(&cap.bgr[row_start..row_end]);
+    }
+    crate::runtime_log::info(&format!(
+        "[watcher] 步骤4: ROI 裁图完成 {}x{} = {} bytes (标题带 {} 行 + 下半 {} 行, 跳过中间 {} 行, 相比全区域省 {:.0}%)",
+        roi_w, ocr_h, roi_bgr.len(), TITLE_BAND_H, bottom_h,
+        (split_y - ocr_top - TITLE_BAND_H).max(0),
+        (1.0 - ocr_h as f64 / full_h as f64) * 100.0
+    ));
+    // 老板 8/28 07:12+ E3: 正在识别对方消息 (chat 此刻还未取到, 先空)
+    STATUS.publish(BotStage::ScreenReading, "", "正在识别对方消息...");
+    let mut blocks = crate::ocr::ocr_run(&roi_bgr, roi_w, ocr_h)?;
+    // 把 ROI 内坐标转回窗口内坐标 (x: roi.left 起)
+    // P8: y 需**分段还原** — 裁图时跳过了中间历史消息段:
+    //   拼接图 y ∈ [0, TITLE_BAND_H)   → 原图 y = y + ocr_top               (标题带)
+    //   拼接图 y ∈ [TITLE_BAND_H, ...) → 原图 y = y - TITLE_BAND_H + split_y (下半部分)
+    for b in blocks.iter_mut() {
+        b.x += roi.left;
+        b.y = if b.y < TITLE_BAND_H {
+            b.y + ocr_top
+        } else {
+            b.y - TITLE_BAND_H + split_y
+        };
+    }
+    // P6 (老板 8/30 13:18 拍板 A): 无文字**不再直接 Err**, 交由步骤5.5 视觉兜底
+    //
+    //   旧逻辑: if blocks.is_empty() { return Err("OCR 无结果") }
+    //   → 致命死锁: 图片/表情包消息本来就"聊天区无文字", blocks 必然为空,
+    //     于是**在步骤4 就被中断, 永远执行不到步骤5.5 的 vision**。
+    //     老板实测"发图片没识别"的真因就在这 (不是没触发, 是处理链被截断),
+    //     上一轮对齐 .NET 的图片逻辑也因此一次都没跑起来。
+    //   新逻辑: 只记录, 继续往下走, 让 5.5 的视觉兜底接管。
+    if blocks.is_empty() {
+        crate::runtime_log::info(
+            "[watcher] 步骤4: OCR 无文字块 (可能图片/表情包), 交由步骤5.5 视觉兜底"
+        );
+    } else {
+        crate::runtime_log::info(&format!("[watcher] 步骤4 OK: OCR 识别出 {} 个 block", blocks.len()));
+    }
     for (i, b) in blocks.iter().take(10).enumerate() {
         crate::runtime_log::debug(&format!("[watcher]   block[{}] '{}' @({},{}) conf={:.2}", i, b.text, b.x, b.y, b.confidence));
     }
+
+    // 4.7) v5.4.4 (老板 8/29 11:44+ 拍板 D): 删子图二次 OCR, 直接从步骤4 blocks 区域过滤
+    //   旧 v5.4.3: 裁标题子图 (x∈[w*0.30,w*0.70], y∈[15,60]) 再单独 OCR 一次
+    //     → det 在 382x45 小图上框选质量差 + rec 对 20px 小字 resize 模糊 → '李女士'→'李女十'
+    //     (8/29 11:27 实测: 同一帧整图 OCR '李女士' conf=1.00, 子图 OCR '李女十')
+    //   新 v5.4.4: 步骤4 ROI 已上移含完整标题字形 (v5.4.4 D), det/rec 全上下文质量最高
+    //     → 直接 filter y∈[15,60) && x∈[w*0.30,w*0.70), 零成本且用最高质量的识别结果
+    //   X/Y 裁剪思想完全保留 (v3.1.4 老板拍板 B), 只是从"裁图再OCR"改为"OCR后按区域过滤"
+    let nav_top = crate::roi_detector::CHAT_TITLE_Y_TOP;
+    let nav_bot = crate::roi_detector::CHAT_TITLE_Y_BOTTOM;
+    // v5.29 (老板 8/31 22:11+ 拍板): X 范围改绝对值 (CHAT_TITLE_X_LEFT=285, x_right=w-2)
+    //   之前 w*0.30/w*0.70 比例裁剪, 窗口变大后 x_left 也变大 (971→291, 1064→319),
+    //   老板实测 1064 窗口 OCR 识别到 '超盒算NB-...' 在 x=291 但被 x_left=319 过滤
+    //   → 标题块被错误排除, chat_title='' → pipeline 步骤 0 白名单查不到 → 显示跳过
+    let x_left = crate::roi_detector::CHAT_TITLE_X_LEFT;
+    let x_right = w - crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET;
+    let nav_blocks: Vec<OcrLine> = blocks
+        .iter()
+        .filter(|b| b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right)
+        .cloned()
+        .collect();
+    crate::runtime_log::info(&format!(
+        "[watcher] 步骤4.7 OK: 标题区域过滤 (y∈[{},{}], x∈[{},{}]) = {} blocks (v5.4.4 纯过滤, 无二次OCR)",
+        nav_top, nav_bot, x_left, x_right, nav_blocks.len()
+    ));
 
     // 4.5) v5.4 (老板 8/25 17:45+ 拍板): 语音消息自动转文字
     //   扫 chat content 区 voice icon → 右键 + Down + Enter → 等 2s → 重 OCR (用转文字后文字)
     //   老 .NET ClientWindowHelper.ConvertVoiceToText (L734-797) 模式
     //   已有 convert_voice_to_text 函数 (input.rs L349-361) 接受屏幕坐标
-    crate::runtime_log::info("[watcher] 步骤4.5: scan voice icon + convert_voice_to_text (老板 8/25 17:45+ 拍板 v5.4 + 8/26 22:42+ JKL 拍板)");
+    crate::runtime_log::info("[watcher] 步骤4.5: scan voice icon + convert_voice_to_text (老板 8/25 17:45+ 拍板 v5.4 + 8/26 22:42+ JKL 拍板, 8/29 23:47+ P2 拍板 A 彩色 CCOEFF_NORMED)");
     let tmpl_path = crate::screenshot::data_path("templates/wechat_voice_icon.png");
     if tmpl_path.exists() {
-        if let Ok(tmpl) = image::open(&tmpl_path).map(|i| i.to_luma8()) {
-            // JKL 拍板: 范围仅限 chat content 区 [roi.top, roi.bottom] (避开 chat list + nav)
-            let chat_top = roi.top.max(0) as u32;
-            let chat_bottom = (roi.bottom as u32).min(h as u32);
-            if let Some((vx, vy)) = crate::pipeline::find_voice_icon_inverted_y(
-                &tmpl, &cap.gray, w as u32, h as u32, chat_top, chat_bottom
-            ) {
+        if let Ok(tmpl) = image::open(&tmpl_path).map(|i| i.to_rgb8()) {
+            // v5.21 (老板 8/31 19:37+ 拍板): 复用 chat ROI, 声波扫描范围缩小到左下 25%
+            //   老板画斜杠区域: chat ROI 左下 1/4 (左半 × 下半)
+            //   实际语音气泡都在左下 (最新消息在底部 + 对方气泡在左侧), 25% 足够覆盖
+            //   pipeline.rs 内部会取 peer_x = chat.left, peer_w = (right-left)/2, peer_top = (top+bottom)/2
+            let voice_scan_area = crate::image_detect::ChatArea {
+                left: roi.left,
+                right: roi.right,
+                top: roi.top,
+                bottom: roi.bottom,
+            };
+
+            // 8/30 01:20 老板实测: 发了语音没识别。日志铁证 —
+            //   01:18:15 未命中 / 01:18:58 未命中 / 01:19:06 score=1.0000 命中
+            //   语音在 y=580, 落在扫描区内, 前两次却没匹配上 → 不是区域问题, 是**渲染时序**:
+            //   新消息刚到时气泡仍在动 (同期 OCR 连时长都只认成 '刃2"' conf=0.70),
+            //   截图帧里图标不完整 → 匹配失败; 等气泡稳定后同样算法 score=1.0000。
+            //   修: 首次未命中 → 等 300ms 让渲染稳定 → 重扫一次 (只重试 1 次, 避免拖慢链路)
+            let mut vhit = crate::pipeline::find_voice_icon_color(
+                &tmpl, &cap.bgr, w as u32, h as u32, voice_scan_area
+            );
+            if vhit.is_none() {
+                crate::runtime_log::info("[watcher] 步骤4.5: 首扫未命中, 等 300ms 让气泡渲染稳定后重试一次");
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                match crate::capture::capture_window(hwnd) {
+                    Ok(cap2) => {
+                        vhit = crate::pipeline::find_voice_icon_color(
+                            &tmpl, &cap2.bgr, w as u32, h as u32, voice_scan_area
+                        );
+                    }
+                    Err(e) => crate::runtime_log::warn(&format!(
+                        "[watcher] 步骤4.5: 重试截图失败: {}, 放弃", e
+                    )),
+                }
+            }
+
+            if let Some((vx, vy)) = vhit {
                 // 转屏幕坐标: 窗口坐标 + GetWindowRect.left/top
                 let mut rect = windows::Win32::Foundation::RECT::default();
                 let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
@@ -477,15 +723,110 @@ fn process_one_round(
                     "[watcher] 找到 voice icon 窗口 ({},{}) → 屏幕 ({},{})",
                     vx, vy, screen_x, screen_y
                 ));
+                // 老板 8/28 07:12+ E2: 语音转换中 (chat 此刻还没拿到, 先空)
+                STATUS.publish(BotStage::VoiceConverting, "", "正在转换语音消息...");
                 if let Err(e) = crate::input::convert_voice_to_text(screen_x, screen_y) {
                     crate::runtime_log::warn(&format!("[watcher] convert_voice_to_text 失败: {}, 继续 OCR (无文字)", e));
                 } else {
-                    // 等 2s 让微信转文字
-                    std::thread::sleep(std::time::Duration::from_millis(2000));
-                    crate::runtime_log::info("[watcher] 步骤4.5 OK: 语音转文字已触发, 等 2s");
+                    // v5.22 + v5.23 (老板 8/31 20:19+/20:34+ 拍板): 转文字等待 + 兜底重试
+                    //   v5.22: 等待 2s → 3s (老板实测 2s 不够)
+                    //   v5.23 (老板原话 "3秒等待可以, 但是如果3秒等待后还是没有获取到新消息, 可能还得再截图ocr一次兜底"):
+                    //     首次 OCR 后判断是否有"新文字" (旧 blocks 没有的 text)
+                    //     - 是新文字 → 用新数据继续
+                    //     - 不是 → 再 sleep 3s 再 OCR 一次 (兜底), 最多 2 次共 6s
+                    //   bug 修复: 之前转完文字直接用旧 blocks → LLM 收到"转文字刃3\""乱文本
+                    let old_block_texts: std::collections::HashSet<String> =
+                        blocks.iter().map(|b| b.text.clone()).collect();
+                    let mut last_new_cap = None;
+                    let mut last_new_blocks = None;
+                    let mut has_new_text = false;
+                    for retry in 0..2 {
+                        std::thread::sleep(std::time::Duration::from_millis(3000));
+                        crate::runtime_log::info(&format!(
+                            "[watcher] 步骤4.5: 转文字后第 {} 次截图 + OCR (等 {}ms 后)",
+                            retry + 1,
+                            (retry + 1) * 3000
+                        ));
+                        match crate::capture::capture_window(hwnd) {
+                            Ok(new_cap) => {
+                                // 重新算 roi_bgr (跟步骤 4 一样的 ROI 拼接)
+                                let mut new_roi_bgr = Vec::with_capacity((roi_w * ocr_h * 3) as usize);
+                                for y in ocr_top..(ocr_top + TITLE_BAND_H).min(roi.bottom) {
+                                    let row_start = ((y * w + roi.left) * 3) as usize;
+                                    let row_end = row_start + (roi_w * 3) as usize;
+                                    new_roi_bgr.extend_from_slice(&new_cap.bgr[row_start..row_end]);
+                                }
+                                for y in split_y..roi.bottom {
+                                    let row_start = ((y * w + roi.left) * 3) as usize;
+                                    let row_end = row_start + (roi_w * 3) as usize;
+                                    new_roi_bgr.extend_from_slice(&new_cap.bgr[row_start..row_end]);
+                                }
+
+                                match crate::ocr::ocr_run(&new_roi_bgr, roi_w, ocr_h) {
+                                    Ok(new_blocks) => {
+                                        // 判断是否出现旧 blocks 没有的文字
+                                        let new_text_count = new_blocks.iter()
+                                            .filter(|b| !old_block_texts.contains(&b.text) && !b.text.is_empty())
+                                            .count();
+                                        crate::runtime_log::info(&format!(
+                                            "[watcher] 步骤4.5: 第 {} 次 OCR {} blocks ({} 个新文字)",
+                                            retry + 1, new_blocks.len(), new_text_count
+                                        ));
+                                        last_new_cap = Some(new_cap);
+                                        last_new_blocks = Some(new_blocks);
+                                        if new_text_count > 0 {
+                                            has_new_text = true;
+                                            break; // 已有新文字, 跳出
+                                        }
+                                    }
+                                    Err(e) => {
+                                        crate::runtime_log::warn(&format!(
+                                            "[watcher] 步骤4.5: 第 {} 次 OCR 失败: {}",
+                                            retry + 1, e
+                                        ));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                crate::runtime_log::warn(&format!(
+                                    "[watcher] 步骤4.5: 第 {} 次截图失败: {}",
+                                    retry + 1, e
+                                ));
+                            }
+                        }
+                    }
+                    // v5.26 (老板 8/31 21:50+ 拍板): 转文字后没拿到新文字必须直接中止本轮
+                    //   老板反馈 "没有正确OCR提取文字-没有回复, 而是一次又一次点击语音转换文字-反而取消了语音转换"
+                    //   旧逻辑: 即使 has_new_text=false 也用 last_new_blocks (没新文字) 继续走步骤 5
+                    //     → LLM 收到旧 blocks 里的 "转文字刃3"" 乱文本
+                    //     → 还有可能 fire 二次触发 → 步骤 4.5 又扫到声波 → 又一次右键转文字
+                    //     → 第二次右键菜单项变了 ("取消转文字"), 反而把已转好的文字状态搞坏了
+                    //   新逻辑: 没拿到新文字 → 跳过整个流程 (return Err), 不发回复, 不污染窗口
+                    if !has_new_text {
+                        crate::runtime_log::warn(
+                            "[watcher] 步骤4.5: 转文字后 2 次 OCR 都没拿到新文字, 中止本轮 (避免二次右键转文字取消已转内容)"
+                        );
+                        return Err("语音转文字后 OCR 未拿到新文字, 中止本轮".to_string());
+                    }
+                    if let Some(new_cap) = last_new_cap {
+                        cap = new_cap;
+                        crate::runtime_log::info(&format!(
+                            "[watcher] 步骤4.5: 采用新截图 (has_new_text={})", has_new_text
+                        ));
+                    }
+                    if let Some(new_blocks) = last_new_blocks {
+                        blocks = new_blocks;
+                    }
                 }
             } else {
-                crate::runtime_log::info(&format!("[watcher] 步骤4.5: 无 voice icon (chat content [{},{}] 内没找到), 跳过", chat_top, chat_bottom));
+                // v5.21 (老板 19:37+ 拍板): 改用 voice_scan_area 描述 (左下 25%)
+                crate::runtime_log::info(&format!(
+                    "[watcher] 步骤4.5: 无 voice icon (chat peer 左下 25% y=[{},{}] x=[{},{}] 内没找到), 跳过",
+                    voice_scan_area.top,
+                    voice_scan_area.bottom,
+                    voice_scan_area.left,
+                    voice_scan_area.left + (voice_scan_area.right - voice_scan_area.left) / 2
+                ));
             }
         } else {
             crate::runtime_log::warn("[watcher] 步骤4.5: 模板打开失败");
@@ -496,23 +837,168 @@ fn process_one_round(
 
     // 5) 提取"对方最新一条" (颜色判断 v3.1)
     crate::runtime_log::info("[watcher] 步骤5: extract_peer_latest_line");
-    let mut peer_latest = extract_peer_latest_line(&blocks, &cap.bgr, w, h);
+    let mut peer_latest = extract_peer_latest_line(&blocks, &cap.bgr, w, h, roi.bottom);
     let mut vision_used = false;
+    // A11-A(老板 9/2 17:15 拍板 "看图直答"): 图片气泡 PNG 直传主 LLM (不再先喂 vision 拿描述)
+    let mut bubble_png_for_llm: Option<Vec<u8>> = None;
 
-    // 5.5) 视觉 AI 兜底 (v5.2.3 老板 8/25 14:07+ 拍 A, 对标 .NET L565-610)
-    //      OCR 空 / 提取不到对方文字 → 纯图/表情包消息 → vision LLM 描述图片拼 userText
-    if peer_latest.is_empty() {
-        crate::runtime_log::info("[watcher] 步骤5.5: OCR 没文字, 走视觉 AI 兜底 (图片/表情包)");
-        // 提前拿 chat title (nav bar, 对标 .NET L576-583: Y<30 && X<350)
-        // 老板 8/25 17:30+ 拍板 A: 用 roi.top 动态值代替硬编码 25
-        let vision_title = extract_chat_title(&blocks, roi.top);
+    // 5.5) 视觉 AI 兜底 — 对齐 .NET ClientWatcher.cs:565-620 (老板 8/30 01:35 拍板 "按 .NET 方法对齐")
+    //
+    //   .NET 原版:
+    //     if (string.IsNullOrWhiteSpace(ocr.Text))        // 整张 chat area 一个字都没有
+    //       → 取 title (TextBlocks 过滤 Y<30 && X<350)
+    //       → if (!IsChatInWhitelist(title)) return;      // 白名单准入, 防群里误发
+    //       → IncomingMessage{ MessageType="image", Content="[表情包/图片]", ImagePath=chatArea裁剪图 }
+    //       → vision 描述;  vision 失败 → fallback OCR
+    //
+    //   跟旧 Rust 版的 4 点差异 (本次全部对齐):
+    //     1) 判定: 旧 peer_latest.is_empty() (提取不到"对方最新一条") → 改"聊天区无任何文字块"
+    //        注: .NET 判定极严 — 聊天区有历史文字就不走 vision。这是 .NET 原版行为, 照搬。
+    //     2) 传图: 旧整窗 953x777 → 改 chat area 裁剪图 (像素少 ~5 倍, vision 更快更准)
+    //     3) 准入: 旧无检查 (安全缺口) → 加黑名单 + 群聊@我 (Rust 主链路的等价准入机制)
+    //     4) 兜底: 旧 vision 失败直接 Err → 改用占位继续, 不丢消息
+    let chat_area_has_text = blocks.iter().any(|b| {
+        // 排除标题块 (步骤4.7 同款区域), 只看聊天区
+        !(b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right)
+        // A5(老板 9/2 01:25 拍板修复): 系统时间戳不算"聊天区有文字"
+        //   实测: 对方发图片 → 聊天区 OCR 只剩 "01:24" 时间戳 → 误判有文字跳过 vision
+        //   → 时间戳喂 LLM → 答非所问 + 双发 (log 01:24:16/22 两次同样 '01:24')
+        && !is_timestamp_text(&b.text)
+    });
+
+    // P11 (老板 8/30 16:14 拍板 "图片识别是否生效"): 明确标记消息类型
+    //   当前用反推 "聊天区无文字=图片", 加日志显式说出识别结论
+    //   限制: PaddleOCR 没法直接区分纯文字 / 表情包 / 静态图片气泡,
+    //   只看 "OCR 是否能识别出文字" 来反推
+    let message_type = if !chat_area_has_text {
+        "picture"
+    } else if blocks.iter().filter(|b| b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right).count() >= 2 {
+        "mixed (title + body)"  // nav 区有 ≥2 块说明标题完整 + 聊天有字
+    } else {
+        "text"
+    };
+    crate::runtime_log::info(&format!(
+        "[watcher] 步骤5: 消息类型识别 = {} (chat_area_has_text={}, total_blocks={}, nav_blocks={})",
+        message_type, chat_area_has_text, blocks.len(), nav_blocks.len()
+    ));
+
+    // A8(老板 9/2 12:16 拍板 "发图片没有识别到是图片, 按无有效文本跳过了"):
+    //   旧条件只有 "聊天区无任何文字" 才走 vision → 但聊天区常残留**我们自己的历史回复文字**
+    //   → has_text=true 跳过 5.5 → 对方最新一条是图片(无文字) → peer_latest="" → 被 A4 空文本守卫 SKIP
+    //   runtime.log 12:11:43 / 12:15:08 实测三连: empty_user_text (OCR 无对方有效文本)
+    //   修: 提取不到"对方文字"(peer_latest 空) 同样进 vision 兜底 — 图里有描述就组 "[图片消息]" 回复
+    if !chat_area_has_text || peer_latest.is_empty() {
+        crate::runtime_log::info(&format!(
+            "[watcher] 步骤5.5: 无对方有效文字 (has_text={}, peer空={}), 走视觉 AI 兜底 (A8)",
+            chat_area_has_text, peer_latest.is_empty()
+        ));
+        // 老板 8/28 07:12+ E4: vision 阶段独立发布 (用 ScreenReading, 因为 chat 拿到前就发了)
+        STATUS.publish(BotStage::ScreenReading, "", "正在识别图片...");
+        // P6 (老板 8/30 13:18 拍板 A): 标题兜底
+        //   图片消息聊天区无文字 → nav_blocks 为空 → extract_chat_title 返回空
+        //   → 若无兜底, 5.5 会在"拿不到 chat title"处直接放弃, 图片消息仍处理不了。
+        //   同一个会话标题不变, 用上次成功拿到的标题兜底。
+        let raw_title = extract_chat_title(&nav_blocks, roi.top);
+        let vision_title = if raw_title.is_empty() {
+            let fallback = LAST_CHAT_TITLE
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .unwrap_or_default();
+            if !fallback.is_empty() {
+                crate::runtime_log::info(&format!(
+                    "[watcher] 步骤5.5: nav 区无标题 (图片消息), 用上次会话标题兜底 '{}'",
+                    fallback
+                ));
+            }
+            fallback
+        } else {
+            raw_title
+        };
         if vision_title.is_empty() {
-            crate::runtime_log::warn("[watcher] 步骤5.5: vision 拿不到 chat title, 跳过");
+            crate::runtime_log::warn("[watcher] 步骤5.5: vision 拿不到 chat title (含兜底), 跳过");
             return Err("找不到对方消息 (可能都是自己的)".to_string());
         }
-        // 截图 → JPEG bytes → vision describe
-        match cap_to_jpeg_bytes(&cap) {
+
+        // 对齐 .NET IsChatInWhitelist 的防误发目的。
+        //   注: Rust 的 whitelist::is_in_whitelist 查的是"有无配置自动回复", 跟 .NET 的
+        //   "准入白名单"语义不同 — 照搬会导致"没配自动回复的人发图片不回、发文字却回"。
+        //   故用 Rust 主链路自身的等价准入: 黑名单 + 群聊必须@我 (同步骤6/7 文本链路逻辑)。
+        if crate::whitelist::is_in_blacklist(&vision_title) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤5.5: chat='{}' 在黑名单, 跳过 (对齐 .NET 白名单防误发)", vision_title
+            ));
+            return Err(format!("在黑名单, 跳过"));
+        }
+        // 群聊 @我检测: 跟步骤7 同一套本地函数 (watcher.rs L715/L723), 不是 whitelist 模块
+        if is_group_chat(&vision_title) {
+            let my_nick = crate::whitelist::get_my_nickname();
+            if my_nick.is_empty() {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤5.5: 群聊 '{}' 但未配置 my_nickname, 跳过", vision_title
+                ));
+                crate::stats::record_group_skip();
+                return Err(format!("群聊未配置我的昵称, 跳过"));
+            }
+            if !is_mentioned(&blocks, &my_nick) {
+                // 群聊必须 @我; 聊天区无文字时 OCR 拿不到 @内容 → 跳过 (防误发, 宁可不回不乱发)
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤5.5: 群聊 '{}' 未 @我 ('{}'), 跳过 (防误发)", vision_title, my_nick
+                ));
+                crate::stats::record_group_skip();
+                return Err(format!("群聊未@我, 跳过"));
+            }
+            crate::runtime_log::info(&format!(
+                "[watcher] 步骤5.5: 群聊 '{}' 检测到 @我 ('{}'), 继续", vision_title, my_nick
+            ));
+        }
+
+        // A8-A(老板 9/2 12:24 拍板 A): 气泡正向检测优先 — detect_peer_image_bubble
+        //   (三通道 Canny 找对方侧图片气泡, v5.12 移植自 .NET) 精确裁气泡喂 vision;
+        //   找不到气泡 → 退回整 chat area vision 兜底 (旧路径)。
+        //   日志 WARN 级 — release 版 info 不落盘, 复测需可实证检测耗时/命中与否。
+        let bd_sw = std::time::Instant::now();
+        let peer_bubble = crate::image_detect::detect_peer_image_bubble(
+            &cap.bgr, w, h,
+            crate::image_detect::ChatArea {
+                left: roi.left,
+                right: roi.right,
+                top: roi.top,
+                bottom: roi.bottom,
+            }
+        );
+        let bubble_found = peer_bubble.is_some();
+        crate::runtime_log::warn(&format!(
+            "[watcher] 步骤5.5 气泡检测: found={} 耗时={}ms{}",
+            bubble_found, bd_sw.elapsed().as_millis(),
+            peer_bubble.as_ref().map(|b| format!(" rect=({},{}) {}x{}", b.rect.0, b.rect.1, b.rect.2, b.rect.3)).unwrap_or_default()
+        ));
+        if let Some(bubble) = peer_bubble {
+            // A11-A(老板 9/2 17:15 拍板 "看图直答"): 不再先喂 vision 拿 30 字描述再转述,
+            //   气泡 PNG 直接传给主 LLM (content 数组 image_url, 服务端 qwen3.8-flash 原生多模态).
+            //   主 LLM 带图失败时 reply_pipeline::call_llm 自动退回 vision 描述两跳兜底.
+            peer_latest = "[图片消息]".to_string();
+            vision_used = true;
+            bubble_png_for_llm = Some(bubble.png_bytes.clone());
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤5.5 OK: 气泡 PNG {} bytes 直传主 LLM (A11-A 看图直答, 省 vision 描述一跳)",
+                bubble.png_bytes.len()
+            ));
+        }
+        // 气泡未找到 → 整 chat area vision 兜底 (旧 A8 路径); 气泡找到已处理则跳过
+        if !vision_used {
+        // 截 chat area ROI → JPEG bytes → vision describe
+        // 对齐 .NET L541: chatAreaRoiBgr = new Mat(bgr, new Rect(roiInfo.LeftX, 0, w, h2))
+        let rx = (roi.left.max(0) as u32).min(cap.width.saturating_sub(1));
+        let ry = 0u32;
+        let rw = ((roi.right.max(0) as u32).min(cap.width)).saturating_sub(rx);
+        let rh = ((roi.bottom.max(0) as u32).min(cap.height)).saturating_sub(ry);
+        match cap_roi_to_jpeg_bytes(&cap, rx, ry, rw, rh) {
             Ok(jpeg) => {
+                crate::runtime_log::info(&format!(
+                    "[watcher] 步骤5.5: chat area ROI ({},{}) {}x{} → JPEG {} bytes (对齐 .NET 裁图, 非整窗)",
+                    rx, ry, rw, rh, jpeg.len()
+                ));
                 match crate::vision::describe_image(
                     &jpeg,
                     "这是微信聊天窗口截图。请用 30 字以内描述最新一条对方发来的图片或表情包内容。",
@@ -523,34 +1009,144 @@ fn process_one_round(
                         vision_used = true;
                         crate::runtime_log::info(&format!("[watcher] 步骤5.5 OK: vision 描述='{}'", desc.trim()));
                     }
+                    // 对齐 .NET L194-216: vision 不可用 → fallback, 不直接丢弃消息
+                    //   .NET 是再 OCR 一次 ImagePath; Rust 步骤4 已 OCR 过整图且确认无文字,
+                    //   重 OCR 无意义 → 用占位继续走 pipeline (让 LLM 至少能回一句, 不丢消息)
                     Ok(_) => {
-                        crate::runtime_log::warn("[watcher] 步骤5.5: vision 返回空, 跳过");
-                        return Err("图片消息 vision 描述为空".to_string());
+                        crate::runtime_log::warn("[watcher] 步骤5.5: vision 返回空, 用占位继续 (对齐 .NET fallback)");
+                        peer_latest = "[图片消息]".to_string();
+                        vision_used = true;
                     }
                     Err(e) => {
-                        crate::runtime_log::warn(&format!("[watcher] 步骤5.5: vision 失败: {}, 跳过", e));
-                        return Err(format!("vision 失败: {}", e));
+                        crate::runtime_log::warn(&format!("[watcher] 步骤5.5: vision 失败: {}, 用占位继续", e));
+                        peer_latest = "[图片消息]".to_string();
+                        vision_used = true;
                     }
                 }
             }
             Err(e) => {
-                crate::runtime_log::warn(&format!("[watcher] 步骤5.5: 截图转 JPEG 失败: {}", e));
-                return Err(format!("截图转 JPEG 失败: {}", e));
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤5.5: chat area 转 JPEG 失败 ({}), 回退整窗截图", e
+                ));
+                match cap_to_jpeg_bytes(&cap) {
+                    Ok(jpeg) => match crate::vision::describe_image(
+                        &jpeg,
+                        "这是微信聊天窗口截图。请用 30 字以内描述最新一条对方发来的图片或表情包内容。",
+                        100,
+                    ) {
+                        Ok(desc) if !desc.trim().is_empty() => {
+                            peer_latest = format!("[图片消息] {}", desc.trim());
+                            vision_used = true;
+                        }
+                        _ => {
+                            peer_latest = "[图片消息]".to_string();
+                            vision_used = true;
+                        }
+                    },
+                    Err(e2) => {
+                        crate::runtime_log::warn(&format!("[watcher] 步骤5.5: 整窗兜底也失败: {}", e2));
+                        return Err(format!("截图转 JPEG 失败: {}", e2));
+                    }
+                }
             }
         }
+        } // A8-A: if !vision_used (整区 vision 兜底) 结束
     } else {
         crate::runtime_log::info(&format!("[watcher] 步骤5 OK: peer_latest='{}'", peer_latest));
+
+        // v5.12 (老板 8/31 15:48+ 拍板): 文字 + 图片混合时, 主动找图片气泡轮廓 (抄 .NET DetectPeerImageBubble L934)
+        //   .NET 版在 chat area 有文字时也调 DetectPeerImageBubble, 找到 imageRoi 喂 vision
+        //   Rust 之前只走纯 text (peer_latest), 文字消息里夹图片气泡就漏识别
+        //   这里补: 即使 chat_area_has_text 也跑一次 detect_peer_image_bubble,
+        //          找到 → vision 也喂图 → ReplyPipeline 把图片描述拼 user_text
+        if !peer_latest.is_empty() {
+            let peer_bubble = crate::image_detect::detect_peer_image_bubble(
+                &cap.bgr, w, h,
+                crate::image_detect::ChatArea {
+                    left: roi.left,
+                    right: roi.right,
+                    top: roi.top,
+                    bottom: roi.bottom,
+                }
+            );
+            if let Some(bubble) = peer_bubble {
+                // A11-A(老板 9/2 17:15 拍板 "看图直答"): 文字+图片混合 — 跳过 vision 描述,
+                //   气泡 PNG 直传主 LLM (peer_latest 保留文字 + [配图] 占位)
+                crate::runtime_log::info(&format!(
+                    "[watcher] 步骤5.6: 文字+图片混合, 找到图片气泡 rect=({},{}) {}x{}, PNG 直传主 LLM (A11-A)",
+                    bubble.rect.0, bubble.rect.1, bubble.rect.2, bubble.rect.3
+                ));
+                peer_latest = format!("{}\n[配图]", peer_latest);
+                bubble_png_for_llm = Some(bubble.png_bytes.clone());
+            }
+        }
     }
 
     // 6) 提取 chat title (老板 8/25 17:30+ 拍板 A: 用 roi.top 动态阈值, 对标 .NET ExtractChatTitle L1093 titleYMax=info.TopY)
     //    v5.3.8 老板 8/27 00:46+ 拍板: 删防抖 (用户连发同内容会漏回复), 2 轮内部由 row1_hash 退出机制接管
+    //    v5.4.4 (老板 8/29 11:44+ 拍板 D): nav_blocks 来自 4.7 纯过滤 (无二次 OCR), extract_chat_title 的 Y/X filter 保留为防御性二次校验
     let chat_title = if vision_used {
         // vision 路径已提前拿过 title (nav bar)
-        extract_chat_title(&blocks, roi.top)
+        extract_chat_title(&nav_blocks, roi.top)
     } else {
-        extract_chat_title(&blocks, roi.top)
+        extract_chat_title(&nav_blocks, roi.top)
     };
-    crate::runtime_log::info(&format!("[watcher] 步骤6: chat_title='{}' (roi.top={})", chat_title, roi.top));
+
+    // A12-2A(老板 9/2 18:13 拍板): OCR 标题杂质归一化 — 单点收口
+    //   runtime.log 17:01:10 实锤 '李女士目、'; contains 白名单侥幸过, 但 history/profile/
+    //   context/save_last_reply 5 个持久化 key 按原始标题分裂 (画像断层+死循环防线减弱)
+    //   归一后再进 LAST_CHAT_TITLE 缓存 / 黑名单 / 群聊检测 / pipeline / 前端显示, 全链路统一
+    let chat_title = crate::whitelist::canonical_chat_title(&chat_title);
+
+    // P6: 记住本次成功拿到的标题, 供后续图片消息 (nav 区无文字) 兜底
+    // 仅缓存真实标题, 不缓存 '?' 之类的占位符
+    if !chat_title.is_empty() && chat_title != "?" {
+        if let Ok(mut guard) = LAST_CHAT_TITLE.lock() {
+            if guard.as_deref() != Some(chat_title.as_str()) {
+                crate::runtime_log::debug(&format!(
+                    "[watcher] 步骤6: 缓存 chat title 供图片消息兜底 '{}'", chat_title
+                ));
+                *guard = Some(chat_title.clone());
+            }
+        }
+    }
+
+    crate::runtime_log::info(&format!("[watcher] 步骤6: chat_title='{}' (v5.4.4 整图过滤, nav_blocks={} 个)", chat_title, nav_blocks.len()));
+
+    // v5.17 (老板 8/31 18:10+ 拍板 B): OCR peer_latest vs 上次 LLM reply 比对剔除死循环
+    //   sample_bubble_color 修了颜色判断 (v5.16), 但 OCR bbox 仍可能漏判 AI 自己的绿色气泡,
+    //   runtime.log 18:08:28 实测: peer_latest='您好,有什么可以帮您?' (LLM 自己的回复)
+    //   这里再补最后一道防线: 把 OCR 提取的文本与"该 chat 上次 LLM 回复"对比,
+    //   包含关系就跳过本轮 (返回 Err 让 loop 静默)
+    //   A27 逐气泡加固: 拆条 (D6) 后 OCR 可能只读到第 2/3 条气泡, 跟整条 last_reply
+    //   比对不上 → 每条气泡发送时单独登记 (save_sent_bubble), 这里逐条双向包含比对
+    if !peer_latest.is_empty() {
+        let trimmed_peer = peer_latest.trim();
+        // 防线 1: 整条 last_reply (v5.17 原有)
+        if let Ok(Some(last_reply)) = crate::history_store::HISTORY.load_last_reply(&chat_title) {
+            // 双向包含: OCR 文本包含 reply 子串 或 reply 包含 OCR 文本 (短 OCR 漏字)
+            let trimmed_reply = last_reply.trim();
+            if !trimmed_reply.is_empty()
+                && (trimmed_peer.contains(trimmed_reply) || trimmed_reply.contains(trimmed_peer))
+            {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] v5.17 死循环剔除: chat='{}' peer_latest='{}' == 上次 LLM reply '{}' → 跳过本轮",
+                    chat_title, trimmed_peer, trimmed_reply
+                ));
+                return Err(format!("peer_latest matches last LLM reply (死循环剔除): {}", trimmed_reply));
+            }
+        }
+        // 防线 2 (A27): 逐气泡 — 最近 8 条已发送气泡任一命中即剔除
+        if let Ok(bubbles) = crate::history_store::HISTORY.load_recent_sent_bubbles(&chat_title) {
+            if crate::reply_pace::ocr_matches_any_bubble(trimmed_peer, &bubbles) {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] A27 逐气泡死循环剔除: chat='{}' peer_latest='{}' 命中最近已发送气泡 → 跳过本轮",
+                    chat_title, trimmed_peer
+                ));
+                return Err(format!("peer_latest matches own sent bubble (逐气泡死循环剔除): {}", trimmed_peer));
+            }
+        }
+    }
 
     // 7) pipeline 处理 (名单→dedup→KB→RAG→LLM→300→dead-loop→history)
     // v5.3 老板 8/25 17:45+ 拍板: 黑名单先查 + 群聊 @我检测, 命中直接 skip
@@ -558,7 +1154,9 @@ fn process_one_round(
     if crate::whitelist::is_in_blacklist(&chat_title) {
         crate::runtime_log::warn(&format!("[watcher] chat='{}' 在黑名单, skip (老板 8/25 17:45+ 拍板 v5.3)", chat_title));
         crate::stats::record_blacklist_skip();
-        return Err(format!("chat '{}' 在黑名单, skip", chat_title));
+        // 老板 8/28 07:12+ 拍板: 在 Err 前 publish 带 chat 的 Skipped, 让事件流显示联系人
+        STATUS.publish(BotStage::Skipped, chat_title.clone(), "在黑名单, 跳过".to_string());
+        return Err(format!("在黑名单, 跳过"));
     }
     // 群聊 @我检测: chat_title 含"群"字 → 群聊模式, 必须 OCR 消息区有 "@我的昵称" 才回
     if is_group_chat(&chat_title) {
@@ -566,26 +1164,31 @@ fn process_one_round(
         if my_nick.is_empty() {
             crate::runtime_log::warn(&format!("[watcher] 群聊 '{}' 但未配置 my_nickname, skip (老板 8/25 17:45+ 拍板 v5.3)", chat_title));
             crate::stats::record_group_skip();
-            return Err(format!("群聊 '{}' 未配置 my_nickname, skip", chat_title));
+            STATUS.publish(BotStage::Skipped, chat_title.clone(), "群聊未配置我的昵称, 跳过".to_string());
+            return Err(format!("群聊未配置我的昵称, 跳过"));
         }
         if !is_mentioned(&blocks, &my_nick) {
             crate::runtime_log::info(&format!("[watcher] 群聊 '{}' 未 @我 ('{}'), skip (老板 8/25 17:45+ 拍板 v5.3)", chat_title, my_nick));
             crate::stats::record_group_skip();
-            return Err(format!("群聊 '{}' 未 @我, skip", chat_title));
+            STATUS.publish(BotStage::Skipped, chat_title.clone(), "群聊未@我, 跳过".to_string());
+            return Err(format!("群聊未@我, 跳过"));
         }
         crate::runtime_log::info(&format!("[watcher] 群聊 '{}' 检测到 @我 ('{}'), 继续", chat_title, my_nick));
     }
-    let result = pipeline.process(&chat_title, &peer_latest, None);
+    let result = pipeline.process(&chat_title, &peer_latest, bubble_png_for_llm.as_deref());
     crate::runtime_log::info(&format!(
         "[watcher] 步骤8: pipeline action={} reason='{}' confidence={:.2} latency={}ms",
         result.action, result.reason, result.confidence, result.latency_ms
     ));
     if result.action == "skip" || result.action == "block" {
-        return Err(format!("pipeline: {}", result.reason));
+        // 老板 8/28 07:12+ 拍板: 规则跳过的原因给前端看, 但去英文内部术语
+        STATUS.publish(BotStage::Skipped, chat_title.clone(), format!("规则跳过: {}", pipeline_reason_zh(&result.reason)));
+        return Err(format!("规则: {}", pipeline_reason_zh(&result.reason)));
     }
     if result.action == "dead_loop" {
         crate::stats::record_dead_loop();
-        return Err("dead_loop_detected".to_string());
+        STATUS.publish(BotStage::Skipped, chat_title.clone(), "检测到死循环, 已暂停自动回复".to_string());
+        return Err("检测到死循环, 已暂停自动回复".to_string());
     }
     if result.action == "kb_direct" {
         crate::stats::record_kb_hit();
@@ -594,29 +1197,85 @@ fn process_one_round(
     // 9) 发送 (input box 定位 + 剪贴板 + Ctrl+V + Enter)
     //    老板 8/27 17:14+ P0: 先剥离 [SEND_FILE:...]/[SEND_IMAGE:...] 标记,
     //    文字发送后逐个发素材文件 (之前标记无人执行 → 素材功能瘫痪)
+    //    A27 (拍板 D8+D6): 节奏 + 拆条 — 25~90 字回复拆 2~3 条气泡依次发送;
+    //      首条按 reply_pace 挡位打字延迟, 并保证从对方消息可见 (本轮开始) 起 ≥2s (秒回禁令);
+    //      后续气泡间隔 1.5~3s 随机; 每条气泡发送后登记 sent_bubble (逐气泡回环加固);
+    //      睡眠前后对触发器 fire 计数做差, 观测等待期间的排队消息
+    //      (架构串行: mpsc 队列 + PROCESS_LOCK, 睡眠不吞消息, 只是延迟处理)
+    let reply_text = result.reply.clone().unwrap_or_default();
     let (clean_text, media_refs) = crate::ai::extract_media_refs(&reply_text);
-    let send_text = if clean_text.is_empty() && !media_refs.is_empty() {
-        "(给您发了一份资料, 请查收~)" // 纯素材无文字时给一句垫场话
+    let send_text: String = if clean_text.is_empty() && !media_refs.is_empty() {
+        "(给您发了一份资料, 请查收~)".to_string() // 纯素材无文字时给一句垫场话
     } else {
-        &clean_text
+        clean_text
     };
-    if send_text.is_empty() {
+    if send_text.trim().is_empty() {
         crate::runtime_log::warn("[watcher] 步骤9 FAIL: 回复内容为空");
         return Err("回复内容为空".to_string());
     }
-    crate::runtime_log::info(&format!("[watcher] 步骤9: send_reply_to_wechat '{}' media_refs={:?}", send_text, media_refs));
-    send_reply_to_wechat(hwnd, send_text)?;
-    crate::runtime_log::info("[watcher] 步骤9 OK: 已发送");
+    let bubbles = crate::reply_pace::split_bubbles(&send_text);
+    // 首条延迟 = max(pace 打字延迟, 秒回禁令剩余额度 2000ms - 本轮已耗时)
+    let elapsed_ms = round_start.elapsed().as_millis() as u64;
+    let pace_delay = crate::reply_pace::compute_send_delay_ms(&send_text);
+    let first_delay = pace_delay.max(2000u64.saturating_sub(elapsed_ms));
+    crate::runtime_log::info(&format!(
+        "[watcher] 步骤9: 拆条 {} 条 (reply {} 字, pace={}, 首条延迟 {}ms, media_refs={:?})",
+        bubbles.len(), send_text.chars().count(),
+        crate::reply_pace::get_pace(), first_delay, media_refs
+    ));
+    let fires_before = trigger_fires_total();
+    for (i, bubble) in bubbles.iter().enumerate() {
+        let delay_ms = if i == 0 { first_delay } else { crate::reply_pace::bubble_gap_ms() };
+        if delay_ms > 0 {
+            crate::runtime_log::info(&format!(
+                "[watcher] 步骤9: 气泡 {}/{} 发送前等待 {}ms",
+                i + 1, bubbles.len(), delay_ms
+            ));
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            // 排队观测: 睡眠期间新触发的 fire 计数差 (事件进 mpsc 队列, 不会被吞)
+            let queued = trigger_fires_total() - fires_before;
+            if queued > 0 {
+                crate::runtime_log::info(&format!(
+                    "[watcher] 步骤9: 发送等待期间新增触发 {} 次, 已在 mpsc 队列排队 (PROCESS_LOCK 串行处理)",
+                    queued
+                ));
+            }
+        }
+        // v5.31 P1-4 重试逻辑抽成 send_with_retry (A27 拆条后每条气泡都要走一遍)
+        send_with_retry(hwnd, bubble)?;
+        // A27: 逐气泡登记 (回环加固 — OCR 下轮读到任一条都能被防线 2 剔除)
+        if let Err(e) = crate::history_store::HISTORY.save_sent_bubble(&chat_title, bubble) {
+            crate::runtime_log::warn(&format!("[watcher] 步骤9: save_sent_bubble 失败 (不影响发送): {}", e));
+        }
+        crate::runtime_log::info(&format!(
+            "[watcher] 步骤9 OK: 气泡 {}/{} 已发送 '{}'",
+            i + 1, bubbles.len(), bubble
+        ));
+    }
 
     // 9.5) 发送素材文件/图片 (老板 8/27 17:14+ 拍板: 素材 = AI 按需发给用户的文件)
     for mref in &media_refs {
+        // A33 双库末闸 (老板 9/4 拍板: 物理隔绝"学习素材误发客户", 绝对不允许发生):
+        // 只放行发送库 (data/media_send/) 在册素材, 学习库/编造路径一律拦截
+        if !crate::media::is_sendable_ref(mref) {
+            crate::runtime_log::warn(&format!("[watcher] 步骤9.5 末闸拦截非发送库素材: {}", mref));
+            continue;
+        }
         let abs_path = crate::screenshot::data_path(mref);
         if !abs_path.exists() {
             crate::runtime_log::warn(&format!("[watcher] 步骤9.5: 素材不存在 {}, skip", abs_path.display()));
             continue;
         }
         let abs_str = abs_path.to_string_lossy().to_string();
-        let send_result = if mref.contains(":image") || abs_str.ends_with(".png") || abs_str.ends_with(".jpg") || abs_str.ends_with(".jpeg") {
+        let file_name = abs_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| abs_str.clone());
+        let is_image = mref.contains(":image")
+            || abs_str.ends_with(".png")
+            || abs_str.ends_with(".jpg")
+            || abs_str.ends_with(".jpeg");
+        let send_result = if is_image {
             crate::input::send_image(&abs_str)
         } else {
             crate::input::send_file(&[&abs_str])
@@ -624,6 +1283,20 @@ fn process_one_round(
         match send_result {
             Ok(_) => {
                 crate::runtime_log::info(&format!("[watcher] 步骤9.5 OK: 已发素材 {}", abs_path.display()));
+                // 老板 8/28 07:12+ E5/E6: 素材发送成功后发布 (chat_title 在外层 scope)
+                if is_image {
+                    STATUS.publish(
+                        BotStage::ImageSent,
+                        chat_title.clone(),
+                        format!("图片已发送: {}", file_name),
+                    );
+                } else {
+                    STATUS.publish(
+                        BotStage::FileSent,
+                        chat_title.clone(),
+                        format!("文件已发送: {}", file_name),
+                    );
+                }
                 std::thread::sleep(std::time::Duration::from_millis(400));
             }
             Err(e) => crate::runtime_log::warn(&format!("[watcher] 步骤9.5 FAIL: 素材 {} 发送失败: {}", abs_path.display(), e)),
@@ -644,6 +1317,41 @@ fn process_one_round(
 /// WindowCapture (BGR) → JPEG bytes (vision 输入用)
 /// 老板 8/27 17:14+ 指出: 之前 capture.rs R/B 互换 bug 使 cap.bgr 实际是 RGB,
 /// 这里直接塞 RgbImage 恰好正确 (老板说的"反色手法")。通道修复后这里必须 swap 补偿
+/// P3 (老板 8/30 01:35 拍板 "按 .NET 方法对齐"): 裁 chat area ROI 转 JPEG
+/// 对齐 .NET ClientWatcher.cs:541 — chatAreaRoiBgr = new Mat(bgr, new Rect(roiInfo.LeftX, 0, w, h2))
+///
+/// 旧版传**整窗** 953x777, 里面塞满侧边栏/输入框/历史消息 → 像素多 ~5 倍,
+///   既拖慢 vision 推理, 又给模型一堆跟"最新一张图"无关的干扰。
+/// 对齐后只传聊天区, 像素量降到约 1/5。
+fn cap_roi_to_jpeg_bytes(
+    cap: &crate::capture::WindowCapture,
+    x0: u32, y0: u32, rw: u32, rh: u32,
+) -> Result<Vec<u8>, String> {
+    if rw == 0 || rh == 0 {
+        return Err(format!("ROI 尺寸异常 {}x{}", rw, rh));
+    }
+    if x0 + rw > cap.width || y0 + rh > cap.height {
+        return Err(format!(
+            "ROI 越界 ({},{}) {}x{} > cap {}x{}", x0, y0, rw, rh, cap.width, cap.height
+        ));
+    }
+    let cw = cap.width;
+    let mut rgb = Vec::with_capacity((rw * rh * 3) as usize);
+    for y in y0..(y0 + rh) {
+        for x in x0..(x0 + rw) {
+            let o = ((y * cw + x) * 3) as usize;
+            rgb.push(cap.bgr[o + 2]); // R
+            rgb.push(cap.bgr[o + 1]); // G
+            rgb.push(cap.bgr[o]);     // B
+        }
+    }
+    let img = image::RgbImage::from_raw(rw, rh, rgb).ok_or("RGB image 构造失败")?;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("JPEG encode: {}", e))?;
+    Ok(buf.into_inner())
+}
+
 fn cap_to_jpeg_bytes(cap: &crate::capture::WindowCapture) -> Result<Vec<u8>, String> {
     let mut rgb = cap.bgr.clone();
     for chunk in rgb.chunks_exact_mut(3) {
@@ -661,15 +1369,17 @@ fn cap_to_jpeg_bytes(cap: &crate::capture::WindowCapture) -> Result<Vec<u8>, Str
 /// 之前 b.y < roi_top 抓的是窗口标题栏 chrome (关闭 X + 最大化 □ 图标) → 'X4□' 乱码
 /// 微信 4.x 聊天对象名字显示在聊天区顶部 nav bar: y ∈ [roi.top, roi.top+45], x > CHAT_LIST_WIDTH
 /// (老板 8/21 15:10+ 实测 nav bar ROI = (282, 30) 279x40)
-fn extract_chat_title(blocks: &[OcrLine], roi_top: i32) -> String {
-    const CHAT_LEFT: i32 = crate::roi_detector::CHAT_LIST_WIDTH; // 311
-    const NAV_HEIGHT: i32 = 45;
-    let mut title_blocks: Vec<&OcrLine> = blocks
+/// v5.4.2 (老板 8/27 22:33+): 改用 nav bar 全宽 OCR (nav_blocks)
+///   旧实现依赖 ROI 内 blocks (ROI left=280 把 '李' 字裁掉), 现在 nav bar 单独整宽 OCR, '李先生' 完整
+/// v5.4.3 (老板 8/28 17:58+ 拍板 B): 子图 OCR 范围裁到标题区 (y∈[15,60], x∈[w*0.30, w*0.70])
+///   跳过左侧搜索框 + 右侧按钮, filter 防御性兜底
+fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32) -> String {
+    // 老板 8/28 17:58+ 拍板 B: 防御性 Y filter, 子图已按 Y+X 范围裁过, 这里再过滤一次 Y
+    let top = crate::roi_detector::CHAT_TITLE_Y_TOP;
+    let bot = crate::roi_detector::CHAT_TITLE_Y_BOTTOM;
+    let mut title_blocks: Vec<&OcrLine> = nav_blocks
         .iter()
-        .filter(|b| {
-            let cx = b.x + b.w / 2;
-            b.y >= roi_top && b.y < roi_top + NAV_HEIGHT && cx > CHAT_LEFT
-        })
+        .filter(|b| b.y >= top && b.y < bot)
         .collect();
     title_blocks.sort_by(|a, b| a.x.cmp(&b.x));
 
@@ -689,6 +1399,77 @@ fn extract_chat_title(blocks: &[OcrLine], roi_top: i32) -> String {
 /// 微信个人聊天 title = "老婆"/"老板"; 群聊 title = "群名(123)"或带"群"字
 fn is_group_chat(chat_title: &str) -> bool {
     chat_title.contains('群') || chat_title.contains("群聊") || chat_title.contains("Group")
+}
+
+/// 老板 8/28 07:12+ 拍板: 把 pipeline 内部英文 reason 翻成中文给前端事件流看
+/// (内部 reason 仍保留英文供 runtime_log/debug 用, 这里只翻译展示用文本)
+/// v5.11: 从 config.json 读 bool 开关 (缺失/解析失败 → None)
+/// 用于 use_ime_inject 等可选特性开关
+fn read_config_bool(key: &str) -> Option<bool> {
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    // 先查顶层, 再查 ai 子对象 (config.json 两种结构都兼容)
+    if let Some(b) = v.get(key).and_then(|x| x.as_bool()) {
+        return Some(b);
+    }
+    if let Some(ai) = v.get("ai") {
+        if let Some(b) = ai.get(key).and_then(|x| x.as_bool()) {
+            return Some(b);
+        }
+    }
+    None
+}
+
+fn pipeline_reason_zh(reason: &str) -> String {
+    let r = reason;
+    if r.starts_with("whitelist:") {
+        // v5.30.1 (老板 9/1 00:37+ 拍板): 拿掉英文部分, 只保留中文 + 名单数量
+        // 旧版: "不在自动回复名单 (whitelist: chat='xxx' not in auto-reply list (in 3 chats))" 英文外漏
+        // 新版: "不在自动回复名单 (共 N 个)" 或 "不在自动回复名单 (名单为空, 最严模式)"
+        //   chat 名由 STATUS.publish 的 chat_title 参数单独传 (前端事件流已展示)
+        let count_zh = if r.contains("empty (most strict") {
+            "名单为空, 最严模式".to_string()
+        } else if let Some(start) = r.find("(in ") {
+            let after = &r[start + 4..];
+            if let Some(end) = after.find(" chats)") {
+                format!("共 {} 个", &after[..end])
+            } else if let Some(end) = after.find(' ') {
+                format!("共 {} 个", &after[..end])
+            } else {
+                "?".to_string()
+            }
+        } else {
+            "?".to_string()
+        };
+        return format!("不在自动回复名单 ({})", count_zh);
+    }
+    if r.starts_with("dedup_SkipDuplicate") {
+        return "60 秒内已回复相同内容".to_string();
+    }
+    if r.starts_with("dedup_SkipCooldown") {
+        return "冷却期内, 跳过".to_string();
+    }
+    if r.starts_with("dedup_SkipShortConfirm") {
+        return "短确认跳过".to_string();
+    }
+    if r.starts_with("kb_direct:") {
+        return "知识库直接命中".to_string();
+    }
+    if r.starts_with("kb_inprompt:") {
+        return "知识库提示已加入".to_string();
+    }
+    if r.contains("llm_fallback_mock") {
+        return "AI 调用失败, 已用兜底回复".to_string();
+    }
+    if r.contains("dead_loop") {
+        return "检测到死循环, 已暂停".to_string();
+    }
+    // 兜底: 透传原 reason (避免英文术语直接外露, 至少去掉典型关键词)
+    r.replace("skip", "跳过")
+        .replace("block", "拦截")
+        .replace("pipeline", "规则")
+        .to_string()
 }
 
 /// v5.3 (老板 8/25 17:45+ 拍板): 检测 OCR blocks 里有没有 "@我的昵称"
@@ -719,8 +1500,17 @@ fn is_mentioned(blocks: &[OcrLine], my_nick: &str) -> bool {
 
 /// 发送回复到微信输入框 (对标 alpha9 WechatDemoSender.SendTextAsync L142-217)
 /// 流程: 定位 input box → 点击 → 剪贴板 → Ctrl+V → Enter
+/// P13-A 已删 (老板 8/30 22:46 拍板): 发送前 OCR 二次校验取消
+///   理由: 人类客服也这样 — 回复的是上一条问题, 新问题下一条继续回复 (事件驱动会触发第二次处理)
 fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     crate::runtime_log::info(&format!("[send] send_reply_to_wechat 内容长度={}", content.len()));
+
+    // v5.13 (老板 8/31 16:17+ 拍板): 100% 自动切换 IME
+    //   进入函数瞬间 → 切到「微客 AI 输入」(TSF 管道可用)
+    //   函数退出 / panic → guard 自动 Drop → 恢复老板原 IME
+    //   已是「微客 AI 输入」→ 跳过切换 (省 200ms)
+    //   老板工作期间无感, 不影响其他操作
+    let _ime_guard = crate::ime_switcher::ImeGuard::enter();
 
     // 1) 窗口 rect (拿绝对位置)
     let mut rect = windows::Win32::Foundation::RECT::default();
@@ -747,18 +1537,57 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     ));
 
     // 3) 真实鼠标点击 input box (SendInput)
+    //    v5.4.4 (老板 8/29 15:30+ 最优方案): 点击前最后防线 — 必须前台, 否则中止 (宁可不回复, 不乱点)
+    if unsafe { GetForegroundWindow() } != hwnd {
+        let msg = "发送前微信窗口已不在前台, 中止回复 (防乱点)".to_string();
+        crate::runtime_log::warn(&format!("[send] {}", msg));
+        return Err(msg);
+    }
     crate::input::click_at(input_x, input_y)?;
     crate::runtime_log::info("[send] 步骤3: click_at OK");
     std::thread::sleep(std::time::Duration::from_millis(300));
 
-    // 4) 剪贴板写入 (SetClipboardData CF_UNICODETEXT)
-    crate::input::set_clipboard_text(content)?;
-    crate::runtime_log::info("[send] 步骤4: set_clipboard_text OK");
-    std::thread::sleep(std::time::Duration::from_millis(100));
-
-    // 5) Ctrl+V 粘贴 (SendInput 真实键盘)
-    let paste_count = crate::input::send_paste()?;
-    crate::runtime_log::info(&format!("[send] 步骤5: send_paste OK, sent={}", paste_count));
+    // 4) v5.11 (老板 8/31 13:36 拍板): 优先 TSF 输入法注入 (抗微信风控)
+    //    路径: Rust tsf_client → 命名管道 WechatAIBotImeSubmit → WechatAIBotIme64.dll
+    //          → ITfInsertAtSelection → 当前焦点窗口
+    //    失败自动 fallback 到剪贴板 + Ctrl+V (原方案)
+    let mut injected = false;
+    let t0 = std::time::Instant::now();
+    let tsf_outcome = crate::tsf_client::submit_text_via_tsf(content);
+    let tsf_cost_ms = t0.elapsed().as_millis() as u64;
+    match &tsf_outcome {
+        crate::tsf_client::TsfResult::Committed => {
+            crate::runtime_log::info(&format!(
+                "[send] 步骤4-5: TSF DLL 注入 OK ({} 字符, 耗时 {}ms, 抗指纹)",
+                content.chars().count(),
+                tsf_cost_ms
+            ));
+            injected = true;
+        }
+        crate::tsf_client::TsfResult::Rejected(code) => {
+            crate::runtime_log::warn(&format!(
+                "[send] TSF DLL rejected: {} ({}ms) → fallback 剪贴板",
+                code, tsf_cost_ms
+            ));
+        }
+        crate::tsf_client::TsfResult::TransportError(err) => {
+            // 常见原因: DLL 未注册 / 输入法未激活 / 焦点窗口非 TSF-aware
+            crate::runtime_log::warn(&format!(
+                "[send] TSF DLL 不可用: {} ({}ms) → fallback 剪贴板",
+                err, tsf_cost_ms
+            ));
+        }
+    }
+    if !injected {
+        crate::input::set_clipboard_text(content)?;
+        crate::runtime_log::info(&format!(
+            "[send] 步骤4: set_clipboard_text OK ({} 字符, 剪贴板主路径)",
+            content.chars().count()
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let paste_count = crate::input::send_paste()?;
+        crate::runtime_log::info(&format!("[send] 步骤5: send_paste OK, sent={}", paste_count));
+    }
     std::thread::sleep(std::time::Duration::from_millis(300));
 
     // 6) Enter 发送
@@ -809,7 +1638,7 @@ mod tests {
             line("对方消息", 150, 205, 80, 20),
             line("自己回复", 150, 305, 80, 20),
         ];
-        let peer = extract_peer_latest_line(&blocks, &bgr, w, h);
+        let peer = extract_peer_latest_line(&blocks, &bgr, w, h, h);
         // 只应提取对方 (灰色, y=205)
         assert_eq!(peer, "对方消息");
     }
@@ -836,7 +1665,7 @@ mod tests {
             line("旧消息", 150, 125, 60, 20),
             line("新消息", 150, 225, 60, 20),
         ];
-        let peer = extract_peer_latest_line(&blocks, &bgr, w, h);
+        let peer = extract_peer_latest_line(&blocks, &bgr, w, h, h);
         assert_eq!(peer, "新消息");
     }
 
@@ -873,15 +1702,67 @@ mod tests {
 
     #[test]
     fn test_extract_chat_title() {
-        // 老板 8/27 16:18+ P0: 标题在 nav bar (y ∈ [roi.top, roi.top+45], x>311)
-        // chrome 按钮 (y<30) 和左侧栏 (x<311) 必须被排除
-        let blocks = vec![
-            line("X4□", 900, 10, 40, 16),          // 窗口 chrome 按钮 (y<roi.top) → 排除
-            line("折叠置顶聊天", 100, 200, 90, 15), // 左侧栏 (cx<311) → 排除
-            line("老婆", 500, 38, 30, 15),          // nav bar 聊天名 ✓
-            line("对方消息内容", 500, 205, 80, 20), // chat 内容区 (y>roi.top+45) → 排除
+        // v5.4.2 (老板 8/27 22:33+ R8): 改用 nav bar 全宽 OCR, nav_blocks 里只有 nav bar 文字
+        // 步骤 4.7 已经把 nav_blocks.y 偏移回窗口坐标 (加过 NAV_BAR_HEIGHT=32)
+        // v5.4.3 (老板 8/28 17:58+ 拍板 B): 起点改成 15, X 范围裁到中间 1/3, 跳搜索框+按钮
+        let nav_blocks = vec![
+            line("李", 270, 32, 12, 16),    // 旧 ROI 裁掉的 '李' 字, 现在保留
+            line("先生", 285, 32, 30, 16),  // nav bar '先生'
         ];
-        let title = extract_chat_title(&blocks, 30); // roi.top=30
-        assert_eq!(title, "老婆");
+        let title = extract_chat_title(&nav_blocks, 32); // roi.top=32 兼容旧调用, filter 用 CHAT_TITLE_Y_TOP=15
+        assert_eq!(title, "李先生");
+    }
+
+    /// v5.4.3 测试: 子图 OCR 起点 y=15 时的标题提取 (老板画框实测范围)
+    #[test]
+    fn test_extract_chat_title_v5_4_3() {
+        let nav_blocks = vec![
+            line("[\"飞虹北村]", 400, 15, 120, 28),  // 群名第一部分
+            line(" 美团拼好饭群", 520, 15, 130, 28), // 群名第二部分
+            line(" (94)", 650, 15, 60, 28),          // 群人数
+        ];
+        let title = extract_chat_title(&nav_blocks, 15); // roi_top=15 (CHAT_TITLE_Y_TOP)
+        assert_eq!(title, "[\"飞虹北村] 美团拼好饭群 (94)");
+    }
+
+    /// v5.4.3 测试: filter 跳过 nav bar 外文字块 (防御性兜底)
+    #[test]
+    fn test_extract_chat_title_filter_y_range() {
+        let nav_blocks = vec![
+            line("正确标题", 400, 30, 80, 20),  // y=30 在 [15,60] 内
+            line("误识别", 400, 80, 60, 20),    // y=80 在 [15,60] 外, 应该被过滤
+        ];
+        let title = extract_chat_title(&nav_blocks, 15);
+        assert_eq!(title, "正确标题");
+    }
+
+    // v5.33 (老板 9/1 10:34+ 拍 C): pipeline_reason_zh 单元测试
+    //   验证 v5.30.1 修复: 拿掉英文部分, 只保留中文 + 名单数量
+    #[test]
+    fn test_pipeline_reason_zh_whitelist_with_count() {
+        // 老板截图里的真实场景: chat='日语圈(...)' not in auto-reply list (in 3 chats)
+        let reason = "whitelist: chat='日语圈(行业资源/日语疑难杂症)(358)' not in auto-reply list (in 3 chats)";
+        let out = pipeline_reason_zh(reason);
+        assert!(!out.contains("whitelist"), "不应残留英文 whitelist: {}", out);
+        assert!(!out.contains("not in"), "不应残留英文 not in: {}", out);
+        assert!(out.contains("共 3 个"), "应含中文 共 3 个: {}", out);
+    }
+
+    #[test]
+    fn test_pipeline_reason_zh_whitelist_empty_list() {
+        // 严格模式: 空名单
+        let reason = "whitelist: chat='张三' not in auto-reply list (empty (most strict, v2.2.2 boss))";
+        let out = pipeline_reason_zh(reason);
+        assert!(!out.contains("whitelist"), "不应残留英文: {}", out);
+        assert!(out.contains("名单为空"), "应提示名单为空: {}", out);
+    }
+
+    #[test]
+    fn test_pipeline_reason_zh_non_whitelist_passthrough() {
+        // 非 whitelist 走兜底替换
+        let reason = "dedup_SkipCooldown: fired 30s ago";
+        let out = pipeline_reason_zh(reason);
+        // "冷却期内, 跳过" 是 hardcoded, 透传不替换
+        assert_eq!(out, "冷却期内, 跳过");
     }
 }

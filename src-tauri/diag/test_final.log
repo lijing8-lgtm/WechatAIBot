@@ -1,0 +1,11 @@
+﻿cargo.exe : error: unexpected argument 'ai::phase2_tests' found
+所在位置 行:451 字符: 1
++ & 'C:\Users\Administrator\.cargo\bin\cargo.exe' test --lib profile::  ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (error: unexpect...e2_tests' found:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+Usage: cargo.exe test [OPTIONS] [TESTNAME] [-- [ARGS]...]
+
+For more information, try '--help'.

@@ -1,0 +1,196 @@
+﻿cargo.exe :     Checking wechat-ai-bot v0.1.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+所在位置 行:451 字符: 1
++ & 'C:\Users\Administrator\.cargo\bin\cargo.exe' check --lib 2>&1 | Ou ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking we...Rust\src-tauri):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+error[E0425]: cannot find value `chat_title` in this scope
+   --> src\reply_pipeline.rs:314:43
+    |
+314 |             chat_id: format!("wechat:{}", chat_title),  // v3.1 鑰佹澘 8/28 鎷? 淇‖缂栫爜, 璁?history/profile 鎸夎仈绯讳汉鍒嗙粍
+    |                                           ^^^^^^^^^^ not found in this scope
+
+warning: unused import: `std::ffi::c_void`
+ --> src\audio.rs:6:5
+  |
+6 | use std::ffi::c_void;
+  |     ^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `SetForegroundWindow`
+  --> src\capture.rs:17:40
+   |
+17 |     GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
+   |                                        ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::ffi::OsStr`
+  --> src\input.rs:10:5
+   |
+10 | use std::ffi::OsStr;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `std::os::windows::ffi::OsStrExt`
+  --> src\input.rs:11:5
+   |
+11 | use std::os::windows::ffi::OsStrExt;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `HGLOBAL`
+  --> src\input.rs:12:40
+   |
+12 | use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
+   |                                        ^^^^^^^
+
+warning: unused import: `keybd_event`
+  --> src\input.rs:14:5
+   |
+14 |     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK
+_CONTROL, VK_DOWN,...
+   |     ^^^^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+  --> src\main_loop.rs:10:5
+   |
+10 | use std::time::Duration;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `PathBuf`
+  --> src\media.rs:12:23
+   |
+12 | use std::path::{Path, PathBuf};
+   |                       ^^^^^^^
+
+warning: unused import: `HistoryItem`
+  --> src\reply_pipeline.rs:19:28
+   |
+19 | use crate::history_store::{HistoryItem, HistoryStore};
+   |                            ^^^^^^^^^^^
+
+warning: unused import: `KbMatchResult`
+  --> src\reply_pipeline.rs:21:45
+   |
+21 | use crate::kb_matcher::{KbEntry, KbMatcher, KbMatchResult};
+   |                                             ^^^^^^^^^^^^^
+
+warning: unused import: `Duration`
+  --> src\roi_cache.rs:15:17
+   |
+15 | use std::time::{Duration, SystemTime, UNIX_EPOCH};
+   |                 ^^^^^^^^
+
+warning: unused import: `IsWindowVisible`
+  --> src\watcher.rs:19:15
+   |
+19 |     IsWindow, IsWindowVisible,
+   |               ^^^^^^^^^^^^^^^
+
+error[E0063]: missing field `is_builtin` in initializer of `PersonaPreset`
+   --> src\ai.rs:153:32
+    |
+153 |             .unwrap_or_else(|| PersonaPreset {
+    |                                ^^^^^^^^^^^^^ missing `is_builtin`
+
+error[E0277]: `()` doesn't implement `std::fmt::Display`
+   --> src\reply_pipeline.rs:420:95
+    |
+420 |             crate::runtime_log::info(&format!("[pipeline] 绱犳潗鑷姩鍙戦€?OK: {} 鈫?{}", item.filename, msg));
+    |                                                                                 --                  ^^^ `()` cann
+ot be formatted with the default formatter
+    |                                                                                 |
+    |                                                                                 required by this formatting param
+eter
+    |
+    = help: the trait `std::fmt::Display` is not implemented for `()`
+    = note: in format strings you may be able to use `{:?}` (or {:#?} for pretty-print) instead
+
+warning: unused variable: `e`
+   --> src\ai.rs:357:13
+    |
+357 |         Err(e) => {
+    |             ^ help: if this is intentional, prefix it with an underscore: `_e`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `name`
+  --> src\context.rs:42:26
+   |
+42 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |                          ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unused variable: `w`
+  --> src\cropper.rs:32:10
+   |
+32 |     let (w, h) = src.dimensions();
+   |          ^ help: if this is intentional, prefix it with an underscore: `_w`
+
+warning: unused variable: `h`
+  --> src\cropper.rs:32:13
+   |
+32 |     let (w, h) = src.dimensions();
+   |             ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unused variable: `source`
+   --> src\kb.rs:253:43
+    |
+253 | fn to_matcher_entry(id: i64, e: &KbEntry, source: &str) -> crate::kb_matcher::KbEntry {
+    |                                           ^^^^^^ help: if this is intentional, prefix it with an underscore: `_so
+urce`
+
+warning: unused variable: `item`
+   --> src\media.rs:156:9
+    |
+156 |     let item = media_get(source_ref).ok_or_else(|| format!("not found: {}", source_ref))?;
+    |         ^^^^ help: if this is intentional, prefix it with an underscore: `_item`
+
+warning: unused variable: `v`
+   --> src\pipeline.rs:115:14
+    |
+115 |         let (v, x, y) = pt;
+    |              ^ help: if this is intentional, prefix it with an underscore: `_v`
+
+warning: unused variable: `image_path`
+   --> src\reply_pipeline.rs:105:9
+    |
+105 |         image_path: Option<&str>,
+    |         ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_image_path`
+
+warning: variable `kb_prompt_context` is assigned to, but never used
+   --> src\reply_pipeline.rs:147:13
+    |
+147 |         let mut kb_prompt_context: Option<String> = None;
+    |             ^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_kb_prompt_context` instead
+
+warning: value assigned to `kb_prompt_context` is never read
+   --> src\reply_pipeline.rs:179:13
+    |
+179 |             kb_prompt_context = kb_ctx.prompt_block.clone();
+    |             ^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> src\wasapi_trigger.rs:308:29
+    |
+286 |     unsafe {
+    |     ------ because it's nested under this `unsafe` block
+...
+308 |             let pid = match unsafe { ctl2.GetProcessId() } {
+    |                             ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `cls_name`
+  --> src\watcher.rs:88:13
+   |
+88 |         let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+   |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cls_name`
+
+Some errors have detailed explanations: E0063, E0277, E0425.
+For more information about an error, try `rustc --explain E0063`.
+warning: `wechat-ai-bot` (lib) generated 24 warnings
+error: could not compile `wechat-ai-bot` (lib) due to 3 previous errors; 24 warnings emitted
