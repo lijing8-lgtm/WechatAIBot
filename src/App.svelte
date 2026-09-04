@@ -138,6 +138,27 @@
   let whitelistInput = $state("");
   // A40: 词库坐标检索 (embedding) — 资料页状态显示 + 测试问题面板
   let embedIndexedCount = $state(null);  // null=加载中
+  // A41: 规则页演练 (dry-run)
+  let dryRunQuery = $state("");
+  let dryRunResult = $state(null);
+  let dryRunNote = $state("");
+  let dryRunBusy = $state(false);
+  async function runDryRun() {
+    if (!dryRunQuery.trim() || dryRunBusy) return;
+    dryRunBusy = true;
+    dryRunNote = "";
+    dryRunResult = null;
+    try {
+      dryRunResult = await invoke("kb_dry_run", { query: dryRunQuery });
+      if (dryRunResult.mode === "invalid") {
+        dryRunNote = dryRunResult.message || "输入无效";
+        dryRunResult = null;
+      }
+    } catch (e) {
+      dryRunNote = "演练失败: " + e;
+    }
+    dryRunBusy = false;
+  }
   let embedTestQuery = $state("");
   let embedTestResults = $state([]);
   let embedTestNote = $state("");
@@ -174,6 +195,9 @@
     embedTesting = false;
   }
   // 资料页打开时加载索引数 (kb_ready 事件后)
+  // A41: KB 命中热力图 (后端返回 [[q, count],...] 按 count 降序, 随 5s stats 轮询自动更新)
+  let kbHitPairs = $derived((stats.today.kb_hit_map || []).slice());
+  let kbHitMax = $derived(kbHitPairs.length > 0 ? kbHitPairs[0][1] : 1);
   // v5.3 黑名单 (老板 17:45+ 拍板)
   let blacklist = $state([]);
   let blacklistInput = $state("");
@@ -1801,6 +1825,30 @@
         </button>
       </div>
 
+      <!-- A41 (老板 9/5 拍板): 今日累计数字面板 — 商家第一眼看到的"AI 今天帮我干了多少活" -->
+      <div class="today-cards">
+        <div class="tcard">
+          <div class="tcard-num">{stats.today.replies || 0}</div>
+          <div class="tcard-label">今日回复</div>
+        </div>
+        <div class="tcard">
+          <div class="tcard-num">{stats.today.llm_replies || 0}</div>
+          <div class="tcard-label">AI 智能回复</div>
+        </div>
+        <div class="tcard">
+          <div class="tcard-num">{(stats.today.kb_hits || 0) + (stats.today.cache_hits || 0)}</div>
+          <div class="tcard-label">秒答 (知识库/缓存)</div>
+        </div>
+        <div class="tcard">
+          <div class="tcard-num">{(stats.today.hit_rate || 0).toFixed(0)}<span class="tcard-unit">%</span></div>
+          <div class="tcard-label">命中率</div>
+        </div>
+        <div class="tcard">
+          <div class="tcard-num">{stats.today.avg_latency_ms || 0}<span class="tcard-unit">ms</span></div>
+          <div class="tcard-label">平均耗时</div>
+        </div>
+      </div>
+
       <!-- 实时事件流 (主区, 占视觉中心) -->
       <div class="flow flow-main">
         <div class="section-title">实时事件流</div>
@@ -1953,6 +2001,52 @@
     <section class="rules-section">
       <div class="section-title">规则</div>
       <p class="hint">自定义触发/回复规则，覆盖默认行为</p>
+
+      <!-- A41 (老板 9/5 拍板): 测试输入演练 — 配完规则/知识库后, 模拟一条客户消息验证效果.
+           走真实检索链路 (关键词+语义), 不调 AI 不发消息不计费 -->
+      <div class="rule-card dry-run-card">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="book" size={18} /></span>
+          <span class="rule-card-title">测试输入 (演练)</span>
+        </div>
+        <p class="rule-card-desc">模拟一条客户消息，立刻看到知识库会不会命中、命中哪一条。不消耗 AI 额度，不发送任何消息。</p>
+        <div class="rule-add">
+          <input class="rule-input" style="flex:1" placeholder="模拟客户提问, 如: 怎么退款 / 几点关门" bind:value={dryRunQuery}
+                 onkeydown={(e) => e.key === "Enter" && runDryRun()} />
+          <button class="btn btn-primary rule-add-btn" onclick={runDryRun} disabled={!dryRunQuery.trim() || dryRunBusy}>
+            {dryRunBusy ? '演练中...' : '演练'}
+          </button>
+        </div>
+        {#if dryRunNote}
+          <p class="hint">{dryRunNote}</p>
+        {/if}
+        {#if dryRunResult}
+          <div class="dry-run-result">
+            {#if dryRunResult.mode === 'None' || !dryRunResult.top_q}
+              <div class="dry-run-miss">未命中知识库 — AI 会按人设用自己的话自由回答 (语义检索也没找到相近条目)</div>
+            {:else}
+              <div class="dry-run-hit">
+                <span class="dry-run-badge">{dryRunResult.reason_name}</span>
+                <span class="dry-run-score">相似度 {(dryRunResult.top_score * 100).toFixed(0)}%</span>
+                <span class="dry-run-mode">参考知识库回复客户</span>
+              </div>
+              <div class="dry-run-qa">
+                <div class="dry-run-q">客户问: {dryRunQuery}</div>
+                <div class="dry-run-a">命中条目: {dryRunResult.top_q}</div>
+                <div class="dry-run-a2">参考答案: {dryRunResult.top_a}</div>
+              </div>
+              {#if dryRunResult.candidates && dryRunResult.candidates.length > 1}
+                <div class="dry-run-cands">
+                  <div class="dry-run-cands-title">其他候选 ({dryRunResult.candidates.length - 1})</div>
+                  {#each dryRunResult.candidates.slice(1) as c}
+                    <div class="dry-run-cand"><span>{c.q}</span><span class="dry-run-cand-score">{(c.score * 100).toFixed(0)}% · {c.reason}</span></div>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
+          </div>
+        {/if}
+      </div>
 
       <!-- 规则 1: 关键词触发 -->
       <div class="rule-card">
@@ -2137,6 +2231,28 @@
           <p class="hint">{embedTestNote}</p>
         {/if}
       </div>
+
+      <!-- A41 (老板 9/5 拍板): KB 命中热力图 — 哪条知识最常被触发, 数据驱动商家优化知识库 -->
+      {#if kbHitPairs.length > 0}
+        <div class="kb-group">
+          <div class="kb-group-h">
+            <span class="kb-group-title">今日命中热力</span>
+            <span class="kb-group-hint">客户最常问到哪些条目 (每 5 秒刷新, 零点清零) — 命中多的条目值得优先维护准确</span>
+          </div>
+          <div class="heat-list">
+            {#each kbHitPairs as [q, n], idx (q)}
+              <div class="heat-row">
+                <span class="heat-rank">{idx + 1}</span>
+                <div class="heat-bar-wrap">
+                  <div class="heat-bar" style="width: {Math.max(8, (n / kbHitMax) * 100)}%"></div>
+                  <span class="heat-q">{q}</span>
+                </div>
+                <span class="heat-count">{n} 次</span>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       <!-- 行业套包 (kb_pack): 三选一激活; 列表完全由 kb_pack_list_available 驱动, 未来加新行业包无需改前端 -->
       <div class="kb-group">
@@ -3800,6 +3916,63 @@
   .embed-meta { font-weight: 600; color: var(--text-2); margin-bottom: 4px; font-size: 11px; }
   .embed-q { color: var(--text); }
   .embed-a { color: var(--text-3); margin-top: 2px; }
+
+  /* A41: 首页今日累计数字卡片 */
+  .today-cards { display: flex; gap: 8px; margin: 10px 0; }
+  .tcard {
+    flex: 1;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 8px 8px;
+    text-align: center;
+    min-width: 0;
+  }
+  .tcard-num { font-size: 20px; font-weight: 700; color: var(--text); line-height: 1.2; }
+  .tcard-unit { font-size: 11px; font-weight: 500; color: var(--text-3); margin-left: 1px; }
+  .tcard-label { font-size: 10px; color: var(--text-3); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* A41: KB 命中热力图 */
+  .heat-list { display: flex; flex-direction: column; gap: 5px; }
+  .heat-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .heat-rank { width: 18px; text-align: right; color: var(--text-3); font-weight: 600; flex-shrink: 0; }
+  .heat-bar-wrap { flex: 1; position: relative; height: 20px; background: var(--hover-bg); border-radius: 4px; overflow: hidden; min-width: 0; }
+  .heat-bar { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent, #3b82f6) 30%, transparent); border-radius: 4px; }
+  .heat-q { position: relative; line-height: 20px; padding-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; color: var(--text); }
+  .heat-count { flex-shrink: 0; color: var(--text-2); font-weight: 600; font-size: 11px; }
+
+  /* A41: 规则页演练 */
+  .dry-run-card { margin-bottom: 14px; }
+  .dry-run-result { margin-top: 10px; }
+  .dry-run-hit { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .dry-run-badge {
+    background: color-mix(in srgb, #22c55e 18%, transparent);
+    color: #16a34a;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  }
+  .dry-run-score { font-size: 12px; font-weight: 700; color: var(--text); }
+  .dry-run-mode { font-size: 11px; color: var(--text-3); }
+  .dry-run-miss {
+    background: var(--hover-bg);
+    border-radius: var(--radius-sm);
+    padding: 8px 12px; font-size: 12px; color: var(--text-3);
+  }
+  .dry-run-qa {
+    margin-top: 8px;
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;
+  }
+  .dry-run-q { color: var(--text); }
+  .dry-run-a { color: var(--text-2); margin-top: 4px; }
+  .dry-run-a2 { color: var(--text-3); margin-top: 2px; }
+  .dry-run-cands { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .dry-run-cands-title { font-size: 11px; color: var(--text-3); }
+  .dry-run-cand {
+    display: flex; justify-content: space-between; gap: 8px;
+    font-size: 11px; color: var(--text-2);
+    padding: 4px 10px; background: var(--hover-bg); border-radius: 4px;
+  }
+  .dry-run-cand-score { flex-shrink: 0; color: var(--text-3); }
   .kb-toggle {
     display: inline-flex; align-items: center; gap: 4px;
     font-size: 11px; color: var(--text-2); cursor: pointer; user-select: none;

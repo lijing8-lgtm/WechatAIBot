@@ -135,7 +135,8 @@ impl KbContextBuilder {
         sb.trim_end().to_string()
     }
 
-    fn get_reason_name(r: KbMatchReason) -> &'static str {
+    /// A41: 公开给 dry-run / 热力图复用 (命中原因中文名)
+    pub fn get_reason_name(r: KbMatchReason) -> &'static str {
         match r {
             KbMatchReason::KeywordHit => "关键词",
             KbMatchReason::ExactMatch => "精确",

@@ -37,6 +37,10 @@ pub struct DayStats {
     pub llm_prompt_tokens: u64,      // 上游 usage.prompt_tokens 累计
     #[serde(default)]
     pub llm_completion_tokens: u64,  // 上游 usage.completion_tokens 累计
+    // A41 (老板 9/5 拍板): KB 命中热力图数据源 — key=KB 问题文本, value=今日命中次数
+    //   随 DayStats 按日清零; stats.json 落盘沿用现有链路
+    #[serde(default)]
+    pub kb_hit_map: std::collections::HashMap<String, u32>,
 }
 
 /// 全局统计快照
@@ -149,6 +153,31 @@ pub fn record_reply(latency_ms: u64) {
 
 pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dedup_skips += 1; }
 pub fn record_kb_hit() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.kb_hits += 1; }
+
+/// A41 (老板 9/5 拍板): KB 命中热力图 — 按条目问题文本递增今日计数 (top1 才记, 防长尾灌水)
+pub fn record_kb_hit_detail(question: &str) {
+    ensure_today_fresh();
+    let mut s = SNAPSHOT.write();
+    let key = question.trim().chars().take(60).collect::<String>();
+    if key.is_empty() { return; }
+    *s.today.kb_hit_map.entry(key).or_insert(0) += 1;
+    // 防 map 无限膨胀: 超过 200 条时砍掉计数最小的 50 条 (热度低的没展示价值)
+    if s.today.kb_hit_map.len() > 200 {
+        let mut pairs: Vec<(String, u32)> = s.today.kb_hit_map.drain().collect();
+        pairs.sort_by(|a, b| b.1.cmp(&a.1));
+        pairs.truncate(150);
+        s.today.kb_hit_map = pairs.into_iter().collect();
+    }
+}
+
+/// A41: 取今日 KB 命中热力图 (前端资料页渲染, 按 count 降序)
+pub fn today_kb_hit_map() -> Vec<(String, u32)> {
+    ensure_today_fresh();
+    let mut pairs: Vec<(String, u32)> = SNAPSHOT.read().today.kb_hit_map.iter()
+        .map(|(k, v)| (k.clone(), *v)).collect();
+    pairs.sort_by(|a, b| b.1.cmp(&a.1));
+    pairs
+}
 pub fn record_dead_loop() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dead_loops += 1; }
 pub fn record_blacklist_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.blacklist_skips += 1; }
 

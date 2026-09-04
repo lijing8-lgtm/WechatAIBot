@@ -842,6 +842,9 @@ fn stats_get() -> serde_json::Value {
             "smalltalk_hits": s.today.smalltalk_hits,
             "llm_calls": s.today.llm_calls,
             "cache_size": crate::semantic_cache::stats().count,
+            // A41 (老板 9/5 拍板): 今日累计面板 — 真实 AI 回复 (计费口径) + KB 热力图
+            "llm_replies": s.today.llm_replies,
+            "kb_hit_map": crate::stats::today_kb_hit_map(),
             // A30-6 完整版: 真 token 累计 (开发侧对账, 不进 UI)
             "llm_prompt_tokens": s.today.llm_prompt_tokens,
             "llm_completion_tokens": s.today.llm_completion_tokens,
@@ -931,6 +934,38 @@ fn kb_embed_search(query: String) -> Vec<crate::kb_embedding::EmbedMatch> {
         return vec![];
     }
     crate::kb_embedding::search(&query)
+}
+
+// ============ A41 (老板 9/5 拍板): 规则页"测试输入"演练 ============
+/// 模拟客户消息 → 走真实 KB 检索链路 (关键词双路 + embedding), 但:
+///   不调 LLM / 不发微信 / 不计费 / 不进统计 — 商家配置后自助验证效果
+#[tauri::command]
+fn kb_dry_run(query: String) -> serde_json::Value {
+    let q = query.trim();
+    if q.is_empty() || q.len() > 2048 {
+        return serde_json::json!({ "mode": "invalid", "message": "请输入 1-2048 字的模拟消息" });
+    }
+    let entries = crate::kb::kb_entries_snapshot();
+    let matches = crate::kb_matcher::KbMatcher::search(&entries, q, 5);
+    // 先取候选列表 (build 会 move matches)
+    let candidates: Vec<serde_json::Value> = matches.iter().take(5).map(|m| serde_json::json!({
+        "q": m.entry.question,
+        "a": m.entry.answer,
+        "score": m.score,
+        "reason": crate::kb_context_builder::KbContextBuilder::get_reason_name(m.reason),
+        "source_ref": m.entry.kb_source_ref,
+    })).collect();
+    let ctx = crate::kb_context_builder::KbContextBuilder::build(matches);
+    let top = ctx.top_match.as_ref();
+    serde_json::json!({
+        "mode": format!("{:?}", ctx.mode),
+        "reason_name": match top { Some(m) => crate::kb_context_builder::KbContextBuilder::get_reason_name(m.reason).to_string(), None => "无".to_string() },
+        "top_score": top.map(|m| m.score).unwrap_or(0.0),
+        "top_q": top.map(|m| m.entry.question.clone()).unwrap_or_default(),
+        "top_a": top.map(|m| m.entry.answer.clone()).unwrap_or_default(),
+        "candidates": candidates,
+        "kb_total": entries.len(),
+    })
 }
 
 /// 删除自动 KB 条目 (按 source_ref)
@@ -1461,6 +1496,8 @@ pub fn run() {
             kb_embed_count,
             kb_embed_rebuild,
             kb_embed_search,
+            // A41: 规则页演练 (dry-run 不烧 token)
+            kb_dry_run,
             llm_summarize_to_kb,
             media_load,
             media_list,

@@ -270,6 +270,10 @@ impl ReplyPipeline {
                 kb_ctx.top_match.as_ref().map(|m| m.score).unwrap_or(0.0),
                 kb_ctx.top_match.as_ref().map(|m| m.entry.question.chars().take(30).collect::<String>()).unwrap_or_default()
             ));
+            // A41 (老板 9/5 拍板): KB 命中热力图 — top1 计数 (资料页可视化 + 商家优化 KB 依据)
+            if let Some(top) = &kb_ctx.top_match {
+                crate::stats::record_kb_hit_detail(&top.entry.question);
+            }
         }
 
         if kb_ctx.mode == KbMode::InPrompt {

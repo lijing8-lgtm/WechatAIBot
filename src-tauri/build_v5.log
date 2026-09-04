@@ -180,9 +180,9 @@ warning: unused variable: `v`
     |              ^ help: if this is intentional, prefix it with an underscore: `_v`
 
 warning: unused variable: `new_count`
-   --> src\reply_pipeline.rs:310:17
+   --> src\reply_pipeline.rs:314:17
     |
-310 |             let new_count = new_lines.len();
+314 |             let new_count = new_lines.len();
     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_count`
 
 warning: unnecessary `unsafe` block
@@ -519,9 +519,9 @@ d
 ead code analysis
 
 warning: function `record_dedup_skip` is never used
-   --> src\stats.rs:150:8
+   --> src\stats.rs:154:8
     |
-150 | pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dedup_skips += 1; }
+154 | pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dedup_skips += 1; }
     |        ^^^^^^^^^^^^^^^^^
 
 warning: methods `history_snapshot` and `clear_history` are never used
@@ -740,4 +740,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 97 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 24 suggestions)
-    Finished `release` profile [optimized] target(s) in 12m 42s
+    Finished `release` profile [optimized] target(s) in 11m 19s
