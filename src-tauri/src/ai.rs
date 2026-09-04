@@ -455,6 +455,8 @@ fn inject_style_rules(system: &mut String, chat_id: &str) {
          - 好=价格表发您啦 看下哈  差=您好, 价格表已发您, 请查收。\n",
     );
     system.push_str(&format!("[你的打字习惯] {}\n", style_variant(chat_id)));
+    // A43 (老板 9/5 拍板): 砍价让利授权 — 老板设置页配置, AI 硬约束遵守; 未开启=零让利权限
+    system.push_str(&crate::rules::discount_prompt_block());
 }
 
 /// 确定性微风格变体: chat_id 字节 FNV-1a 64 位 hash 取模选 1/4。
