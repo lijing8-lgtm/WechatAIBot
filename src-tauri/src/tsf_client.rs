@@ -16,7 +16,7 @@
 //
 // 失败处理: 任何阶段失败都返回 Err, 让 watcher 路径自动 fallback 到剪贴板方案
 //
-// 注意: DLL 必须先 regsvr32 注册, 老板机器上老板已注册过
+// 注意: DLL 必须注册 (v5.5.5 起 ime_register.rs 首启自注册, NSIS 也 regsvr32)
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -30,10 +30,14 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::System::Pipes::{CreateNamedPipeW, WaitNamedPipeW};
+use windows::Win32::System::Pipes::WaitNamedPipeW;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-/// 管道名 (与 WechatAIBotIme64.dll 的 kPipeNamePrefix 完全一致)
-const PIPE_NAME: &str = r"\\.\pipe\WechatAIBotImeSubmit";
+/// DLL 端管道名前缀 — ipc_client.cpp PipeNameForCurrentThread():
+/// 实际管道 = 前缀 + "-" + 宿主进程PID + "-" + 激活线程TID, 且只在输入法激活态存在
+/// (Activate() 起 / Deactivate() 停)。
+/// v5.5.5 根因修复: 旧客户端连裸名, 服务端从未用过裸名 → TSF 通道 0 次成功。
+const PIPE_PREFIX: &str = "WechatAIBotImeSubmit";
 
 /// 单次注入超时 (毫秒) — ReadFile 等响应的 deadline
 const SUBMIT_TIMEOUT_MS: u64 = 1500;
@@ -82,13 +86,68 @@ pub fn submit_text_via_tsf(text: &str) -> TsfResult {
     }
 }
 
+/// 前台窗口 → (pid, tid) — WeChat 输入框聚焦后, 它的进程就是注入目标
+fn foreground_pid_tid() -> Result<(u32, u32), String> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return Err("无前台窗口".into());
+        }
+        let mut pid = 0u32;
+        let tid = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || tid == 0 {
+            return Err("取前台窗口进程失败".into());
+        }
+        Ok((pid, tid))
+    }
+}
+
+/// 纯逻辑 (可测): 从管道命名空间枚举结果里挑目标进程的实例
+fn pick_pipe_for_pid(names: &[String], pid: u32) -> Option<String> {
+    let prefix = format!("{PIPE_PREFIX}-{pid}-");
+    names.iter().find(|n| n.starts_with(&prefix)).cloned()
+}
+
+/// 按前台进程解析注入管道全名:
+///   1) 精确 WechatAIBotImeSubmit-<pid>-<tid> (激活线程 = 前台窗口线程, 绝大多数)
+///   2) 同进程其他线程的实例 (枚举 \\.\pipe\, 激活线程偶有不同)
+/// 永不连其他进程的实例 — 文本会插进别的应用
+fn resolve_pipe_name() -> Result<String, String> {
+    let (pid, tid) = foreground_pid_tid()?;
+    let exact = format!(r"\\.\pipe\{PIPE_PREFIX}-{pid}-{tid}");
+    let probe: Vec<u16> = OsStr::new(&exact).encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        // nTimeOut=0 纯存在性探测; 忙/可用实例留给提交前的 WaitNamedPipeW 等待
+        if WaitNamedPipeW(PCWSTR(probe.as_ptr()), 0).as_bool() {
+            return Ok(exact);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(r"\\.\pipe\") {
+        let names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        if let Some(name) = pick_pipe_for_pid(&names, pid) {
+            return Ok(format!(r"\\.\pipe\{name}"));
+        }
+    }
+    Err(format!(
+        "目标进程(pid={pid}) 未加载微客输入法管道 (DLL 未注册 / 输入法未激活)"
+    ))
+}
+
 /// 实际管道通信 (只应从 submit_text_via_tsf 的隔离线程调用)
 fn submit_text_via_tsf_inner(text: &str) -> TsfResult {
     let session_id = Uuid::new_v4().to_string();
     let request = build_request(&session_id, text);
     let request_bytes = request.into_bytes();
 
-    let path_wide: Vec<u16> = OsStr::new(PIPE_NAME)
+    // v5.5.5: 先按前台进程定位管道 (DLL 端管道带 -PID-TID 后缀且激活态才存在)
+    let pipe_name = match resolve_pipe_name() {
+        Ok(n) => n,
+        Err(e) => return TsfResult::TransportError(e),
+    };
+    let path_wide: Vec<u16> = OsStr::new(&pipe_name)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
@@ -284,5 +343,26 @@ mod tests {
             TsfResult::Rejected(c) => assert_eq!(c, "canceled"),
             _ => panic!("expected Rejected"),
         }
+    }
+
+    #[test]
+    fn test_pick_pipe_for_pid() {
+        let names: Vec<String> = vec![
+            "WechatAIBotImeSubmit-1000-2000".into(),
+            "WechatAIBotImeSubmit-3000-4000".into(),
+        ]
+        .into_iter()
+        .collect();
+        // 精确 pid 匹配 (tid 无所谓 — 激活线程可能与前台窗口线程不同)
+        assert_eq!(
+            pick_pipe_for_pid(&names, 3000),
+            Some("WechatAIBotImeSubmit-3000-4000".to_string())
+        );
+        // 其他进程的管道绝不连 (会把文本打进别的应用)
+        assert_eq!(pick_pipe_for_pid(&names, 9999), None);
+        assert_eq!(pick_pipe_for_pid(&[], 1000), None);
+        // 前缀必须带 "-pid-", 防止 100 撞 1000
+        let tricky: Vec<String> = vec!["WechatAIBotImeSubmit-1000-1".into()];
+        assert_eq!(pick_pipe_for_pid(&tricky, 100), None);
     }
 }

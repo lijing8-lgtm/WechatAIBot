@@ -51,6 +51,9 @@ pub struct WatcherState {
     pub reply_sent_count: Mutex<u32>,
     /// 上次错误
     pub last_error: Mutex<String>,
+    /// v5.5.5: 本窗口已转换过的语音转写文本 (最近 5 条) —
+    ///   防止对"已转文字"的语音再次右键 (菜单第一项变"收起文字"→折叠→整轮中止→后面文字消息连坐)
+    voice_done: Mutex<std::collections::HashMap<i64, Vec<String>>>,
 }
 
 impl WatcherState {
@@ -61,6 +64,7 @@ impl WatcherState {
             trigger_count: Mutex::new(0),
             reply_sent_count: Mutex::new(0),
             last_error: Mutex::new(String::new()),
+            voice_done: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -724,6 +728,24 @@ fn process_one_round(
                     "[watcher] 找到 voice icon 窗口 ({},{}) → 屏幕 ({},{})",
                     vx, vy, screen_x, screen_y
                 ));
+                // v5.5.5 (老板 9/5 反馈 "语音转文字点两次, 第二次把文字折叠, 后面文字也不回复"):
+                //   已转文字的语音气泡, 右键菜单第一项变成"收起文字" → 再点=折叠
+                //   → 2 次 OCR 无新文字 → 旧逻辑整轮中止 → 语音后面的文字消息全连坐不回复。
+                //   修: 按窗口记住已转换过的转写文本; 转写仍在展开态 (当前 blocks 能匹配到) → 跳过右键,
+                //   直接带着当前 blocks 走步骤 5 (后面的文字消息正常被提取回复)。
+                let already_done: Vec<String> = WATCHER.voice_done.lock().unwrap()
+                    .get(&(hwnd.0 as i64)).cloned().unwrap_or_default();
+                let transcription_expanded = !already_done.is_empty() && blocks.iter().any(|b| {
+                    let bt = b.text.trim();
+                    bt.chars().count() >= 6
+                        && already_done.iter().any(|p| {
+                            let pt = p.trim();
+                            pt.chars().count() >= 6 && (pt.contains(bt) || bt.contains(pt))
+                        })
+                });
+                if transcription_expanded {
+                    crate::runtime_log::warn("[watcher] 步骤4.5: 该语音的转写已在展开态, 跳过右键 (防折叠), 直接用当前画面文字走流程");
+                } else {
                 // 老板 8/28 07:12+ E2: 语音转换中 (chat 此刻还没拿到, 先空)
                 STATUS.publish(BotStage::VoiceConverting, "", "正在转换语音消息...");
                 if let Err(e) = crate::input::convert_voice_to_text(screen_x, screen_y) {
@@ -809,6 +831,27 @@ fn process_one_round(
                         );
                         return Err("语音转文字后 OCR 未拿到新文字, 中止本轮".to_string());
                     }
+                    // v5.5.5: 记住本次转写 (按窗口), 供后续轮跳过右键防折叠 (须在 move 前借用)
+                    if has_new_text {
+                        if let Some(nb) = &last_new_blocks {
+                            let new_texts: Vec<String> = nb.iter()
+                                .map(|bb| bb.text.trim().to_string())
+                                .filter(|s| s.chars().count() >= 6)
+                                .filter(|s| !old_block_texts.contains(s))
+                                .collect();
+                            if let Some(best) = new_texts.iter().max_by_key(|s| s.chars().count()) {
+                                let mut done = WATCHER.voice_done.lock().unwrap();
+                                let e = done.entry(hwnd.0 as i64).or_default();
+                                if !e.contains(best) {
+                                    e.push(best.clone());
+                                    if e.len() > 5 {
+                                        let rm = e.len() - 5;
+                                        e.drain(0..rm);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Some(new_cap) = last_new_cap {
                         cap = new_cap;
                         crate::runtime_log::info(&format!(
@@ -818,6 +861,7 @@ fn process_one_round(
                     if let Some(new_blocks) = last_new_blocks {
                         blocks = new_blocks;
                     }
+                }
                 }
             } else {
                 // v5.21 (老板 19:37+ 拍板): 改用 voice_scan_area 描述 (左下 25%)
@@ -1574,10 +1618,34 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
         }
         crate::tsf_client::TsfResult::TransportError(err) => {
             // 常见原因: DLL 未注册 / 输入法未激活 / 焦点窗口非 TSF-aware
-            crate::runtime_log::warn(&format!(
-                "[send] TSF DLL 不可用: {} ({}ms) → fallback 剪贴板",
-                err, tsf_cost_ms
-            ));
+            // v5.5.5: 未注册类错误 → 自注册后重试一次 (客户机首启自愈, 10s 节流)
+            let mut healed = false;
+            if crate::ime_register::selfheal_after_transport_error(err) {
+                let t1 = std::time::Instant::now();
+                match crate::tsf_client::submit_text_via_tsf(content) {
+                    crate::tsf_client::TsfResult::Committed => {
+                        crate::runtime_log::warn(&format!(
+                            "[send] 步骤4-5: TSF DLL 注入 OK (自愈重试, {} 字符, 耗时 {}ms, 抗指纹)",
+                            content.chars().count(),
+                            t1.elapsed().as_millis() as u64
+                        ));
+                        injected = true;
+                        healed = true;
+                    }
+                    other => {
+                        crate::runtime_log::warn(&format!(
+                            "[send] TSF 自愈重试仍失败: {:?} → fallback 剪贴板",
+                            other
+                        ));
+                    }
+                }
+            }
+            if !healed {
+                crate::runtime_log::warn(&format!(
+                    "[send] TSF DLL 不可用: {} ({}ms) → fallback 剪贴板",
+                    err, tsf_cost_ms
+                ));
+            }
         }
     }
     if !injected {

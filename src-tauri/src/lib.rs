@@ -12,6 +12,7 @@ mod calibrate;
 mod tsf_client;        // 2026-08-31: TSF 输入法注入 (命名管道客户端)
 mod image_detect;     // v5.12 (老板 8/31 15:48+ 拍板): 图片气泡轮廓识别 (抄 .NET DetectPeerImageBubble)
 mod ime_switcher;    // v5.13 (老板 8/31 16:17+ 拍板): 100% 自动输入法切换 (RAII guard + TSF COM)
+mod ime_register;     // v5.5.5 客户机「微客 AI 输入」TSF 输入法首启自注册 (per-user HKCU)
 mod capture;          // v5.2 Phase 1 (老板 8/25 02:38+ 批准)
 // PATCH 2026-08-26 19:55+: 强制 proc-macro tauri::generate_context!() 重 embed 最新 dist (含 17:54 首页 A 计划 + 规则页)
 mod context;
@@ -1747,6 +1748,8 @@ pub fn run() {
                 // v5.5.4: 额度结算降级为 30 分钟后台 tick (回复链路零锁, 老板令: 多发几十条无所谓)
                 crate::limits::quota_tick_once();
                 crate::limits::start_quota_tick();
+                // v5.5.5: 客户机首启自注册「微客 AI 输入」(幂等, 后台线程不阻塞)
+                crate::ime_register::boot_register();
 
                 // A44 (商业发布审计): 用户数据每日自动备份 — 商业产品丢 KB/配置是大事故
                 //   备份 data/{kb_general,kb_auto,persona,rules,stats}.json → data/backup/YYYY-MM-DD/
