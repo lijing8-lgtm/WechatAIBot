@@ -1744,6 +1744,9 @@ pub fn run() {
                 crate::kb_pack::boot();
                 // A13-2(老板 9/3 拍板): 未命中成长闭环候选加载 (失败只 warn, 不阻塞)
                 crate::kb_suggest::boot();
+                // v5.5.4: 额度结算降级为 30 分钟后台 tick (回复链路零锁, 老板令: 多发几十条无所谓)
+                crate::limits::quota_tick_once();
+                crate::limits::start_quota_tick();
 
                 // A44 (商业发布审计): 用户数据每日自动备份 — 商业产品丢 KB/配置是大事故
                 //   备份 data/{kb_general,kb_auto,persona,rules,stats}.json → data/backup/YYYY-MM-DD/

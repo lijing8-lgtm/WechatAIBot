@@ -493,7 +493,7 @@ impl ReplyPipeline {
         // M2 额度三闸 (老板 9/4 拍板): 月池/周释放撞墙 → 不走 LLM。
         //   三级降级: KB 命中 → KB 直出 (0 token, 实质答案); 未命中 → 留言模式。
         //   客户微信永不沉默; 客户侧永不出现额度字样。降级回复 degraded=true 禁入语义缓存。
-        let quota_blocked = crate::limits::reply_blocked();
+        let quota_blocked = crate::limits::reply_blocked_cached(); // v5.5.4: 无锁读标志 (后台30分钟tick), 回复链路零额度锁
         stage_mark(41); // v5.5.3 埋点: 额度检查已返回, 进入回复决策
         crate::runtime_log::warn(&format!("[p4] 额度检查完成 blocked={:?}", quota_blocked));
         let llm_resp = if quota_blocked.is_some() {

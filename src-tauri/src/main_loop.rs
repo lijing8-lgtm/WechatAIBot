@@ -224,10 +224,10 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                         );
                         crate::runtime_log::err("[watchdog] 卡死未自恢复, 自愈: 2s 后拉起新进程接管, 本进程退出");
                         if let Ok(exe) = std::env::current_exe() {
-                            // 单实例插件要求旧进程先退出新进程才存活 → 经 cmd 延迟 2s 拉起
+                            // 单实例插件要求旧进程先退出新进程才存活 → 经 cmd 延迟 ping 3s 拉起 (timeout 无控制台会立即报错, 15:01 实战踩坑)
                             // (CREATE_NO_WINDOW 0x08000000, 不闪黑框)
                             let script = format!(
-                                "timeout /t 2 /nobreak >nul & start \"\" \"{}\"",
+                                "ping -n 4 127.0.0.1 >nul & start \"\" \"{}\"",
                                 exe.to_string_lossy()
                             );
                             use std::os::windows::process::CommandExt;
