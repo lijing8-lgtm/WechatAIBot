@@ -420,6 +420,27 @@
     quotaBannerClosed = true;
     invoke("limits_ack", { kind: quota?.state === "blocked" ? "block" : "warn" });
   }
+
+  // 老板 9/6 需求: 额度改专门按钮, 点开看详情 — 云端实时账本 (权威) + 本机周/学习计数
+  let quotaDetailOpen = $state(false);
+  let quotaDetail = $state(null);
+  let quotaDetailLoading = $state(false);
+  let quotaDetailErr = $state("");
+  async function openQuotaDetail() {
+    quotaDetailOpen = true;
+    quotaDetailLoading = true;
+    quotaDetailErr = "";
+    try {
+      quotaDetail = await invoke("cloud_quota_fetch");
+    } catch (e) {
+      quotaDetailErr = String(e);
+    }
+    quotaDetailLoading = false;
+  }
+  function quotaPct(used, cap) {
+    if (cap == null || cap === 0) return 0;
+    return Math.min(100, Math.round((used / cap) * 100));
+  }
   $effect(() => {
     refreshQuota();
     const t = setInterval(refreshQuota, 60000);
@@ -1836,8 +1857,52 @@
         <span class="status-dot" class:kind={statusKind}></span>
         <span class="status-text">{statusText}</span>
       </div>
-      {#if quota && quota.tier !== "无限版"}
-        <div class="quota-line">{quota.tier} · 本周剩余 {quota.week_left}/{quota.week_cap} 条 · 本月剩余 {quota.month_left}/{quota.month_cap} 条 · 学习 {quota.learn_chars_used}/{quota.learn_chars_cap} 字。额度用完自动转知识库直答，客户提问照常回答</div>
+      {#if quota}
+        <button class="quota-btn" onclick={openQuotaDetail} title="点开查看额度详情">
+          <span class="quota-btn-dot"></span>额度 · {quota.tier}
+          <span class="quota-btn-sub">本月 {quota.month_left}/{quota.month_cap}</span>
+        </button>
+      {/if}
+
+      {#if quotaDetailOpen}
+        <div class="quota-panel-mask" onclick={() => (quotaDetailOpen = false)}>
+          <div class="quota-panel" onclick={(e) => e.stopPropagation()}>
+            <div class="quota-panel-head">
+              <span>额度详情</span>
+              <button class="quota-panel-close" onclick={() => (quotaDetailOpen = false)}>×</button>
+            </div>
+
+            <div class="quota-cloud">
+              <div class="quota-cloud-tag">云端账本 · 实时权威</div>
+              {#if quotaDetailLoading && !quotaDetail}
+                <div class="quota-panel-hint">云端查询中…</div>
+              {:else if quotaDetailErr}
+                <div class="quota-panel-hint quota-panel-err">云端查询失败: {quotaDetailErr}</div>
+              {:else if quotaDetail?.success}
+                <div class="quota-cloud-tier">{quotaDetail.tier}{quotaDetail.plan === "yearly" ? " · 年付" : ""}{quotaDetail.active ? "" : " · 未激活"}</div>
+                <div class="quota-row"><span>本月 AI 回复</span><b>{quotaDetail.month_used} / {quotaDetail.monthly == null ? "不限" : quotaDetail.monthly} 条</b></div>
+                {#if quotaDetail.monthly != null}
+                  <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.month_used, quotaDetail.monthly) + '%'}></i></div>
+                {/if}
+                {#if quotaDetail.daily != null}
+                  <div class="quota-row"><span>今日</span><b>{quotaDetail.day_used} / {quotaDetail.daily} 条</b></div>
+                {/if}
+              {/if}
+            </div>
+
+            {#if quota}
+              <div class="quota-local">
+                <div class="quota-cloud-tag">本机门禁 · 每 7 天释放</div>
+                <div class="quota-row"><span>本周剩余</span><b>{quota.week_left} / {quota.week_cap} 条</b></div>
+                <div class="quota-row"><span>学习字数</span><b>{quota.learn_chars_used} / {quota.learn_chars_cap} 字</b></div>
+              </div>
+            {/if}
+
+            <div class="quota-panel-foot">额度用完自动转知识库直答，客户提问照常回答
+              <a href="#plans" onclick={(e) => { e.preventDefault(); page = "plans"; quotaDetailOpen = false; }}>升级套餐</a>
+            </div>
+          </div>
+        </div>
       {/if}
 
       <!-- 主操作 (开始/停止/立即回复) -->
@@ -4510,6 +4575,53 @@
   .quota-banner.blocked { border-color: #e08585; background: #fdecec; }
   .quota-mini { font-size: 12px; padding: 6px 10px; border: 1px solid #e08585; border-radius: 8px; margin-bottom: 10px; display: flex; gap: 10px; align-items: center; }
   .quota-line { font-size: 12px; opacity: 0.75; margin: 4px 0 10px; }
+
+  /* 老板 9/6: 额度按钮 + 详情面板 */
+  .quota-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    margin: 4px 0 10px; padding: 5px 12px;
+    font-size: 12px; color: #0f766e; background: #ecfdf5;
+    border: 1px solid #a7f3d0; border-radius: 999px; cursor: pointer;
+  }
+  .quota-btn:hover { background: #d1fae5; }
+  .quota-btn-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
+  .quota-btn-sub { color: #059669; font-weight: 600; }
+  .quota-panel-mask {
+    position: fixed; inset: 0; z-index: 10002;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .quota-panel {
+    background: #fff; border-radius: 14px; padding: 16px 18px;
+    width: min(420px, 88vw); max-height: 80vh; overflow: auto;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+    font-size: 13px;
+  }
+  .quota-panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 15px; font-weight: 700; margin-bottom: 12px;
+  }
+  .quota-panel-close {
+    border: none; background: #f3f4f6; color: #6b7280;
+    width: 26px; height: 26px; border-radius: 8px; cursor: pointer; font-size: 16px;
+  }
+  .quota-cloud, .quota-local {
+    background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px;
+    padding: 10px 12px; margin-bottom: 10px;
+  }
+  .quota-cloud { background: #ecfdf5; border-color: #a7f3d0; }
+  .quota-cloud-tag { font-size: 11px; color: #6b7280; margin-bottom: 6px; }
+  .quota-cloud .quota-cloud-tag { color: #047857; }
+  .quota-cloud-tier { font-size: 14px; font-weight: 700; color: #065f46; margin-bottom: 6px; }
+  .quota-row { display: flex; justify-content: space-between; padding: 3px 0; }
+  .quota-bar {
+    height: 6px; background: #e5e7eb; border-radius: 3px; overflow: hidden; margin: 6px 0 2px;
+  }
+  .quota-bar i { display: block; height: 100%; background: #10b981; border-radius: 3px; }
+  .quota-panel-hint { color: #6b7280; padding: 6px 0; }
+  .quota-panel-err { color: #dc2626; }
+  .quota-panel-foot { font-size: 11px; color: #9ca3af; margin-top: 4px; }
+  .quota-panel-foot a { color: #0f766e; text-decoration: none; font-weight: 600; }
   .quota-pack { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px dashed #aaa; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
   .year-block { border: 1.5px solid #d9a441; background: #fdf6e3; border-radius: 10px; padding: 12px; margin: 10px 0; }
   .year-tag { font-weight: 600; margin-bottom: 8px; }

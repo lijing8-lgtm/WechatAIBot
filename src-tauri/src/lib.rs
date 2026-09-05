@@ -1062,6 +1062,14 @@ async fn limits_ack(kind: String) {
     crate::limits::ack(&kind);
 }
 
+/// 老板 9/6 需求「额度按钮→详情」: 云端实时账本 (权威), 与本地周门禁账本分开
+#[tauri::command]
+async fn cloud_quota_fetch() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::limits::cloud_quota_fetch_impl)
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
 /// 删除素材
 #[tauri::command]
 fn media_delete(source_ref: String) -> Result<(), String> {
@@ -1564,6 +1572,7 @@ pub fn run() {
             media_upload,
             media_send_set_desc,
             limits_status,
+            cloud_quota_fetch,
             limits_ack,
             media_delete,
             profiles_list,
