@@ -5,8 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="微客AI助手是面向中小商家的微信AI自动回复软件: AI智能客服机器人7×24小时自动回复微信消息, 知识库智能问答, 自动发报价单, 学习/发送双库分离, 客户感知不到机器人。支持微信4.1全版本, 注册即送7天免费试用, 月卡68元起。">
     <meta name="keywords" content="微信自动回复,AI自动回复微信,微信AI客服,微信客服机器人,智能客服软件,微信营销工具,私域自动回复,商家自动回复,AI回复助手,微信人工客服替代,自动回复软件,微信4.1自动回复,微客AI">
-    <meta name="robots" content="index,follow">
+    <meta name="robots" content="index,follow,max-image-preview:large">
+    <meta name="author" content="微客AI助手">
     <link rel="canonical" href="https://dingdang.asia/microai/">
+    <link rel="icon" type="image/svg+xml" href="/microai/favicon.svg">
+    <meta name="theme-color" content="#0a3d62">
     <!-- Open Graph 分享卡片 -->
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="微客AI助手">
@@ -14,7 +17,14 @@
     <meta property="og:description" content="AI智能客服机器人7×24小时自动回复微信消息, 按你的知识库报价答题, 客户感知不到机器人。月卡68元起, 注册送7天体验。">
     <meta property="og:url" content="https://dingdang.asia/microai/">
     <meta property="og:locale" content="zh_CN">
-    <meta name="twitter:card" content="summary">
+    <meta property="og:image" content="https://dingdang.asia/microai/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="微客AI助手 — 微信AI自动回复软件, 7×24秒回, 知识库报价">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="微客AI助手 - 微信AI自动回复软件">
+    <meta name="twitter:description" content="AI智能客服机器人7×24自动回复微信消息, 客户感知不到机器人。注册送7天体验。">
+    <meta name="twitter:image" content="https://dingdang.asia/microai/og-image.png">
     <title>微客AI助手 - 微信AI自动回复软件 | AI智能客服机器人 · 7天免费试用</title>
     <style>
         *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
@@ -22,8 +32,13 @@
         .container{max-width:1080px;margin:0 auto;padding:48px 24px}
         header{text-align:center;margin-bottom:48px}
         .badge{display:inline-block;background:rgba(255,255,255,.18);padding:6px 16px;border-radius:20px;font-size:13px;margin-bottom:18px;backdrop-filter:blur(10px)}
-        h1{font-size:52px;font-weight:800;margin-bottom:14px;letter-spacing:-1px}
-        .lede{font-size:20px;opacity:.92;max-width:760px;margin:0 auto}
+        h1{font-size:44px;font-weight:800;margin-bottom:14px;letter-spacing:-1px}
+        .h1-kw{display:block;font-size:26px;font-weight:700;opacity:.92;letter-spacing:0;margin-top:6px}
+        .lede{font-size:20px;opacity:.92;max-width:820px;margin:0 auto}
+        .sitenav{margin-top:22px;font-size:15px}
+        .sitenav a{color:#fff;text-decoration:underline;text-underline-offset:3px;opacity:.95}
+        .sitenav a:hover{opacity:1}
+        .sitenav span{opacity:.5;margin:0 8px}
         .features{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:48px 0}
         .feature{background:rgba(255,255,255,.08);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.15);border-radius:14px;padding:24px;transition:transform .2s,background .2s}
         .feature:hover{transform:translateY(-3px);background:rgba(255,255,255,.12)}
@@ -79,7 +94,7 @@
         .faq-q{font-size:15px;font-weight:600;margin:14px 0 6px;color:#ffd166}
         .faq-a{font-size:14px;opacity:.92;padding-left:14px}
         .footer{text-align:center;font-size:13px;opacity:.7;margin-top:48px;padding-top:24px;border-top:1px solid rgba(255,255,255,.15)}
-        @media (max-width:720px){h1{font-size:36px}.lede{font-size:16px}.plan.featured{transform:none}.plan.featured:hover{transform:translateY(-3px)}}
+        @media (max-width:720px){h1{font-size:32px}.h1-kw{font-size:18px}.lede{font-size:16px}.sitenav{font-size:13.5px}.plan.featured{transform:none}.plan.featured:hover{transform:translateY(-3px)}}
     </style>
 
     <script type="application/ld+json">
@@ -87,6 +102,10 @@
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
       "name": "微客AI助手",
+      "url": "https://dingdang.asia/microai/",
+      "image": "https://dingdang.asia/microai/og-image.png",
+      "softwareVersion": "5.5.0",
+      "dateModified": "2026-09-05",
       "applicationCategory": "BusinessApplication",
       "operatingSystem": "Windows 10, Windows 11",
       "description": "微信AI自动回复软件, AI智能客服机器人7×24小时自动回复微信消息, 知识库智能问答, 客户感知不到机器人。",
@@ -105,12 +124,14 @@
       "@context": "https://schema.org",
       "@type": "FAQPage",
       "mainEntity": [
-        { "@type": "Question", "name": "微信自动回复会被封号吗?", "acceptedAnswer": { "@type": "Answer", "text": "微客AI零注入零hook零协议模拟, 仅用Win32 API模拟真实鼠标键盘事件+监听通知音, 不接管账号。从架构上避开了微信外挂公告针对的协议模拟类违规点。" } },
-        { "@type": "Question", "name": "AI自动回复微信消息多少钱?", "acceptedAnswer": { "@type": "Answer", "text": "标准版月卡68元(每月2800条), 专业版238元/月(12000条)主推, 无限版488元/月。年卡相当于5折只付半年钱, 注册即送7天免费试用。" } },
-        { "@type": "Question", "name": "客户能看出是机器人吗?", "acceptedAnswer": { "@type": "Answer", "text": "AI按真人习惯说话: 不打长段落、随机延迟几秒再回、一条消息只说一件事、语气词克制。配合商家自己的人设和知识库, 用商家的语气报价答题。" } },
-        { "@type": "Question", "name": "内部价目表会被误发给客户吗?", "acceptedAnswer": { "@type": "Answer", "text": "不会。学习库与发送库物理分离: 内部资料默认只学不发, 客户索要的彩页/公开价走发送库, 发送链路末闸二次拦截。" } },
-        { "@type": "Question", "name": "知识库需要自己录入吗?", "acceptedAnswer": { "@type": "Answer", "text": "上传价目表/产品手册/客服FAQ, AI自动拆成原子事实卡逐条核对入库; 也有行业套包一键起步, 客户问到没录入的问题会记录下来提醒补充。" } },
-        { "@type": "Question", "name": "额度用完客户会没人理吗?", "acceptedAnswer": { "@type": "Answer", "text": "永不沉默。知识库命中的继续直接秒答, 未命中的智能留言(客户感知是稍等核实), 客户侧永不出现额度或机器人字样。" } }
+        { "@type": "Question", "name": "额度耗尽了客户会看到什么?", "acceptedAnswer": { "@type": "Answer", "text": "微客AI永不沉默。知识库命中直接发实质答案(如报价/型号); 未命中则智能留言, 客户感知是稍等核实一下。客户侧永不出现额度、套餐、机器人等字样。" } },
+        { "@type": "Question", "name": "我的内部价目表会不会被发给客户?", "acceptedAnswer": { "@type": "Answer", "text": "不会。学习库与发送库物理分离: 上传到学习库的资料默认不可发送; 要发给客户的彩页、介绍、公开价走发送库。发送链路末闸还会二次拦截。" } },
+        { "@type": "Question", "name": "为什么年卡那么便宜, 是因为功能少吗?", "acceptedAnswer": { "@type": "Answer", "text": "不是。专业版年卡1428元等于月卡238元乘6, 同样12000条每月、同样所有功能。年卡是主推款, 让商家更早收到全年回款。" } },
+        { "@type": "Question", "name": "资料学习有什么用?", "acceptedAnswer": { "@type": "Answer", "text": "上传价目表、产品手册、客服FAQ, AI自动拆成一条条原子事实卡(价格、库存、规格、政策), 逐条核对后入库。后续客户提问时AI自动调用, 报价数字必须与原文一致。" } },
+        { "@type": "Question", "name": "微信合规吗? 会不会被封号?", "acceptedAnswer": { "@type": "Answer", "text": "零注入、零hook、零协议模拟, 仅用Win32 API模拟真实鼠标键盘事件并监听通知音, 不接管账号。从架构上避开了微信外挂公告针对的协议模拟类违规点。" } },
+        { "@type": "Question", "name": "一个人做电商或小店, 有必要用AI客服软件吗?", "acceptedAnswer": { "@type": "Answer", "text": "恰恰最需要。单人接待高峰期漏回一条就是丢单; 深夜和吃饭时间的咨询占三成, 靠人守不过来。微客AI按你的知识库7×24秒回, 人效直接翻倍。" } },
+        { "@type": "Question", "name": "AI回复错了报价怎么办?", "acceptedAnswer": { "@type": "Answer", "text": "资料学习走事实卡机制: AI从价目表拆出原子事实(价格/库存/规格), 逐条经你核对才入库; 回复引用的数字必须与事实卡一致, 对不上系统红字打回。" } },
+        { "@type": "Question", "name": "安装复杂吗? 需要一直盯着吗?", "acceptedAnswer": { "@type": "Answer", "text": "Windows 10/11下载安装后登录微信即可, 全程十分钟。它自动监听新消息自动回复, 电脑保持开机加微信在线即可; 需要人工介入的场景会弹窗提醒。" } }
       ]
     }
     </script>
@@ -119,8 +140,14 @@
     <div class="container">
         <header>
             <div class="badge">🤖 个人微信 AI 客服 · Windows 桌面工具</div>
-            <h1>微客 AI</h1>
-            <p class="lede">微信 4.1 全版本兼容, 通知音触发 AI 自动回复, 学习资料自动拆成事实卡, 报价数字对不上会红字提醒</p>
+            <h1>微客AI助手 <span class="h1-kw">微信 AI 自动回复软件</span></h1>
+            <p class="lede">AI 智能客服机器人 7×24 小时自动回复微信消息 — 微信 4.1 全版本兼容, 学习资料自动拆成事实卡, 报价数字对不上会红字提醒, 客户感知不到机器人</p>
+            <nav class="sitenav" aria-label="站内导航">
+                <a href="/microai/features/">功能详解</a><span>·</span>
+                <a href="/microai/faq/">常见问题</a><span>·</span>
+                <a href="/microai/articles/weixin-kefu-auto-reply/">怎么选自动回复方案</a><span>·</span>
+                <a href="#download">下载试用</a>
+            </nav>
         </header>
 
         <h2 style="font-size:24px;text-align:center;margin-bottom:24px">为什么选微客AI · 微信自动回复工具</h2>
@@ -263,7 +290,7 @@
             <div class="faq-a">微客 AI 永不沉默。知识库命中 → 直接发实质答案(如报价/型号); 未命中 → 智能留言, 客户感知是"稍等核实一下"。客户侧永不出现"额度/套餐/机器人"字样。</div>
 
             <div class="faq-q">我的内部价目表会不会被发给客户?</div>
-            <div class="faq-a">不会。学习库与发送库物理分离: 上传到学习库的资料默认不可发送; 要发给客户的(彩页/介绍/公开价)走发送库。即便 AI 出幻觉发了学习库路径, 发送链路末闸也会拦截并 warn。</div>
+            <div class="faq-a">不会。学习库与发送库物理分离: 上传到学习库的资料默认不可发送; 要发给客户的(彩页/介绍/公开价)走发送库。即便 AI 出幻觉引用了学习库内容, 发送链路的最后一道闸门也会拦下来。</div>
 
             <div class="faq-q">为什么年卡那么便宜, 是因为功能少吗?</div>
             <div class="faq-a">不是。专业版年卡 ¥1,428 = 月卡¥238 × 6, 同样 12,000 条/月、同样所有功能。我们把年卡当作主推款, 因为它让我们能更早收到全年回款, 给你更长期的稳定承诺。月卡是给"先用着看"的过渡价。</div>
@@ -286,7 +313,7 @@
 
         <div class="footer">
             <p>微客AI助手 —— 微信自动回复软件 · AI智能客服机器人 · 商家私域自动回复工具</p>
-            <p style="margin-top:6px">沪ICP备 2026030933 号 · 问题反馈: 微信扫码联系客服</p>
+            <p style="margin-top:6px"><a href="https://beian.miit.gov.cn/" rel="nofollow" target="_blank" style="color:inherit;text-decoration:none">沪ICP备2026030933号</a> · <a href="/microai/faq/" style="color:inherit">常见问题</a> · <a href="/microai/features/" style="color:inherit">功能详解</a> · 问题反馈: 微信扫码联系客服</p>
         </div>
     </div>
 </body>
