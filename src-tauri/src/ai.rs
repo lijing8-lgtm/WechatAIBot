@@ -4,7 +4,9 @@
 //   鉴权: Authorization: Bearer <wechatbot-auth JWT>(HS256, 24h)
 //   请求: {model, messages, max_tokens}  (OpenAI 兼容)
 //   响应: {choices:[{message:{content:"..."}},...]}  (OpenAI 兼容)
-// 后端: 5 智谱 key 池 round-robin, 失败/429 切下一个 cooldown 30s, vision 自动 (body 含 image_url → glm-4v-flash, 否则 glm-4-flash)
+// 后端: 6 dashscope key 池 round-robin, 失败/429 切下一个 cooldown 30s
+//   A31(老板 9/4 拍板): 多模态自动 — body 含 image_url → qwen3.7-flash 原生多模态, 纯文本 → qwen3.7-flash
+//   (服务端 wechatbot-ai 统一选 model; 客户端零 model 字段, 见 server.js UPSTREAM_MODEL)
 // 鉴权: 客户端零 key (老板 8/18 13:33+ 拍) — license 走 JwtAddon 6001 (license_key + hwid → JWT), 但 ai_call 端点本身不要 JWT
 // 错误 fallback: 网络/超时/限流 → 返 KB answer 或本地默认 (不抛)
 use parking_lot::Mutex;

@@ -1,6 +1,8 @@
 // kb_embedding.rs - A40 词库坐标检索 (embedding)
 //   老板 9/4 拍板: 双路并行取高分 (关键词 + embedding 都跑, 取较高分胜出)
-//   远程 DashScope text-embedding-v3 (512 维) 通过老板 wechatai /api/embed 路由
+//   老板 9/5 拍板: 服务端 embedding 从 text-embedding-v3 切 qwen3.7-text-embedding-flash
+//     (更便宜: 0.063元/百万向量输入; 多语言 + AIRBench-zh +3%; 不再支持 1536 维, 上限 1024)
+//   远程 DashScope qwen3.7-text-embedding-flash 通过老板 wechatbot-ai /api/embed 路由
 //   索引: KB 条目 (id, source_ref, text) → embed → sqlite-vec (cosine top-k)
 //   降级: 远程超时/失败 → 静默返回空 (上层 kb_matcher 走关键词路径)
 //   老板钉死: 客户端零 key; 所有 key 在云端 wechatbot-ai .env
@@ -95,6 +97,10 @@ pub fn embed_remote(text: &str) -> Option<Vec<f32>> {
         return None;
     }
     let parsed: serde_json::Value = resp.json().ok()?;
+    // 老板 9/5 拍板: 记服务端返的 model 名 (qwen3.7-text-embedding-flash 等) — 排查「模型到底用对没」
+    if let Some(model_name) = parsed.get("model").and_then(|m| m.as_str()) {
+        crate::runtime_log::info(&format!("[kb_embed] upstream model={}", model_name));
+    }
     let vectors = parsed.get("vectors")?.as_array()?;
     let first = vectors.first()?.as_array()?;
     if first.len() != EMBED_DIM {
