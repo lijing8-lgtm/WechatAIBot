@@ -476,6 +476,7 @@ pub fn handle_new_message(pipeline: &mut ReplyPipeline, max_rounds: usize) -> Re
     }
 
     crate::runtime_log::info("[watcher] handle_new_message END");
+    crate::reply_pipeline::stage_mark(0); // A45 看门狗埋点: 本轮结束 → 空闲
     final_result
 }
 
@@ -1224,6 +1225,7 @@ fn process_one_round(
         crate::reply_pace::get_pace(), first_delay, media_refs
     ));
     let fires_before = trigger_fires_total();
+    crate::reply_pipeline::stage_mark(6); // A45 看门狗埋点: 微信发送段 (TSF/剪贴板/键鼠)
     for (i, bubble) in bubbles.iter().enumerate() {
         let delay_ms = if i == 0 { first_delay } else { crate::reply_pace::bubble_gap_ms() };
         if delay_ms > 0 {

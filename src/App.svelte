@@ -708,6 +708,8 @@
       authed = true;
       authPhone = authPhoneInput;
       authNote = "登录成功!";
+      // A45: 登录成功 → 恢复主窗尺寸 (登录时窗口收成了 420x720 小窗)
+      invoke("set_login_mode", { login: false }).catch(e => console.error("[set_login_mode]", e));
       // 后台异步刷套餐状态 (失败不影响主流程)
       refreshAccount().catch(e => console.error("[post-login refreshAccount]", e));
       // v5.3.1 老板 8/26 拍板: 记住账号密码 30天 (后台, 不阻塞跳转)
@@ -731,6 +733,8 @@
       authPwdInput = "";
       authSmsCode = "";
       authNote = "已退出登录";
+      // A45: 退出登录 → 收回登录小窗
+      invoke("set_login_mode", { login: true }).catch(e => console.error("[set_login_mode]", e));
     } finally {
       authBusy = false;
     }
@@ -910,6 +914,8 @@
           await refreshAccount();
         } else if (s?.remember_active) {
           // v5.3.1 老板 8/26 拍板: 记住密码有效 → 自动登录
+          // A45: 自动登录期间先收小窗 (失败要停在登录页), 成功再恢复主窗
+          invoke("set_login_mode", { login: true }).catch(() => {});
           authPhone = s.phone || "";
           authPhoneInput = s.phone || "";
           authPwdInput = "";  // 密码由 Rust 端从 config.json 读取
@@ -925,6 +931,8 @@
             if (s2?.logged_in) {
               authed = true;
               authPhone = s2.phone || "";
+              // A45: 自动登录成功 → 恢复主窗尺寸
+              invoke("set_login_mode", { login: false }).catch(() => {});
               await refreshAccount();
               return;
             }
@@ -937,6 +945,8 @@
           authed = false;
           authPhone = s?.phone || "";
           authView = "login";
+          // A45: 未登录 → 登录小窗 (Rust setup 已判过一次, 这里兜底双保险)
+          invoke("set_login_mode", { login: true }).catch(() => {});
           if (s?.phone && !s?.jwt_valid) {
             authNote = "登录已过期, 请重新登录";
           }
@@ -944,6 +954,7 @@
       } catch (e) {
         console.error("[auth_status] fail:", e);
         authed = false;
+        invoke("set_login_mode", { login: true }).catch(() => {});
       }
       await loadPlans();
     })();
@@ -2947,6 +2958,15 @@
             <li><strong>您随时可以停止</strong> —— 任何时候点"停止运行"软件就立刻停止</li>
           </ul>
           <p>本软件<strong>不涉及任何破解和违规操作</strong>,所有功能都是基于<strong>完全公开的系统接口</strong>实现。</p>
+
+          <h4 class="help-h3">关于"微客 AI 输入"输入法</h4>
+          <p>安装后,您可能会在电脑右下角的输入法列表里看到一个叫 <strong>"微客 AI 输入"</strong> 的输入法。这是微客AI助手<strong>自带的官方组件</strong>,不是病毒,也不是来路不明的软件,看到它请放心。</p>
+          <ul>
+            <li><strong>它是干什么的?</strong> 自动回复时,软件需要把回复文字"打"进微信聊天框。"微客 AI 输入"就是软件专用的<strong>自动打字通道</strong>,让文字输入方式和真人打字完全一样,又快又稳。</li>
+            <li><strong>它安全吗?</strong> 它<strong>只在这台电脑内部工作</strong>:只接收微客AI助手的指令,把指定文字送进聊天框。<strong>不连接网络、不记录键盘按键、不收集任何信息</strong>。</li>
+            <li><strong>平时会打扰我吗?</strong> 不会。它平时完全静默,只在软件发送自动回复的一瞬间短暂工作,不会弹窗、不会抢您的键盘。您平时打字<strong>继续用自己习惯的输入法</strong>就行。</li>
+            <li><strong>能删除它吗?</strong> 能。在 Windows 设置 → 时间和语言 → 语言和区域里可以随时删除。删除后自动回复会自动改用"复制粘贴"方式输入,功能<strong>依然正常</strong>。不过建议保留,打字方式更接近真人。</li>
+          </ul>
 
           <hr class="help-hr" />
 

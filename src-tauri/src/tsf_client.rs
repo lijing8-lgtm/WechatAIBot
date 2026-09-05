@@ -25,18 +25,25 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_FILE_NOT_FOUND, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::System::Pipes::CreateNamedPipeW;
+use windows::Win32::System::Pipes::{CreateNamedPipeW, WaitNamedPipeW};
 
 /// 管道名 (与 WechatAIBotIme64.dll 的 kPipeNamePrefix 完全一致)
 const PIPE_NAME: &str = r"\\.\pipe\WechatAIBotImeSubmit";
 
-/// 单次注入超时 (毫秒)
+/// 单次注入超时 (毫秒) — ReadFile 等响应的 deadline
 const SUBMIT_TIMEOUT_MS: u64 = 1500;
+
+/// A45 (老板 9/5 "卡在AI正在思考回复" 修复): 外层硬超时
+///   实锤 2026-09-05 07:34:23: IME DLL 管道服务端存在但未 listen → 同步 CreateFileW
+///   无限期阻塞 → 发送线程卡死 → 主循环瘫痪, 状态永久停在"AI 正在思考回复"。
+///   Win32 同步管道调用没有内建超时, 只能隔离线程 + 超时放弃:
+///   超时后主链路立即 fallback 剪贴板, 阻塞线程被遗弃 (正常场景线程秒回, 不泄漏)。
+const SUBMIT_HARD_TIMEOUT_MS: u64 = 3000;
 
 /// 协议版本 (与 DLL 端固化为 1 一致)
 const PROTOCOL_VERSION: u32 = 1;
@@ -52,8 +59,31 @@ pub enum TsfResult {
     TransportError(String),
 }
 
-/// 向 TSF 管道发送文本并等待响应 (同步, 单次调用最多 SUBMIT_TIMEOUT_MS)
+/// 向 TSF 管道发送文本并等待响应
+/// A45: 外层隔离线程 + 硬超时 — 内部任何 Win32 调用 (CreateFileW/ReadFile) 阻塞
+/// 都不会拖死调用方 (发送主链路), 超时返回 TransportError → watcher fallback 剪贴板
 pub fn submit_text_via_tsf(text: &str) -> TsfResult {
+    let text_owned = text.to_string();
+    let (tx, rx) = std::sync::mpsc::channel::<TsfResult>();
+    let spawned = std::thread::Builder::new()
+        .name("tsf-submit".into())
+        .spawn(move || {
+            let _ = tx.send(submit_text_via_tsf_inner(&text_owned));
+        });
+    match spawned {
+        Ok(_) => match rx.recv_timeout(Duration::from_millis(SUBMIT_HARD_TIMEOUT_MS)) {
+            Ok(r) => r,
+            Err(_) => TsfResult::TransportError(format!(
+                "TSF 注入硬超时 ({}ms, 管道服务端无响应) → fallback 剪贴板",
+                SUBMIT_HARD_TIMEOUT_MS
+            )),
+        },
+        Err(_) => TsfResult::TransportError("TSF 隔离线程创建失败 → fallback 剪贴板".into()),
+    }
+}
+
+/// 实际管道通信 (只应从 submit_text_via_tsf 的隔离线程调用)
+fn submit_text_via_tsf_inner(text: &str) -> TsfResult {
     let session_id = Uuid::new_v4().to_string();
     let request = build_request(&session_id, text);
     let request_bytes = request.into_bytes();
@@ -64,7 +94,22 @@ pub fn submit_text_via_tsf(text: &str) -> TsfResult {
         .collect();
 
     unsafe {
-        // 1) 打开命名管道 (客户端模式, 超时 1.5s)
+        // 0) A45 预检: 管道存在但服务端未 listen 时, 同步 CreateFileW 会无限期阻塞
+        //    (07:34 现场根因)。WaitNamedPipeW 最多等 1.5s 等可用实例;
+        //    管道不存在 (DLL 未注册) / 忙 (server 卡死) → 立即放弃走剪贴板
+        if !WaitNamedPipeW(PCWSTR(path_wide.as_ptr()), 1500).as_bool() {
+            let code = GetLastError().0 as u32;
+            if code == ERROR_FILE_NOT_FOUND.0 {
+                return TsfResult::TransportError(
+                    "管道不可达 (DLL 未注册 / 输入法未激活)".into(),
+                );
+            }
+            return TsfResult::TransportError(format!(
+                "管道忙/无可用实例 (WaitNamedPipe err={:#x})", code
+            ));
+        }
+
+        // 1) 打开命名管道 (客户端模式; 预检通过后通常立即成功)
         let pipe = CreateFileW(
             PCWSTR(path_wide.as_ptr()),
             FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,

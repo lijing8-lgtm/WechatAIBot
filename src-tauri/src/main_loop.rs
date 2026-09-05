@@ -115,6 +115,7 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
     // v5.2.4 排队串行: 老 fire 没结束就阻塞等 (保证 fire 不被吞 + 不并发 race)
     let _guard = PROCESS_LOCK.lock();
     crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
+    crate::reply_pipeline::stage_mark(1); // A45 看门狗埋点: 本轮开始
 
     // v5.4.4 (老板 8/29 14:26 反馈铁令): 微信未运行直接中止, 不发"收到消息"误导事件流
     //   覆盖 run_now (手动) + 音频触发 (事件) 两条路径的共同入口
@@ -153,6 +154,33 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
 pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
     std::thread::spawn(move || {
         crate::runtime_log::info("[loop] 主循环启动: 智能监控");
+        // A45 (老板 9/5 "卡在AI正在思考回复"): 看门狗巡检线程
+        //   process 各段写 stage 原子戳, 这里每 30s 检查: 超 120s 无推进 → ERROR
+        //   (release 可见, 修复前卡死无任何日志只能瞎猜) + 前端提示。报警 5 分钟一次防刷屏。
+        std::thread::spawn(|| {
+            let mut last_alert_ms: i64 = 0;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                let (code, tick) = crate::reply_pipeline::stage_snapshot();
+                if code == 0 || tick <= 0 { continue; }
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let age = now_ms - tick;
+                if age < 120_000 || now_ms - last_alert_ms < 300_000 { continue; }
+                last_alert_ms = now_ms;
+                crate::runtime_log::err(&format!(
+                    "[watchdog] 本轮处理已 {}s 无推进, 阶段{} ({}) — 疑似卡死",
+                    age / 1000, code, crate::reply_pipeline::stage_name(code)
+                ));
+                STATUS.publish(
+                    crate::status::BotStage::Skipped,
+                    "",
+                    "本轮消息处理耗时异常, 正在等待恢复",
+                );
+            }
+        });
         // 老板 8/27 02:21+ 拍板: 不暴露内部机制 (核心商业机密)
         STATUS.publish(BotStage::Waiting, "", "等待消息中...");
         for event in rx {

@@ -1315,6 +1315,36 @@ fn get_always_on_top(window: tauri::Window) -> bool {
     window.is_always_on_top().unwrap_or(false)
 }
 
+/// A45 (老板 9/5 反馈"登录页面太大"): 未登录时窗口收成登录小窗, 登录成功再恢复主窗尺寸
+/// login=true:  420x760 (logical) 居中 — 登录/注册/重置卡 (注册视图最高 ~747px) 刚好放下
+/// login=false: 恢复 window_geom 记忆尺寸 (无记忆 → 默认 1180x860) 居中
+/// LOGIN_MODE=true 期间跳过 window_geom 写盘, 防小窗尺寸污染主窗尺寸记忆
+static LOGIN_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set_login_mode_impl(window: &tauri::WebviewWindow, login: bool) {
+    use std::sync::atomic::Ordering;
+    LOGIN_MODE.store(login, Ordering::SeqCst);
+    if login {
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(400.0, 560.0)));
+        let _ = window.set_size(tauri::LogicalSize::new(420.0, 760.0));
+    } else {
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(640.0, 560.0)));
+        if let Some(g) = read_window_geom() {
+            let _ = window.set_size(tauri::PhysicalSize::new(g.w.max(660), g.h.max(480)));
+        } else {
+            let _ = window.set_size(tauri::LogicalSize::new(1180.0, 860.0));
+        }
+    }
+    let _ = window.center();
+    crate::runtime_log::info(&format!("[window] login_mode={} (A45)", login));
+}
+
+#[tauri::command]
+fn set_login_mode(window: tauri::WebviewWindow, login: bool) -> Result<(), String> {
+    set_login_mode_impl(&window, login);
+    Ok(())
+}
+
 /// v5.6: 启动时恢复窗口位置/大小
 /// A6(老板 9/2 09:51 拍板 #1): 打开软件窗口必须居中 —
 ///   旧版恢复上次 x/y, 老板上次拖到右边 (1108,198) 被记住 → 每次打开都贴边
@@ -1354,6 +1384,10 @@ pub fn run() {
         .on_window_event(|window, event| {
             // v5.6: 每次移动/缩放后保存位置 (debounce 到 800ms 避免拖动时疯狂写盘)
             if let tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) = event {
+                // A45: 登录小窗模式不写 window_geom, 防小窗尺寸覆盖主窗尺寸记忆
+                if LOGIN_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 use tauri::Manager;
                 let label = window.label().to_string();
                 std::thread::spawn(move || {
@@ -1531,6 +1565,8 @@ pub fn run() {
             get_always_on_top,
             // v5.7 折叠侧栏同步缩窗口
             set_window_size,
+            // A45 登录页瘦身: 未登录小窗 / 登录成功恢复主窗
+            set_login_mode,
         ])
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // v5.3.2 老板 8/25 18:10+ 拍板: 第二个 EXE 启动 → 唤醒已运行窗口 + 聚焦
@@ -1548,6 +1584,13 @@ pub fn run() {
             // v5.6 (老板 8/31 拍板 A): 启动后恢复窗口位置/大小 (config.json.window_geom)
             if let Some(window) = app.get_webview_window("main") {
                 apply_saved_geom(&window);
+                // A45: 未登录且无有效记住密码 → show 之前先收成登录小窗 (防"先大后小"闪烁)
+                let st = crate::auth::auth_status();
+                let logged_in = st.get("logged_in").and_then(|v| v.as_bool()).unwrap_or(false);
+                let remember_active = st.get("remember_active").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !logged_in && !remember_active {
+                    set_login_mode_impl(&window, true);
+                }
                 // A22(老板 9/3): visible=false 启动隐藏, 尺寸恢复完再显示 — 消除"先大后对"闪烁
                 let _ = window.show();
                 let _ = window.set_focus();

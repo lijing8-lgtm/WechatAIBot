@@ -29,6 +29,48 @@ const MAX_REPLY_CHARS: usize = 300;
 const DEAD_LOOP_WINDOW: usize = 10;
 
 // ============================================================================
+// A45 (老板 9/5 反馈"卡在AI正在思考回复"): 卡死诊断 + 看门狗
+//   现场实锤 2026-09-05 07:34:23: [pipeline] 步骤1 KB 命中 WARN 之后零日志,
+//   状态永久停在 AiThinking, 主循环线程卡死 → 后续消息全部排队不再处理。
+//   release 下 INFO/DEBUG 是 no-op, LLM 成功/发送链无 WARN → 卡点不可见。
+//   方案: process() 各阶段写 STAGE/TICK 原子戳, main_loop 看门狗线程每 30s
+//   巡检, 超 120s 未推进 → ERROR 日志 (带阶段名, release 可见) + 前端提示。
+//   阶段码: 0=空闲 1=开始 2=KB完成 3=prompt完成 4=LLM中 5=发送中 6=收尾
+// ============================================================================
+pub static STAGE_CODE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static STAGE_TICK_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn stage_mark(code: u64) {
+    use std::sync::atomic::Ordering;
+    STAGE_CODE.store(code, Ordering::SeqCst);
+    STAGE_TICK_MS.store(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),
+        Ordering::SeqCst,
+    );
+}
+
+pub fn stage_snapshot() -> (u64, i64) {
+    use std::sync::atomic::Ordering;
+    (
+        STAGE_CODE.load(Ordering::SeqCst),
+        STAGE_TICK_MS.load(Ordering::SeqCst),
+    )
+}
+
+pub fn stage_name(code: u64) -> &'static str {
+    match code {
+        0 => "空闲",
+        1 => "开始(名单/dedup)",
+        2 => "KB/历史检索",
+        3 => "prompt组装",
+        4 => "LLM调用/素材发送",
+        5 => "回复发送",
+        6 => "收尾(落盘)",
+        _ => "未知",
+    }
+}
+
+// ============================================================================
 // A42 (老板 9/5 拍板 "自己就是老板"): 真人老板介入通道
 //   人设已授权 AI 以老板身份报价/抹零; 但投诉/退款/差评/大额砍价/连答不上时
 //   AI 在回复末尾加 [NEED_BOSS] 标记 → 发送前剥掉(客户看不到) → Toast 弹窗 +
@@ -290,6 +332,7 @@ impl ReplyPipeline {
 
         // 1. KB 两档 (A10 老板 9/2 14:42 拍板 "不直出KB": Direct 已废, 命中一律 InPrompt 喂 LLM)
         // 老板 8/15 02:56+ 拍板: 关键词命中优先; A10 推翻 8/15 03:00 的 Direct 拍板
+        stage_mark(2); // A45 看门狗埋点: KB/检索段
         let kb_entries = self.load_kb_entries();
         let kb_matches = KbMatcher::search(&kb_entries, user_text, 3);
         let kb_ctx = KbContextBuilder::build(kb_matches);
@@ -405,6 +448,7 @@ impl ReplyPipeline {
         };
         // P13-D (老板 8/30 22:21 拍板): 注入 chat 元信息 (今日/总条数 + 上次回复时间)
         // 生命周期: metadata 必须提到 block 外, 否则 &m 借用在 build_prompt_v2 调用结束后才释放
+        stage_mark(3); // A45 看门狗埋点: prompt 组装段
         let metadata = {
             let m = self.history.get_metadata(chat_title);
             if m.total_count > 0 || !m.last_reply_at.is_empty() { Some(m) } else { None }
@@ -438,6 +482,7 @@ impl ReplyPipeline {
         // 4. LLM 调用 (对标 alpha9 L206-217, maxTokens 256)
         crate::runtime_log::info("[pipeline] 步骤4: LLM 调用开始");
         // 老板 8/28 07:12+ E1: AI 思考阶段发布 (chat_title 在 process() 入参能拿到)
+        stage_mark(4); // A45 看门狗埋点: LLM 调用/素材匹配段
         STATUS.publish(BotStage::AiThinking, chat_title, "AI 正在思考回复...");
         // v3.1 老板 8/28 拍"完整全部执行并检验": LLM 调用前先匹配素材, 命中则发送
         let _ = try_match_and_send_asset(chat_title, user_text);
@@ -505,6 +550,7 @@ impl ReplyPipeline {
         };
 
         // 5. 300 字符截断 (对标 alpha9 L229-232)
+        stage_mark(5); // A45 看门狗埋点: 回复后处理/落盘段
         let reply_text = truncate_chars(&llm_resp, MAX_REPLY_CHARS);
         // A9-4(老板 9/2 14:05 铁令 "句尾不写句号"): 代码级兜底剥尾, 不依赖 LLM 自觉
         let reply_text = strip_trailing_periods(&reply_text);
