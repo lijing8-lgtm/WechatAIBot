@@ -1,0 +1,12 @@
+import fs from 'fs';
+const p = 'D:/minimax_backup/workspace/WechatAIBot-Rust/website/make-og.ps1';
+let t = fs.readFileSync(p, 'utf8');
+t = t.replace('$g.DrawImage($logo, 70, 66, 150, 150)', '$g.DrawImage($logo, 85, 58, 110, 110)');
+t = t.replace("90.0, 96.0)", "232.0, 96.0)");
+t = t.replace("$g.DrawString('微客AI助手', $fTitle, $white, 90, 128)", "$g.DrawString('微客AI助手', $fTitle, $white, 90, 192)");
+t = t.replace("$g.DrawString('桌面 AI 自动回复软件', $fSub, $amber, 90, 282)", "$g.DrawString('桌面 AI 自动回复软件', $fSub, $amber, 90, 322)");
+t = t.replace("$g.DrawString('7×24 秒回 · 知识库报价 · 客户感知不到机器人', $fFeat, $white, 90, 390)", "$g.DrawString('7×24 秒回 · 知识库报价 · 客户感知不到机器人', $fFeat, $white, 90, 418)");
+t = t.replace("$btnX = 90; $btnY = 452", "$btnX = 90; $btnY = 498");
+t = t.replace("($H - 70).ToString())", "($H - 56).ToString())");
+fs.writeFileSync(p, t);
+console.log('layout updated');

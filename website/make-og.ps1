@@ -20,17 +20,10 @@ $cyan = [System.Drawing.Color]::FromArgb(28, 255, 255, 255)
 $g.FillEllipse((New-Object System.Drawing.SolidBrush($cyan)), 880, -160, 520, 520)
 $g.FillEllipse((New-Object System.Drawing.SolidBrush($cyan)), -140, 420, 420, 420)
 
-# 大 V logo 水印 (右下半透明)
-$VBRAND = [System.Drawing.Color]::FromArgb(40, 0, 160, 192)
-$pen = New-Object System.Drawing.Pen($VBRAND, [single]42)
-$pen.StartCap = 'Round'; $pen.EndCap = 'Round'; $pen.LineJoin = 'Round'
-$scale = 9.0
-$pts = @(
-    (New-Object System.Drawing.PointF([single](4*$scale+780), [single](8*$scale+340))),
-    (New-Object System.Drawing.PointF([single](16*$scale+780), [single](28*$scale+340))),
-    (New-Object System.Drawing.PointF([single](28*$scale+780), [single](8*$scale+340)))
-)
-$g.DrawLines($pen, $pts)
+# 真 logo (绿底白V气泡) 左上角
+$logo = [System.Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'assets\logo-512.png'))
+$g.DrawImage($logo, 85, 58, 110, 110)
+$logo.Dispose()
 
 function New-Font($name, $size, $bold) {
     $style = if ($bold) { 'Bold' } else { 'Regular' }
@@ -40,16 +33,16 @@ $yahei = 'Microsoft YaHei'
 $white = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
 $amber = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 255, 209, 102))
 
-$g.DrawString('PC 桌面 AI 智能客服 · Windows 工具 · 7 天免费试用', (New-Font $yahei 17 $false), (New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(230,255,255,255))), 90.0, 96.0)
+$g.DrawString('PC 桌面 AI 智能客服 · Windows 工具 · 7 天免费试用', (New-Font $yahei 17 $false), (New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(230,255,255,255))), 232.0, 96.0)
 
 $fTitle = New-Font $yahei 88 $true
-$g.DrawString('微客AI助手', $fTitle, $white, 90, 128)
+$g.DrawString('微客AI助手', $fTitle, $white, 90, 192)
 
 $fSub = New-Font $yahei 44 $true
-$g.DrawString('桌面 AI 自动回复软件', $fSub, $amber, 90, 282)
+$g.DrawString('桌面 AI 自动回复软件', $fSub, $amber, 90, 322)
 
 $fFeat = New-Font $yahei 26 $false
-$g.DrawString('7×24 秒回 · 知识库报价 · 客户感知不到机器人', $fFeat, $white, 90, 390)
+$g.DrawString('7×24 秒回 · 知识库报价 · 客户感知不到机器人', $fFeat, $white, 90, 418)
 
 # 免费试用按钮
 $fBtn = New-Font $yahei 28 $true
@@ -66,7 +59,7 @@ $g.DrawString('免费试用 7 天', $fBtn, $darkBrush, ($btnX + 45).ToString(), 
 
 # 右下域名
 $fUrl = New-Font $yahei 22 $false
-$g.DrawString('dingdang.asia/microai', $fUrl, (New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(200,255,255,255))), ($W - 420).ToString(), ($H - 70).ToString())
+$g.DrawString('dingdang.asia/microai', $fUrl, (New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(200,255,255,255))), ($W - 420).ToString(), ($H - 56).ToString())
 
 $out = Join-Path $PSScriptRoot 'og-image.png'
 $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)

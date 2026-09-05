@@ -193,6 +193,56 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                     "",
                     "本轮消息处理耗时异常, 正在等待恢复",
                 );
+                // v5.5.3 (老板 9/5 "一直显示AI正在思考" 三修): 看门狗升级为自愈 —
+                //   实测 (D:\WechatAIBot-Rust 全新装 12:55): process-once 卡死在无限等 (cdb 栈铁证
+                //   WaitOnAddress timeout=-2), wedged 线程持有锁永不释放, 180s 接管救不回
+                //   (13:02/13:03 连续两轮同样卡死)。420s (二次报警) 仍无推进 = 进程级卡死 →
+                //   自愈: 2s 后拉起新进程, 本进程退出。新进程拿到干净锁状态, 后续消息照常回复
+                //   (老板铁令: 100% 必回, 不允许永久"AI正在思考")。
+                //   限速: 10 分钟窗口最多自愈 3 次, 超限只报警 (防意外死循环)。
+                //   代价: 卡死那一条消息丢回复 + 重启 ~10s; 对比无限卡死 (所有后续消息全丢), 可接受。
+                if age >= 420_000 {
+                    let marker = crate::screenshot::data_path("watchdog_restarts.log");
+                    let now_s = now_ms / 1000;
+                    let mut recent: Vec<i64> = std::fs::read_to_string(&marker)
+                        .map(|s| {
+                            s.lines()
+                                .filter_map(|l| l.trim().parse::<i64>().ok())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    recent.retain(|t| now_s - *t < 600);
+                    if recent.len() < 3 {
+                        recent.push(now_s);
+                        let _ = std::fs::write(
+                            &marker,
+                            recent
+                                .iter()
+                                .map(|t| t.to_string())
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        );
+                        crate::runtime_log::err("[watchdog] 卡死未自恢复, 自愈: 2s 后拉起新进程接管, 本进程退出");
+                        if let Ok(exe) = std::env::current_exe() {
+                            // 单实例插件要求旧进程先退出新进程才存活 → 经 cmd 延迟 2s 拉起
+                            // (CREATE_NO_WINDOW 0x08000000, 不闪黑框)
+                            let script = format!(
+                                "timeout /t 2 /nobreak >nul & start \"\" \"{}\"",
+                                exe.to_string_lossy()
+                            );
+                            use std::os::windows::process::CommandExt;
+                            let _ = std::process::Command::new("cmd")
+                                .args(["/C", &script])
+                                .creation_flags(0x0800_0000)
+                                .spawn();
+                            // 给日志/状态落盘时间
+                            std::thread::sleep(std::time::Duration::from_millis(1500));
+                            std::process::exit(70);
+                        }
+                    } else {
+                        crate::runtime_log::err("[watchdog] 10 分钟内自愈已达 3 次上限, 不再自动重启 (请检查环境)");
+                    }
+                }
             }
         });
         // 老板 8/27 02:21+ 拍板: 不暴露内部机制 (核心商业机密)

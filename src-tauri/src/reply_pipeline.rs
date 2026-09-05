@@ -64,6 +64,9 @@ pub fn stage_name(code: u64) -> &'static str {
         2 => "KB/历史检索",
         3 => "prompt组装",
         4 => "LLM调用/素材发送",
+        41 => "额度检查后",
+        42 => "LLM调用中",
+        43 => "LLM返回后",
         5 => "回复发送",
         6 => "收尾(落盘)",
         _ => "未知",
@@ -490,6 +493,7 @@ impl ReplyPipeline {
         //   三级降级: KB 命中 → KB 直出 (0 token, 实质答案); 未命中 → 留言模式。
         //   客户微信永不沉默; 客户侧永不出现额度字样。降级回复 degraded=true 禁入语义缓存。
         let quota_blocked = crate::limits::reply_blocked();
+        stage_mark(41); // v5.5.3 埋点: 额度检查已返回, 进入回复决策
         let llm_resp = if quota_blocked.is_some() {
             let kb_ans = if kb_ctx.mode == KbMode::InPrompt {
                 kb_ctx.top_match.as_ref().map(|m| m.entry.answer.clone()).unwrap_or_default()
@@ -517,9 +521,11 @@ impl ReplyPipeline {
                 Some((crate::limits::message_mode_text(), true))
             }
         } else {
+            stage_mark(42); // v5.5.3 埋点: 进入 LLM 调用包装层
             self.call_llm(&system_prompt, &user_prompt, &format!("wechat:{}", chat_title), bubble_png)
         };
-        crate::runtime_log::info(&format!(
+        stage_mark(43); // v5.5.3 埋点: LLM 调用已返回 (含超时/mock 路径)
+        crate::runtime_log::warn(&format!(
             "[pipeline] 步骤4: LLM 返回 {}",
             if llm_resp.is_some() { "OK" } else { "FAIL → mock fallback" }
         ));

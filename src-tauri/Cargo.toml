@@ -1,6 +1,6 @@
 [package]
 name = "wechat-ai-bot"
-version = "5.5.2"
+version = "5.5.3"
 description = "Wechat AI Bot - 24h Rust + Tauri 2.0 + Svelte 5"
 authors = ["Mavis"]
 edition = "2021"
@@ -54,3 +54,4 @@ codegen-units = 1
 strip = true
 # v5.4.5 上线审计 P1-6 (老板 9/1 晚拍 A+B): panic 即刻终止, 缩小体积 + 防被利用的 unwind 行为分析
 panic = "abort"
+
