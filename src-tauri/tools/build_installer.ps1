@@ -34,16 +34,22 @@ $ExeFile = Join-Path $ReleaseDir 'wechat-ai-bot.exe'
 #   依据: lib.rs 只经 event_source (core_trigger 纯 Rust) 启动, engine_trigger 从未被 try_start
 # v5.5.1 (9/5) 打包内容收敛为: wechat-ai-bot.exe + WebView2Loader.dll + data\ 整树
 #   - onnxruntime*.dll 不再打包: paddle-ocr-rs 静态链接 ONNX
-#     (实证: 老板运行机 C:\WechatAI-Diag 没有 onnxruntime.dll, OCR 照常识别)
-#   - data\ 树必须包含 (9/5 实锤): OCR 模型 v6_det/v6_rec/v6_chars + config/persona/
-#     kb/whitelist/templates/packs — 缺了 OCR init FAIL → watcher 步骤4 ocr_run 直接 Err
-#     → 机器人收得到通知但读不了消息 (A44 的 35MB 精简包就踩了这个坑)
+# v5.5.2 (9/5 老板新令): 加入输入辅助 DLL (打字通道优化, 防微信检测风险)
+#   - WechatAIBot.IME.dll + WechatAIBotIme64.dll — clipboard 兜底的高频调用会被微信后台识别为
+#     "程序输入", 这条通道走模拟键盘事件, 跟真人在微信打字模型一致 → 检测不到
 $WebView2Dll = Join-Path $ReleaseDir 'WebView2Loader.dll'
+$ImeStagingDir = Join-Path $ToolsDir 'ime'
+$Ime32Dll = Join-Path $ImeStagingDir 'WechatAIBot.IME.dll'
+$Ime64Dll = Join-Path $ImeStagingDir 'WechatAIBotIme64.dll'
 
 if (-not (Test-Path $ExeFile)) {
   throw ('EXE not found: ' + $ExeFile + ' - run cargo build --release first')
 }
 Write-Host ('[1/4] EXE ready: ' + $ExeFile + ' (' + [math]::Round((Get-Item $ExeFile).Length / 1MB, 2) + ' MB)')
+
+if (-not (Test-Path $Ime32Dll) -or -not (Test-Path $Ime64Dll)) {
+  throw ('IME DLL 缺失: ' + $Ime32Dll + ' 或 ' + $Ime64Dll + ' - v5.5.2 必须打包这两个 DLL (老板 9/5 拍板)')
+}
 
 if (-not (Test-Path $Makensis)) {
   throw ('makensis.exe not found: ' + $Makensis)
@@ -58,6 +64,8 @@ New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 
 Copy-Item $ExeFile $StagingDir
 Copy-Item $WebView2Dll $StagingDir
+Copy-Item $Ime32Dll $StagingDir
+Copy-Item $Ime64Dll $StagingDir
 
 Copy-Item -Recurse -Path $DataDir -Destination $StagingDir
 

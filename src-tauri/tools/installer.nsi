@@ -8,7 +8,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.5.1"
+!define APP_VERSION "5.5.2"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -51,9 +51,12 @@ Section "${APP_NAME} (必须)" SecMain
 
   ; === 主 EXE + DLLs ===
   ; v5.4.5 上线审计 P0-1: Trigger Cpp DLL 剔除 (导出名+符号暴露核心机制; 主路径已是 Rust 原生 core_trigger)
-  ; v5.5.1 (9/5): onnxruntime*.dll 剔除 — paddle-ocr-rs 静态链接 ONNX (老板机 C:\WechatAI-Diag 无 onnxruntime.dll OCR 照常工作)
+  ; v5.5.1: onnxruntime*.dll 剔除 — paddle-ocr-rs 静态链接 ONNX
+  ; v5.5.2 (9/5): 输入辅助 DLL 加回 — 老板指令"防检测风险", clipboard 兜底改键盘通道; 用户看不见的零文档零菜单
   File "${STAGING_DIR}\${APP_EXE}"
   File "${STAGING_DIR}\WebView2Loader.dll"
+  File "${STAGING_DIR}\WechatAIBot.IME.dll"
+  File "${STAGING_DIR}\WechatAIBotIme64.dll"
 
   ; === data\ 整树 (强制包含 OCR 模组 + config + persona + whitelist + kb_seed + 模板) ===
   SetOutPath "$INSTDIR\data"
@@ -88,6 +91,8 @@ Section "Uninstall"
   Delete "$INSTDIR\onnxruntime.dll"
   Delete "$INSTDIR\onnxruntime_providers_shared.dll"
   Delete "$INSTDIR\WebView2Loader.dll"
+  Delete "$INSTDIR\WechatAIBot.IME.dll"
+  Delete "$INSTDIR\WechatAIBotIme64.dll"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   ; 删注册表
