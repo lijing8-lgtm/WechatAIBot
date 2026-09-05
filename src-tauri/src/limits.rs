@@ -188,7 +188,9 @@ fn roll_if_needed() {
 
 /// 回复闸: Some(原因) = 撞墙 (不走 LLM); None = 放行
 pub fn reply_blocked() -> Option<&'static str> {
+    crate::runtime_log::warn("[p4] reply_blocked 进入");
     roll_if_needed();
+    crate::runtime_log::warn("[p4] roll_if_needed 完成");
     let (month_cap, week_cap, daily, _lc, _li) = caps();
     // 日防刷 (体验/无限)
     if let Some(dg) = daily {

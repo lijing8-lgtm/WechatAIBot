@@ -489,11 +489,13 @@ impl ReplyPipeline {
         STATUS.publish(BotStage::AiThinking, chat_title, "AI 正在思考回复...");
         // v3.1 老板 8/28 拍"完整全部执行并检验": LLM 调用前先匹配素材, 命中则发送
         let _ = try_match_and_send_asset(chat_title, user_text);
+        crate::runtime_log::warn("[p4] 素材匹配完成");
         // M2 额度三闸 (老板 9/4 拍板): 月池/周释放撞墙 → 不走 LLM。
         //   三级降级: KB 命中 → KB 直出 (0 token, 实质答案); 未命中 → 留言模式。
         //   客户微信永不沉默; 客户侧永不出现额度字样。降级回复 degraded=true 禁入语义缓存。
         let quota_blocked = crate::limits::reply_blocked();
         stage_mark(41); // v5.5.3 埋点: 额度检查已返回, 进入回复决策
+        crate::runtime_log::warn(&format!("[p4] 额度检查完成 blocked={:?}", quota_blocked));
         let llm_resp = if quota_blocked.is_some() {
             let kb_ans = if kb_ctx.mode == KbMode::InPrompt {
                 kb_ctx.top_match.as_ref().map(|m| m.entry.answer.clone()).unwrap_or_default()
@@ -679,6 +681,7 @@ impl ReplyPipeline {
     /// A30: 返回 (text, degraded) — degraded=true 表示兜底文案 (biz error/空content),
     ///   禁入语义缓存
     fn call_llm(&self, system_prompt: &str, user_prompt: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
+        crate::runtime_log::warn("[p4] call_llm 进入");
         // A45b (老板 9/5 "卡在AI正在思考回复"二次修复): 隔离线程 + 45s 硬超时
         //   看门狗实锤 08:43:28: 卡死轮停在阶段4 (call_llm 段) 129s+ 无推进;
         //   线程栈实锤: 全进程无网络等待线程 + reqwest 内部 runtime 空闲 —
@@ -722,6 +725,7 @@ impl ReplyPipeline {
 
 /// LLM 调用本体 (A45b 从 call_llm 方法抽出为自由函数 — 不依赖 self, 供隔离线程调用)
 fn call_llm_impl(system_prompt: &str, user_prompt: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
+    crate::runtime_log::warn("[p4] call_llm_impl 进入 (隔离线程)");
         use base64::{engine::general_purpose, Engine as _};
         let images: Vec<String> = match image {
             Some(png) => vec![general_purpose::STANDARD.encode(png)],
@@ -876,6 +880,7 @@ fn kb_reason_name(ctx: &KbContext) -> String {
 ///   命中则用 send_image/send_file 发送
 fn try_match_and_send_asset(chat_title: &str, user_text: &str) -> Option<String> {
     let items = crate::media::media_list();
+    crate::runtime_log::warn(&format!("[p4] 素材索引 {} 项", items.len()));
     if items.is_empty() { return None; }
 
     // 评分: kb_q 中包含的关键词数 * 类型权重
