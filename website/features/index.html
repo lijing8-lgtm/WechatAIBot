@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>功能详解 - 知识库报价/双库分离/行业套包/图片直读 | 微客AI助手</title>
-    <meta name="description" content="微客AI助手功能全解: 学习资料自动拆成原子事实卡并逐条核对, 学习库/发送库物理分离防误发, 7大行业套包开箱即用, 客户发图AI直接看图秒答, 额度耗尽永不沉默, 聊天记录全本地。支持个人微信4.1全版本。">
-    <meta name="keywords" content="微信客服知识库,AI报价,私域自动回复功能,微信机器人功能对比,行业话术套包,双库分离">
+    <meta name="description" content="微客AI助手功能全解: 学习资料自动拆成原子事实卡并逐条核对, 学习库/发送库物理分离防误发, 7大行业套包开箱即用, 客户发图AI直接看图秒答, 额度耗尽永不沉默, 聊天记录全本地。支持个人微信4.1全版本, 可深度定制回复风格 / 服务规则 / 知识素材。">
+    <meta name="keywords" content="微信客服知识库,AI报价,私域自动回复功能,微信机器人功能对比,行业话术套包,双库分离,微信AI定制">
     <meta name="robots" content="index,follow,max-image-preview:large">
     <link rel="canonical" href="https://dingdang.asia/microai/features/">
     <link rel="icon" type="image/svg+xml" href="/microai/favicon.svg">
@@ -13,29 +13,67 @@
     <meta property="og:type" content="article">
     <meta property="og:site_name" content="微客AI助手">
     <meta property="og:title" content="微客AI助手功能详解 - 知识库报价 · 双库分离 · 行业套包">
-    <meta property="og:description" content="学习资料拆事实卡、内外库物理分离、7大行业套包、图片视觉直读、额度耗尽永不沉默 — 逐项讲透。">
+    <meta property="og:description" content="学习资料拆事实卡、内外库物理分离、7大行业套包、图片视觉直读、额度耗尽永不沉默, 可深度定制。">
     <meta property="og:url" content="https://dingdang.asia/microai/features/">
     <meta property="og:image" content="https://dingdang.asia/microai/og-image.png">
     <meta name="twitter:card" content="summary_large_image">
     <style>
         *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
-        body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(135deg,#0a3d62 0%,#1e6091 50%,#16a085 100%);color:#fff;min-height:100vh;line-height:1.7}
-        .container{max-width:860px;margin:0 auto;padding:48px 24px}
-        .back{font-size:14px;opacity:.85;margin-bottom:24px}
-        .back a{color:#fff;text-decoration:underline;text-underline-offset:3px}
-        h1{font-size:36px;font-weight:800;margin-bottom:10px}
-        .lede{font-size:17px;opacity:.9;margin-bottom:36px}
-        section{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:22px 26px;margin-bottom:16px}
-        h2{font-size:19px;font-weight:700;margin-bottom:8px}
-        h2 .ico{margin-right:8px}
-        section p{font-size:14.5px;opacity:.92;margin-bottom:6px}
-        section ul{margin:6px 0 0 18px;font-size:14px;opacity:.9}
-        li{margin-bottom:4px}
-        .cta{margin:40px 0 0;text-align:center}
-        .cta a{display:inline-block;background:#fff;color:#0a3d62;font-size:17px;font-weight:800;padding:12px 40px;border-radius:40px;text-decoration:none}
-        .footer{text-align:center;font-size:13px;opacity:.7;margin-top:48px;padding-top:24px;border-top:1px solid rgba(255,255,255,.15)}
-        .footer a{color:inherit;text-decoration:none}
-        @media (max-width:720px){h1{font-size:26px}}
+        :root{--c-bg:#0a2540;--c-accent:#1dd1a1;--c-amber:#f5a623;--c-mute:rgba(255,255,255,.78);--c-bd:rgba(255,255,255,.14)}
+        body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,#0a2540 0%,#0f3a5f 40%,#0e4d63 100%);color:#fff;min-height:100vh;line-height:1.7;-webkit-font-smoothing:antialiased}
+        a{color:inherit;text-decoration:none}
+        .wrap{max-width:980px;margin:0 auto;padding:0 24px}
+
+        .topnav{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);background:rgba(10,37,64,.85);border-bottom:1px solid rgba(255,255,255,.06)}
+        .topnav-inner{display:flex;align-items:center;justify-content:space-between;height:60px}
+        .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:17px}
+        .brand-logo{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#16a085,#1dd1a1);display:grid;place-items:center;font-size:17px;color:#0a2540;font-weight:900}
+        .nav-links{display:flex;gap:24px;align-items:center}
+        .nav-links a{font-size:14px;color:rgba(255,255,255,.85);font-weight:500}
+        .nav-links a:hover{color:#fff}
+        .nav-cta{padding:9px 18px;background:linear-gradient(90deg,#16a085,#1dd1a1);color:#0a2540;font-weight:700;font-size:13.5px;border-radius:99px}
+
+        .hero{padding:64px 0 32px;text-align:center}
+        .eyebrow{display:inline-block;font-size:13px;font-weight:700;letter-spacing:2px;color:#1dd1a1;margin-bottom:14px}
+        h1{font-size:46px;font-weight:800;letter-spacing:-1px;line-height:1.15;margin-bottom:14px}
+        .lede{font-size:18px;color:var(--c-mute);max-width:780px;margin:0 auto}
+
+        section{padding:32px 0}
+        .card{background:rgba(255,255,255,.05);border:1px solid var(--c-bd);border-radius:18px;padding:30px;margin-bottom:16px;transition:background .2s,border-color .2s}
+        .card:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.22)}
+        .card-head{display:flex;align-items:center;gap:14px;margin-bottom:14px}
+        .ico{width:46px;height:46px;border-radius:12px;display:grid;place-items:center;font-size:22px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);flex-shrink:0}
+        .card h2{font-size:21px;font-weight:700}
+        .card p{font-size:15px;color:rgba(255,255,255,.88);line-height:1.75;margin-bottom:8px}
+        .card ul{margin:10px 0 4px;padding:0;list-style:none;font-size:14.5px;color:rgba(255,255,255,.85)}
+        .card ul li{padding:5px 0;padding-left:22px;position:relative}
+        .card ul li::before{content:"✓";position:absolute;left:0;color:#1dd1a1;font-weight:700}
+
+        .custom-card{background:linear-gradient(135deg,#f5a623 0%,#ff7675 100%);border-radius:18px;padding:36px;margin:24px 0;box-shadow:0 18px 50px rgba(245,166,35,.25)}
+        .custom-card h2{font-size:24px;font-weight:800;margin-bottom:10px;color:#0a2540}
+        .custom-card p{color:rgba(10,37,64,.88);font-size:15.5px;margin-bottom:12px}
+        .custom-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:18px}
+        .custom-item{background:rgba(255,255,255,.18);backdrop-filter:blur(8px);border-radius:12px;padding:18px;color:#0a2540}
+        .custom-item h3{font-size:16px;font-weight:700;margin-bottom:6px}
+        .custom-item p{font-size:13.5px;color:rgba(10,37,64,.85);margin:0}
+
+        .cta-band{background:rgba(255,255,255,.06);border:1px solid var(--c-bd);border-radius:20px;padding:36px;text-align:center;margin-top:20px}
+        .cta-band h2{font-size:24px;font-weight:800;margin-bottom:10px}
+        .cta-band p{font-size:15.5px;color:rgba(255,255,255,.8);margin-bottom:18px}
+        .btn{display:inline-flex;align-items:center;gap:8px;padding:13px 30px;border-radius:99px;font-weight:700;font-size:15px}
+        .btn-primary{background:linear-gradient(90deg,#16a085,#1dd1a1);color:#0a2540;box-shadow:0 10px 30px rgba(29,209,161,.3)}
+
+        footer{padding:40px 0 32px;border-top:1px solid rgba(255,255,255,.1);margin-top:40px;font-size:13.5px;color:rgba(255,255,255,.7)}
+        .foot-grid{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:32px;margin-bottom:20px}
+        .foot-grid h4{font-size:14px;font-weight:700;color:#fff;margin-bottom:10px}
+        .foot-grid a{display:block;font-size:13.5px;color:rgba(255,255,255,.7);padding:4px 0}
+        .foot-bot{padding-top:18px;border-top:1px solid rgba(255,255,255,.1);display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;font-size:12.5px;color:rgba(255,255,255,.6)}
+
+        @media (max-width:900px){
+            .nav-links a:not(.nav-cta){display:none}
+            h1{font-size:34px}.lede{font-size:16px}
+            .custom-grid,.foot-grid{grid-template-columns:1fr}
+        }
     </style>
     <script type="application/ld+json">
     {
@@ -49,68 +87,130 @@
     </script>
 </head>
 <body>
-    <div class="container">
-        <p class="back"><a href="/microai/">← 返回微客AI助手首页</a></p>
-        <h1>功能详解</h1>
-        <p class="lede">微客AI助手是为中小商家做的微信 AI 自动回复桌面软件 — 下面把每一项能力讲透: 它解决什么问题、怎么用、和随手能搜到的群发工具有什么本质不同。</p>
 
-        <section>
-            <h2><span class="ico">📚</span>学习 / 发送双库分离 — 内部资料绝不外流</h2>
-            <p>商家最怕的不是 AI 不会答, 而是把进货价、内部折扣表发给客户。微客AI把学习用的资料和能发给客户的资料物理分成两个库:</p>
-            <ul>
-                <li>学习库: 进价表、成本单、内部话术 — 只用于教会 AI, 默认不可发送;</li>
-                <li>发送库: 公开价目表、公司介绍、产品彩页 — 客户索要时可直接发出;</li>
-                <li>发送链路最后一道闸门再拦一次: 即便 AI 引用串了库, 学习库内容也发不出去。</li>
-            </ul>
-        </section>
-
-        <section>
-            <h2><span class="ico">📤</span>资料学习 — 价目表自动长成"报价大脑"</h2>
-            <p>上传 PDF / Word / 图片格式的价目表、产品手册、客服 FAQ, AI 自动把资料拆成一条条<b>原子事实卡</b>(价格、规格、库存、政策各一条), 逐条交给你核对后入库。之后客户问价, AI 报的每个数字都必须与事实卡一致 — <b>对不上会红字打回, 错价发不出去</b>。配合 KB 命中热力图, 你能看到哪些问题 AI 答得最多, 优先核对高频条目。</p>
-        </section>
-
-        <section>
-            <h2><span class="ico">🧠</span>7 大行业套包 — 开箱就有客服大脑</h2>
-            <p>电商零售 / 本地门店 / 上门服务 / B2B 批发 / 教育培训 / 定制加工 / 房产中介, 每个套包带完整人设 + 常见问答话术骨架, 装上就有能直接上岗的底子, 再喂你自己的资料做个性化。</p>
-        </section>
-
-        <section>
-            <h2><span class="ico">🖼️</span>图片视觉直读 — 客户发图也能秒答</h2>
-            <p>客户甩来一张产品图、别家的报价截图、型号标签照片, 多模态 AI 直接看图识字识版式, 结合你的知识库给出回复 — 不用你先人工转录再提问。</p>
-        </section>
-
-        <section>
-            <h2><span class="ico">🗣️</span>真人感回复 — 客户感知不到机器人</h2>
-            <p>按真人微信习惯输出: 不打长段落、一条消息只说一件事、随机延迟几秒再回、语气完全用你自己的人设。遇到投诉、退款、砍价超过你授权上限这类需要老板拍板的事, 弹窗提醒你亲自处理 — AI 干活, 老板只管关键决策。</p>
-        </section>
-
-        <section>
-            <h2><span class="ico">⚡</span>额度设计 — 用得准, 且永不沉默</h2>
-            <ul>
-                <li>只有 AI 真实思考生成的回复计额度; 知识库秒答、寒暄确认不扣;</li>
-                <li>标准版/专业版按周释放额度(每月 2800 条 / 12000 条), 天天有人接不断档;</li>
-                <li>额度耗尽也不冷场: 命中知识库继续实质秒答, 未命中转留言模式, 客户听到的永远是"稍等核实一下", 不会看到"额度不足"或"机器人"字样;</li>
-                <li>爆单救急: 19.8 元 700 条加油包, 即买即用不占周窗口。</li>
-            </ul>
-        </section>
-
-        <section>
-            <h2><span class="ico">🔒</span>本地隐私 + 合规架构</h2>
-            <p>聊天记录、知识库、素材全部保存在你自己的电脑, 云端只负责授权和支付。技术上零注入、零 hook、零协议模拟 — 用 Windows 系统 API 模拟真实鼠标键盘操作并监听新消息提示音, 和微信官方公告里打击的"协议破解外挂"是完全不同的架构路线。</p>
-        </section>
-
-        <section>
-            <h2><span class="ico">💻</span>支持的版本与环境</h2>
-            <p>个人微信 Windows 桌面版 4.1 全版本; Windows 10 / 11; 电脑保持开机、微信在线即可全自动接待。不需要企业微信, 不需要把客户引流到别的平台。</p>
-        </section>
-
-        <div class="cta"><a href="/microai/#download">免费试用 7 天 →</a></div>
-
-        <div class="footer">
-            <p>微客AI助手 —— 微信自动回复软件 · AI智能客服机器人</p>
-            <p style="margin-top:6px">姊妹产品: <a href="https://dingdang.asia/" style="color:inherit">叮当小宝 goPlus · 电商AI智能客服</a> · <a href="https://shaicheck.asia/" style="color:inherit">智检卫士 · 淘宝商品合规预检</a></p>
-            <p style="margin-top:6px"><a href="https://beian.miit.gov.cn/" rel="nofollow" target="_blank">沪ICP备2026030933号-2</a> · <a href="/microai/">首页</a> · <a href="/microai/faq/">常见问题</a></p>
-        </div>
+<nav class="topnav">
+  <div class="wrap topnav-inner">
+    <a href="/microai/" class="brand"><div class="brand-logo">微</div>微客AI助手</a>
+    <div class="nav-links">
+      <a href="/microai/features/">功能详解</a>
+      <a href="/microai/faq/">常见问题</a>
+      <a href="/microai/articles/weixin-kefu-auto-reply/">方案对比</a>
+      <a class="nav-cta" href="/microai/#download">免费试用 7 天</a>
     </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">功能详解</div>
+    <h1>八项核心能力, 一次讲透</h1>
+    <p class="lede">微客AI助手是为中小商家做的微信 AI 自动回复桌面软件 —— 学习/发送库分离、资料长成报价大脑、行业套包、多模态看图、额度永不失联, 配合可深度定制的回复风格 / 服务规则 / 知识素材, 适配你的生意而不是反过来。</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+
+    <div class="card">
+      <div class="card-head"><div class="ico">📚</div><h2>学习 / 发送双库分离 — 内部资料绝不外流</h2></div>
+      <p>商家最怕的不是 AI 不会答, 而是把进货价、内部折扣表发给客户。微客AI把学习用的资料和能发给客户的资料物理分成两个库:</p>
+      <ul>
+        <li>学习库: 进价表、成本单、内部话术 — 只用于教会 AI, 默认不可发送;</li>
+        <li>发送库: 公开价目表、公司介绍、产品彩页 — 客户索要时可直接发出;</li>
+        <li>发送链路最后一道闸门再拦一次: 即便 AI 引用串了库, 学习库内容也发不出去。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div class="ico">📤</div><h2>资料学习 — 价目表自动长成"报价大脑"</h2></div>
+      <p>上传 PDF / Word / 图片格式的价目表、产品手册、客服 FAQ, AI 自动把资料拆成一条条<b>原子事实卡</b>(价格、规格、库存、政策各一条), 逐条交给你核对后入库。之后客户问价, AI 报的每个数字都必须与事实卡一致 — 对不上会红字打回, 错价发不出去。配合 KB 命中热力图, 你能看到哪些问题 AI 答得最多, 优先核对高频条目。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div class="ico">🧠</div><h2>7 大行业套包 — 开箱就有客服大脑</h2></div>
+      <p>电商零售 / 本地门店 / 上门服务 / B2B 批发 / 教育培训 / 定制加工 / 房产中介, 每个套包带完整人设 + 常见问答话术骨架, 装上就有能直接上岗的底子, 再喂你自己的资料做个性化。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div class="ico">🖼️</div><h2>图片视觉直读 — 客户发图也能秒答</h2></div>
+      <p>客户甩来一张产品图、别家的报价截图、型号标签照片, 多模态 AI 直接看图识字识版式, 结合你的知识库给出回复 ——不用你先人工转录再提问。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div class="ico">🗣️</div><h2>真人感回复 — 客户感知不到机器人</h2></div>
+      <p>按真人微信习惯输出: 不打长段落、一条消息只说一件事、随机延迟几秒再回、语气完全用你自己的人设。遇到投诉、退款、砍价超过你授权上限这类需要老板拍板的事, 弹窗提醒你亲自处理 —— AI 干活, 老板只管关键决策。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div class="ico">⚡</div><h2>额度设计 — 用得准, 且永不沉默</h2></div>
+      <ul>
+        <li>只有 AI 真实思考生成的回复计额度; 知识库秒答、寒暄确认不扣;</li>
+        <li>标准版 / 专业版按周释放额度(每月 2,800 / 12,000 条), 天天有人接不断档;</li>
+        <li>额度耗尽也不冷场: 命中知识库继续实质秒答, 未命中转留言模式, 客户听到的永远是稍等核实一下, 不会看到额度不足或机器人字样;</li>
+        <li>爆单救急: 19.8 元 700 条加油包, 即买即用不占周窗口。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div class="ico">🔒</div><h2>本地隐私 + 合规架构</h2></div>
+      <p>聊天记录、知识库、素材全部保存在你自己的电脑, 云端只负责授权和支付。AI 不读取微信进程的任何内部数据, 不挂接微信协议, 不读取微信内部日志 —— 只做你亲手也能做的事: 看屏幕上的聊天窗口、用键盘键入文字、用鼠标点击打开窗口。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div class="ico">💻</div><h2>支持的版本与环境</h2></div>
+      <p>个人微信 Windows 桌面版 4.1 全版本; Windows 10 / 11; 电脑保持开机、微信在线即可全自动接待。不需要企业微信, 不需要把客户引流到别的平台。</p>
+    </div>
+
+    <div class="custom-card">
+      <h2>🎛 也可以深度定制</h2>
+      <p>套包是开箱即用的底子, 但每家生意都有自己的口吻和规则。我们提供深度定制通道, 把微客AI按你的业务重塑:</p>
+      <div class="custom-grid">
+        <div class="custom-item"><h3>回复风格定制</h3><p>话术长度、语气词使用、断句习惯、emoji 偏好, 按你的客户画像调。</p></div>
+        <div class="custom-item"><h3>服务规则定制</h3><p>哪些场景让 AI 回、哪些必须弹窗老板拍板、超权限砍价怎么拦, 写进你的规则。</p></div>
+        <div class="custom-item"><h3>知识素材定制</h3><p>把你们已有的客服话术库、SOP 文档、培训录音喂进来, AI 学到的就是你的内部口径。</p></div>
+      </div>
+    </div>
+
+    <div class="cta-band">
+      <h2>想直接看到效果?</h2>
+      <p>免费用 7 天, 不绑信用卡, 不合适不花钱 —— 看 AI 能不能真的帮你撑过高峰期。</p>
+      <a class="btn btn-primary" href="/microai/#download">⬇ 立即下载 7 天免费试用</a>
+    </div>
+
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <div class="brand"><div class="brand-logo">微</div>微客AI助手</div>
+        <p style="font-size:13.5px;color:rgba(255,255,255,.7);margin-top:8px;line-height:1.7">面向中小商家的微信 AI 自动回复软件 —— 按你的知识库 7×24 秒回, 客户感知不到机器人。</p>
+      </div>
+      <div>
+        <h4>产品</h4>
+        <a href="/microai/features/">功能详解</a>
+        <a href="/microai/faq/">常见问题</a>
+        <a href="/microai/articles/weixin-kefu-auto-reply/">方案对比</a>
+        <a href="/microai/#download">下载试用</a>
+      </div>
+      <div>
+        <h4>姊妹产品</h4>
+        <a href="https://dingdang.asia/">叮当小宝 goPlus</a>
+        <a href="https://shaicheck.asia/">智检卫士</a>
+      </div>
+      <div>
+        <h4>联系</h4>
+        <a href="/microai/faq/">扫码联系客服</a>
+        <a href="https://beian.miit.gov.cn/" rel="nofollow" target="_blank">沪ICP备2026030933号-2</a>
+      </div>
+    </div>
+    <div class="foot-bot">
+      <span>© 2026 微客AI助手 · 微信自动回复软件 · AI智能客服机器人</span>
+      <span>v5.5.1 · 9 月 5 日更新</span>
+    </div>
+  </div>
+</footer>
+
 </body>
 </html>

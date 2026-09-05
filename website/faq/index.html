@@ -19,20 +19,52 @@
     <meta name="twitter:card" content="summary_large_image">
     <style>
         *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
-        body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(135deg,#0a3d62 0%,#1e6091 50%,#16a085 100%);color:#fff;min-height:100vh;line-height:1.7}
-        .container{max-width:860px;margin:0 auto;padding:48px 24px}
-        .back{font-size:14px;opacity:.85;margin-bottom:24px}
-        .back a{color:#fff;text-decoration:underline;text-underline-offset:3px}
-        h1{font-size:36px;font-weight:800;margin-bottom:10px}
-        .lede{font-size:17px;opacity:.9;margin-bottom:36px}
-        .qa{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:18px 22px;margin-bottom:14px}
-        .q{font-size:16px;font-weight:700;color:#ffd166;margin-bottom:6px}
-        .a{font-size:14.5px;opacity:.93}
-        .cta{margin:40px 0 0;text-align:center}
-        .cta a{display:inline-block;background:#fff;color:#0a3d62;font-size:17px;font-weight:800;padding:12px 40px;border-radius:40px;text-decoration:none}
-        .footer{text-align:center;font-size:13px;opacity:.7;margin-top:48px;padding-top:24px;border-top:1px solid rgba(255,255,255,.15)}
-        .footer a{color:inherit;text-decoration:none}
-        @media (max-width:720px){h1{font-size:26px}}
+        :root{--c-bg:#0a2540;--c-accent:#1dd1a1;--c-amber:#f5a623;--c-mute:rgba(255,255,255,.78);--c-bd:rgba(255,255,255,.14)}
+        body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,#0a2540 0%,#0f3a5f 40%,#0e4d63 100%);color:#fff;min-height:100vh;line-height:1.7;-webkit-font-smoothing:antialiased}
+        a{color:inherit;text-decoration:none}
+        .wrap{max-width:980px;margin:0 auto;padding:0 24px}
+
+        .topnav{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);background:rgba(10,37,64,.85);border-bottom:1px solid rgba(255,255,255,.06)}
+        .topnav-inner{display:flex;align-items:center;justify-content:space-between;height:60px}
+        .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:17px}
+        .brand-logo{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#16a085,#1dd1a1);display:grid;place-items:center;font-size:17px;color:#0a2540;font-weight:900}
+        .nav-links{display:flex;gap:24px;align-items:center}
+        .nav-links a{font-size:14px;color:rgba(255,255,255,.85);font-weight:500}
+        .nav-links a:hover{color:#fff}
+        .nav-cta{padding:9px 18px;background:linear-gradient(90deg,#16a085,#1dd1a1);color:#0a2540;font-weight:700;font-size:13.5px;border-radius:99px}
+
+        .hero{padding:64px 0 24px;text-align:center}
+        .eyebrow{display:inline-block;font-size:13px;font-weight:700;letter-spacing:2px;color:#1dd1a1;margin-bottom:14px}
+        h1{font-size:46px;font-weight:800;letter-spacing:-1px;line-height:1.15;margin-bottom:14px}
+        .lede{font-size:18px;color:var(--c-mute);max-width:780px;margin:0 auto}
+
+        section{padding:32px 0}
+        .cat-head{font-size:14px;font-weight:700;color:#1dd1a1;letter-spacing:2px;text-transform:uppercase;margin:30px 0 16px;display:flex;align-items:center;gap:10px}
+        .cat-head::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.1)}
+        .qa-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+        .qa{background:rgba(255,255,255,.05);border:1px solid var(--c-bd);border-radius:14px;padding:22px 24px;transition:background .2s,border-color .2s}
+        .qa:hover{background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.22)}
+        .qa h3{font-size:16px;font-weight:700;color:#ffd166;margin-bottom:10px;line-height:1.5}
+        .qa p{font-size:14.5px;color:rgba(255,255,255,.88);line-height:1.78}
+
+        .cta-band{background:linear-gradient(135deg,#16a085,#1dd1a1);border-radius:24px;padding:40px;text-align:center;margin-top:24px;box-shadow:0 18px 50px rgba(29,209,161,.3)}
+        .cta-band h2{font-size:28px;font-weight:800;color:#0a2540;margin-bottom:8px}
+        .cta-band p{color:rgba(10,37,64,.85);font-size:15.5px;margin-bottom:22px}
+        .btn{display:inline-flex;align-items:center;gap:8px;padding:14px 32px;border-radius:99px;font-weight:700;font-size:15px}
+        .btn-dark{background:#0a2540;color:#fff}
+        .btn-dark:hover{background:#0f3a5f}
+
+        footer{padding:40px 0 32px;border-top:1px solid rgba(255,255,255,.1);margin-top:40px;font-size:13.5px;color:rgba(255,255,255,.7)}
+        .foot-grid{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:32px;margin-bottom:20px}
+        .foot-grid h4{font-size:14px;font-weight:700;color:#fff;margin-bottom:10px}
+        .foot-grid a{display:block;font-size:13.5px;color:rgba(255,255,255,.7);padding:4px 0}
+        .foot-bot{padding-top:18px;border-top:1px solid rgba(255,255,255,.1);display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;font-size:12.5px;color:rgba(255,255,255,.6)}
+
+        @media (max-width:900px){
+            .nav-links a:not(.nav-cta){display:none}
+            h1{font-size:32px}.lede{font-size:16px}
+            .qa-grid,.foot-grid{grid-template-columns:1fr}
+        }
     </style>
     <script type="application/ld+json">
     {
@@ -40,48 +72,115 @@
       "@type": "FAQPage",
       "inLanguage": "zh-CN",
       "mainEntity": [
-        { "@type": "Question", "name": "用微信自动回复会被封号吗?", "acceptedAnswer": { "@type": "Answer", "text": "微客AI零注入、零hook、零协议模拟, 仅用 Windows 系统 API 模拟真实鼠标键盘事件并监听新消息提示音, 不接管你的微信号。微信官方打击的是协议模拟类外挂, 我们从架构上避开了这些违规点。当然, 任何客服工具都不能替你保证内容合规, 请勿用于骚扰或违规经营。" } },
+        { "@type": "Question", "name": "用微信自动回复会被封号吗?", "acceptedAnswer": { "@type": "Answer", "text": "微客AI不读取微信进程的任何内部数据, 不挂接微信协议, 不读取微信内部日志。AI 只做你亲手也能做的事 — 看屏幕上的聊天窗口、用键盘键入文字、用鼠标点击打开窗口。你的微信号、登录态、好友列表、消息内容都不会被第三方获取。当然, 任何客服工具都不能替你保证内容合规, 请勿用于骚扰或违规经营。" } },
         { "@type": "Question", "name": "AI自动回复微信多少钱?", "acceptedAnswer": { "@type": "Answer", "text": "体验版免费 7 天含 500 条。付费档: 标准版月卡 68 元(2800条/月)、专业版 238 元(12000条/月)、无限版 488 元不限量; 季卡约 8 折, 年卡只付半年钱(标准 408/专业 1428/无限 2980 元每年)。额度不够可加 19.8 元 700 条的加油包。" } },
         { "@type": "Question", "name": "什么算一条额度?", "acceptedAnswer": { "@type": "Answer", "text": "只有 AI 真实思考生成的回复才扣额度。知识库直接命中的秒答、寒暄确认、额度耗尽后的留言模式, 都不扣。也就是说按天算, 同样额度能撑得更久。" } },
         { "@type": "Question", "name": "客户能看出是机器人在回复吗?", "acceptedAnswer": { "@type": "Answer", "text": "AI 按真人习惯说话: 不打长段落、随机延迟几秒再回、一条消息只说一件事、语气词克制, 并且完全用你自己的人设和语气回复。配合知识库报价答题, 客户感知就是店主本人在回。" } },
-        { "@type": "Question", "name": "额度用完了客户会没人理吗?", "acceptedAnswer": { "@type": "Answer", "text": "不会。微客AI永不沉默: 知识库命中的继续直接秒答实质内容, 未命中的进入留言模式, 客户感知是『稍等核实一下』, 你上线后处理。客户侧永远看不到额度、套餐、机器人等字样。" } },
+        { "@type": "Question", "name": "额度用完了客户会没人理吗?", "acceptedAnswer": { "@type": "Answer", "text": "不会。微客AI永不沉默: 知识库命中的继续直接秒答实质内容, 未命中的进入留言模式, 客户感知是稍等核实一下, 你上线后处理。客户侧永远看不到额度、套餐、机器人等字样。" } },
         { "@type": "Question", "name": "知识库要自己一条条录入吗?", "acceptedAnswer": { "@type": "Answer", "text": "不用。上传价目表、产品手册、客服 FAQ(PDF/Word/图片均可), AI 自动拆成一条条原子事实卡, 你逐条核对入库即可; 还有 7 大行业套包一键起步。客户问到没录入的问题会记录下来提醒你补充。" } },
         { "@type": "Question", "name": "内部价目表会不会被误发给客户?", "acceptedAnswer": { "@type": "Answer", "text": "不会。学习库与发送库物理分离: 内部资料默认只学不发, 要发给客户的彩页和公开价走发送库, 发送链路还有最后一道拦截闸, 学习库内容发不出去。" } },
         { "@type": "Question", "name": "AI 报错了价格怎么办?", "acceptedAnswer": { "@type": "Answer", "text": "回复引用的数字必须与核对过的事实卡一致, 对不上系统会红字打回、不让错价发出去。你还可以在命中热力图里看到哪些问题 AI 答得最多, 优先核对高频条目。" } },
         { "@type": "Question", "name": "支持哪些微信版本? 需要企业微信吗?", "acceptedAnswer": { "@type": "Answer", "text": "支持个人微信 4.1 全版本, Windows 10/11 桌面运行, 不需要企业微信, 客户用普通微信加你就行。" } },
         { "@type": "Question", "name": "安装复杂吗? 电脑要一直开机吗?", "acceptedAnswer": { "@type": "Answer", "text": "下载安装包解压后登录微信即可, 全程约十分钟。桌面工具形态要求电脑开机、微信在线; 需要人工介入的场景(投诉、退款、砍价超权限)会弹窗提醒你。" } },
-        { "@type": "Question", "name": "聊天记录和安全吗? 会上传吗?", "acceptedAnswer": { "@type": "Answer", "text": "聊天记录、知识库、素材全部保存在你自己的电脑本地, 云端只负责授权和支付, 不存储你的经营数据。" } },
+        { "@type": "Question", "name": "聊天记录安全吗? 会上传吗?", "acceptedAnswer": { "@type": "Answer", "text": "聊天记录、知识库、素材全部保存在你自己的电脑本地, 云端只负责授权和支付, 不存储你的经营数据。" } },
         { "@type": "Question", "name": "能先试用再付费吗?", "acceptedAnswer": { "@type": "Answer", "text": "可以。注册即送 7 天体验版 500 条额度, 全部功能可用, 无需信用卡; 觉得合适再按月或按年付费。" } }
       ]
     }
     </script>
 </head>
 <body>
-    <div class="container">
-        <p class="back"><a href="/microai/">← 返回微客AI助手首页</a></p>
-        <h1>常见问题</h1>
-        <p class="lede">关于微信 AI 自动回复的封号风险、收费、使用方式 — 买前 12 问, 一次说清。</p>
 
-        <div class="qa"><div class="q">用微信自动回复会被封号吗?</div><div class="a">微客AI零注入、零hook、零协议模拟, 仅用 Windows 系统 API 模拟真实鼠标键盘事件并监听新消息提示音, 不接管你的微信号。微信官方打击的是协议模拟类外挂, 我们从架构上避开了这些违规点。当然, 任何客服工具都不能替你保证内容合规, 请勿用于骚扰或违规经营。</div></div>
-        <div class="qa"><div class="q">AI自动回复微信多少钱?</div><div class="a">体验版免费 7 天含 500 条。付费档: 标准版月卡 68 元(2800条/月)、专业版 238 元(12000条/月)、无限版 488 元不限量; 季卡约 8 折, 年卡只付半年钱(标准 408 / 专业 1428 / 无限 2980 元每年)。额度不够可加 19.8 元 700 条的加油包。</div></div>
-        <div class="qa"><div class="q">什么算一条额度?</div><div class="a">只有 AI 真实思考生成的回复才扣额度。知识库直接命中的秒答、寒暄确认、额度耗尽后的留言模式, 都不扣。也就是说按天算, 同样额度能撑得更久。</div></div>
-        <div class="qa"><div class="q">客户能看出是机器人在回复吗?</div><div class="a">AI 按真人习惯说话: 不打长段落、随机延迟几秒再回、一条消息只说一件事、语气词克制, 并且完全用你自己的人设和语气回复。配合知识库报价答题, 客户感知就是店主本人在回。</div></div>
-        <div class="qa"><div class="q">额度用完了客户会没人理吗?</div><div class="a">不会。微客AI永不沉默: 知识库命中的继续直接秒答实质内容, 未命中的进入留言模式, 客户感知是『稍等核实一下』, 你上线后处理。客户侧永远看不到额度、套餐、机器人等字样。</div></div>
-        <div class="qa"><div class="q">知识库要自己一条条录入吗?</div><div class="a">不用。上传价目表、产品手册、客服 FAQ(PDF/Word/图片均可), AI 自动拆成一条条原子事实卡, 你逐条核对入库即可; 还有 7 大行业套包一键起步。客户问到没录入的问题会记录下来提醒你补充。</div></div>
-        <div class="qa"><div class="q">内部价目表会不会被误发给客户?</div><div class="a">不会。学习库与发送库物理分离: 内部资料默认只学不发, 要发给客户的彩页和公开价走发送库, 发送链路还有最后一道拦截闸, 学习库内容发不出去。</div></div>
-        <div class="qa"><div class="q">AI 报错了价格怎么办?</div><div class="a">回复引用的数字必须与核对过的事实卡一致, 对不上系统会红字打回、不让错价发出去。你还可以在命中热力图里看到哪些问题 AI 答得最多, 优先核对高频条目。</div></div>
-        <div class="qa"><div class="q">支持哪些微信版本? 需要企业微信吗?</div><div class="a">支持个人微信 4.1 全版本, Windows 10/11 桌面运行, 不需要企业微信, 客户用普通微信加你就行。</div></div>
-        <div class="qa"><div class="q">安装复杂吗? 电脑要一直开机吗?</div><div class="a">下载安装包解压后登录微信即可, 全程约十分钟。桌面工具形态要求电脑开机、微信在线; 需要人工介入的场景(投诉、退款、砍价超权限)会弹窗提醒你。</div></div>
-        <div class="qa"><div class="q">聊天记录安全吗? 会上传吗?</div><div class="a">聊天记录、知识库、素材全部保存在你自己的电脑本地, 云端只负责授权和支付, 不存储你的经营数据。</div></div>
-        <div class="qa"><div class="q">能先试用再付费吗?</div><div class="a">可以。注册即送 7 天体验版 500 条额度, 全部功能可用, 无需信用卡; 觉得合适再按月或按年付费。</div></div>
-
-        <div class="cta"><a href="/microai/#download">免费试用 7 天 →</a></div>
-
-        <div class="footer">
-            <p>微客AI助手 —— 微信自动回复软件 · AI智能客服机器人</p>
-            <p style="margin-top:6px">姊妹产品: <a href="https://dingdang.asia/" style="color:inherit">叮当小宝 goPlus · 电商AI智能客服</a> · <a href="https://shaicheck.asia/" style="color:inherit">智检卫士 · 淘宝商品合规预检</a></p>
-            <p style="margin-top:6px"><a href="https://beian.miit.gov.cn/" rel="nofollow" target="_blank">沪ICP备2026030933号-2</a> · <a href="/microai/">首页</a> · <a href="/microai/features/">功能详解</a></p>
-        </div>
+<nav class="topnav">
+  <div class="wrap topnav-inner">
+    <a href="/microai/" class="brand"><div class="brand-logo">微</div>微客AI助手</a>
+    <div class="nav-links">
+      <a href="/microai/features/">功能详解</a>
+      <a href="/microai/faq/">常见问题</a>
+      <a href="/microai/articles/weixin-kefu-auto-reply/">方案对比</a>
+      <a class="nav-cta" href="/microai/#download">免费试用 7 天</a>
     </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">FAQ</div>
+    <h1>买前最关心的 12 个问题</h1>
+    <p class="lede">看完再决定要不要试 —— 注册也不花一分钱, 不绑信用卡, 不合适不花钱。</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+
+    <div class="cat-head">安全与合规</div>
+    <div class="qa-grid">
+      <div class="qa"><h3>用微信自动回复会被封号吗?</h3><p>微客AI不读取微信进程的任何内部数据, 不挂接微信协议, 不读取微信内部日志。AI 只做你亲手也能做的事 —— 看屏幕上的聊天窗口、用键盘键入文字、用鼠标点击打开窗口。你的微信号、登录态、好友列表、消息内容都不会被第三方获取。当然, 任何客服工具都不能替你保证内容合规, 请勿用于骚扰或违规经营。</p></div>
+      <div class="qa"><h3>聊天记录安全吗? 会上传吗?</h3><p>聊天记录、知识库、素材全部保存在你自己的电脑本地, 云端只负责授权和支付, 不存储你的经营数据。</p></div>
+    </div>
+
+    <div class="cat-head">价格与额度</div>
+    <div class="qa-grid">
+      <div class="qa"><h3>AI自动回复微信多少钱?</h3><p>体验版免费 7 天含 500 条。付费档: 标准版月卡 68 元(2,800条/月)、专业版 238 元(12,000条/月)、无限版 488 元不限量; 季卡约 8 折, 年卡只付半年钱(标准 408 / 专业 1,428 / 无限 2,980 元每年)。额度不够可加 19.8 元 700 条的加油包。</p></div>
+      <div class="qa"><h3>什么算一条额度?</h3><p>只有 AI 真实思考生成的回复才扣额度。知识库直接命中的秒答、寒暄确认、额度耗尽后的留言模式, 都不扣。按天算同样额度能撑得更久。</p></div>
+      <div class="qa"><h3>额度用完了客户会没人理吗?</h3><p>不会。微客AI永不沉默: 知识库命中的继续直接秒答实质内容, 未命中的进入留言模式, 客户感知是稍等核实一下, 你上线后处理。客户侧永远看不到额度、套餐、机器人等字样。</p></div>
+      <div class="qa"><h3>能先试用再付费吗?</h3><p>可以。注册即送 7 天体验版 500 条额度, 全部功能可用, 无需信用卡; 觉得合适再按月或按年付费。</p></div>
+    </div>
+
+    <div class="cat-head">体验与识别</div>
+    <div class="qa-grid">
+      <div class="qa"><h3>客户能看出是机器人在回复吗?</h3><p>AI 按真人习惯说话: 不打长段落、随机延迟几秒再回、一条消息只说一件事、语气词克制, 并且完全用你自己的人设和语气回复。配合知识库报价答题, 客户感知就是店主本人在回。</p></div>
+      <div class="qa"><h3>安装复杂吗? 电脑要一直开机吗?</h3><p>下载安装包解压后登录微信即可, 全程约十分钟。桌面工具形态要求电脑开机、微信在线; 需要人工介入的场景(投诉、退款、砍价超权限)会弹窗提醒你。</p></div>
+      <div class="qa"><h3>支持哪些微信版本? 需要企业微信吗?</h3><p>支持个人微信 4.1 全版本, Windows 10/11 桌面运行, 不需要企业微信, 客户用普通微信加你就行。</p></div>
+    </div>
+
+    <div class="cat-head">知识与准确度</div>
+    <div class="qa-grid">
+      <div class="qa"><h3>知识库要自己一条条录入吗?</h3><p>不用。上传价目表、产品手册、客服 FAQ(PDF/Word/图片均可), AI 自动拆成一条条原子事实卡, 你逐条核对入库即可; 还有 7 大行业套包一键起步。客户问到没录入的问题会记录下来提醒你补充。</p></div>
+      <div class="qa"><h3>内部价目表会不会被误发给客户?</h3><p>不会。学习库与发送库物理分离: 内部资料默认只学不发, 要发给客户的彩页和公开价走发送库, 发送链路还有最后一道拦截闸, 学习库内容发不出去。</p></div>
+      <div class="qa"><h3>AI 报错了价格怎么办?</h3><p>回复引用的数字必须与核对过的事实卡一致, 对不上系统会红字打回、不让错价发出去。你还可以在命中热力图里看到哪些问题 AI 答得最多, 优先核对高频条目。</p></div>
+    </div>
+
+    <div class="cta-band">
+      <h2>上面都没你的问题?</h2>
+      <p>直接装上试 7 天, 用你自己的客户问得最多的问题去验, 不好用删掉就行。</p>
+      <a class="btn btn-dark" href="/microai/#download">⬇ 立即下载 7 天免费试用</a>
+    </div>
+
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <div class="brand"><div class="brand-logo">微</div>微客AI助手</div>
+        <p style="font-size:13.5px;color:rgba(255,255,255,.7);margin-top:8px;line-height:1.7">面向中小商家的微信 AI 自动回复软件 —— 按你的知识库 7×24 秒回, 客户感知不到机器人。</p>
+      </div>
+      <div>
+        <h4>产品</h4>
+        <a href="/microai/features/">功能详解</a>
+        <a href="/microai/faq/">常见问题</a>
+        <a href="/microai/articles/weixin-kefu-auto-reply/">方案对比</a>
+        <a href="/microai/#download">下载试用</a>
+      </div>
+      <div>
+        <h4>姊妹产品</h4>
+        <a href="https://dingdang.asia/">叮当小宝 goPlus</a>
+        <a href="https://shaicheck.asia/">智检卫士</a>
+      </div>
+      <div>
+        <h4>联系</h4>
+        <a href="/microai/faq/">扫码联系客服</a>
+        <a href="https://beian.miit.gov.cn/" rel="nofollow" target="_blank">沪ICP备2026030933号-2</a>
+      </div>
+    </div>
+    <div class="foot-bot">
+      <span>© 2026 微客AI助手 · 微信自动回复软件 · AI智能客服机器人</span>
+      <span>v5.5.1 · 9 月 5 日更新</span>
+    </div>
+  </div>
+</footer>
+
 </body>
 </html>
