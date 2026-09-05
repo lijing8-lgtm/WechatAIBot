@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "dll_log.h"
+
 extern LONG g_object_count;
 
 WechatAIBotAsyncEditState::WechatAIBotAsyncEditState()
@@ -97,6 +99,7 @@ HRESULT WechatAIBotEditSession::InsertText(TfEditCookie edit_cookie) {
   HRESULT hr = context_->QueryInterface(IID_ITfInsertAtSelection,
                                         reinterpret_cast<void**>(
                                             &insert_at_selection));
+  ImeDiagLog("edit_session", "QueryInterface InsertAtSelection", static_cast<long>(hr));
   if (FAILED(hr)) {
     return hr;
   }
@@ -105,6 +108,7 @@ HRESULT WechatAIBotEditSession::InsertText(TfEditCookie edit_cookie) {
   hr = insert_at_selection->InsertTextAtSelection(
       edit_cookie, TF_IAS_QUERYONLY, text_.c_str(),
       static_cast<LONG>(text_.size()), &query_range);
+  ImeDiagLog("edit_session", "InsertTextAtSelection QUERYONLY", static_cast<long>(hr));
   if (query_range != nullptr) {
     query_range->Release();
     query_range = nullptr;
@@ -119,6 +123,7 @@ HRESULT WechatAIBotEditSession::InsertText(TfEditCookie edit_cookie) {
     hr = insert_at_selection->InsertTextAtSelection(
         edit_cookie, 0, text_.c_str(), static_cast<LONG>(text_.size()),
         &committed_range);
+    ImeDiagLog("edit_session", "InsertTextAtSelection COMMIT", static_cast<long>(hr));
     if (committed_range != nullptr) {
       if (SUCCEEDED(hr)) {
         const HRESULT collapse_hr =

@@ -57,6 +57,8 @@ Section "${APP_NAME} (必须)" SecMain
   File "${STAGING_DIR}\WebView2Loader.dll"
   File "${STAGING_DIR}\WechatAIBot.IME.dll"
   File "${STAGING_DIR}\WechatAIBotIme64.dll"
+  ; v5.5.5: 注册「微客 AI 输入」TSF 输入法 (per-user HKCU; 应用首启 ime_register 自愈注册双保险)
+  ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\WechatAIBotIme64.dll"'
 
   ; === data\ 整树 (强制包含 OCR 模组 + config + persona + whitelist + kb_seed + 模板) ===
   SetOutPath "$INSTDIR\data"
@@ -92,6 +94,8 @@ Section "Uninstall"
   Delete "$INSTDIR\onnxruntime_providers_shared.dll"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\WechatAIBot.IME.dll"
+  ; v5.5.5: 先注销输入法再删 DLL (顺序不可换)
+  ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\WechatAIBotIme64.dll"'
   Delete "$INSTDIR\WechatAIBotIme64.dll"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

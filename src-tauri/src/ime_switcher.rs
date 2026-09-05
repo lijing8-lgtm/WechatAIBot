@@ -22,14 +22,21 @@ use windows::core::GUID;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
-    ITfInputProcessorProfiles, CLSID_TF_InputProcessorProfiles,
+    ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, CLSID_TF_InputProcessorProfiles,
+    TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORSESSION,
+    TF_PROFILETYPE_INPUTPROCESSOR,
 };
 
 // 我们注册的「微客 AI 输入」profile GUID (跟 guids.h 一致)
 const OUR_CLSID: GUID = GUID::from_u128(0xa5a433da_fade_416a_a17f_9c0e_5797_5f14_u128);
 const OUR_PROFILE: GUID = GUID::from_u128(0xe7cbeb67_c058_48ca_b5d9_f130_37b8_e194_u128);
 const LANG_ZH_CN: u16 = 0x0804;
+
+/// 现代激活 flag 组合 (对齐 OpenLess OPENLESS_PROFILE_ACTIVATION_FLAGS)
+const ACTIVATION_FLAGS: u32 =
+    TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE | TF_IPPMF_ENABLEPROFILE;
 
 /// 当前 IME 快照 (只存 langid, 基础切换够用 — ChangeCurrentLanguage 切回语言即可)
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +75,26 @@ pub fn activate_wechat_ai() -> Result<(), String> {
             .map_err(|e| format!("ChangeCurrentLanguage: {e}"))?;
         p.ActivateLanguageProfile(&OUR_CLSID, LANG_ZH_CN, &OUR_PROFILE)
             .map_err(|e| format!("ActivateLanguageProfile: {e}"))?;
+        // v5.5.5 根因修复: 只调上面 legacy 接口只切了「调用方线程」的激活态,
+        // 目标进程 (微信输入框) 的焦点线程永远收不到 → TIP 不加载 → 管道不存在
+        // (真机探针: Notepad 轮询 1.2s 管道从不出现)。
+        // 对齐 OpenLess activate_openless_profile(): 必须再走现代
+        // ITfInputProcessorProfileMgr::ActivateProfile (FORSESSION) 做会话级切换。
+        let m = CoCreateInstance::<_, ITfInputProcessorProfileMgr>(
+            &CLSID_TF_InputProcessorProfiles,
+            None,
+            CLSCTX_INPROC_SERVER,
+        )
+        .map_err(|e| format!("CoCreateInstance ProfileMgr: {e}"))?;
+        m.ActivateProfile(
+            TF_PROFILETYPE_INPUTPROCESSOR,
+            LANG_ZH_CN,
+            &OUR_CLSID,
+            &OUR_PROFILE,
+            HKL::default(),
+            ACTIVATION_FLAGS,
+        )
+        .map_err(|e| format!("ActivateProfile(mgr): {e}"))?;
         Ok(())
     }
 }

@@ -103,33 +103,40 @@ fn foreground_pid_tid() -> Result<(u32, u32), String> {
 }
 
 /// 纯逻辑 (可测): 从管道命名空间枚举结果里挑目标进程的实例
+#[allow(dead_code)]
 fn pick_pipe_for_pid(names: &[String], pid: u32) -> Option<String> {
     let prefix = format!("{PIPE_PREFIX}-{pid}-");
     names.iter().find(|n| n.starts_with(&prefix)).cloned()
 }
 
-/// 按前台进程解析注入管道全名:
+/// 按前台进程解析注入管道全名 (轮询等待 DLL 加载):
 ///   1) 精确 WechatAIBotImeSubmit-<pid>-<tid> (激活线程 = 前台窗口线程, 绝大多数)
 ///   2) 同进程其他线程的实例 (枚举 \\.\pipe\, 激活线程偶有不同)
-/// 永不连其他进程的实例 — 文本会插进别的应用
+/// 永不连其他进程的实例 — 文本会插进别的应用。
+/// 轮询 1.2s: ImeGuard 激活 → 目标进程 TSF 加载 DLL → Activate() 起管道 是异步链,
+/// 老版本解析一次就放弃, 管道还没起来就报 "未加载" (真机 41ms 秒败的根因之一)。
 fn resolve_pipe_name() -> Result<String, String> {
     let (pid, tid) = foreground_pid_tid()?;
-    let exact = format!(r"\\.\pipe\{PIPE_PREFIX}-{pid}-{tid}");
-    let probe: Vec<u16> = OsStr::new(&exact).encode_wide().chain(std::iter::once(0)).collect();
-    unsafe {
-        // nTimeOut=0 纯存在性探测; 忙/可用实例留给提交前的 WaitNamedPipeW 等待
-        if WaitNamedPipeW(PCWSTR(probe.as_ptr()), 0).as_bool() {
-            return Ok(exact);
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    loop {
+        let prefix = format!("{PIPE_PREFIX}-{pid}-");
+        let want_exact = format!("{prefix}{tid}");
+        if let Ok(entries) = std::fs::read_dir(r"\\.\pipe\") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if name == want_exact {
+                    return Ok(format!(r"\\.\pipe\{name}"));
+                }
+                if name.starts_with(&prefix) {
+                    return Ok(format!(r"\\.\pipe\{name}"));
+                }
+            }
         }
-    }
-    if let Ok(entries) = std::fs::read_dir(r"\\.\pipe\") {
-        let names: Vec<String> = entries
-            .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect();
-        if let Some(name) = pick_pipe_for_pid(&names, pid) {
-            return Ok(format!(r"\\.\pipe\{name}"));
+        if Instant::now() >= deadline {
+            break;
         }
+        std::thread::sleep(Duration::from_millis(120));
     }
     Err(format!(
         "目标进程(pid={pid}) 未加载微客输入法管道 (DLL 未注册 / 输入法未激活)"
@@ -244,10 +251,12 @@ unsafe fn write_all_sync(pipe: HANDLE, data: &[u8]) -> Result<(), String> {
 
 fn build_request(session_id: &str, text: &str) -> String {
     // 手写 JSON 拼装 (避免 serde_json), 所有字符串值都转义 \ " 控制字符
+    // 注意: type 必须是 "submitText" (ipc_client.cpp HandleSubmitLine 校验,
+    // 旧客户端发 "submit" → DLL 回 failed:protocolError)
     let escaped = json_escape(text);
     let escaped_sid = json_escape(session_id);
     format!(
-        "{{\"type\":\"submit\",\"protocolVersion\":{},\"sessionId\":\"{}\",\"text\":\"{}\"}}\n",
+        "{{\"type\":\"submitText\",\"protocolVersion\":{},\"sessionId\":\"{}\",\"text\":\"{}\"}}\n",
         PROTOCOL_VERSION, escaped_sid, escaped
     )
 }

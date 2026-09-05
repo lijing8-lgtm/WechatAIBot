@@ -56,6 +56,20 @@ pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
 
+// ==== 探针验收 API (examples/tsf_e2e_probe.rs 用, 生产逻辑原样透传, 不进安装包链路) ====
+pub fn ime_register_ensure() -> Result<crate::ime_register::RegOutcome, String> {
+    crate::ime_register::ensure_registered()
+}
+pub fn tsf_send_with_guard(text: &str) -> String {
+    // 与 watcher 发送同款流程: ImeGuard 切「微客 AI 输入」→ TSF 管道注入 → Drop 恢复
+    let _guard = crate::ime_switcher::ImeGuard::enter();
+    match crate::tsf_client::submit_text_via_tsf(text) {
+        crate::tsf_client::TsfResult::Committed => "Committed".into(),
+        crate::tsf_client::TsfResult::Rejected(c) => format!("Rejected({c})"),
+        crate::tsf_client::TsfResult::TransportError(e) => format!("TransportError({e})"),
+    }
+}
+
 /// 全局 AppHandle (status.rs 转发线程用, 避免传参)
 static APP_HANDLE: once_cell::sync::Lazy<std::sync::Mutex<Option<tauri::AppHandle>>> =
     once_cell::sync::Lazy::new(|| std::sync::Mutex::new(None));

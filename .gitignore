@@ -79,3 +79,7 @@ data/media/
 
 # 发布产物 (zip/version.json), 不进 tauri frontendDist
 release-artifacts/
+
+tsf-ime/x64/
+tsf-ime/WechatAIBotIme/
+src-tauri/run_tests.ps1

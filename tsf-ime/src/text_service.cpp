@@ -1,5 +1,7 @@
 #include "text_service.h"
 
+#include "dll_log.h"
+
 #include <memory>
 #include <new>
 
@@ -186,6 +188,7 @@ HRESULT WechatAIBotTextService::SubmitTextFromPipe(
     const std::wstring& session_id,
     const std::wstring& text,
     HANDLE cancellation_event) {
+  ImeDiagLog("submit", GetCurrentThreadId() == owner_thread_id_ ? "enter (owner thread)" : "enter (posted)", 0);
   try {
     if (GetCurrentThreadId() == owner_thread_id_) {
       auto cancellation = std::make_shared<std::atomic<bool>>(false);
@@ -303,10 +306,12 @@ HRESULT WechatAIBotTextService::CommitTextOnOwnerThread(
 
   ITfDocumentMgr* document_mgr = nullptr;
   HRESULT hr = thread_mgr_->GetFocus(&document_mgr);
+  ImeDiagLog("commit", "GetFocus", static_cast<long>(hr));
   if (FAILED(hr)) {
     return hr;
   }
   if (document_mgr == nullptr) {
+    ImeDiagLog("commit", "document_mgr NULL (owner thread 无 TSF 文档焦点)", 0);
     return E_FAIL;
   }
 
@@ -315,9 +320,11 @@ HRESULT WechatAIBotTextService::CommitTextOnOwnerThread(
   document_mgr->Release();
   document_mgr = nullptr;
   if (FAILED(hr)) {
+    ImeDiagLog("commit", "GetTop", static_cast<long>(hr));
     return hr;
   }
   if (context == nullptr) {
+    ImeDiagLog("commit", "context NULL", 0);
     return E_FAIL;
   }
 
@@ -332,11 +339,14 @@ HRESULT WechatAIBotTextService::CommitTextOnOwnerThread(
   HRESULT edit_result = S_OK;
   hr = context->RequestEditSession(client_id_, session,
                                    TF_ES_SYNC | TF_ES_READWRITE, &edit_result);
+  ImeDiagLog("commit", "RequestEditSession SYNC|RW hr", static_cast<long>(hr));
+  ImeDiagLog("commit", "RequestEditSession edit_result", static_cast<long>(edit_result));
   session->Release();
 
   const bool synchronous_rejected =
       hr == TF_E_SYNCHRONOUS ||
       (SUCCEEDED(hr) && edit_result == TF_E_SYNCHRONOUS);
+  ImeDiagLog("commit", synchronous_rejected ? "SYNC rejected -> async fallback" : "SYNC accepted", 0);
   if (!synchronous_rejected) {
     context->Release();
     if (FAILED(hr)) {
