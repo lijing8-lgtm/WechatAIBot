@@ -1,12 +1,10 @@
 # Rust
 target/
 **/*.rs.bk
-Cargo.lock.bak
 
 # Tauri
 src-tauri/target/
 src-tauri/gen/
-src-tauri/Cargo.lock
 
 # Node (frontend)
 node_modules/
@@ -78,3 +76,6 @@ data/media_send/
 data/media/
 *.exe
 !src-tauri/target/**/*.exe
+
+# 发布产物 (zip/version.json), 不进 tauri frontendDist
+release-artifacts/
