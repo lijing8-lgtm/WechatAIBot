@@ -25,8 +25,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
     ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, CLSID_TF_InputProcessorProfiles,
-    TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORSESSION,
-    TF_PROFILETYPE_INPUTPROCESSOR,
+    TF_INPUTPROCESSORPROFILE, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE,
+    TF_IPPMF_FORSESSION, TF_PROFILETYPE_INPUTPROCESSOR, GUID_TFCAT_TIP_KEYBOARD,
 };
 
 // 我们注册的「微客 AI 输入」profile GUID (跟 guids.h 一致)
@@ -38,14 +38,19 @@ const LANG_ZH_CN: u16 = 0x0804;
 const ACTIVATION_FLAGS: u32 =
     TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE | TF_IPPMF_ENABLEPROFILE;
 
-/// 当前 IME 快照 (只存 langid, 基础切换够用 — ChangeCurrentLanguage 切回语言即可)
+/// 当前 IME 快照
+/// 老板 9/5 23:20+ 真机反馈「输入法用完没立即切回」根因修复:
+///   切换走了会话级 ActivateProfile(FORSESSION), 恢复却只 ChangeCurrentLanguage —
+///   微客AI输入 仍是会话默认 profile, 老板一切输入框系统又把微客AI端上来。
+///   恢复必须镜像切换 → 快照要记下原 profile (clsid + guidProfile), 全零 = 拿不到 (退回只切语言)
 #[derive(Debug, Clone, Copy)]
 pub struct ImeSnapshot {
     pub langid: u16,
+    pub clsid: GUID,
+    pub guid_profile: GUID,
 }
 
-/// 捕获当前输入法语言 ID
-/// (windows-rs 0.58 没绑定 ITfInputProcessorProfileMgr, 用基础 GetCurrentLanguage)
+/// 捕获当前输入法 (语言 + 会话级激活的 profile)
 pub fn capture_current() -> Option<ImeSnapshot> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -55,7 +60,21 @@ pub fn capture_current() -> Option<ImeSnapshot> {
             CLSCTX_INPROC_SERVER,
         ).ok()?;
         let langid = p.GetCurrentLanguage().ok()?;
-        Some(ImeSnapshot { langid })
+        let m = CoCreateInstance::<_, ITfInputProcessorProfileMgr>(
+            &CLSID_TF_InputProcessorProfiles,
+            None,
+            CLSCTX_INPROC_SERVER,
+        ).ok();
+        let (mut clsid, mut guid_profile) = (GUID::zeroed(), GUID::zeroed());
+        if let Some(m) = m {
+            // catid 固定键盘类 TIP; out 参数风格 (0.58)
+            let mut tip = TF_INPUTPROCESSORPROFILE::default();
+            if m.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut tip).is_ok() {
+                clsid = tip.clsid;
+                guid_profile = tip.guidProfile;
+            }
+        }
+        Some(ImeSnapshot { langid, clsid, guid_profile })
     }
 }
 
@@ -99,8 +118,8 @@ pub fn activate_wechat_ai() -> Result<(), String> {
     }
 }
 
-/// 恢复: ChangeCurrentLanguage(原 langid) — 系统会用该语言上次激活的 profile
-/// (HKL 微软拼音 / 任何 TSF 输入法都适用, 不需要精确 profile GUID)
+/// 恢复: 镜像切换 — legacy ChangeCurrentLanguage + 会话级 ActivateProfile 回原 profile
+/// (只切语言不够: FORSESSION 的会话默认 profile 仍是微客AI, 老板下次聚焦输入框又被切走)
 pub fn restore(snap: &ImeSnapshot) -> Result<(), String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -112,6 +131,25 @@ pub fn restore(snap: &ImeSnapshot) -> Result<(), String> {
         .map_err(|e| format!("CoCreateInstance: {e}"))?;
         p.ChangeCurrentLanguage(snap.langid)
             .map_err(|e| format!("ChangeCurrentLanguage: {e}"))?;
+        // 快照有精确 profile (非全零) → 会话级激活回去; 全零 (捕获时拿不到, 如纯 HKL 键盘) → 只切语言
+        let has_profile = snap.clsid != GUID::zeroed() && snap.guid_profile != GUID::zeroed();
+        if has_profile {
+            let m = CoCreateInstance::<_, ITfInputProcessorProfileMgr>(
+                &CLSID_TF_InputProcessorProfiles,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+            .map_err(|e| format!("CoCreateInstance ProfileMgr: {e}"))?;
+            m.ActivateProfile(
+                TF_PROFILETYPE_INPUTPROCESSOR,
+                snap.langid,
+                &snap.clsid,
+                &snap.guid_profile,
+                HKL::default(),
+                ACTIVATION_FLAGS,
+            )
+            .map_err(|e| format!("ActivateProfile(mgr) restore: {e}"))?;
+        }
         Ok(())
     }
 }
@@ -151,8 +189,9 @@ impl Drop for ImeGuard {
         // 无论当前是不是「微客 AI 输入」, 切回原 langid 都无害 (系统会选该语言上次激活的 profile)
         match restore(&snap) {
             Ok(_) => crate::runtime_log::info(&format!(
-                "[ime_switch] ✓ 恢复原 IME (lang=0x{:04x}, 老板无感)",
-                snap.langid
+                "[ime_switch] ✓ 恢复原 IME (lang=0x{:04x}, {})",
+                snap.langid,
+                if snap.clsid != GUID::zeroed() { "会话级 profile 已还原" } else { "仅切语言 (快照无 profile)" }
             )),
             Err(e) => crate::runtime_log::warn(&format!(
                 "[ime_switch] 恢复原 IME 失败: {} (老板可能需要手动切回)",
