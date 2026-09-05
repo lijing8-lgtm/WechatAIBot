@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>叮当小宝 goPlus — 电商AI智能客服，多平台自动回复</title>
+<meta name="description" content="叮当小宝 goPlus 电商AI智能客服，支持千牛（淘宝/天猫）/拼多多/抖音/京东/闲鱼/微信/快手等7大主流平台。AI自动回复+人工检查双模式，Go底层引擎仅126MB，毫秒级响应。">
+<meta name="keywords" content="AI客服,电商客服,千牛自动回复,拼多多AI客服,智能客服,多店铺管理,淘宝客服机器人">
+
+<style>
+/* ═══ Reset & Variables ═══ */
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#fff;--bg2:#f8fafc;--card:#fff;--bd:#e2e8f0;
+  --t:#0f172a;--t2:#475569;--t3:#94a3b8;
+  --accent:#4f46e5;--accent2:#6366f1;--grad:linear-gradient(135deg,#4f46e5,#7c3aed);
+  --hover:#4338ca;--ok:#10b981;--warn:#f59e0b;
+  --radius:12px;--shadow:0 1px 3px rgba(0,0,0,.08),0 1px 2px rgba(0,0,0,.06);
+  --shadowLg:0 10px 30px rgba(79,70,229,.15);
+}
+html{scroll-behavior:smooth}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:var(--t);line-height:1.7;background:var(--bg)}
+a{color:inherit;text-decoration:none}
+img{max-width:100%;height:auto}
+
+/* ═══ Utilities ═══ */
+.container{max-width:1100px;margin:0 auto;padding:0 24px}
+.section{padding:80px 0}
+.section-title{text-align:center;font-size:32px;font-weight:800;margin-bottom:12px}
+.section-sub{text-align:center;color:var(--t2);font-size:16px;margin-bottom:48px;max-width:600px;margin-left:auto;margin-right:auto}
+.btn{display:inline-block;padding:14px 32px;border-radius:8px;font-weight:600;font-size:15px;cursor:pointer;transition:all .2s;border:none;text-align:center}
+.btn-primary{background:var(--grad);color:#fff;box-shadow:var(--shadowLg)}
+.btn-primary:hover{transform:translateY(-2px);box-shadow:0 12px 36px rgba(79,70,229,.25)}
+.btn-outline{background:transparent;border:2px solid var(--accent);color:var(--accent)}
+.btn-outline:hover{background:var(--accent);color:#fff}
+.btn-lg{padding:16px 40px;font-size:17px}
+
+/* ═══ Nav ═══ */
+nav{background:rgba(255,255,255,.97);backdrop-filter:blur(12px);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:100}
+nav .container{display:flex;align-items:center;justify-content:space-between;height:64px}
+.logo{font-size:20px;font-weight:800;color:var(--accent);display:flex;align-items:center;gap:10px}
+.logo-icon{width:36px;height:36px;background:var(--grad);border-radius:10px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:18px;font-weight:bold}
+.nav-links{display:flex;align-items:center;gap:28px}
+.nav-links a{color:var(--t2);font-size:14px;font-weight:500}
+.nav-links a:hover{color:var(--accent)}
+.nav-cta{padding:10px 20px;font-size:13px}
+.mobile-toggle{display:none;background:none;border:none;font-size:24px;cursor:pointer;color:var(--t);padding:8px}
+
+/* ═══ Hero ═══ */
+.hero{text-align:center;padding:80px 0 60px;background:linear-gradient(180deg,#f0f0ff 0%,#fff 100%)}
+.hero-badge{display:inline-block;padding:6px 16px;border-radius:20px;background:#eef2ff;color:var(--accent);font-size:13px;font-weight:600;margin-bottom:24px}
+.hero h1{font-size:48px;font-weight:800;line-height:1.2;margin-bottom:16px;letter-spacing:-1px}
+.hero h1 span{background:var(--grad);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.hero p{font-size:18px;color:var(--t2);max-width:640px;margin:0 auto 32px}
+.hero-cta{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin-bottom:48px}
+
+/* ═══ Trust bar ═══ */
+.trust-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;max-width:800px;margin:0 auto;padding:32px 0;border-top:1px solid var(--bd)}
+.trust-item{text-align:center}
+.trust-num{font-size:36px;font-weight:800;color:var(--accent);line-height:1}
+.trust-item .accent2{color:#7c3aed}.trust-item .accent3{color:#2563eb}
+.trust-label{font-size:13px;color:var(--t3);margin-top:4px}
+
+/* ═══ Features ═══ */
+.features-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:24px}
+.feature-card{background:var(--card);border:1px solid var(--bd);border-radius:var(--radius);padding:32px;transition:all .3s}
+.feature-card:hover{border-color:var(--accent);box-shadow:var(--shadowLg);transform:translateY(-4px)}
+.feature-icon{width:48px;height:48px;background:#eef2ff;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:24px;margin-bottom:16px}
+.feature-card h3{font-size:18px;font-weight:700;margin-bottom:8px}
+.feature-card p{font-size:14px;color:var(--t2);line-height:1.6}
+
+/* ═══ How it works ═══ */
+.steps-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:32px;counter-reset:step}
+.step-card{text-align:center;padding:32px 20px;border-radius:var(--radius);position:relative}
+.step-num{width:48px;height:48px;background:var(--grad);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:20px;margin:0 auto 20px}
+.step-card h3{font-size:18px;font-weight:700;margin-bottom:8px}
+.step-card p{font-size:14px;color:var(--t2);line-height:1.6}
+
+/* ═══ Comparison ═══ */
+.comp-section{background:var(--bg2)}
+.comp-table{width:100%;border-collapse:collapse;border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow)}
+.comp-table th,.comp-table td{padding:16px 20px;text-align:left;font-size:14px}
+.comp-table th{background:var(--grad);color:#fff;font-weight:600}
+.comp-table tr:nth-child(even){background:var(--card)}
+.comp-table td:first-child{font-weight:600}
+.comp-table .check{color:var(--ok);font-weight:bold}
+.comp-table .cross{color:var(--t3)}
+.comp-table .highlight{background:#fef3c7!important}
+.comp-table .highlight td{font-weight:600}
+
+/* ═══ Pricing ═══ */
+.pricing-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;align-items:start}
+.pricing-card{background:var(--card);border:1px solid var(--bd);border-radius:var(--radius);padding:32px;text-align:center;transition:all .3s;position:relative}
+.pricing-card:hover{transform:translateY(-4px);box-shadow:var(--shadowLg)}
+.pricing-card.featured{border:2px solid var(--accent);transform:scale(1.03)}
+.pricing-card.featured:hover{transform:scale(1.03) translateY(-4px)}
+.pricing-badge{position:absolute;top:-12px;left:50%;transform:translateX(-50%);background:var(--grad);color:#fff;padding:4px 16px;border-radius:20px;font-size:12px;font-weight:600}
+.pricing-name{font-size:16px;font-weight:600;color:var(--t2);margin-bottom:8px}
+.pricing-price{font-size:42px;font-weight:800;color:var(--t);line-height:1}
+.pricing-price .unit{font-size:16px;font-weight:400;color:var(--t3)}
+.pricing-original{font-size:13px;color:var(--t3);margin-top:4px}
+.pricing-divider{margin:20px 0;border:none;border-top:1px solid var(--bd)}
+.pricing-features{list-style:none;text-align:left;margin-bottom:24px}
+.pricing-features li{padding:8px 0;font-size:14px;color:var(--t2);display:flex;align-items:center;gap:8px}
+.pricing-features li::before{content:'✓';color:var(--ok);font-weight:bold}
+.pricing-card .btn{width:100%}
+
+/* ═══ CTA ═══ */
+.cta-section{text-align:center;background:var(--grad);color:#fff;padding:80px 0}
+.cta-section h2{font-size:36px;font-weight:800;margin-bottom:12px}
+.cta-section p{font-size:18px;opacity:.9;margin-bottom:32px;max-width:500px;margin-left:auto;margin-right:auto}
+.cta-section .btn{background:#fff;color:var(--accent);font-weight:700}
+.cta-section .btn:hover{background:#f8fafc;transform:translateY(-2px)}
+
+/* ═══ FAQ ═══ */
+.faq-list{max-width:700px;margin:0 auto}
+.faq-item{border-bottom:1px solid var(--bd);padding:20px 0}
+.faq-q{display:flex;justify-content:space-between;align-items:center;cursor:pointer;font-weight:600;font-size:15px;color:var(--t)}
+.faq-q .arrow{transition:transform .3s;color:var(--t3)}
+.faq-q.open .arrow{transform:rotate(180deg)}
+.faq-a{display:none;padding-top:12px;font-size:14px;color:var(--t2);line-height:1.7}
+.faq-a.open{display:block}
+
+/* ═══ Footer ═══ */
+footer{background:#0f172a;color:#94a3b8;padding:40px 0;font-size:13px}
+footer .container{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px}
+footer a{color:#64748b}
+footer a:hover{color:#fff}
+footer .icp{color:#64748b}
+
+/* ═══ Responsive ═══ */
+@media(max-width:768px){
+  .mobile-toggle{display:block}
+  .nav-links{display:none;position:absolute;top:64px;left:0;right:0;background:#fff;flex-direction:column;padding:16px 24px;border-bottom:1px solid var(--bd);gap:16px}
+  .nav-links.open{display:flex}
+  .hero h1{font-size:32px}
+  .hero p{font-size:16px}
+  .trust-bar{grid-template-columns:1fr;gap:16px}
+  .features-grid,.pricing-grid,.steps-grid{grid-template-columns:1fr}
+  .pricing-card.featured{transform:none}
+  .pricing-card.featured:hover{transform:translateY(-4px)}
+  .comp-table{font-size:12px}
+  .comp-table th,.comp-table td{padding:10px 8px}
+  .section{padding:48px 0}
+  .section-title{font-size:26px}
+  .cta-section h2{font-size:28px}
+  footer .container{flex-direction:column;text-align:center}
+}
+
+/* ═══ Payment Modal (v9.8.24) ═══ */
+.pay-modal{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center}
+.pay-modal-content{background:var(--card);border-radius:var(--radius);padding:32px;max-width:420px;width:90%;position:relative;box-shadow:var(--shadowLg)}
+.pay-modal-close{position:absolute;top:12px;right:16px;font-size:24px;cursor:pointer;color:var(--t3);line-height:1}
+.pay-modal-close:hover{color:var(--t)}
+.pay-modal-content label{display:block;margin-top:12px;margin-bottom:6px;font-size:14px;color:var(--t2);font-weight:500}
+.pay-modal-content input,.pay-modal-content select{width:100%;padding:10px 12px;border:1px solid var(--bd);border-radius:8px;font-size:14px;background:var(--bg);color:var(--t);box-sizing:border-box}
+.pay-modal-content input:focus,.pay-modal-content select:focus{outline:none;border-color:var(--accent)}
+.pay-price-box{margin-top:16px;padding:14px;background:var(--bg-soft);border-radius:8px;text-align:center;font-size:16px;color:var(--t2)}
+.pay-price-value{font-size:24px;font-weight:800;color:var(--accent);margin-left:8px}
+</style>
+<link rel="canonical" href="https://dingdang.asia/" />
+<meta property="og:title" content="叮当小宝 goPlus — 电商AI智能客服，多平台自动回复" />
+<meta property="og:description" content="叮当小宝 goPlus 电商AI智能客服，支持千牛（淘宝/天猫）/拼多多/抖音/京东/闲鱼/微信/快手等7大主流平台。AI自动回复+人工检查双模式，Go底层引擎仅126MB，毫秒级响应。" />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://dingdang.asia/" />
+<meta property="og:site_name" content="叮当小宝" />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "叮当小宝 goPlus",
+  "applicationCategory": "BusinessApplication",
+  "operatingSystem": "Windows 10/11",
+  "description": "电商AI智能客服，支持多平台自动回复，Go 底层引擎 126MB，毫秒级响应。",
+  "url": "https://dingdang.asia/",
+  "offers": {
+    "@type": "Offer",
+    "price": "99",
+    "priceCurrency": "CNY",
+    "category": "subscription"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "叮当小宝"
+  },
+  "mainEntityOfPage": "https://dingdang.asia/"
+}
+</script>
+
+</head>
+<body>
+
+<!-- ═══ Nav ═══ -->
+<nav>
+  <div class="container">
+    <a href="/" class="logo"><span class="logo-icon">叮</span> 叮当小宝</a>
+    <div class="nav-links" id="navLinks">
+      <a href="#features">功能</a>
+      <a href="#advantages">产品优势</a>
+      <a href="#pricing">价格</a>
+      <a href="#faq">常见问题</a>
+      <a href="download.html" class="btn btn-primary nav-cta">免费下载</a>
+    </div>
+    <button class="mobile-toggle" onclick="toggleNav()">☰</button>
+  </div>
+</nav>
+
+<!-- ═══ Hero ═══ -->
+<section class="hero">
+  <div class="container">
+    <div class="hero-badge">🎯 126MB 极致轻量 · 7大电商平台</div>
+    <h1>电商AI智能客服<br><span>全平台自动回复</span></h1>
+    <p>叮当小宝是一款电商AI辅助回复软件。支持千牛（淘宝/天猫）、拼多多、抖音等7大主流平台，AI自动回复+人工检查双模式。底层引擎高效稳定，秒级响应，数据只在你自己电脑上运行，不上传云端。</p>
+    <div class="hero-cta">
+      <a href="download.html" class="btn btn-primary btn-lg">免费下载体验</a>
+      <a href="#features" class="btn btn-outline btn-lg">了解功能</a>
+    </div>
+    <div class="trust-bar">
+      <div class="trust-item">
+        <div class="trust-num">126<span style="font-size:20px;font-weight:400">MB</span></div>
+        <div class="trust-label">极致轻量安装包</div>
+      </div>
+      <div class="trust-item">
+        <div class="trust-num accent2">7</div>
+        <div class="trust-label">主流平台全覆盖</div>
+      </div>
+      <div class="trust-item">
+        <div class="trust-num accent3">7×24</div>
+        <div class="trust-label">AI 全天候智能值守</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Features ═══ -->
+<section class="section" id="features">
+  <div class="container">
+    <h2 class="section-title">核心功能</h2>
+    <p class="section-sub">从自动回复到多店铺管理，覆盖电商客服全场景</p>
+    <div class="features-grid">
+      <div class="feature-card">
+        <div class="feature-icon">🤖</div>
+        <h3>AI 智能回复</h3>
+        <p>精准理解买家意图，AI自动生成自然回复。支持知识库匹配，越用越聪明。可切换人工检查模式，重要消息不失控。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">🌐</div>
+        <h3>7 大平台全覆盖</h3>
+        <p>千牛（淘宝/天猫）、拼多多、抖音、京东、闲鱼、微信、快手。一个软件管所有店铺，不用来回切账号。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">📚</div>
+        <h3>知识库 + 自主学习</h3>
+        <p>上传商品信息、常见问答，AI自动学习匹配。支持对话式投喂知识，AI越用越精准。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">🎭</div>
+        <h3>3 种回复风格</h3>
+        <p>亲切、专业、热情，3种风格自由切换。适应不同品类和客户群体，小白也能选对。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">🏪</div>
+        <h3>多店铺统一管理</h3>
+        <p>一个账号管理多个店铺，支持自动转接、智能路由。不限店铺数量，数据集中管理。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">🔒</div>
+        <h3>数据只在本地，安全放心</h3>
+        <p>所有聊天记录都存在你的电脑上，不上传任何云端。直接从千牛窗口读取内容，不用打开浏览器模拟操作，不会被平台检测到，稳定不封号。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ How it works ═══ -->
+<section class="section" style="background:var(--bg2)">
+  <div class="container">
+    <h2 class="section-title">三步开启，分钟级上线</h2>
+    <p class="section-sub">无需复杂配置，下载安装即可开始使用</p>
+    <div class="steps-grid">
+      <div class="step-card">
+        <div class="step-num">1</div>
+        <h3>下载安装</h3>
+        <p>126MB 轻量安装包，Windows系统即下即用。不用额外装任何东西，下载几秒搞定。</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">2</div>
+        <h3>绑定店铺</h3>
+        <p>一键绑定千牛、拼多多等电商平台，AI自动同步商品信息。新用户赠送3天免费试用。</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">3</div>
+        <h3>开启智能接待</h3>
+        <p>AI全天候值守，自动回答买家问题。支持人工检查模式，确保每个回复都专业可靠。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Advantages ═══ -->
+<section class="section" style="background:var(--bg2)" id="advantages">
+  <div class="container">
+    <h2 class="section-title">为什么选择叮当小宝</h2>
+    <p class="section-sub">每一个功能都为了让你省心省力</p>
+    <div class="features-grid">
+      <div class="feature-card">
+        <div class="feature-icon">⚡</div>
+        <h3>启动快、回复快、不卡顿</h3>
+        <p>软件安装包只有126MB，下载只要几秒钟。打开即用，回复买家秒级响应。同样的功能，我们只占别人一半的硬盘空间和内存。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">🌐</div>
+        <h3>7 大电商平台，一个软件搞定</h3>
+        <p>千牛（淘宝/天猫）、拼多多、抖音、京东、闲鱼、微信、快手全覆盖。一个软件管所有店铺，AI回复能力全部统一，不用切来切去。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">🔋</div>
+        <h3>安装包小，下载快，老电脑也能跑</h3>
+        <p>安装包只有126MB，不到别人一半。不用自己装浏览器，软件自动用系统自带的，省地方又省心。配置低的电脑一样流畅运行。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">🎭</div>
+        <h3>5 种回复风格 + 智能转人工</h3>
+        <p>亲切、专业、热情3种风格自由切换。遇到退货投诉等敏感问题，自动标记转给人工处理，不怕AI说错话。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">🛡️</div>
+        <h3>聊天记录只在你的电脑上</h3>
+        <p>所有买家的聊天内容都存在你自己的电脑里，我们服务器不存一个字。直接从千牛窗口读取内容，不打开浏览器模拟，平台检测不到，长期稳定使用。</p>
+      </div>
+      <div class="feature-card">
+        <div class="feature-icon">💰</div>
+        <h3>不限回复条数，价格实在</h3>
+        <p>月卡¥79、季卡¥199（省¥38）、年卡¥349（创始内测价）。不限消息条数，不限平台。下载后软件内微信支付就能开通，非常方便。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Pricing ═══ -->
+<section class="section" id="pricing">
+  <div class="container">
+    <h2 class="section-title">价格方案</h2>
+    <p class="section-sub">所有套餐不限消息条数，最多管理12个店铺。下载后软件内微信支付开通。</p>
+    <div class="pricing-grid">
+      <div class="pricing-card">
+        <div class="pricing-name">试用</div>
+        <div class="pricing-price">¥0<span class="unit">/3天</span></div>
+        <div class="pricing-original">全功能试用，满意再付</div>
+        <hr class="pricing-divider">
+        <ul class="pricing-features">
+          <li>全部7大平台</li>
+          <li>不限消息条数</li>
+          <li>AI 自动回复 + 人工检查</li>
+          <li>知识库 + 3种回复风格</li>
+          <li>最多12个店铺</li>
+        </ul>
+        <a href="download.html" class="btn btn-outline">免费下载试用</a>
+      </div>
+
+      <div class="pricing-card featured">
+        <div class="pricing-badge">推荐</div>
+        <div class="pricing-name">月卡</div>
+        <div class="pricing-price">¥79<span class="unit">/月</span></div>
+        <div class="pricing-original">不限消息条数</div>
+        <hr class="pricing-divider">
+        <ul class="pricing-features">
+          <li>全部7大平台</li>
+          <li>不限消息条数</li>
+          <li>AI 自动回复 + 人工检查</li>
+          <li>知识库 + 3种回复风格</li>
+          <li>最多12个店铺</li>
+          <li>1台电脑使用</li>
+        </ul>
+        <button onclick="openPaymentModal('monthly', 1)" class="btn btn-primary">立即开通</button>
+      </div>
+
+      <div class="pricing-card">
+        <div class="pricing-name">季卡</div>
+        <div class="pricing-price">¥199<span class="unit">/季</span></div>
+        <div class="pricing-original">省¥38，约¥66/月</div>
+        <hr class="pricing-divider">
+        <ul class="pricing-features">
+          <li>全部7大平台</li>
+          <li>不限消息条数</li>
+          <li>AI 自动回复 + 人工检查</li>
+          <li>知识库 + 3种回复风格</li>
+          <li>最多12个店铺</li>
+          <li>1台电脑使用</li>
+        </ul>
+        <button onclick="openPaymentModal('quarterly', 1)" class="btn btn-outline">立即开通</button>
+      </div>
+
+      <div class="pricing-card">
+        <div class="pricing-name">年卡</div>
+        <div class="pricing-price">¥349<span class="unit">/年</span></div>
+        <div class="pricing-original">创始价，约¥29/月</div>
+        <hr class="pricing-divider">
+        <ul class="pricing-features">
+          <li>全部7大平台</li>
+          <li>不限消息条数</li>
+          <li>AI 自动回复 + 人工检查</li>
+          <li>知识库 + 3种回复风格</li>
+          <li>最多12个店铺</li>
+          <li>1台电脑使用</li>
+        </ul>
+        <button onclick="openPaymentModal('yearly', 1)" class="btn btn-outline">立即开通</button>
+      </div>
+    </div>
+    <p style="text-align:center;color:var(--t3);margin-top:24px;font-size:13px">开通后请下载软件，登录同一手机号即可激活。</p>
+  </div>
+</section>
+
+<!-- ═══ Payment Modal ═══ -->
+<div id="payment-modal" class="pay-modal" style="display:none">
+  <div class="pay-modal-content">
+    <span class="pay-modal-close" onclick="closePaymentModal()">&times;</span>
+    <h3 style="text-align:center;margin-bottom:8px">开通叮当小宝</h3>
+    <p id="pay-modal-period" style="text-align:center;color:var(--t3);margin-bottom:24px">月卡 · 1平台</p>
+    <form id="pay-form" onsubmit="return submitPayment(event)">
+      <label>联系方式（手机号或用户名，用于绑定账号）</label>
+      <input type="text" id="pay-contact" required placeholder="手机号或用户名" autocomplete="off">
+      <label>平台数（最多 7 个）</label>
+      <select id="pay-platforms" onchange="updatePayPrice()">
+        <option value="1">1 个平台</option>
+        <option value="2">2 个平台</option>
+        <option value="3">3 个平台</option>
+        <option value="4">4 个平台</option>
+        <option value="5">5 个平台</option>
+        <option value="6">6 个平台</option>
+        <option value="7">7 个平台</option>
+      </select>
+      <label>套餐周期</label>
+      <select id="pay-period" onchange="updatePayPrice()">
+        <option value="monthly">月卡</option>
+        <option value="quarterly">季卡</option>
+        <option value="yearly">年卡（创始价）</option>
+      </select>
+      <div class="pay-price-box">
+        <span>应付：</span>
+        <span id="pay-price-display" class="pay-price-value">¥79</span>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;margin-top:16px">微信支付</button>
+      <p style="text-align:center;color:var(--t3);margin-top:12px;font-size:12px">点击即同意 <a href="terms.html" style="color:var(--accent)">服务条款</a></p>
+    </form>
+    <div id="pay-error" style="display:none;color:#ef4444;margin-top:8px;text-align:center"></div>
+  </div>
+</div>
+
+<!-- ═══ CTA ═══ -->
+<section class="cta-section">
+  <div class="container">
+    <h2>先试后买，好用再付</h2>
+    <p>下载安装包，新用户送3天全功能试用。觉得好用再买，不好用删掉就行。</p>
+    <a href="download.html" class="btn btn-lg">免费下载 →</a>
+  </div>
+</section>
+
+<!-- ═══ FAQ ═══ -->
+<section class="section" id="faq">
+  <div class="container">
+    <h2 class="section-title">常见问题</h2>
+    <p class="section-sub"></p>
+    <div class="faq-list">
+      <div class="faq-item">
+        <div class="faq-q" onclick="toggleFaq(this)">安装包为什么只有 126MB？<span class="arrow">▼</span></div>
+        <div class="faq-a">因为我们的软件用更先进的方式编写，不需要把整个浏览器和编程工具打包进去。安装包自然就小，下载快、安装快、占硬盘也少。</div>
+      </div>
+      <div class="faq-item">
+        <div class="faq-q" onclick="toggleFaq(this)">支持哪些电商平台？<span class="arrow">▼</span></div>
+        <div class="faq-a">支持千牛（淘宝/天猫）、拼多多、抖音、京东、闲鱼、微信、快手，一共7大主流平台。一个软件管所有平台的店铺消息。</div>
+      </div>
+      <div class="faq-item">
+        <div class="faq-q" onclick="toggleFaq(this)">AI回复会不会出错？<span class="arrow">▼</span></div>
+        <div class="faq-a">默认是"人工检查后发送"模式——AI先把回复写好给你看，你觉得没问题再按发送键。遇到简单问题也可以切到"自动发送"模式，AI直接回复。软件还自带安全过滤，不会说出"100%保证"之类的绝对化用语，也不会帮买家导流到微信。</div>
+      </div>
+      <div class="faq-item">
+        <div class="faq-q" onclick="toggleFaq(this)">需要配置AI Key吗？<span class="arrow">▼</span></div>
+        <div class="faq-a">完全不需要。你只管装好软件、登录账号就能用AI回复，不用自己配置任何东西。AI能力我们后台已经接好了。</div>
+      </div>
+      <div class="faq-item">
+        <div class="faq-q" onclick="toggleFaq(this)">数据安全吗？<span class="arrow">▼</span></div>
+        <div class="faq-a">所有聊天数据都只存在你自己的电脑里，我们服务器不存任何聊天内容。授权验证走加密通道，和网银一样安全。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Footer ═══ -->
+<footer>
+  <div class="container">
+    <div>
+      <strong style="color:#fff">叮当小宝 goPlus</strong><br>
+      AI 智能客服 · 电商高效回复
+    </div>
+    <div>
+      <a href="https://dingdang.asia/microai/" title="微客AI助手 - 微信AI自动回复软件">微客AI助手</a> · 
+      <a href="https://shaicheck.asia/" title="智检卫士 - 淘宝商品合规预检工具">智检卫士</a> · 
+      <a href="privacy.html">隐私政策</a> · 
+      <a href="terms.html">服务条款</a> · 
+      <a href="faq.html">帮助中心</a><br>
+      <span class="icp">© 2026 上海由杉 · 沪ICP备2026030933号-2</span>
+<p>© 2026 上海由杉 · 沪ICP备2026030933号-2 · <a href="https://beian.mps.gov.cn/#/query/webSearch?code=31011602003156" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">沪公网安备31011602003156号</a></p>
+    </div>
+  </div>
+</footer>
+
+<script>
+function toggleNav(){document.getElementById('navLinks').classList.toggle('open')}
+function toggleFaq(el){el.classList.toggle('open');var a=el.nextElementSibling;a.classList.toggle('open')}
+document.querySelectorAll('a[href^="#"]').forEach(function(a){a.addEventListener('click',function(){window.innerWidth<=768&&document.getElementById('navLinks').classList.remove('open')})})
+
+// v9.8.24 支付模块 (老板 2026-08-07 接入虎皮椒)
+var PAY_PRICING = [0, 79, 99, 119, 139, 159, 179, 199]; // 月卡按平台数定价
+function roundDownToX9(price){if(price%10===9)return price;return Math.floor(price/10)*10-1}
+function calcPayPrice(platforms, period){
+  var m = PAY_PRICING[platforms] || 0;
+  if(period==='monthly') return m;
+  if(period==='quarterly') return roundDownToX9(Math.round(m*3*0.8));
+  if(period==='yearly') return roundDownToX9(Math.round(m*12*0.5));
+  return m;
+}
+
+function openPaymentModal(period, platforms){
+  document.getElementById('pay-period').value = period;
+  document.getElementById('pay-platforms').value = platforms;
+  document.getElementById('payment-modal').style.display = 'flex';
+  updatePayPrice();
+}
+function closePaymentModal(){
+  document.getElementById('payment-modal').style.display = 'none';
+  document.getElementById('pay-error').style.display = 'none';
+}
+function updatePayPrice(){
+  var p = parseInt(document.getElementById('pay-platforms').value);
+  var pe = document.getElementById('pay-period').value;
+  var price = calcPayPrice(p, pe);
+  document.getElementById('pay-price-display').textContent = '¥' + price;
+  var periodNames = {monthly:'月卡', quarterly:'季卡', yearly:'年卡'};
+  document.getElementById('pay-modal-period').textContent = periodNames[pe] + ' · ' + p + '平台';
+}
+
+function submitPayment(ev){
+  ev.preventDefault();
+  var btn = ev.target.querySelector('button[type=submit]');
+  var errBox = document.getElementById('pay-error');
+  errBox.style.display = 'none';
+  btn.disabled = true;
+  btn.textContent = '下单中...';
+
+  var contact = document.getElementById('pay-contact').value.trim();
+  var platforms = parseInt(document.getElementById('pay-platforms').value);
+  var period = document.getElementById('pay-period').value;
+
+  if(!contact){showPayError('请填写联系方式');reset();return}
+
+  fetch('/api/payment/create', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      platforms: platforms,
+      period: period,
+      contact: contact,
+      username: contact
+    })
+  }).then(function(r){return r.json()}).then(function(j){
+    if(j.code === 0 && j.data && j.data.pay_url){
+      // 跳转到虎皮椒支付
+      window.location.href = j.data.pay_url;
+    } else {
+      showPayError(j.message || (j.data && j.data.errmsg) || '下单失败');
+      reset();
+    }
+  }).catch(function(e){
+    showPayError('网络错误: ' + e.message);
+    reset();
+  });
+
+  function showPayError(msg){errBox.textContent = msg;errBox.style.display='block'}
+  function reset(){btn.disabled=false;btn.textContent='微信支付'}
+  return false;
+}
+
+// 点击 modal 外部关闭
+document.addEventListener('click', function(ev){
+  var m = document.getElementById('payment-modal');
+  if(m && ev.target === m){closePaymentModal()}
+});
+</script>
+
+</body>
+</html>
