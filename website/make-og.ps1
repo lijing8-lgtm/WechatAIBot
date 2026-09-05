@@ -46,7 +46,7 @@ $fTitle = New-Font $yahei 88 $true
 $g.DrawString('微客AI助手', $fTitle, $white, 90, 128)
 
 $fSub = New-Font $yahei 44 $true
-$g.DrawString('微信 AI 自动回复软件', $fSub, $amber, 90, 282)
+$g.DrawString('桌面 AI 自动回复软件', $fSub, $amber, 90, 282)
 
 $fFeat = New-Font $yahei 26 $false
 $g.DrawString('7×24 秒回 · 知识库报价 · 客户感知不到机器人', $fFeat, $white, 90, 390)
