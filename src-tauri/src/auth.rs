@@ -635,6 +635,21 @@ pub fn remember_login() -> Result<Value, String> {
     login(&phone, &password)
 }
 
+/// A45b (老板 9/5 反馈"记住密码功能失效"): 诊断 — config.json auth 段是否存有 phone
+pub fn config_has_phone() -> bool {
+    AUTH_CLIENT
+        .config
+        .lock()
+        .as_ref()
+        .map(|c| !c.phone.is_empty())
+        .unwrap_or(false)
+}
+
+/// A45b: 诊断 — config.json auth 段的记住到期时间戳 (None = 未存)
+pub fn config_remember_until() -> Option<i64> {
+    AUTH_CLIENT.config.lock().as_ref().map(|c| c.remember_until)
+}
+
 // ===========================================================================
 // 老板 8/26 12:59 拍板: 套餐激活状态 (未激活也能用, 但 AI 回复走兜底)
 //   - license_active_cached: 带 60s 内存缓存的激活状态查询

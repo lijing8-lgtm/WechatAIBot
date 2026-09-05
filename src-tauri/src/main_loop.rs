@@ -113,7 +113,17 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
     ));
 
     // v5.2.4 排队串行: 老 fire 没结束就阻塞等 (保证 fire 不被吞 + 不并发 race)
-    let _guard = PROCESS_LOCK.lock();
+    // A45b (老板 9/5 卡死二次修复): 排队等待加 180s 上限 — 上轮线程卡死时
+    //   不再永久堵死队列, 强制放弃本轮并接管 (配合 call_llm 45s 硬超时, 正常轮远小于 180s)
+    let _guard = PROCESS_LOCK.try_lock_for(std::time::Duration::from_secs(180)).ok_or_else(|| {
+        crate::runtime_log::err("[loop] 上轮处理 >180s 未结束 (线程卡死), 强制放弃本轮并接管队列");
+        STATUS.publish(
+            crate::status::BotStage::Skipped,
+            "",
+            "上一条消息处理异常, 已恢复接收新消息",
+        );
+        "processing_lock_stale".to_string()
+    })?;
     crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
     crate::reply_pipeline::stage_mark(1); // A45 看门狗埋点: 本轮开始
 
@@ -127,7 +137,11 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
 
     // 老板 8/28 07:12+ 拍板: 文案细化 (chat 还没拿到, 留空; watcher 内部已发带 chat 的 Skipped, 这里只是兜底)
     STATUS.publish(BotStage::MessageReceived, "", "收到消息, 正在处理...");
-    let mut pipeline = PIPELINE.lock();
+    // A45b: PIPELINE 锁同样带上限 — 卡死轮持锁不放时快速失败而不是永久等待
+    let mut pipeline = PIPELINE.try_lock_for(std::time::Duration::from_secs(30)).ok_or_else(|| {
+        crate::runtime_log::err("[loop] PIPELINE 锁 >30s 未释放 (上轮线程卡死), 本轮放弃");
+        "pipeline_busy_stale".to_string()
+    })?;
     // v5.30: manual=true → 1 轮 (避免回两句话), manual=false → 2 轮 (扫多未读)
     let max_rounds = if manual { 1 } else { 2 };
     let result = crate::watcher::handle_new_message(&mut pipeline, max_rounds);
@@ -193,8 +207,30 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
             crate::runtime_log::info(
                 "[loop] 收到消息, 进入 pipeline (串行排队)",
             );
-            if let Err(e) = process_once(false) {
-                crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
+            // A45b (老板 9/5 卡死二次修复): 本轮处理放隔离线程 + 180s 等待上限 —
+            //   线程卡死时主循环线程不再陪葬, 到点放弃并继续接收新消息
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<(String, String), String>>();
+            std::thread::Builder::new()
+                .name("process-once".into())
+                .spawn(move || {
+                    let r = process_once(false);
+                    let _ = done_tx.send(r);
+                })
+                .ok();
+            match done_rx.recv_timeout(std::time::Duration::from_secs(180)) {
+                Ok(r) => {
+                    if let Err(e) = r {
+                        crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
+                    }
+                }
+                Err(_) => {
+                    crate::runtime_log::err("[loop] 本轮处理 >180s 无结果 (线程卡死), 放弃等待并继续接收新消息");
+                    STATUS.publish(
+                        BotStage::Skipped,
+                        "",
+                        "消息处理超时, 已恢复接收新消息",
+                    );
+                }
             }
             // E2: Waiting 同一 stage 5 秒内不重复 publish
             STATUS.publish(BotStage::Waiting, "", "等待消息中...");

@@ -673,6 +673,49 @@ impl ReplyPipeline {
     /// A30: 返回 (text, degraded) — degraded=true 表示兜底文案 (biz error/空content),
     ///   禁入语义缓存
     fn call_llm(&self, system_prompt: &str, user_prompt: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
+        // A45b (老板 9/5 "卡在AI正在思考回复"二次修复): 隔离线程 + 45s 硬超时
+        //   看门狗实锤 08:43:28: 卡死轮停在阶段4 (call_llm 段) 129s+ 无推进;
+        //   线程栈实锤: 全进程无网络等待线程 + reqwest 内部 runtime 空闲 —
+        //   HTTP 客户端的 30s 总超时在该现场未生效 (机制存疑, 不再依赖)。
+        //   无论内部为何不返回: 45s 外层强断 → 返回 None → mock 兜底回复照发,
+        //   保证客户 100% 得到回复 (老板铁令)。卡住的内部线程被遗弃 (正常不触发)。
+        let system = system_prompt.to_string();
+        let user = user_prompt.to_string();
+        let chat = chat_id.to_string();
+        let img = image.map(|b| b.to_vec());
+        let (tx, rx) = std::sync::mpsc::channel::<Option<(String, bool)>>();
+        let spawned = std::thread::Builder::new().name("llm-call".into()).spawn(move || {
+            let _ = tx.send(call_llm_impl(&system, &user, &chat, img.as_deref()));
+        });
+        match spawned {
+            Ok(_) => match rx.recv_timeout(std::time::Duration::from_secs(45)) {
+                Ok(r) => r,
+                Err(_) => {
+                    crate::runtime_log::err("[pipeline] LLM 调用 45s 硬超时 (内部无响应) → mock 兜底回复");
+                    None
+                }
+            },
+            Err(_) => None,
+        }
+    }
+
+    fn trim_recent(&mut self) {
+        if self.recent_replies.len() > DEAD_LOOP_WINDOW {
+            self.recent_replies.remove(0);
+        }
+    }
+
+    fn detect_dead_loop(&self) -> bool {
+        if self.recent_replies.len() < DEAD_LOOP_WINDOW {
+            return false;
+        }
+        let first = &self.recent_replies[0];
+        self.recent_replies.iter().all(|r| r == first)
+    }
+}
+
+/// LLM 调用本体 (A45b 从 call_llm 方法抽出为自由函数 — 不依赖 self, 供隔离线程调用)
+fn call_llm_impl(system_prompt: &str, user_prompt: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
         use base64::{engine::general_purpose, Engine as _};
         let images: Vec<String> = match image {
             Some(png) => vec![general_purpose::STANDARD.encode(png)],
@@ -736,21 +779,6 @@ impl ReplyPipeline {
             }
         };
         Some((reply.text, reply.degraded))
-    }
-
-    fn trim_recent(&mut self) {
-        if self.recent_replies.len() > DEAD_LOOP_WINDOW {
-            self.recent_replies.remove(0);
-        }
-    }
-
-    fn detect_dead_loop(&self) -> bool {
-        if self.recent_replies.len() < DEAD_LOOP_WINDOW {
-            return false;
-        }
-        let first = &self.recent_replies[0];
-        self.recent_replies.iter().all(|r| r == first)
-    }
 }
 
 /// A30 分层路由(老板 9/3 拍板): 寒暄/确认类判定 — 纯函数可 probe 验证

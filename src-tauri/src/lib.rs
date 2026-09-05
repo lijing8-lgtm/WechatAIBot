@@ -349,6 +349,15 @@ fn auth_remember_login() -> Result<serde_json::Value, String> {
     // P3 (老板 8/30 00:49 拍板 A): 记住登录路径也要预热 (同上)
     if r.is_ok() {
         crate::taskbar_actuator::prewarm_taskbar_icon();
+    } else {
+        // A45b (老板 9/5 反馈"记住密码功能失效"): 失败原因必须落盘可查
+        //   (凭证明明在 config.json 时为什么自动登录没成 — release 下此前零日志)
+        crate::runtime_log::warn(&format!(
+            "[auth] 自动登录失败: {} (phone 存在={}, remember_until={})",
+            r.as_ref().err().map(|e| e.as_str()).unwrap_or("?"),
+            auth::config_has_phone(),
+            auth::config_remember_until().map(|t| t.to_string()).unwrap_or_else(|| "none".into()),
+        ));
     }
     r
 }
@@ -1316,7 +1325,8 @@ fn get_always_on_top(window: tauri::Window) -> bool {
 }
 
 /// A45 (老板 9/5 反馈"登录页面太大"): 未登录时窗口收成登录小窗, 登录成功再恢复主窗尺寸
-/// login=true:  420x760 (logical) 居中 — 登录/注册/重置卡 (注册视图最高 ~747px) 刚好放下
+/// A45b (老板 9/5 反馈"登录页面太小"): 420 → 640 宽 (与主窗 minWidth 一致, 视觉不突兀)
+/// login=true:  640x760 (logical) 居中 — 登录/注册/重置卡 (注册视图最高 ~747px) 放得下
 /// login=false: 恢复 window_geom 记忆尺寸 (无记忆 → 默认 1180x860) 居中
 /// LOGIN_MODE=true 期间跳过 window_geom 写盘, 防小窗尺寸污染主窗尺寸记忆
 static LOGIN_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1325,8 +1335,8 @@ fn set_login_mode_impl(window: &tauri::WebviewWindow, login: bool) {
     use std::sync::atomic::Ordering;
     LOGIN_MODE.store(login, Ordering::SeqCst);
     if login {
-        let _ = window.set_min_size(Some(tauri::LogicalSize::new(400.0, 560.0)));
-        let _ = window.set_size(tauri::LogicalSize::new(420.0, 760.0));
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(640.0, 560.0)));
+        let _ = window.set_size(tauri::LogicalSize::new(640.0, 760.0));
     } else {
         let _ = window.set_min_size(Some(tauri::LogicalSize::new(640.0, 560.0)));
         if let Some(g) = read_window_geom() {
