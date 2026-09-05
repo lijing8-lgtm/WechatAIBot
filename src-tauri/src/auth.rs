@@ -73,7 +73,16 @@ impl AuthConfig {
             node.and_then(|n| n.get(key)).and_then(|x| x.as_str()).map(|s| s.to_string())
         };
         let g_int = |node: Option<&serde_json::Value>, key: &str| -> Option<i64> {
-            node.and_then(|n| n.get(key)).and_then(|x| x.as_i64())
+            // BUG-7 (老板 9/5 20:35+): config.json 里 auth_jwt_at 旧版写成了 STRING "1788606305"
+            //   as_i64() 对字符串返 None → unwrap_or(0) → ensure_token 判过期 (now_unix - 0 远超 23h)
+            //   → login() 走 password 为空分支 → 老板每次启动都报「未登录」。
+            // 兼容: 字符串数字也能解析; 真的解析不出来才 None.
+            let v = node.and_then(|n| n.get(key))?;
+            if let Some(n) = v.as_i64() { return Some(n); }
+            if let Some(s) = v.as_str() {
+                return s.trim().parse::<i64>().ok();
+            }
+            None
         };
         // v5.9 老板 8/31 12:26 反馈修复: ai 字段缺失时也返回 cfg (不再 None 导致 AUTH_CLIENT.config
         //   永远为 None → account_info 抛 "auth config missing" → doLogin "登录成功"但没跳转)
@@ -254,8 +263,12 @@ impl AuthClient {
     }
 
     /// 确保有 HS256 JWT, 没有或过期就去登录
+    /// BUG-7 (老板 9/5 20:35+): auth_jwt_at 旧版写成字符串, 加载器解析失败 → 这里 age 巨大 → 误判过期
+    ///   → login() → 内存 password 已被 P0 F-1 清空 → 报「ai.password 为空」→ 上层转译成「未登录」
+    /// 修法: 当 config.json 里有非空 JWT, 一律先返回 (让后端 /api/auth/verify 决定要不要 401)。
+    ///       只在完全没 JWT 时才考虑 login() (login 也要 password 非空才能成功)。
     pub fn ensure_token(&self) -> Result<String, String> {
-        // 1. 检查内存缓存 (24h 内有效)
+        // 1. 内存缓存
         {
             let s = self.state.lock();
             if let Some(tok) = &s.token {
@@ -264,21 +277,21 @@ impl AuthClient {
                 }
             }
         }
-        // 2. 检查 config.json 缓存
+        // 2. config.json 缓存的 JWT — 只要非空就用, age 仅作日志/统计用
+        //    (后端 verify 401 时上层会触发重新登录)
         if let Some(cfg) = self.config.lock().as_ref() {
             if !cfg.auth_jwt.is_empty() {
-                let age = now_unix() - cfg.auth_jwt_at;
-                if age < 23 * 3600 {
-                    let mut s = self.state.lock();
-                    s.token = Some(CachedToken {
-                        access: cfg.auth_jwt.clone(),
-                        obtained_at: Instant::now(),
-                    });
-                    return Ok(cfg.auth_jwt.clone());
-                }
+                let mut s = self.state.lock();
+                s.token = Some(CachedToken {
+                    access: cfg.auth_jwt.clone(),
+                    obtained_at: Instant::now(),
+                });
+                return Ok(cfg.auth_jwt.clone());
             }
         }
-        // 3. 重新登录
+        // 3. 完全没 JWT → 必须登录
+        //    没 password 也照样 login() (login 自己会报具体的「ai.password 为空」错误信息)
+        //    不要再在 ensure_token 里二次判断, 避免错误信息被改写
         self.login()
     }
 
@@ -325,14 +338,18 @@ impl AuthClient {
 
     /// 拿到套餐状态 (供 UI 显示)
     /// 修复 2026-08-26 老板拍板: 拆分嵌套锁 — 先复制 auth_url → drop 锁 → ensure_token() 内部可安全 lock
+    /// BUG-7 (老板 9/5 20:35+): phone 非空 + password 空 (P0 F-1 后常态) + JWT 有缓存 → 不应再判「未登录」,
+    ///   应让 ensure_token() 直接用缓存 JWT 去 verify (后端 401 再走前端登录)。
     pub fn account_info(&self) -> Result<Value, String> {
-        let auth_url = {
+        let (auth_url, has_any_creds) = {
             let cfg_lock = self.config.lock();
             let cfg = cfg_lock.as_ref().ok_or("auth config missing")?;
-            if cfg.phone.is_empty() {
+            // 判定标准: phone + JWT 至少有一个能用来 verify
+            let has_any = !cfg.phone.is_empty() || !cfg.auth_jwt.is_empty();
+            if !has_any {
                 return Err("未登录".into());
             }
-            cfg.auth_url.clone()
+            (cfg.auth_url.clone(), has_any)
         }; // cfg_lock drop here, 锁已释放
         let token = self.ensure_token()?;
         let url = format!("{}/api/auth/verify", auth_url.trim_end_matches('/'));
