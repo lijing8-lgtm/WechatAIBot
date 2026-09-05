@@ -8,7 +8,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.4.0"
+!define APP_VERSION "5.5.1"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -17,7 +17,7 @@ Unicode True
 
 ; 输出到: tools/installer.nsi -> ../src-tauri/target/release/bundle/nsis/
 !define OUTPUT_DIR "..\target\release\bundle\nsis"
-!define OUTPUT_EXE "${OUTPUT_DIR}\WechatAIBot-Rust_${APP_VERSION}_x64-setup.exe"
+!define OUTPUT_EXE "${OUTPUT_DIR}\${APP_NAME}_${APP_VERSION}_x64-setup.exe"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUTPUT_EXE}"
@@ -51,9 +51,8 @@ Section "${APP_NAME} (必须)" SecMain
 
   ; === 主 EXE + DLLs ===
   ; v5.4.5 上线审计 P0-1: Trigger Cpp DLL 剔除 (导出名+符号暴露核心机制; 主路径已是 Rust 原生 core_trigger)
+  ; v5.5.1 (9/5): onnxruntime*.dll 剔除 — paddle-ocr-rs 静态链接 ONNX (老板机 C:\WechatAI-Diag 无 onnxruntime.dll OCR 照常工作)
   File "${STAGING_DIR}\${APP_EXE}"
-  File "${STAGING_DIR}\onnxruntime.dll"
-  File "${STAGING_DIR}\onnxruntime_providers_shared.dll"
   File "${STAGING_DIR}\WebView2Loader.dll"
 
   ; === data\ 整树 (强制包含 OCR 模组 + config + persona + whitelist + kb_seed + 模板) ===

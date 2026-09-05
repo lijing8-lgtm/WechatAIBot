@@ -1,4 +1,4 @@
-﻿cargo.exe :    Compiling wechat-ai-bot v5.5.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+﻿cargo.exe :    Compiling wechat-ai-bot v5.5.1 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 所在位置 D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_v5_diag.ps1:12 字符: 1
 + & 'C:\Users\Administrator\.cargo\bin\cargo.exe' build --release 2>&1  ...
 + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -19,11 +19,11 @@ warning: unused import: `Write`
 22 | use std::io::{Read, Write};
    |                     ^^^^^
 
-warning: unused import: `windows::Win32::System::Pipes::CreateNamedPipeW`
-  --> src\tsf_client.rs:33:5
+warning: unused import: `CreateNamedPipeW`
+  --> src\tsf_client.rs:33:37
    |
-33 | use windows::Win32::System::Pipes::CreateNamedPipeW;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+33 | use windows::Win32::System::Pipes::{CreateNamedPipeW, WaitNamedPipeW};
+   |                                     ^^^^^^^^^^^^^^^^
 
 warning: unused import: `SetForegroundWindow`
   --> src\capture.rs:17:40
@@ -105,17 +105,17 @@ warning: unused import: `IsWindowVisible`
    |                         ^^^^^^^^^^^^^^^
 
 warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-plugin-opener instead.
-   --> src\lib.rs:687:60
+   --> src\lib.rs:696:60
     |
-687 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("鎵撳紑閭欢瀹㈡埛绔け璐? {}", e))
+696 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("鎵撳紑閭欢瀹㈡埛绔け璐? {}", e))
     |                                                            ^^^^^^^
     |
     = note: `#[warn(deprecated)]` on by default
 
 warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
-   --> src\lib.rs:687:17
+   --> src\lib.rs:696:17
     |
-687 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("鎵撳紑閭欢瀹㈡埛绔け璐? {}", e))
+696 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("鎵撳紑閭欢瀹㈡埛绔け璐? {}", e))
     |                 ^^^^
 
 warning: unused import: `Read`
@@ -180,9 +180,9 @@ warning: unused variable: `v`
     |              ^ help: if this is intentional, prefix it with an underscore: `_v`
 
 warning: unused variable: `new_count`
-   --> src\reply_pipeline.rs:352:17
+   --> src\reply_pipeline.rs:395:17
     |
-352 |             let new_count = new_lines.len();
+395 |             let new_count = new_lines.len();
     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_count`
 
 warning: unnecessary `unsafe` block
@@ -420,22 +420,22 @@ warning: constant `MAX_SCAN_UP` is never used
     |           ^^^^^^^^^^^
 
 warning: fields `kb_matcher` and `kb_ctx_builder` are never read
-   --> src\reply_pipeline.rs:103:5
+   --> src\reply_pipeline.rs:145:5
     |
-102 | pub struct ReplyPipeline {
+144 | pub struct ReplyPipeline {
     |            ------------- fields in this struct
-103 |     kb_matcher: KbMatcher,
+145 |     kb_matcher: KbMatcher,
     |     ^^^^^^^^^^
-104 |     kb_ctx_builder: KbContextBuilder,
+146 |     kb_ctx_builder: KbContextBuilder,
     |     ^^^^^^^^^^^^^^
 
 warning: associated function `from_whitelist` is never used
-   --> src\reply_pipeline.rs:134:12
+   --> src\reply_pipeline.rs:176:12
     |
-113 | impl ReplyPipeline {
+155 | impl ReplyPipeline {
     | ------------------ associated function in this implementation
 ...
-134 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
+176 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
     |            ^^^^^^^^^^^^^^
 
 warning: method `invalidate` is never used
@@ -564,9 +564,9 @@ warning: method `set_error` is never used
    |            ^^^^^^^^^
 
 warning: function `read_config_bool` is never used
-    --> src\watcher.rs:1408:4
+    --> src\watcher.rs:1410:4
      |
-1408 | fn read_config_bool(key: &str) -> Option<bool> {
+1410 | fn read_config_bool(key: &str) -> Option<bool> {
      |    ^^^^^^^^^^^^^^^^
 
 warning: constant `CLICK_DELAY_MS` is never used
@@ -693,4 +693,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 92 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 24 suggestions)
-    Finished `release` profile [optimized] target(s) in 18m 20s
+    Finished `release` profile [optimized] target(s) in 25m 55s

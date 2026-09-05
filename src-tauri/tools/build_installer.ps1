@@ -1,4 +1,4 @@
-# build_installer.ps1 - NSIS packager for WechatAIBot-Rust
+﻿# build_installer.ps1 - NSIS packager for WechatAIBot-Rust
 # Requires: cargo build --release done, makensis.exe available
 #
 # 老板 8/27 11:34+ 拍板 A 方案 (P0 fix):
@@ -32,8 +32,12 @@ $ExeFile = Join-Path $ReleaseDir 'wechat-ai-bot.exe'
 # v5.4.5 上线审计 P0-1 (老板 9/1 晚拍 A): Trigger Cpp DLL 从安装包剔除
 #   原因: DLL 导出名 WAT_* + WasapiMonitor 符号直接暴露音频触发机制 (核心商业机密)
 #   依据: lib.rs 只经 event_source (core_trigger 纯 Rust) 启动, engine_trigger 从未被 try_start
-$OnnxDll = 'D:\WechatAIBot-Rust\onnxruntime.dll'
-$OnnxProvidersDll = 'D:\WechatAIBot-Rust\onnxruntime_providers_shared.dll'
+# v5.5.1 (9/5) 打包内容收敛为: wechat-ai-bot.exe + WebView2Loader.dll + data\ 整树
+#   - onnxruntime*.dll 不再打包: paddle-ocr-rs 静态链接 ONNX
+#     (实证: 老板运行机 C:\WechatAI-Diag 没有 onnxruntime.dll, OCR 照常识别)
+#   - data\ 树必须包含 (9/5 实锤): OCR 模型 v6_det/v6_rec/v6_chars + config/persona/
+#     kb/whitelist/templates/packs — 缺了 OCR init FAIL → watcher 步骤4 ocr_run 直接 Err
+#     → 机器人收得到通知但读不了消息 (A44 的 35MB 精简包就踩了这个坑)
 $WebView2Dll = Join-Path $ReleaseDir 'WebView2Loader.dll'
 
 if (-not (Test-Path $ExeFile)) {
@@ -53,8 +57,6 @@ if (Test-Path $StagingDir) {
 New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 
 Copy-Item $ExeFile $StagingDir
-Copy-Item $OnnxDll $StagingDir
-Copy-Item $OnnxProvidersDll $StagingDir
 Copy-Item $WebView2Dll $StagingDir
 
 Copy-Item -Recurse -Path $DataDir -Destination $StagingDir
@@ -75,7 +77,7 @@ if ($LASTEXITCODE -ne 0) {
   throw 'NSIS compile failed'
 }
 
-$OutputExe = Join-Path $ReleaseDir 'bundle\nsis\WechatAIBot-Rust_5.4.0_x64-setup.exe'
+$OutputExe = Join-Path $ReleaseDir ('bundle\nsis\微客AI助手_' + (Select-String -Path $NsiPath -Pattern 'APP_VERSION "(.+)"').Matches[0].Groups[1].Value + '_x64-setup.exe')
 if (-not (Test-Path $OutputExe)) {
   throw ('Output installer not found: ' + $OutputExe)
 }
