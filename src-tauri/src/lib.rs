@@ -1550,8 +1550,6 @@ pub fn run() {
             stats_get,
             stats_save,
             stats_load,
-            kb_import_json,
-            kb_list,
             updater_check,
             // A16(老板 9/3): kb_search_unified + 内置 KB 5 命令已删 (内置 KB 整体移除)
             kb_auto_list,

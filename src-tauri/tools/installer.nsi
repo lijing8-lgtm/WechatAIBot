@@ -61,8 +61,27 @@ Section "${APP_NAME} (必须)" SecMain
   ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\WechatAIBotIme64.dll"'
 
   ; === data\ 整树 (强制包含 OCR 模组 + config + persona + whitelist + kb_seed + 模板) ===
+  ; 老板 9/6 上市审计必修2: 升级保留客户自有数据 — config (登录会话/auth_jwt/remember) +
+  ;   whitelist (客户自己的名单) + persona (客户人设) 先挪走, 拷完模板再还原;
+  ;   首次安装 (文件不存在) 照常落模板; models/templates/kb_seed/packs 属产品文件照常刷新
+  IfFileExists "$INSTDIR\data\config.json" 0 +2
+    Rename "$INSTDIR\data\config.json" "$INSTDIR\data\config.json.bak_upgrade"
+  IfFileExists "$INSTDIR\data\whitelist.json" 0 +2
+    Rename "$INSTDIR\data\whitelist.json" "$INSTDIR\data\whitelist.json.bak_upgrade"
+  IfFileExists "$INSTDIR\data\persona.json" 0 +2
+    Rename "$INSTDIR\data\persona.json" "$INSTDIR\data\persona.json.bak_upgrade"
   SetOutPath "$INSTDIR\data"
   File /r "${STAGING_DIR}\data\*.*"
+  ; 还原客户文件 (注意: Rename 目标存在会静默失败, 必须先 Delete 模板)
+  IfFileExists "$INSTDIR\data\config.json.bak_upgrade" 0 +3
+    Delete "$INSTDIR\data\config.json"
+    Rename "$INSTDIR\data\config.json.bak_upgrade" "$INSTDIR\data\config.json"
+  IfFileExists "$INSTDIR\data\whitelist.json.bak_upgrade" 0 +3
+    Delete "$INSTDIR\data\whitelist.json"
+    Rename "$INSTDIR\data\whitelist.json.bak_upgrade" "$INSTDIR\data\whitelist.json"
+  IfFileExists "$INSTDIR\data\persona.json.bak_upgrade" 0 +3
+    Delete "$INSTDIR\data\persona.json"
+    Rename "$INSTDIR\data\persona.json.bak_upgrade" "$INSTDIR\data\persona.json"
 
   ; === 写注册表 (卸载用) ===
   WriteRegStr HKLM "Software\${APP_NAME}" "InstallDir" "$INSTDIR"

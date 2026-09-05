@@ -69,6 +69,25 @@ Copy-Item $Ime64Dll $StagingDir
 
 Copy-Item -Recurse -Path $DataDir -Destination $StagingDir
 
+# 老板 9/6 上市审计必修2: 脏凭证闸 — data\ 会被打进安装包发给客户,
+#   任何 phone/password/auth_jwt/license_key 混进模板 = 凭证外发事故, 打包直接失败
+$StageCfg = Join-Path $StagingDir 'data\config.json'
+if (Test-Path $StageCfg) {
+  $cfgText = Get-Content $StageCfg -Raw
+  foreach ($marker in @('password', 'auth_jwt', 'phone', 'license_key', '15921')) {
+    if ($cfgText -match $marker) {
+      throw ("脏凭证闸: staging config.json 含敏感字段 '" + $marker + "' — 禁止打包. 请还原为干净模板.")
+    }
+  }
+}
+$StageWl = Join-Path $StagingDir 'data\whitelist.json'
+if (Test-Path $StageWl) {
+  $wlText = Get-Content $StageWl -Raw
+  if ($wlText -match '15921') {
+    throw '脏凭证闸: staging whitelist.json 含老板手机号 — 禁止打包.'
+  }
+}
+
 Write-Host '[3/4] staging contents:'
 Get-ChildItem -Recurse -Force $StagingDir | Select-Object -First 30 | ForEach-Object {
   $size = if ($_.PSIsContainer) { '<DIR>' } else { ([math]::Round($_.Length / 1KB, 1)).ToString() + ' KB' }

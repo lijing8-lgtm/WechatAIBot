@@ -632,6 +632,11 @@
   let payOrderStatus = $state("UNKNOWN");   // UNKNOWN/PENDING/PAID/ACTIVATED
   let payLastCheck = $state(0);             // 上次成功 query 时间戳
   let payForcing = $state(false);           // "我已付款" 按钮触发中
+  // 老板 9/6 报「付款二维码不显示」: 弹窗开久了虎皮椒 QR 签名过期 → 裂图无恢复。
+  // qrStale = 二维码已失效 (img onerror 或订单龄>2h), 显示重新生成; qrTimer 收口防轮询叠加
+  let qrStale = $state(false);
+  let qrTimer = null;
+  const QR_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 虎皮椒 QR 常见有效期 2h, 到点主动判过期
 
   async function refreshAccount() {
     try {
@@ -821,7 +826,7 @@
       await refreshAccount();
       if (account?.active) {
         payOrderStatus = "ACTIVATED";
-        showQrDialog = false;
+        closeQrDialog();  // 审计必修1: 关弹窗必须连轮询定时器一起收 (否则孤儿轮询 3 请求/5s 永续空转)
         authNote = "支付成功! 套餐已激活";
       } else {
         authNote = `订单 ${payOrderStatus}, 但云端尚未确认激活. 如微信账单已扣款请联系客服手动处理.`;
@@ -831,18 +836,33 @@
     }
   }
 
+  // 老板 9/6 修: 统一关闭入口 — 顺手收掉轮询定时器 (老代码弹窗关了轮询永远空转)
+  function closeQrDialog() {
+    if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
+    showQrDialog = false;
+  }
+
   async function buyPlan(planId) {
+    if (payBusy) return;  // 老板 9/6 修: 防连点重复建单
     payBusy = true; authErr = "";
     try {
+      // 老板 9/6 修: 先收掉上一张单的轮询定时器 (重复点购买会叠定时器)
+      if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
       const r = await invoke("pay_create_order", { plan: planId });
       orderResult = r?.data ?? r;
+      qrStale = false;  // 审计建议: 下单成功才清过期标记 (失败时旧二维码保持过期态, 不假装新鲜)
       showQrDialog = true;
       payOrderStatus = "PENDING";  // 初始显示, 等待轮询更新
       payLastCheck = Date.now();
       // 启动轮询: 每 5 秒检查订单状态 (双路: verify + orders + license)
       // 老板 8/26 20:19+ 拍板: 不依赖单一信号, 三路任一显示激活即跳转
       const tradeNo = orderResult.trade_no;
-      const pollTimer = setInterval(async () => {
+      const orderCreatedAt = Date.now();
+      qrTimer = setInterval(async () => {
+        // 老板 9/6 修: 订单龄 > 2h 仍 PENDING → 判二维码过期, 停止无意义轮询展示
+        if (Date.now() - orderCreatedAt > QR_MAX_AGE_MS && payOrderStatus === "PENDING") {
+          qrStale = true;
+        }
         try {
           // M2: 加油包订单 → 查订单 PAID 即到账 (verify 信号对加油包无意义)
           if (planId === "pack700") {
@@ -851,7 +871,7 @@
             const hit = (Array.isArray(arr) ? arr : []).find(x => (x.HupijiaoTradeNo || x.trade_no) === tradeNo && (x.Status || x.status) === "PAID");
             if (hit) {
               payOrderStatus = "ACTIVATED";
-              clearInterval(pollTimer);
+              clearInterval(qrTimer);
               showQrDialog = false;
               authNote = "加油包已到账 +700 条";
               await refreshQuota();
@@ -863,7 +883,7 @@
           await refreshAccount();
           if (account?.active) {
             payOrderStatus = "ACTIVATED";
-            clearInterval(pollTimer);
+            clearInterval(qrTimer);
             showQrDialog = false;
             authNote = "支付成功! 套餐已激活";
             return;
@@ -882,7 +902,7 @@
                   await refreshAccount();
                   if (account?.active) {
                     payOrderStatus = "ACTIVATED";
-                    clearInterval(pollTimer);
+                    clearInterval(qrTimer);
                     showQrDialog = false;
                     authNote = "支付成功 (订单已确认)! 套餐已激活";
                     return;
@@ -901,7 +921,7 @@
                 await refreshAccount();
                 if (account?.active) {
                   payOrderStatus = "ACTIVATED";
-                  clearInterval(pollTimer);
+                  clearInterval(qrTimer);
                   showQrDialog = false;
                   authNote = "支付成功! 套餐已激活";
                   return;
@@ -1727,13 +1747,20 @@
 
   <!-- 批 A v4: 套餐购买弹窗 -->
   {#if showQrDialog && orderResult}
-    <div class="qr-overlay" onclick={() => showQrDialog = false}>
+    <div class="qr-overlay" onclick={closeQrDialog}>
       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
         <h2>扫码支付</h2>
         <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.label || plans.find(p => p.id === selectedPlan)?.name}</p>
         <p class="qr-price">金额: ¥{plans.find(p => p.id === selectedPlan)?.price}</p>
-        {#if orderResult.url_qrcode}
-          <img class="qr-img" src={orderResult.url_qrcode} alt="支付二维码" />
+        {#if orderResult.url_qrcode && !qrStale}
+          <img class="qr-img" src={orderResult.url_qrcode} alt="支付二维码" onerror={() => (qrStale = true)} />
+        {:else if qrStale}
+          <div class="qr-img qr-expired">
+            <p>二维码已过期</p>
+            <button class="auth-btn" disabled={payBusy} onclick={() => buyPlan(orderResult?.plan?.id || selectedPlan)}>
+              重新生成二维码
+            </button>
+          </div>
         {/if}
         <p class="qr-tip">请用微信扫描二维码完成支付, 支付成功后套餐自动激活</p>
         <p class="qr-tip subtle">订单号: {orderResult.trade_no}</p>
@@ -1746,7 +1773,7 @@
         <button class="auth-btn secondary" disabled={payForcing} onclick={forceCheckPaid}>
           我已付款, 强制刷新激活
         </button>
-        <button class="auth-btn" onclick={() => showQrDialog = false}>关闭</button>
+        <button class="auth-btn" onclick={closeQrDialog}>关闭</button>
       </div>
     </div>
   {/if}
@@ -3715,6 +3742,11 @@
   width: 220px; height: 220px; margin: 16px auto;
   display: block; border: 1px solid var(--border-color, #e5e7eb);
 }
+.qr-expired {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; color: var(--text-secondary, #666); background: #f9fafb;
+}
+.qr-expired p { margin: 0; font-size: 14px; }
 .qr-tip { font-size: 13px; color: var(--text-secondary, #666); margin: 8px 0; }
 .qr-tip.subtle { font-size: 11px; color: var(--text-tertiary, var(--text-3)); }
   :global(body) {
