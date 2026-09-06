@@ -116,7 +116,7 @@
   // 行业套包条目编辑器 (null=收起; {industry, name, entries, note})
   let packEditor = $state(null);
   // v5.6.0 (9/6 老板反馈): 方案卡"看人设"弹层 — 展示精选对话示例, 不空话不泄露 prompt
-  let personaExamplesDlg = $state(null);  // null | {name, examples:[{scene,q,a}], persona_name}
+  // v5.6.1 (老板 9/7 ③): personaExamplesDlg 已删 — 示例并入 packPersonaDlg 弹层展示
   // 行业套包 (kb_pack): 列表完全由 kb_pack_list_available 驱动, 前端不硬编码行业
   let kbPacks = $state([]);                  // PackMeta[] {industry,name,description,entry_count,has_persona,persona_id,persona_name,active}
   let kbPackBusy = $state(false);            // apply/unload 进行中 (按钮禁用态)
@@ -139,6 +139,12 @@
   let mediaTab = $state("learn");
   let editingSendRef = $state("");
   let sendDescDraft = $state("");
+  // v5.6.1 (老板 9/7 ①): 学习进度面板 — 上传学习时窗口看着"卡住", 实为单份解析 10~30s 无反馈
+  let learnProgress = $state(null); // {total, done, filename, startedAt, tick}
+  let learnTimer = null;
+  let learnTick = $state(0);
+  // v5.6.1 (老板 9/7 ②): 发送素材上传后 AI 总结场景说明 → 弹窗核实修改
+  let sendConfirmItems = $state(null); // null | [{source_ref, filename, desc, suggesting}]
   // v5.6.0 (老板 9/6 拍板): 资料页三 tab (知识库/学习资料/发送素材); 旧 mediaTab 保留兼容
   let kbTab = $state("library");
   // v5.6.0 (老板 9/6 拍板): 名单页三 tab (白名单/黑名单/群聊@), tab 顺序老板定
@@ -1209,6 +1215,18 @@
     packPersonaDlg = null;
   }
 
+  // v5.6.1 (老板 9/7 ③): 人设两按钮合一 — "人设"弹层内直接展示该风格的说话示例
+  function packPersonaExamples() {
+    if (!packPersonaDlg) return [];
+    if (packPersonaDlg.kind === "generic") return weikeGenericExamples || [];
+    const p = kbPacks.find((x) => x.industry === packPersonaDlg.industry);
+    return p?.persona_examples || [];
+  }
+
+  onDestroy(() => {
+    if (learnTimer) clearInterval(learnTimer);
+  });
+
   async function applyKbPack(p) {
     if (p.active || kbPackBusy) return;
     if (!confirm("切换行业套包会立即生效，并启用该行业的推荐客服人设，继续？")) return;
@@ -1494,23 +1512,75 @@
       let ok = 0, errs = [];
       if (purpose === "send") {
         uploadNote = "正在登记发送素材...";
+        const items = [];
         for (const f of files) {
-          try { await invoke("media_upload", { srcPath: f, purpose: "send", desc: null }); ok++; }
-          catch (e) { errs.push(e); }
+          try {
+            const it = await invoke("media_upload", { srcPath: f, purpose: "send", desc: null });
+            if (it) items.push(it);
+            ok++;
+          } catch (e) { errs.push(e); }
         }
-        uploadNote = ok > 0 ? `已登记 ${ok} 份发送素材 (不参与学习)。建议给每份补一句"场景说明"，AI 匹配更准` + (errs.length ? `，${errs.length} 份失败` : "") : ("登记失败: " + (errs[0] || ""));
+        uploadNote = ok > 0 ? `已登记 ${ok} 份发送素材 (不参与学习)` + (errs.length ? `，${errs.length} 份失败` : "") : ("登记失败: " + (errs[0] || ""));
+        await refreshMedia();
+        // v5.6.1 (老板 9/7 ②): 登记成功 → AI 总结场景说明 → 弹窗核实修改
+        if (items.length > 0) openSendConfirm(items);
       } else {
-        uploadNote = "正在解析资料并提取事实卡 (每份约 10~30 秒)...";
+        // v5.6.1 (老板 9/7 ①): 学习进度面板 — 单份解析 10~30 秒, 之前零反馈像卡死
+        let idx = 0;
         for (const f of files) {
+          idx++;
+          learnProgress = { total: files.length, done: idx - 1, filename: (f.split(/[\\/]/).pop() || f), tick: 0 };
+          if (learnTimer) clearInterval(learnTimer);
+          learnTimer = setInterval(() => {
+            if (learnProgress) { learnProgress.tick += 1; learnTick = learnTick + 1; }
+          }, 1000);
+          uploadNote = `正在解析第 ${idx}/${files.length} 份资料并提取事实卡 (每份约 10~30 秒)...`;
           try { await invoke("media_upload", { srcPath: f, purpose: "learn", desc: null }); ok++; }
           catch (e) { errs.push(e); }
+          learnProgress = { ...learnProgress, done: idx };
         }
+        if (learnTimer) { clearInterval(learnTimer); learnTimer = null; }
+        learnProgress = null;
         uploadNote = ok > 0 ? `已提取 ${ok} 份资料的事实卡，请在下方"待核对"逐条确认` + (errs.length ? `，${errs.length} 份失败` : "") : ("提取失败: " + (errs[0] || "无可用文本"));
+        await refreshKb();
       }
       uploadBusy = false;
       await refreshMedia();
-      if (purpose !== "send") await refreshKb();
     } catch (e) { uploadBusy = false; uploadNote = "上传失败: " + e; }
+  }
+
+  // v5.6.1 (老板 9/7 ②): 发送素材场景说明 — AI 总结 + 用户弹窗核实修改
+  function openSendConfirm(items) {
+    sendConfirmItems = items.map((it) => ({ source_ref: it.source_ref, filename: it.filename, desc: "", suggesting: true }));
+    (async () => {
+      for (const row of sendConfirmItems) {
+        try {
+          const d = await invoke("media_send_suggest_desc", { sourceRef: row.source_ref });
+          row.desc = String(d || "");
+        } catch (e) {
+          console.log("[send_desc] suggest fail:", e);
+          row.desc = "";
+        }
+        row.suggesting = false;
+        sendConfirmItems = [...sendConfirmItems];
+      }
+    })();
+  }
+
+  async function saveSendConfirmAll() {
+    if (!sendConfirmItems) return;
+    let saved = 0;
+    for (const row of sendConfirmItems) {
+      const d = (row.desc || "").trim();
+      if (!d) continue;
+      try {
+        await invoke("media_send_set_desc", { sourceRef: row.source_ref, desc: d });
+        saved++;
+      } catch (e) { console.log(e); }
+    }
+    sendConfirmItems = null;
+    await refreshMedia();
+    if (saved > 0) uploadNote = `已保存 ${saved} 份场景说明 — 客户索要资料时 AI 按说明匹配该发哪份`;
   }
 
   async function saveSendDesc(ref) {
@@ -2378,13 +2448,14 @@
         <button class="btn btn-sm" class:btn-primary={kbTab === "learn"} onclick={() => { kbTab = "learn"; refreshMedia(); }}>学习资料</button>
         <button class="btn btn-sm" class:btn-primary={kbTab === "send"} onclick={() => { kbTab = "send"; refreshMedia(); }}>发送素材</button>
       </div>
+      <!-- v5.6.1: 每 tab 顶部一句说明 (老板 9/6 ①要求重写) -->
       {#if kbTab === "library"}
         <p class="hint">
           知识库 = AI 的记忆库, 每条 = 一个问题 + 一个答案。回复时 AI 永远参考它、用自己的口吻作答。优先级: 你手写的 &gt; 它学到的 &gt; 行业套包预装的 &gt; 通用基础。
         </p>
       {:else if kbTab === "learn"}
         <p class="hint">
-          上传图片 / PDF / Word 等资料, AI 自动拆成一条条事实卡 (一卡一个价格 / 规格 / 时间), 您在下面核对确认后才用于回复。数字对不上的卡会红字提醒。
+          上传图片 / PDF / Word 等资料, AI 自动拆成一条条事实卡 (一卡一个价格 / 规格 / 时间), 您核对确认后才用于回复。数字对不上的卡会红字提醒。
         </p>
       {:else if kbTab === "send"}
         <p class="hint">
@@ -2393,72 +2464,7 @@
       {/if}
 
       {#if kbTab === "library"}
-      <!-- A20(老板 9/3 拍板): 统一"方案/知识库"叙事 -->
-
-      <!-- A40: 词库坐标检索 (embedding) — 状态 + 测试问题 -->
-      <div class="kb-group">
-        <div class="kb-group-h">
-          <span class="kb-group-title">🧠 词库坐标检索</span>
-          <span class="kb-group-hint">
-            {#if embedIndexedCount === null}
-              状态加载中...
-            {:else}
-              已索引 {embedIndexedCount} 条 · 双路并行 (关键词 + 语义) · 云端 DashScope text-embedding-v3
-            {/if}
-          </span>
-          <button class="btn btn-secondary btn-sm" style="margin-left:auto" onclick={rebuildEmbedIndex} disabled={embedRebuilding}>
-            {embedRebuilding ? "重建中..." : "重建索引"}
-          </button>
-        </div>
-        <div class="card" style="display:flex; gap:8px; align-items:center; padding:10px 14px;">
-          <input
-            type="text"
-            placeholder="输入问题,看 top-5 候选 + 相似度 (云端算 embedding, 3s 超时)"
-            bind:value={embedTestQuery}
-            onkeydown={(e) => e.key === "Enter" && testEmbedSearch()}
-            style="flex:1;"
-          />
-          <button class="btn btn-primary btn-sm" onclick={testEmbedSearch} disabled={!embedTestQuery.trim() || embedTesting}>
-            {embedTesting ? "查询中..." : "测试"}
-          </button>
-        </div>
-        {#if embedTestResults.length > 0}
-          <div class="embed-results">
-            {#each embedTestResults as r, idx}
-              <div class="embed-result">
-                <div class="embed-meta">#{idx+1} 相似度 {(r.score * 100).toFixed(1)}% · {r.source_ref}</div>
-                <div class="embed-q">问: {r.q}</div>
-                <div class="embed-a">答: {r.a}</div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-        {#if embedTestNote}
-          <p class="hint">{embedTestNote}</p>
-        {/if}
-      </div>
-
-      <!-- A41 (老板 9/5 拍板): KB 命中热力图 — 哪条知识最常被触发, 数据驱动商家优化知识库 -->
-      {#if kbHitPairs.length > 0}
-        <div class="kb-group">
-          <div class="kb-group-h">
-            <span class="kb-group-title">今日命中热力</span>
-            <span class="kb-group-hint">客户最常问到哪些条目 (每 5 秒刷新, 零点清零) — 命中多的条目值得优先维护准确</span>
-          </div>
-          <div class="heat-list">
-            {#each kbHitPairs as [q, n], idx (q)}
-              <div class="heat-row">
-                <span class="heat-rank">{idx + 1}</span>
-                <div class="heat-bar-wrap">
-                  <div class="heat-bar" style="width: {Math.max(8, (n / kbHitMax) * 100)}%"></div>
-                  <span class="heat-q">{q}</span>
-                </div>
-                <span class="heat-count">{n} 次</span>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
+        <!-- v5.6.1 (老板 9/7 ④⑤): 删"今日命中热力"与"词库坐标检索"调试卡 (embedding 双路检索保留在后台自动生效, 界面只留业务卡片) -->
 
       <!-- 行业套包 (kb_pack): 三选一激活; 列表完全由 kb_pack_list_available 驱动, 未来加新行业包无需改前端 -->
       <div class="kb-group">
@@ -2480,10 +2486,7 @@
                   {kbPackBusy ? "切换中…" : "启用"}
                 </button>
               {/if}
-              <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "generic", picking: false }}>人设 ▾</button>
-              {#if weikeGenericExamples.length > 0}
-                <button class="btn btn-secondary btn-sm" onclick={() => personaExamplesDlg = { name: "通用基础方案", persona_name: "通用接待", examples: weikeGenericExamples }}>看人设</button>
-              {/if}
+              <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "generic", picking: false }}>人设</button>
             </div>
           </div>
           {#each kbPacks as p (p.industry)}
@@ -2500,10 +2503,7 @@
                   </button>
                 {/if}
                 <button class="btn btn-secondary btn-sm" onclick={() => openPackEditor(p)}>条目管理</button>
-                <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "industry", industry: p.industry, picking: false }}>人设 ▾</button>
-                {#if p.persona_examples && p.persona_examples.length > 0}
-                  <button class="btn btn-secondary btn-sm" onclick={() => personaExamplesDlg = { name: p.name, persona_name: p.persona_name, examples: p.persona_examples }}>看人设</button>
-                {/if}
+                <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "industry", industry: p.industry, picking: false }}>人设</button>
               </div>
             </div>
           {/each}
@@ -2584,6 +2584,18 @@
           {uploadBusy ? "学习中..." : "上传学习素材"}
         </button>
       </div>
+      <!-- v5.6.1 (老板 9/7 ①): 学习进度面板 — 之前单份解析 10~30 秒零反馈, 商家以为软件卡死 -->
+      {#if learnProgress}
+        <div class="learn-progress">
+          <div class="learn-progress-text">
+            正在学第 {learnProgress.done + 1}/{learnProgress.total} 份: {learnProgress.filename}
+            · 已用 {learnProgress.tick} 秒 (每份约 10~30 秒, 属正常)
+          </div>
+          <div class="learn-bar"><i style="width:{Math.round((learnProgress.done / learnProgress.total) * 100)}%"></i></div>
+          <div class="learn-bar learn-bar-active"><i></i></div>
+          <div class="hint" style="margin: 6px 0 0;">窗口没有卡住 — 资料在逐份解析中, 学完的会出现在下方"待核对事实卡", 期间可正常使用软件</div>
+        </div>
+      {/if}
       <div class="card-grid">
         {#each mediaItems as m}
           <div class="card" class:card-missing={m.file_missing}>
@@ -3017,6 +3029,21 @@
         <div class="hint" style="margin-bottom: 8px;">
           当前人设: {personaName(planPersonaId(packPersonaDlg)) || "未设置"}
         </div>
+        <!-- v5.6.1 (老板 9/7 ③): "看人设"并入此弹层 — 先看这个风格怎么说话, 再决定要不要换 -->
+        {#if packPersonaExamples().length > 0}
+          <div class="sub-title" style="margin: 2px 0 6px;">这个风格怎么说话 (示例)</div>
+          <div style="max-height: 30vh; overflow-y: auto; margin-bottom: 10px;">
+            {#each packPersonaExamples() as ex, i (i)}
+              <div class="card" style="margin-bottom: 8px;">
+                <div class="card-title" style="font-size: 13px;">
+                  场景 {i + 1}: <span style="color: var(--accent);">{ex.scene}</span>
+                </div>
+                <div class="kb-q" style="margin-top: 6px;">客户问: {ex.q}</div>
+                <div class="kb-a" style="margin-top: 4px;">AI 回: {ex.a}</div>
+              </div>
+            {/each}
+          </div>
+        {/if}
         <div class="row">
           <button class="btn btn-primary btn-sm" onclick={editDlgPersona}>编辑此人设</button>
           <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg.picking = !packPersonaDlg.picking}>
@@ -3061,28 +3088,36 @@
     </div>
   {/if}
 
-  <!-- v5.6.0 (9/6 老板反馈): "看人设" 弹层 — 展示精选对话示例, 不空话不泄露系统提示词 -->
-  {#if personaExamplesDlg}
-    <div class="close-overlay" onclick={() => personaExamplesDlg = null}>
-      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(720px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
-        <div class="close-title">看人设 — {personaExamplesDlg.persona_name || personaExamplesDlg.name}</div>
-        <div class="hint" style="margin-bottom: 12px;">
-          这是 AI 在真实场景下会怎么说话的 3 个例子, 都是从这个套包现有条目里直接抽的.
-          <br/>看效果比看一句"专业可靠"实在.
+  <!-- v5.6.1 (老板 9/7 ③): "看人设"独立弹层已删, 示例并入"方案人设"弹层 (packPersonaDlg) -->
+
+  <!-- v5.6.1 (老板 9/7 ②): 发送素材场景说明 — AI 按资料内容总结, 用户弹窗核实修改确认 -->
+  {#if sendConfirmItems}
+    <div class="close-overlay" onclick={() => (sendConfirmItems = null)}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(640px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
+        <div class="close-title">这是什么资料? 什么时候发给客户?</div>
+        <div class="hint" style="margin-bottom: 10px;">
+          AI 已按资料内容总结了"场景说明", 请核对或改成你自己的话 — 客户索要资料时, AI 按这句话判断该发哪份。
         </div>
         <div style="overflow-y: auto; flex: 1; padding-right: 6px;">
-          {#each personaExamplesDlg.examples as ex, i (i)}
+          {#each sendConfirmItems as row (row.source_ref)}
             <div class="card" style="margin-bottom: 10px;">
-              <div class="card-title" style="font-size: 13px;">
-                场景 {i + 1}: <span style="color: var(--accent);">{ex.scene}</span>
-              </div>
-              <div class="kb-q" style="margin-top: 6px;">客户问: {ex.q}</div>
-              <div class="kb-a" style="margin-top: 4px;">AI 回: {ex.a}</div>
+              <div class="card-title" style="font-size: 13px;">{row.filename}</div>
+              {#if row.suggesting}
+                <div class="hint" style="margin: 6px 0 0;">AI 总结中…</div>
+              {:else}
+                <input
+                  class="rule-input"
+                  style="width: 100%; margin-top: 6px;"
+                  bind:value={row.desc}
+                  placeholder="客户问什么时发这份, 如: 客户要公司介绍时发"
+                />
+              {/if}
             </div>
           {/each}
         </div>
-        <div class="close-actions">
-          <button class="btn btn-secondary" onclick={() => personaExamplesDlg = null}>关闭</button>
+        <div class="row" style="justify-content: flex-end; margin-top: 8px;">
+          <button class="btn btn-secondary btn-sm" onclick={() => (sendConfirmItems = null)}>先不填</button>
+          <button class="btn btn-primary btn-sm" onclick={saveSendConfirmAll} disabled={sendConfirmItems.some((r) => r.suggesting)}>保存全部</button>
         </div>
       </div>
     </div>
@@ -4184,6 +4219,23 @@
   }
   .rule-input:focus { border-color: var(--brand-500, var(--accent)); }
   .rule-input-time { width: 110px; }
+  /* v5.6.1 (老板 9/7 ①): 学习进度面板 */
+  .learn-progress {
+    border: 1px solid var(--border-soft, #e5e7eb);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin: 10px 0;
+    background: var(--surface-2, #f9fafb);
+  }
+  .learn-progress-text { font-size: 12.5px; font-weight: 600; margin-bottom: 8px; }
+  .learn-bar { height: 6px; border-radius: 3px; background: var(--border-soft, #e5e7eb); overflow: hidden; margin-top: 5px; }
+  .learn-bar i { display: block; height: 100%; background: var(--accent); transition: width .5s ease; }
+  .learn-bar-active { background: transparent; height: 4px; }
+  .learn-bar-active i { width: 30%; animation: learnslide 1.2s linear infinite; }
+  @keyframes learnslide {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(400%); }
+  }
   /* A27: 回复节奏切换按钮 (rule-input 复用样式 + 选中态) */
   button.rule-input { cursor: pointer; }
   button.rule-input.active {

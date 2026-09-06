@@ -1048,6 +1048,12 @@ fn media_send_set_desc(source_ref: String, desc: String) -> Result<(), String> {
     crate::media::media_send_set_desc(&source_ref, &desc)
 }
 
+/// v5.6.1 (老板 9/7 ②): AI 总结发送素材的场景说明 (前端弹窗预填, 用户核实修改)
+#[tauri::command]
+fn media_send_suggest_desc(source_ref: String) -> Result<String, String> {
+    crate::media::media_send_suggest_desc(&source_ref)
+}
+
 /// M2: 额度面板数据 (横幅/仪表盘/套餐页共用)
 /// A37 (修卡死): 改 async 命令, 工作移到 tokio runtime 不阻塞 webview 主线程 → 前端 $effect 60s 轮询不会再卡 UI
 #[tauri::command]
@@ -1574,6 +1580,7 @@ pub fn run() {
             media_list,
             media_upload,
             media_send_set_desc,
+            media_send_suggest_desc,
             limits_status,
             cloud_quota_fetch,
             limits_ack,

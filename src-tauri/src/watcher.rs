@@ -363,7 +363,32 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
             break;
         }
     }
-    sb.trim().to_string()
+    let out = sb.trim().to_string();
+    // v5.6.1 (老板 9/6 晚 李女士会话实测): 未转写语音的气泡 OCR 只剩时长标记 (5" / 9" / 误读 "刃2\"")。
+    //   直接喂 LLM 会被硬解成 "价格5块"/"9号链接" — 表现就是"回复上一句而不是最新一句"。
+    //   识别特征: ≤5 字符 + 结尾引号状字符 + 含数字 (客户真实消息几乎不可能长这样)。
+    //   替换为语义占位, LLM 自然回应 "语音没听清, 您打字说一下" 而不是瞎猜。
+    if is_voice_duration_marker(&out) {
+        crate::runtime_log::warn(&format!(
+            "[watcher] 步骤5: peer_latest='{}' 是语音时长标记 (转文字未生效), 用占位文案替代", out
+        ));
+        return "[客户发了一条语音消息, 语音转文字没成功, 你没听清内容]".to_string();
+    }
+    out
+}
+
+/// v5.6.1: 纯语音时长标记判定 — 微信语音气泡的时长角标 (如 5"), 含 OCR 误读形态 (刃2")
+fn is_voice_duration_marker(t: &str) -> bool {
+    let t = t.trim();
+    let n = t.chars().count();
+    if n == 0 || n > 5 {
+        return false;
+    }
+    let last = t.chars().last().unwrap();
+    if !matches!(last, '"' | '”' | '″' | '˝' | '\'' | '’') {
+        return false;
+    }
+    t.chars().any(|c| c.is_ascii_digit())
 }
 
 /// 主流程: 处理一次触发 (对标 .NET ClientWatcher.OnNewMessage L226-300)
@@ -737,9 +762,16 @@ fn process_one_round(
                 //   直接带着当前 blocks 走步骤 5 (后面的文字消息正常被提取回复)。
                 let already_done: Vec<String> = WATCHER.voice_done.lock().unwrap()
                     .get(&(hwnd.0 as i64)).cloned().unwrap_or_default();
+                // v5.6.1 (老板 9/6 晚反馈 "有语音没有转换文字"): 旧判定全屏任意块命中已转写文本就算"已展开" —
+                //   但老语音的转写一直挂在聊天记录里 (李女士会话 23:29-23:31 四轮全部误判跳过右键, runtime.log 铁证),
+                //   新语音永远没被转换 → OCR 只剩时长 "5\"" 喂 LLM → 硬解成 "价格5块"/"9号链接" 回复串台。
+                //   修: 只认声波图标**同一气泡**附近的块 — vy 是倒序扫描选出的最新语音图标 (pipeline.rs 从下到上命中即停),
+                //   图标下方 ~56px 内只可能是本气泡的转写文字; 老转写都在 vy 上方, 一刀切断误判。
                 let transcription_expanded = !already_done.is_empty() && blocks.iter().any(|b| {
                     let bt = b.text.trim();
                     bt.chars().count() >= 6
+                        && b.y >= vy - 12
+                        && b.y <= vy + 56
                         && already_done.iter().any(|p| {
                             let pt = p.trim();
                             pt.chars().count() >= 6 && (pt.contains(bt) || bt.contains(pt))

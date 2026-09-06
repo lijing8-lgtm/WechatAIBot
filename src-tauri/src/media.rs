@@ -270,6 +270,75 @@ pub fn media_send_set_desc(source_ref: &str, desc: &str) -> Result<(), String> {
     media_send_save()
 }
 
+/// v5.6.1 (老板 9/7 ② "上传的发送素材, 能否让 AI 总结是什么素材, 什么场景发送, 给用户弹窗核实修改确认"):
+///   读素材内容 → LLM 一句话总结场景说明 → 前端弹窗预填, 用户核实/修改后经 media_send_set_desc 落盘。
+///   用户自己一般不知道怎么填, AI 代笔 + 人把关。
+pub fn media_send_suggest_desc(source_ref: &str) -> Result<String, String> {
+    let item = {
+        let idx = SEND_INDEX.read();
+        idx.items
+            .iter()
+            .find(|i| i.source_ref == source_ref)
+            .cloned()
+    }
+    .ok_or_else(|| format!("not found: {}", source_ref))?;
+    let rel = source_ref.splitn(2, ':').nth(1).unwrap_or("");
+    if rel.is_empty() {
+        return Err("素材路径为空".into());
+    }
+    let abs = crate::screenshot::data_path(rel);
+    if !abs.exists() {
+        return Err("素材文件已丢失, 请重新上传".into());
+    }
+    let text = match item.kind.as_str() {
+        "image" => image_to_text(&abs)?,
+        "txt" => std::fs::read_to_string(&abs).map_err(|e| format!("read: {}", e))?,
+        "pdf" => extract_pdf_text(&abs)?,
+        "docx" => extract_docx_text(&abs).unwrap_or_default(),
+        "xlsx" => extract_xlsx_text(&abs).unwrap_or_default(),
+        "pptx" => extract_pptx_text(&abs).unwrap_or_default(),
+        "video" => extract_video_meta(&abs),
+        _ => return Err(format!("不支持的类型: {}", item.kind)),
+    };
+    let text: String = text.chars().take(1200).collect();
+    if text.trim().is_empty() {
+        return Err("资料读不出内容, 请自己填一句场景说明".into());
+    }
+    let prompt = format!(
+        "你是客服素材库管理员。根据资料内容写一句\"场景说明\": 这是什么资料 + 客户问什么时把它发给客户。\n\
+         要求: 不超过30个字; 直接输出说明本身, 不要引号、不要解释、不要分点、不要markdown。\n\
+         资料文件名: {}\n资料内容:\n{}",
+        item.filename, text
+    );
+    let reply = crate::ai::AI_CLIENT.ai_call(crate::ai::AiRequest {
+        query: prompt,
+        kb_answer: None,
+        persona: "default".into(),
+        chat_id: format!("send_desc:{}", source_ref),
+        reply_style: "default".into(),
+        ai_name: "KB".into(),
+        images: vec![],
+    })?;
+    // 多行输出合一行, 截 60 字 (与 media_send_set_desc 的落盘上限一致)
+    let one_line: String = reply
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("；")
+        .chars()
+        .take(60)
+        .collect();
+    if one_line.is_empty() {
+        return Err("AI 没总结出来, 请自己填一句".into());
+    }
+    crate::runtime_log::info(&format!(
+        "[media] send_desc suggest OK '{}' → '{}'",
+        item.filename, one_line
+    ));
+    Ok(one_line)
+}
+
 /// A33 发送末闸: watcher 步骤9.5 发送前强制校验 — 相对路径必须是发送库在册素材。
 /// 学习库 data/media/ 的任何路径在这里都过不去 (物理隔绝的最后一道)。
 pub fn is_sendable_ref(rel: &str) -> bool {
