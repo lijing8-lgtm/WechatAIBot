@@ -106,7 +106,7 @@
   let personas = $state([]);
   // v5.6.0 (9/6 老板反馈): 通用接待人设的对话示例 (从 personas 派生, 默认无示例时为空)
   let weikeGenericExamples = $derived.by(() => {
-    const p = personas.find(p => p.id === "weike_generic");
+    const p = personas.find(p => p.id === "pack_common");
     return (p && Array.isArray(p.examples)) ? p.examples : [];
   });
   let activePersona = $state(null);
@@ -123,7 +123,7 @@
   let kbPackNote = $state("");               // 卡片内联提示 (复用 .hint 风格, 项目无全局 toast)
   // A19(老板 9/3 拍板 方案卡模型): 人设是方案的属性
   let kbPackOverrides = $state({});          // {industry -> preset_id} 用户覆盖
-  let kbGenericPersona = $state(null);       // 通用基础方案人设 id (null=weike_generic)
+  let kbGenericPersona = $state(null);       // 通用基础方案人设 id (null=pack_common, base_common 内置通用接待)
   let packPersonaDlg = $state(null);         // null | {kind:"industry"|"generic", industry?, picking}
   // A13-2: AI 建议 (kb_suggest): 客户问过但知识库未命中的问答对, 采纳后永久进 auto 库
   let kbSuggestions = $state([]);            // Suggestion[] {id,q,a,count,last_seen,status}, 后端按 count 降序
@@ -455,6 +455,9 @@
     quotaDetailErr = "";
     try {
       quotaDetail = await invoke("cloud_quota_fetch");
+      // v5.6.1 (9/7 截图纠偏): 打开面板即拉一次本机账本, "本机门禁"立刻与云端同口径,
+      //   不用等 30 分钟的 tick (否则显示 700/700 与云端 33/700 对不上)
+      quota = await invoke("limits_status");
     } catch (e) {
       quotaDetailErr = String(e);
     }
@@ -1158,7 +1161,7 @@
   // 方案当前生效人设 id (通用方案 / 行业方案; 覆盖优先于包内置)
   function planPersonaId(dlg) {
     if (!dlg) return null;
-    if (dlg.kind === "generic") return kbGenericPersona || "weike_generic";
+    if (dlg.kind === "generic") return kbGenericPersona || "pack_common";
     if (kbPackOverrides[dlg.industry]) return kbPackOverrides[dlg.industry];
     const p = kbPacks.find(x => x.industry === dlg.industry);
     return p?.persona_id || null;
@@ -2477,7 +2480,7 @@
           <div class="card card-select {!kbPacks.some(x => x.active) ? 'active' : ''}" style="cursor: default;">
             <div class="card-title">通用基础方案</div>
             <div class="card-desc">通用话术 + 基础客服人设，未选行业时的默认方案</div>
-            <div class="card-meta">人设: {personaName(kbGenericPersona || "weike_generic") || "通用接待"}</div>
+            <div class="card-meta">人设: {personaName(kbGenericPersona || "pack_common") || "通用接待"}</div>
             <div class="card-actions">
               {#if !kbPacks.some(x => x.active)}
                 <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>

@@ -169,11 +169,24 @@ pub fn ensure_table() {
 pub fn upsert(source_ref: &str, q: &str, a: &str) {
     // q 与 a 拼接成单一文本做语义向量 (业界标准)
     let text = if a.is_empty() { q.to_string() } else { format!("{}\n{}", q, a) };
-    let vec = match embed_remote(&text) {
-        Some(v) => v,
-        None => return,
-    };
     if let Some(conn) = open_conn() {
+        // v5.6.1 (9/7 实测): 启动 backfill 每次全量重嵌 → DashScope 429 刷屏 + 白烧额度。
+        //   文本没变就跳过, 只嵌新增/变更条目。
+        let unchanged: Result<bool, _> = conn.query_row(
+            &format!("SELECT text FROM {EMBED_TABLE} WHERE source_ref = ?"),
+            params![source_ref],
+            |r| {
+                let t: String = r.get(0)?;
+                Ok(t == text)
+            },
+        );
+        if matches!(unchanged, Ok(true)) {
+            return;
+        }
+        let vec = match embed_remote(&text) {
+            Some(v) => v,
+            None => return,
+        };
         let blob: Vec<u8> = vec.iter().flat_map(|f| f.to_le_bytes()).collect();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);

@@ -249,14 +249,32 @@ impl AiClient {
         };
         let mut store = PersonaStore::load();
         let mut changed = 0usize;
-        // 9/6 精简时删除的出厂 preset, 老装机位还留着 → 清掉 (不碰用户自定义 user_*)
-        const DEPRECATED: [&str; 6] = [
+        // v5.6.1 版本门: 本地 persona.json 落后出厂版本 → 出厂预设整批覆盖 (system_prompt/name/描述/示例)。
+        //   用户自定义 preset (user_*) 不在出厂清单, 不受影响; active 不改。
+        if factory.version > store.version {
+            for fp in &factory.presets {
+                match store.presets.iter_mut().find(|p| p.id == fp.id) {
+                    Some(local) => {
+                        local.system_prompt = fp.system_prompt.clone();
+                        local.name = fp.name.clone();
+                        local.description = fp.description.clone();
+                        local.examples = fp.examples.clone();
+                    }
+                    None => store.presets.push(fp.clone()),
+                }
+                changed += 1;
+            }
+            store.version = factory.version;
+        }
+        // 9/6 精简时删除的出厂 preset + v5.6.1 删掉的 weike_generic (并到 base_common 人设), 老装机位还留着 → 清掉
+        const DEPRECATED: [&str; 7] = [
             "weike_ai",
             "sales_assistant",
             "sales_manager",
             "auto_sales",
             "slim_ecommerce",
             "slim_onsite",
+            "weike_generic",
         ];
         let active_id = store.active.clone();
         let before = store.presets.len();
@@ -309,7 +327,8 @@ impl AiClient {
                     .unwrap_or("")
                     .to_string();
                 if gp.is_empty() || weak(&gp) {
-                    v["generic_persona"] = serde_json::json!("weike_generic");
+                    // v5.6.1: weike_generic preset 已删, 通用接待并到 base_common (pack_common)
+                    v["generic_persona"] = serde_json::json!("pack_common");
                     if let Ok(s) = serde_json::to_string_pretty(&v) {
                         if std::fs::write(&gs_path, s).is_ok() {
                             changed += 1;

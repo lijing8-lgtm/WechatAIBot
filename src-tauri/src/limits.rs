@@ -171,7 +171,10 @@ fn refresh_cloud_snap() {
                 if let Some(inner) = obj.as_object() {
                     // 必须至少有 weekly/week_used 之一才算有效快照, 避免空响应覆盖
                     if inner.contains_key("weekly") || inner.contains_key("week_used") || inner.contains_key("monthly") {
+                        let wl = inner.get("week_left").and_then(|x| x.as_i64()).unwrap_or(-1);
                         *CLOUD_SNAP.write() = Some(obj);
+                        // v5.6.1: 成功也留一行 — 9/7 截图 700/700 疑云无法排查 (成功是静默的, 失败才有日志)
+                        crate::runtime_log::info(&format!("[quota-tick] cloud snap OK (week_left={})", wl));
                     }
                 }
             }

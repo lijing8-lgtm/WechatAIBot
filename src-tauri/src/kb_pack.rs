@@ -176,6 +176,14 @@ pub fn load_base() -> Result<usize, String> {
     let pack = parse_pack(&text).map_err(|e| format!("{} ({})", e, path.display()))?;
     let n = pack.entries.len();
     *KB_PACK_BASE.write() = pack.entries;
+    // v5.6.1 (老板 9/7 "只有 5 个人设"): 通用接待人设不再占 preset 名额 —
+    //   base_common 的 persona (pack_common) upsert 进 persona.json 但不抢 active,
+    //   pack_ 前缀在人设选择器天然隐藏; 通用基础方案激活时走 activate_generic_persona。
+    if let Some(p) = &pack.persona {
+        if let Err(e) = upsert_persona_no_activate(p) {
+            crate::runtime_log::warn(&format!("[pack] base persona upsert 失败(不影响 KB): {}", e));
+        }
+    }
     crate::runtime_log::info(&format!("[pack] base loaded: {} 条", n));
     Ok(n)
 }
@@ -264,13 +272,31 @@ pub fn unload() -> Result<(), String> {
     Ok(())
 }
 
-/// A19: 通用方案人设 = generic_persona ?? weike_ai; 校验失败回退 weike_ai
+/// v5.6.1: persona upsert 但不改 active — base_common 的通用接待人设专用
+fn upsert_persona_no_activate(p: &PersonaPreset) -> Result<(), String> {
+    let mut preset = p.clone();
+    preset.is_builtin = true;
+    let path = crate::screenshot::data_path("persona.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("read persona.json: {}", e))?;
+    let mut store: crate::ai::PersonaStore = serde_json::from_str(&text)
+        .map_err(|e| format!("parse persona.json: {}", e))?;
+    match store.presets.iter_mut().find(|x| x.id == preset.id) {
+        Some(existing) => *existing = preset.clone(),
+        None => store.presets.push(preset),
+    }
+    let json = serde_json::to_string_pretty(&store).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("write persona.json: {}", e))?;
+    crate::ai::AI_CLIENT.load_personas();
+    Ok(())
+}
+
+/// A19: 通用方案人设 = generic_persona ?? pack_common (base_common 内置的通用接待); 校验失败回退 pack_common
 fn activate_generic_persona() {
     let pid = read_state()
         .generic_persona
-        .unwrap_or_else(|| "weike_ai".to_string());
+        .unwrap_or_else(|| "pack_common".to_string());
     if set_persona_active(&pid).is_err() {
-        let _ = set_persona_active("weike_ai");
+        let _ = set_persona_active("pack_common");
     }
 }
 
