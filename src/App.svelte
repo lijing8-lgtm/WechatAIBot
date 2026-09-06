@@ -115,7 +115,7 @@
   let kbPackNote = $state("");               // 卡片内联提示 (复用 .hint 风格, 项目无全局 toast)
   // A19(老板 9/3 拍板 方案卡模型): 人设是方案的属性
   let kbPackOverrides = $state({});          // {industry -> preset_id} 用户覆盖
-  let kbGenericPersona = $state(null);       // 通用基础方案人设 id (null=weike_ai)
+  let kbGenericPersona = $state(null);       // 通用基础方案人设 id (null=microai_sales)
   let packPersonaDlg = $state(null);         // null | {kind:"industry"|"generic", industry?, picking}
   // A13-2: AI 建议 (kb_suggest): 客户问过但知识库未命中的问答对, 采纳后永久进 auto 库
   let kbSuggestions = $state([]);            // Suggestion[] {id,q,a,count,last_seen,status}, 后端按 count 降序
@@ -1127,7 +1127,7 @@
   // 方案当前生效人设 id (通用方案 / 行业方案; 覆盖优先于包内置)
   function planPersonaId(dlg) {
     if (!dlg) return null;
-    if (dlg.kind === "generic") return kbGenericPersona || "weike_ai";
+    if (dlg.kind === "generic") return kbGenericPersona || "microai_sales";
     if (kbPackOverrides[dlg.industry]) return kbPackOverrides[dlg.industry];
     const p = kbPacks.find(x => x.industry === dlg.industry);
     return p?.persona_id || null;
@@ -2430,7 +2430,7 @@
           <div class="card card-select {!kbPacks.some(x => x.active) ? 'active' : ''}" style="cursor: default;">
             <div class="card-title">通用基础方案</div>
             <div class="card-desc">通用话术 + 基础客服人设，未选行业时的默认方案</div>
-            <div class="card-meta">人设: {personaName(kbGenericPersona || "weike_ai") || "微信 AI 客服"}</div>
+            <div class="card-meta">人设: {personaName(kbGenericPersona || "microai_sales") || "微客AI·销售接待"}</div>
             <div class="card-actions">
               {#if !kbPacks.some(x => x.active)}
                 <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>
@@ -2697,33 +2697,35 @@
             <button class="btn btn-primary btn-sm" disabled={payBusy} onclick={() => buyPlan("pack700")}>购买加油包</button>
           </div>
         {/if}
-        <div class="year-block">
-          <div class="year-tag">年卡 · 只付半年钱</div>
-          <div class="year-cards">
-            {#each ["std_yearly", "pro_yearly", "unl_yearly"] as pid}
-              {@const p = byId[pid]}
-              {#if p}
-                <div class="plan-card year" class:selected={selectedPlan === pid} class:hot={pid === "pro_yearly"} onclick={() => selectedPlan = pid}>
-                  {#if pid === "pro_yearly"}<div class="plan-badge">超值首选</div>{/if}
-                  <div class="plan-name">{p.tier}年卡</div>
-                  <div class="plan-price">¥{p.price}</div>
-                  <div class="plan-days">折合每月 ¥{(p.price / 12).toFixed(2)} · {p.quota}</div>
-                </div>
-              {/if}
+        <!-- v5.6.0 (9/6 老板反馈"眼花缭乱"): 年卡3卡+月季6卡收成 4档×3周期套餐表, 点格选中, 后端 plans 零改动 -->
+        <table class="plan-table">
+          <thead>
+            <tr><th>套餐</th><th>月付</th><th>季付</th><th>年付 · 只付半年钱</th></tr>
+          </thead>
+          <tbody>
+            {#each [["std", "标准版", "2,800 条/月"], ["pro", "专业版", "12,000 条/月"], ["unl", "无限版", "不限量"]] as [tierKey, tierName, tierQuota]}
+              <tr class:hot={tierKey === "pro"}>
+                <td class="pt-name">
+                  {tierName}
+                  {#if tierKey === "pro"}<span class="pt-star">首选</span>{/if}
+                  <small>{tierQuota}</small>
+                </td>
+                {#each [["monthly", "月"], ["quarterly", "季"], ["yearly", "年"]] as [cycle, cycName]}
+                  {@const pid = `${tierKey}_${cycle}`}
+                  {@const p = byId[pid]}
+                  <td class="pt-cell" class:selected={selectedPlan === pid} onclick={() => p && (selectedPlan = pid)}>
+                    {#if p}
+                      <b>¥{p.price}</b>
+                      <small>/ {cycName}</small>
+                    {:else}
+                      <span class="pt-dash">—</span>
+                    {/if}
+                  </td>
+                {/each}
+              </tr>
             {/each}
-          </div>
-        </div>
-        <div class="plans-grid">
-          {#each plans as p}
-            {#if p.id !== "pack700" && !p.id.endsWith("yearly")}
-              <div class="plan-card" class:selected={selectedPlan === p.id} onclick={() => selectedPlan = p.id}>
-                <div class="plan-name">{p.tier} · {p.period}</div>
-                <div class="plan-price">¥{p.price}</div>
-                <div class="plan-label">{p.label}</div>
-              </div>
-            {/if}
-          {/each}
-        </div>
+          </tbody>
+        </table>
         {#if authErr}<div class="auth-err">{authErr}</div>{/if}
         <button class="auth-btn primary buy-btn" disabled={payBusy} onclick={() => buyPlan(selectedPlan)}>
           {payBusy ? "创建订单中..." : `立即购买 ${plans.find(p => p.id === selectedPlan)?.label || ""}`}
@@ -3716,6 +3718,74 @@
 .plan-price { font-size: 24px; font-weight: 600; color: var(--accent); margin: 6px 0; }
 .plan-days { font-size: 12px; color: var(--text-tertiary, var(--text-3)); }
 .plan-label { font-size: 11px; color: var(--text-secondary, #666); margin-top: 4px; }
+
+/* v5.6.0 (9/6 老板反馈"眼花缭乱"): 4档×3周期套餐表, 点格选中 */
+.plan-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 14px 0;
+  border: 2px solid var(--border-color, #e5e7eb);
+  border-radius: 12px;
+  overflow: hidden;
+  font-size: 13px;
+}
+.plan-table th {
+  background: var(--bg-secondary, #f9fafb);
+  color: var(--text-secondary, #666);
+  font-weight: 600;
+  font-size: 12px;
+  padding: 10px 8px;
+  text-align: center;
+  border-bottom: 1px solid var(--border-color, #e5e7eb);
+}
+.plan-table td {
+  padding: 12px 8px;
+  text-align: center;
+  border-top: 1px solid var(--border-color, #e5e7eb);
+}
+.plan-table tbody tr:first-child td { border-top: none; }
+.plan-table .pt-name {
+  text-align: left;
+  padding-left: 14px;
+  font-weight: 600;
+  color: var(--text-1, #111827);
+  white-space: nowrap;
+}
+.plan-table .pt-name small {
+  display: block;
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text-tertiary, var(--text-3));
+  margin-top: 2px;
+}
+.plan-table .pt-star {
+  display: inline-block;
+  background: linear-gradient(90deg, #f5a623, #ff7675);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 99px;
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+.plan-table .pt-cell { cursor: pointer; transition: background 0.12s; }
+.plan-table .pt-cell:hover { background: var(--accent-dim); }
+.plan-table .pt-cell b { font-size: 16px; color: var(--accent); }
+.plan-table .pt-cell small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-tertiary, var(--text-3));
+  margin-top: 2px;
+}
+.plan-table .pt-cell.selected {
+  background: var(--accent-dim);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.plan-table .pt-dash { opacity: 0.35; }
+.plan-table tr.hot td { background: rgba(245, 166, 35, 0.07); }
+.plan-table tr.hot td.pt-cell.selected { background: var(--accent-dim); }
 .buy-btn { margin-top: 16px; }
 .plans-tip {
   text-align: center; font-size: 12px; color: var(--text-tertiary, var(--text-3));
