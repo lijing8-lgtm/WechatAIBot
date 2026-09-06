@@ -122,6 +122,23 @@
         .plans{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:18px}
         .plan{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.14);border-radius:18px;padding:28px 22px;position:relative;transition:transform .2s}
         .plan:hover{transform:translateY(-3px)}
+        /* v5.6.0 (9/6 老板反馈"眼花缭乱"): 价格表收敛为 4 档 × 4 周期表格 + 加油包单列 */
+        .price-table-wrap{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.14);border-radius:18px;padding:6px;overflow:hidden;margin-bottom:18px}
+        .price-table{width:100%;border-collapse:collapse;font-size:14px}
+        .price-table th,.price-table td{padding:14px 16px;text-align:center;border-bottom:1px solid rgba(255,255,255,.08)}
+        .price-table th{font-weight:700;font-size:13px;color:rgba(255,255,255,.65);background:rgba(255,255,255,.04);letter-spacing:.5px}
+        .price-table td:first-child,.price-table th:first-child{text-align:left;font-weight:700;font-size:15px}
+        .price-table tr:last-child td{border-bottom:none}
+        .price-table tr.featured td{background:rgba(245,166,35,.08)}
+        .price-table .tier-name{display:flex;align-items:center;gap:8px}
+        .price-table .star{background:linear-gradient(90deg,#f5a623,#ff7675);color:#fff;font-size:10px;font-weight:700;padding:2px 8px;border-radius:99px;letter-spacing:1px}
+        .price-table .price-num{font-size:22px;font-weight:800;display:block}
+        .price-table .price-meta{font-size:11px;opacity:.6;font-weight:500;display:block;margin-top:2px}
+        .price-table .topup{font-size:14px;font-weight:700;color:#f5a623}
+        .price-table .dash{opacity:.4}
+        .pricing-cta{display:flex;gap:14px;justify-content:center;margin-top:24px;flex-wrap:wrap}
+        .pricing-cta .btn{padding:14px 28px;font-size:14px}
+        @media(max-width:768px){.price-table th,.price-table td{padding:10px 8px;font-size:12px}.price-table .price-num{font-size:16px}.price-table .tier-name{flex-direction:column;align-items:flex-start;gap:4px}}
         .plan.featured{background:rgba(255,255,255,.1);border:2px solid #f5a623;transform:scale(1.04);box-shadow:0 14px 40px rgba(245,166,35,.25)}
         .plan.featured:hover{transform:scale(1.04) translateY(-3px)}
         .plan-flag{position:absolute;top:-12px;left:50%;transform:translateX(-50%);background:linear-gradient(90deg,#f5a623,#ff7675);color:#fff;font-size:11px;font-weight:700;padding:5px 16px;border-radius:99px;letter-spacing:1px}
@@ -341,77 +358,95 @@
 
     <div class="year-card">
       <div class="year-head">
-        <div class="year-headline">年卡 · 只付半年钱 <small>三档通用, 锁年价不过期</small></div>
-        <div class="year-tag">⚡ 主推 · 一年回款最早</div>
-      </div>
-      <div class="year-grid">
-        <div class="year-tier"><div class="name">标准版年卡</div><div class="price">¥408<small> / 年</small></div><div class="meta">折合每月 ¥34 · 2,800 条/月</div></div>
-        <div class="year-tier"><div class="name">专业版年卡 <span class="flag">首选</span></div><div class="price">¥1,428<small> / 年</small></div><div class="meta">折合每月 ¥119 · 12,000 条/月</div></div>
-        <div class="year-tier"><div class="name">无限版年卡</div><div class="price">¥2,980<small> / 年</small></div><div class="meta">折合每月 ¥248 · 不限量</div></div>
+        <div class="year-headline">所有套餐 · 一表看清 <small>年卡只付半年钱, 锁年价不过期</small></div>
+        <div class="year-tag">⚡ 专业版主推 · 一年回款最早</div>
       </div>
     </div>
 
-    <div class="pricing-card">
-      <div class="plans">
-        <div class="plan">
-          <div class="plan-name">体验版<span class="plan-tag">免费</span></div>
-          <div class="plan-price">¥0<small> / 7 天</small></div>
-          <div class="plan-meta">注册即开通, 无需信用卡</div>
-          <div class="plan-quota">500 条 / 7 天</div>
-          <ul>
-            <li>全部 AI 人设与知识库功能</li>
-            <li>资料学习 6,000 字 + 5 图</li>
-            <li>主流桌面聊天平台 4.1 全版本兼容</li>
-          </ul>
-          <a class="plan-buy" href="#download">下载试用</a>
-        </div>
-        <div class="plan">
-          <div class="plan-name">标准版</div>
-          <div class="plan-price">¥68<small> / 月</small></div>
-          <div class="plan-meta">季卡 ¥168 · 年卡 ¥408</div>
-          <div class="plan-quota">2,800 条 / 月</div>
-          <ul>
-            <li>周释放 700 条 (≈100 条/天)</li>
-            <li>资料学习 2 万字 + 15 图</li>
-            <li>行业套包开箱即用</li>
-          </ul>
-          <a class="plan-buy" href="#download">下载购买</a>
-        </div>
-        <div class="plan featured">
-          <div class="plan-flag">★ 超值首选</div>
-          <div class="plan-name">专业版<span class="plan-tag">主推</span></div>
-          <div class="plan-price">¥238<small> / 月</small></div>
-          <div class="plan-meta">季卡 ¥588 · 年卡 ¥1,428</div>
-          <div class="plan-quota">12,000 条 / 月</div>
-          <ul>
-            <li>周释放 3,000 条</li>
-            <li>资料学习 8 万字 + 50 图</li>
-            <li>多模态视觉直读图片</li>
-            <li>逐联系人人设 + 完整 CRM</li>
-          </ul>
-          <a class="plan-buy" href="#download">下载购买</a>
-        </div>
-        <div class="plan">
-          <div class="plan-name">无限版</div>
-          <div class="plan-price">¥488<small> / 月</small></div>
-          <div class="plan-meta">季卡 ¥1,180 · 年卡 ¥2,980</div>
-          <div class="plan-quota">不限量</div>
-          <ul>
-            <li>无周窗口, 爆单不限速</li>
-            <li>全行业套包 + 不限学习</li>
-            <li>优先支持通道</li>
-          </ul>
-          <a class="plan-buy" href="#download">下载购买</a>
-        </div>
-      </div>
-
-      <div class="topup">
-        <div>
-          <h4>💡 加油包 · 救急够厚</h4>
-          <p>¥19.8 / 700 条 · 当月有效 · 不受周窗口限制 · 相当于标准版一周用量</p>
-        </div>
-        <div class="topup-price">¥19.8</div>
-      </div>
+    <div class="price-table-wrap">
+      <table class="price-table">
+        <thead>
+          <tr>
+            <th>套餐</th>
+            <th>月付</th>
+            <th>季付</th>
+            <th>年付</th>
+            <th>加油包</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><div class="tier-name">体验版</div></td>
+            <td>
+              <span class="price-num">¥0</span>
+              <span class="price-meta">/ 7 天</span>
+            </td>
+            <td><span class="dash">—</span></td>
+            <td><span class="dash">—</span></td>
+            <td><span class="dash">—</span></td>
+          </tr>
+          <tr>
+            <td><div class="tier-name">标准版</div></td>
+            <td>
+              <span class="price-num">¥68</span>
+              <span class="price-meta">/ 月 · 2,800 条</span>
+            </td>
+            <td>
+              <span class="price-num">¥168</span>
+              <span class="price-meta">/ 季</span>
+            </td>
+            <td>
+              <span class="price-num">¥408</span>
+              <span class="price-meta">/ 年 · ¥34/月</span>
+            </td>
+            <td>
+              <span class="topup">¥19.8</span>
+              <span class="price-meta">/ 700 条</span>
+            </td>
+          </tr>
+          <tr class="featured">
+            <td><div class="tier-name">专业版 <span class="star">首选</span></div></td>
+            <td>
+              <span class="price-num">¥238</span>
+              <span class="price-meta">/ 月 · 12,000 条</span>
+            </td>
+            <td>
+              <span class="price-num">¥588</span>
+              <span class="price-meta">/ 季</span>
+            </td>
+            <td>
+              <span class="price-num">¥1,428</span>
+              <span class="price-meta">/ 年 · ¥119/月</span>
+            </td>
+            <td>
+              <span class="topup">¥19.8</span>
+              <span class="price-meta">/ 700 条</span>
+            </td>
+          </tr>
+          <tr>
+            <td><div class="tier-name">无限版</div></td>
+            <td>
+              <span class="price-num">¥488</span>
+              <span class="price-meta">/ 月 · 不限</span>
+            </td>
+            <td>
+              <span class="price-num">¥1,180</span>
+              <span class="price-meta">/ 季</span>
+            </td>
+            <td>
+              <span class="price-num">¥2,980</span>
+              <span class="price-meta">/ 年 · ¥248/月</span>
+            </td>
+            <td><span class="dash">—</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="topup-note">💡 加油包当月有效 · 不占周窗口 · 标准版/专业版可用 · 缺条数时直接补</div>
+    </div>
+    <div class="pricing-cta">
+      <a class="btn btn-primary" href="#download">⬇ 立即下载 (Windows) · 装好即可扫码购买</a>
+      <a class="btn btn-ghost" href="/microai/faq/">看价格/封号/机器人识别 12 问 →</a>
+    </div>
     </div>
   </div>
 </section>
@@ -427,7 +462,7 @@
       <h2>v5.6.0 安装包</h2>
       <p class="sub">Windows 10 / 11 · 约 40 MB · 含完整数据树, 安装即可用</p>
       <a class="btn" href="/microai/downloads/WeikeAI-v5.6.0-setup.zip" download>⬇ 立即下载 (Windows)</a>
-      <p class="download-meta">SHA 8B89D5A3 · 7 天免费试用 · 完整版含 OCR 模型 + 人设/知识库/白名单/模板, 装好即可工作</p>
+      <p class="download-meta">SHA 223620d7 · 7 天免费试用 · 完整版含 OCR 模型 + 人设/知识库/白名单/模板, 装好即可工作</p>
     </div>
   </div>
 </section>
