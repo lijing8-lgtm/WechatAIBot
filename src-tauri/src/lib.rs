@@ -1310,6 +1310,12 @@ fn read_window_geom() -> Option<WindowGeom> {
 }
 
 fn write_window_geom(geom: &WindowGeom) {
+    // v5.6.0 (9/6 老板反馈 "账号密码未自动保存"): 写 config.json 必须与 auth::write_auth_field_to_config
+    //   共用同一把锁, 否则窗口 resize 800ms debounce 后写盘, 会把 auth::save_credentials 写完的
+    //   phone/password/remember_until 整段覆盖丢 (config.json 永远没 auth 字段).
+    let _guard = crate::auth::config_write_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let path = crate::screenshot::data_path("config.json");
     let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
     let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
@@ -1362,11 +1368,10 @@ fn set_login_mode_impl(window: &tauri::WebviewWindow, login: bool) {
         let _ = window.set_size(tauri::LogicalSize::new(640.0, 760.0));
     } else {
         let _ = window.set_min_size(Some(tauri::LogicalSize::new(640.0, 560.0)));
-        if let Some(g) = read_window_geom() {
-            let _ = window.set_size(tauri::PhysicalSize::new(g.w.max(660), g.h.max(480)));
-        } else {
-            let _ = window.set_size(tauri::LogicalSize::new(1180.0, 860.0));
-        }
+        // v5.6.0 (9/6 老板反馈 "登录后窗口变大"): 登录成功后强制重置主窗到默认尺寸 1180x860,
+        //   不读 window_geom — 历史记住的小窗尺寸 (如 536x739) 会污染主窗体验.
+        //   用户主动 resize 后由 on_window_event 写入新 geom, 后续 apply_saved_geom 才会用.
+        let _ = window.set_size(tauri::LogicalSize::new(1180.0, 860.0));
     }
     let _ = window.center();
     crate::runtime_log::info(&format!("[window] login_mode={} (A45)", login));

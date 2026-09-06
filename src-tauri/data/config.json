@@ -1,8 +1,0 @@
-{
-  "ai": {
-    "endpoint": "https://dingdang.asia/ai-proxy",
-    "reply_style": "warm",
-    "ai_name": "小智",
-    "kb_enabled": true
-  }
-}

@@ -69,6 +69,26 @@ Copy-Item $Ime64Dll $StagingDir
 
 Copy-Item -Recurse -Path $DataDir -Destination $StagingDir
 
+# v5.6.0 (9/6 老板反馈 "房产中介话术包没有移除"): 清掉 staging 历史备份残件
+#   dev 期 backup 脚本留的 .bak_a*/.bak-*/.kwbak 会被 NSIS File /r 一锅端进安装包,
+#   客户机 data/ 持续累积脏文件, 升级 NSIS 清理脚本只删白名单文件, bak 还得源头掐掉
+$StagePacks = Join-Path $StagingDir 'data\packs'
+if (Test-Path $StagePacks) {
+  Get-ChildItem $StagePacks -File | Where-Object {
+    $_.Name -match '\.bak(_|-)[a-zA-Z0-9]+$' -or $_.Name -match '\.kwbak$'
+  } | ForEach-Object {
+    Write-Host ('[stage] 删历史备份 ' + $_.FullName)
+    Remove-Item $_.FullName -Force
+  }
+}
+# 同样清 data\ 顶层 .bak_* / .kwbak
+Get-ChildItem (Join-Path $StagingDir 'data') -File | Where-Object {
+  $_.Name -match '\.bak(_|-)[a-zA-Z0-9]+$' -or $_.Name -match '\.kwbak$'
+} | ForEach-Object {
+  Write-Host ('[stage] 删历史备份 ' + $_.FullName)
+  Remove-Item $_.FullName -Force
+}
+
 # 老板 9/6 上市审计必修2: 脏凭证闸 — data\ 会被打进安装包发给客户,
 #   任何 phone/password/auth_jwt/license_key 混进模板 = 凭证外发事故, 打包直接失败
 $StageCfg = Join-Path $StagingDir 'data\config.json'

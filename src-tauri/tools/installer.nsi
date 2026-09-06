@@ -68,12 +68,34 @@ Section "${APP_NAME} (必须)" SecMain
   ; 老板 9/6 上市审计必修2: 升级保留客户自有数据 — config (登录会话/auth_jwt/remember) +
   ;   whitelist (客户自己的名单) + persona (客户人设) 先挪走, 拷完模板再还原;
   ;   首次安装 (文件不存在) 照常落模板; models/templates/kb_seed/packs 属产品文件照常刷新
+  ; v5.6.0 (9/6 老板反馈 "重装后学习资料丢失"): 名单补 kb_general/kb_auto/kb_pending/stats/rules
+  ;   — 这五个是客户日积月累学习到的 (资料库+统计+规则), 模板覆盖 = 学过的资料全没
+  ; v5.6.0 (9/6 老板反馈 "房产中介话术包没有移除"): 升级时清掉老 industry_realestate.json +
+  ;   .bak_*/.kwbak 历史残留 (这些不在 staging 备份名单, NSIS File /r 不会自动删老文件)
   IfFileExists "$INSTDIR\data\config.json" 0 +2
     Rename "$INSTDIR\data\config.json" "$INSTDIR\data\config.json.bak_upgrade"
   IfFileExists "$INSTDIR\data\whitelist.json" 0 +2
     Rename "$INSTDIR\data\whitelist.json" "$INSTDIR\data\whitelist.json.bak_upgrade"
   IfFileExists "$INSTDIR\data\persona.json" 0 +2
     Rename "$INSTDIR\data\persona.json" "$INSTDIR\data\persona.json.bak_upgrade"
+  IfFileExists "$INSTDIR\data\kb_general.json" 0 +2
+    Rename "$INSTDIR\data\kb_general.json" "$INSTDIR\data\kb_general.json.bak_upgrade"
+  IfFileExists "$INSTDIR\data\kb_auto.json" 0 +2
+    Rename "$INSTDIR\data\kb_auto.json" "$INSTDIR\data\kb_auto.json.bak_upgrade"
+  IfFileExists "$INSTDIR\data\kb_pending.json" 0 +2
+    Rename "$INSTDIR\data\kb_pending.json" "$INSTDIR\data\kb_pending.json.bak_upgrade"
+  IfFileExists "$INSTDIR\data\stats.json" 0 +2
+    Rename "$INSTDIR\data\stats.json" "$INSTDIR\data\stats.json.bak_upgrade"
+  IfFileExists "$INSTDIR\data\rules.json" 0 +2
+    Rename "$INSTDIR\data\rules.json" "$INSTDIR\data\rules.json.bak_upgrade"
+
+  ; === Bug-3 升级清理老房产中介套包 + 历史残留 .bak_*/.kwbak ===
+  ;   装包时只 File /r 进新模板, 老的 industry_realestate.json + 各种 .bak_a26/.kwbak 不会自动消失.
+  ;   客户机的 data/packs/ 持续累积脏文件, 后端枚举自动排除, 但 UI 上"房产中介话术包没移除"是误导.
+  Delete "$INSTDIR\data\packs\industry_realestate.json"
+  Delete "$INSTDIR\data\packs\industry_realestate.json.bak_a26"
+  Delete "$INSTDIR\data\packs\industry_realestate.json.kwbak"
+
   SetOutPath "$INSTDIR\data"
   File /r "${STAGING_DIR}\data\*.*"
   ; 还原客户文件 (注意: Rename 目标存在会静默失败, 必须先 Delete 模板)
@@ -86,6 +108,21 @@ Section "${APP_NAME} (必须)" SecMain
   IfFileExists "$INSTDIR\data\persona.json.bak_upgrade" 0 +3
     Delete "$INSTDIR\data\persona.json"
     Rename "$INSTDIR\data\persona.json.bak_upgrade" "$INSTDIR\data\persona.json"
+  IfFileExists "$INSTDIR\data\kb_general.json.bak_upgrade" 0 +3
+    Delete "$INSTDIR\data\kb_general.json"
+    Rename "$INSTDIR\data\kb_general.json.bak_upgrade" "$INSTDIR\data\kb_general.json"
+  IfFileExists "$INSTDIR\data\kb_auto.json.bak_upgrade" 0 +3
+    Delete "$INSTDIR\data\kb_auto.json"
+    Rename "$INSTDIR\data\kb_auto.json.bak_upgrade" "$INSTDIR\data\kb_auto.json"
+  IfFileExists "$INSTDIR\data\kb_pending.json.bak_upgrade" 0 +3
+    Delete "$INSTDIR\data\kb_pending.json"
+    Rename "$INSTDIR\data\kb_pending.json.bak_upgrade" "$INSTDIR\data\kb_pending.json"
+  IfFileExists "$INSTDIR\data\stats.json.bak_upgrade" 0 +3
+    Delete "$INSTDIR\data\stats.json"
+    Rename "$INSTDIR\data\stats.json.bak_upgrade" "$INSTDIR\data\stats.json"
+  IfFileExists "$INSTDIR\data\rules.json.bak_upgrade" 0 +3
+    Delete "$INSTDIR\data\rules.json"
+    Rename "$INSTDIR\data\rules.json.bak_upgrade" "$INSTDIR\data\rules.json"
 
   ; === 写注册表 (卸载用; v5.6.0 HKCU 写不需 admin) ===
   WriteRegStr HKCU "Software\${APP_NAME}" "InstallDir" "$INSTDIR"

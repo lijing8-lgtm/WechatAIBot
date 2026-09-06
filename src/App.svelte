@@ -115,7 +115,7 @@
   let kbPackNote = $state("");               // 卡片内联提示 (复用 .hint 风格, 项目无全局 toast)
   // A19(老板 9/3 拍板 方案卡模型): 人设是方案的属性
   let kbPackOverrides = $state({});          // {industry -> preset_id} 用户覆盖
-  let kbGenericPersona = $state(null);       // 通用基础方案人设 id (null=microai_sales)
+  let kbGenericPersona = $state(null);       // 通用基础方案人设 id (null=weike_generic)
   let packPersonaDlg = $state(null);         // null | {kind:"industry"|"generic", industry?, picking}
   // A13-2: AI 建议 (kb_suggest): 客户问过但知识库未命中的问答对, 采纳后永久进 auto 库
   let kbSuggestions = $state([]);            // Suggestion[] {id,q,a,count,last_seen,status}, 后端按 count 降序
@@ -366,7 +366,7 @@
   function defaultRules() {
     return {
       keyword: { enabled: false, entries: [] },
-      strict_whitelist: false,
+      strict_whitelist: true,    // v5.6.0 (9/6 老板拍板): 默认开, 仅对白名单联系人自动回复
       time_window: { enabled: false, start: "09:00", end: "22:00" },
       // A43: 砍价让利授权 — 老板设折扣上限, AI 严格遵守
       discount: { enabled: false, mode: "percent", percent: 5, fixed: 20, min_price: 0 },
@@ -1127,7 +1127,7 @@
   // 方案当前生效人设 id (通用方案 / 行业方案; 覆盖优先于包内置)
   function planPersonaId(dlg) {
     if (!dlg) return null;
-    if (dlg.kind === "generic") return kbGenericPersona || "microai_sales";
+    if (dlg.kind === "generic") return kbGenericPersona || "weike_generic";
     if (kbPackOverrides[dlg.industry]) return kbPackOverrides[dlg.industry];
     const p = kbPacks.find(x => x.industry === dlg.industry);
     return p?.persona_id || null;
@@ -2201,23 +2201,7 @@
         {/if}
       </div>
 
-      <!-- 规则 2: 严格白名单 -->
-      <div class="rule-card">
-        <div class="rule-card-head">
-          <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
-          <span class="rule-card-title">严格白名单模式</span>
-          <label class="rule-switch">
-            <input type="checkbox" bind:checked={rules.strict_whitelist} onchange={saveRules} />
-            <span class="rule-switch-slider"></span>
-          </label>
-        </div>
-        <p class="rule-card-desc">开启后，仅对白名单联系人自动回复；非白名单一律不回复 (默认关闭 = 全部回复)</p>
-        {#if rules.strict_whitelist}
-          <div class="rule-warn">当前白名单共 {whitelist.length} 人，未在白名单的客户将被跳过</div>
-        {/if}
-      </div>
-
-      <!-- 规则 3: 时段规则 -->
+      <!-- 规则 2: 时段规则 (v5.6.0: 严格白名单已搬到 whitelist 页面顶部) -->
       <div class="rule-card">
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="folder" size={18} /></span>
@@ -2430,7 +2414,7 @@
           <div class="card card-select {!kbPacks.some(x => x.active) ? 'active' : ''}" style="cursor: default;">
             <div class="card-title">通用基础方案</div>
             <div class="card-desc">通用话术 + 基础客服人设，未选行业时的默认方案</div>
-            <div class="card-meta">人设: {personaName(kbGenericPersona || "microai_sales") || "微客AI·销售接待"}</div>
+            <div class="card-meta">人设: {personaName(kbGenericPersona || "weike_generic") || "通用接待"}</div>
             <div class="card-actions">
               {#if !kbPacks.some(x => x.active)}
                 <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>
@@ -2645,6 +2629,21 @@
     <section>
       <div class="section-title">自动回复名单</div>
       <p class="hint">只有名单内的联系人才会收到自动回复</p>
+      <!-- v5.6.0 (9/6 老板拍板): 严格白名单开关从"规则"页面搬到这里顶部, 默认开 -->
+      <div class="rule-card">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
+          <span class="rule-card-title">严格白名单模式</span>
+          <label class="rule-switch">
+            <input type="checkbox" bind:checked={rules.strict_whitelist} onchange={saveRules} />
+            <span class="rule-switch-slider"></span>
+          </label>
+        </div>
+        <p class="rule-card-desc">开启后仅对白名单联系人自动回复, 非白名单一律跳过 (默认开)</p>
+        {#if rules.strict_whitelist}
+          <div class="rule-warn">当前白名单共 {whitelist.length} 人, 未在白名单的客户将被跳过</div>
+        {/if}
+      </div>
       <div class="row">
         <input bind:value={whitelistInput} placeholder="输入联系人名称" />
         <button class="btn btn-primary" onclick={addWhitelist}>添加</button>

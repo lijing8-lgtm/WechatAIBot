@@ -146,7 +146,14 @@ fn generate_hwid() -> String {
 // v5.31 P1-3 修复: 全局 Mutex 保护 config.json read-modify-write 原子性
 //   旧版多线程并发 (register + verify 同时触发) 会损坏 config.json
 //   用 std::sync::Mutex (不需要异步, 文件 IO 也同步)
-static CONFIG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// v5.6.0 (9/6 老板反馈 "账号密码未自动保存"): 暴露给 lib.rs::write_window_geom 共用,
+//   防止 window resize 800ms debounce 后写 geom 把刚写好的 auth 字段覆盖掉
+pub static CONFIG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 对外暴露锁 (lib.rs::write_window_geom 拿这同一把锁)
+pub fn config_write_lock() -> &'static std::sync::Mutex<()> {
+    &CONFIG_WRITE_LOCK
+}
 
 fn write_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
     let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
