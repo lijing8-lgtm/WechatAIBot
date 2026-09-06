@@ -2611,6 +2611,7 @@
       {/if}
       {:else}
       <p class="hint">客户索要资料（公司介绍/产品彩页/公开价格表/客户须知等）时，AI 自动向客户发送这里的文件。<b>发送素材不参与学习</b>；学习资料请传"资料学习"库。</p>
+      <p class="hint" style="margin-top: 0;">配额：最多 100 个文件，当前剩余 {Math.max(0, 100 - sendItems.length)} 个；单文件上限 50MB。</p>
       <div class="row">
         <button class="btn btn-primary" onclick={() => uploadMedia("send")} disabled={uploadBusy}>
           {uploadBusy ? "登记中..." : "上传发送素材"}

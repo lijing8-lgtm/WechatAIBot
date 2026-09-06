@@ -180,9 +180,16 @@ fn media_send_save() -> Result<(), String> {
 /// 上传发送素材: 只登记不学习 (老板 9/4: "发送的材料内容不需要学习, 只需要匹配好发送场景")
 /// desc = 场景说明 (空则用文件名), 复用 kb_q 字段存
 pub fn media_upload_send(src_path: &str, desc: &str) -> Result<MediaItem, String> {
+    // v5.6.0 (老板 9/6 参照微泡素材库拍板): 发送库配额 — 最多 100 个文件, 单文件上限 50MB
+    const SEND_MAX_FILES: usize = 100;
+    const SEND_MAX_BYTES: u64 = 50 * 1024 * 1024;
     let src = Path::new(src_path);
     if !src.exists() {
         return Err(format!("file not found: {}", src_path));
+    }
+    let file_len = std::fs::metadata(src).map_err(|e| format!("stat {}: {}", src_path, e))?.len();
+    if file_len > SEND_MAX_BYTES {
+        return Err(format!("单文件上限 50MB, 这个文件 {:.0}MB, 请压缩或拆分后再传", file_len as f64 / 1048576.0));
     }
     let bytes = std::fs::read(src).map_err(|e| format!("read {}: {}", src_path, e))?;
     let hash = sha1_hash(&bytes);
@@ -211,6 +218,9 @@ pub fn media_upload_send(src_path: &str, desc: &str) -> Result<MediaItem, String
         let idx = SEND_INDEX.read();
         if let Some(existing) = idx.items.iter().find(|i| i.hash == hash && i.kind == kind) {
             return Ok(existing.clone());
+        }
+        if idx.items.len() >= SEND_MAX_FILES {
+            return Err(format!("发送素材库已满 (最多 {} 个文件), 请删除一些再上传", SEND_MAX_FILES));
         }
     }
     let target_dir = crate::screenshot::data_path(&format!("{}/{}", SEND_ROOT, subdir));
