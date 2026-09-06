@@ -63,6 +63,12 @@ const CLICK_DELAY_MS: u64 = 100;
 ///   只让"慢"的情况能多等一会, 避免白白触发一次全扫。
 const FOREGROUND_VERIFY_MS: u64 = 1500;
 
+/// v5.6.0 (9/6 老板反馈): 点击前先验证 logo 是否还在缓存坐标附近
+///   ±VERIFY_PAD_PX 容忍度, 覆盖任务栏图标重排 (L677 实测铁证最大漂移 ~44px)
+///   取 30 = 模板半宽 15 + 安全余量 15
+///   裁出来小图约 (60+30)×32 ≈ 90×32, CCOEFF_NORMED O(n*模板像素) ≈ 几 ms
+const VERIFY_PAD_PX: i32 = 30;
+
 /// v5.4.4 P1: 老板电脑 100% DPI — DPI 缩放比例写死 1.0
 ///   .NET 版用了 DPI 自适应 (硬编码 2.0 模板原生 DPI), 但老板电脑现在 100% DPI,
 ///   模板是 30×32 实物 1:1 截图, cap 也是 30×32 实物像素 — 不需要缩放。
@@ -156,6 +162,150 @@ fn find_taskbar_rect() -> Result<RECT, String> {
         ));
         Ok(rect)
     }
+}
+
+/// v5.6.0 (9/6 老板反馈"如果微信换了位置会点击错误, 点击到了其他图标"):
+///   点击前先校验缓存坐标附近是否还有微信图标。
+///   在缓存坐标 ±VERIFY_PAD_PX 范围内裁小图 → 多模板彩色 CCOEFF_NORMED → 阈值 0.9
+///
+/// 返回 Some((new_x, new_y, score)): 命中且给出**模板匹配后的精确坐标** (避免累积误差)
+/// 返回 None: 缓存坐标附近无 logo, 漂移了, 调用方应退到局部重扫
+///
+/// 设计要点:
+///   - 只读不写, 不调用 click_at, 零副作用 (失败也不影响缓存)
+///   - 多模板 (正常态 + 未读态) 同时匹配, 取最高分 (跟 find_wechat_taskbar_icon_in_range 一致)
+///   - 裁剪坐标夹到任务栏边界内, 避免窗口越界
+///   - 命中时**用模板匹配给出的精确坐标**而非缓存坐标 — 老板 9/6 P0 修复核心
+fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
+    // 1) 任务栏矩形
+    let taskbar_rect = match find_taskbar_rect() {
+        Ok(r) => r,
+        Err(e) => {
+            runtime_log::warn(&format!("[taskbar] 校验: 任务栏 rect 拿不到 ({}), 视为漂移", e));
+            return None;
+        }
+    };
+    // 2) 截全屏 + 转 RGB (复用 find_wechat_taskbar_icon_in_range L718-728 同款)
+    let screen = match crate::screenshot::capture_primary() {
+        Ok(s) => s,
+        Err(e) => {
+            runtime_log::warn(&format!("[taskbar] 校验: 全屏截图失败 ({}), 视为漂移", e));
+            return None;
+        }
+    };
+    let mut rgb_buf = vec![0u8; screen.width as usize * screen.height as usize * 3];
+    for i in 0..(screen.width as usize * screen.height as usize) {
+        rgb_buf[i * 3]     = screen.bgr[i * 3 + 2];
+        rgb_buf[i * 3 + 1] = screen.bgr[i * 3 + 1];
+        rgb_buf[i * 3 + 2] = screen.bgr[i * 3];
+    }
+    let screen_rgb = match RgbImage::from_raw(screen.width, screen.height, rgb_buf) {
+        Some(img) => img,
+        None => {
+            runtime_log::warn("[taskbar] 校验: RGB 图像构建失败, 视为漂移");
+            return None;
+        }
+    };
+
+    // 3) 缓存坐标 → 任务栏局部坐标
+    let local_x = x - taskbar_rect.left;
+    let local_y = y - taskbar_rect.top;
+    let tbar_w = (taskbar_rect.right - taskbar_rect.left).max(1);
+    let tbar_h = (taskbar_rect.bottom - taskbar_rect.top).max(1);
+    if local_x < 0 || local_y < 0 || local_x >= tbar_w || local_y >= tbar_h {
+        runtime_log::warn(&format!(
+            "[taskbar] 校验: 缓存坐标 ({},{}) 超出任务栏局部范围 ({}x{}), 视为漂移",
+            local_x, local_y, tbar_w, tbar_h
+        ));
+        return None;
+    }
+
+    // 4) 加载模板 (正常态 + 未读态)
+    let templates = match load_taskbar_templates() {
+        Ok(t) => t,
+        Err(e) => {
+            runtime_log::warn(&format!("[taskbar] 校验: 模板加载失败 ({}), 视为漂移", e));
+            return None;
+        }
+    };
+
+    // 5) 找最大模板尺寸 (裁剪窗口至少要 ≥ 模板)
+    let (max_tw, max_th) = templates.iter().fold((0u32, 0u32), |(mw, mh), (_, t)| {
+        (mw.max(t.width()), mh.max(t.height()))
+    });
+    // 裁剪窗口: 缓存坐标居中, ±VERIFY_PAD_PX, 保证 ≥ max_tw x max_th
+    let need_w = (max_tw as i32 + VERIFY_PAD_PX * 2 + 1).max(60);
+    let need_h = (max_th as i32 + VERIFY_PAD_PX * 2 + 1).max(40);
+    let crop_x_lo = (local_x - need_w / 2).max(0) as u32;
+    let crop_y_lo = (local_y - need_h / 2).max(0) as u32;
+    let crop_w = (need_w as i32).min(tbar_w.saturating_sub(crop_x_lo as i32)).max(1) as u32;
+    let crop_h = (need_h as i32).min(tbar_h.saturating_sub(crop_y_lo as i32)).max(1) as u32;
+
+    // crop_imm 用屏幕全局坐标 (参考 find_wechat_taskbar_icon_in_range L748-754)
+    let screen_x = (taskbar_rect.left.max(0) as u32 + crop_x_lo).min(screen.width.saturating_sub(1));
+    let screen_y = (taskbar_rect.top.max(0) as u32 + crop_y_lo).min(screen.height.saturating_sub(1));
+    let verify_tbar = crop_imm(
+        &screen_rgb,
+        screen_x,
+        screen_y,
+        crop_w.min(screen.width.saturating_sub(screen_x)).max(1),
+        crop_h.min(screen.height.saturating_sub(screen_y)).max(1),
+    ).to_image();
+
+    if verify_tbar.width() < max_tw || verify_tbar.height() < max_th {
+        runtime_log::warn(&format!(
+            "[taskbar] 校验: 裁剪区 {}x{} 小于模板 {}x{}, 视为漂移",
+            verify_tbar.width(), verify_tbar.height(), max_tw, max_th
+        ));
+        return None;
+    }
+
+    // 6) 多模板逐个匹配取最高分
+    let mut best: Option<(f32, i32, i32, String)> = None;
+    for (name, tpl) in &templates {
+        if tpl.width() > verify_tbar.width() || tpl.height() > verify_tbar.height() {
+            continue;
+        }
+        let (val, lx, ly) = color_ccoeff_normed(&verify_tbar, tpl);
+        runtime_log::info(&format!(
+            "[taskbar] 校验 模板 [{}]: score={:.4} 匹配位置=({},{}) (裁剪 {}x{})",
+            name, val, lx, ly, verify_tbar.width(), verify_tbar.height()
+        ));
+        if best.as_ref().map_or(true, |(bv, ..)| val > *bv) {
+            best = Some((val, lx, ly, name.clone()));
+        }
+    }
+    let (max_val, lx_in_crop, ly_in_crop, best_name) = best?;
+
+    // 7) 阈值判断
+    if max_val < MATCH_THRESHOLD {
+        runtime_log::warn(&format!(
+            "[taskbar] 校验失败: 缓存 ({},{}) 附近 bestVal={:.4} < {} 模板 [{}], 视为漂移 (局部重扫兜底)",
+            x, y, max_val, MATCH_THRESHOLD, best_name
+        ));
+        return None;
+    }
+
+    // 8) 命中: 模板匹配给出的精确坐标 → 屏幕全局坐标 (中心点)
+    let tpl_w = templates.iter().find(|(n, _)| n == &best_name).map(|(_, t)| t.width() as i32).unwrap_or(0);
+    let tpl_h = templates.iter().find(|(n, _)| n == &best_name).map(|(_, t)| t.height() as i32).unwrap_or(0);
+    let global_x = taskbar_rect.left + crop_x_lo as i32 + lx_in_crop + tpl_w / 2;
+    let global_y = taskbar_rect.top + crop_y_lo as i32 + ly_in_crop + tpl_h / 2;
+    let dx = (global_x - x).abs();
+    let dy = (global_y - y).abs();
+    if dx <= VERIFY_PAD_PX && dy <= VERIFY_PAD_PX {
+        runtime_log::info(&format!(
+            "[taskbar] 校验通过 ✓ 模板 [{}] score={:.4} 缓存 ({},{}) → 实际 ({},{}) 漂移 ({}px,{}px) ≤ ±{}",
+            best_name, max_val, x, y, global_x, global_y, dx, dy, VERIFY_PAD_PX
+        ));
+    } else {
+        // 命中但超出容忍度 — 漂移了 (从局部裁剪仍能扫到说明 logo 在 ±50px 内, 拒绝缓存坐标)
+        runtime_log::warn(&format!(
+            "[taskbar] 校验发现漂移: 模板 [{}] score={:.4} 缓存 ({},{}) → 实际 ({},{}) 漂移 ({}px,{}px) > ±{}",
+            best_name, max_val, x, y, global_x, global_y, dx, dy, VERIFY_PAD_PX
+        ));
+    }
+    Some((global_x, global_y, max_val))
 }
 
 // ==================== 彩色 CCOEFF_NORMED (v5.4.4 P1) ====================
@@ -524,9 +674,62 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
         Err(_) => None,
     };
     if let Some((x, y)) = cached {
-        runtime_log::info(&format!(
-            "[taskbar] 门卫: 用缓存坐标 ({},{}) 直接点击 (跳过全扫)", x, y
-        ));
+        // v5.6.0 (9/6 老板反馈"如果微信换了位置会点击错误, 点击到了其他图标"):
+        //   点击前先校验 logo 是否还在缓存坐标附近 (±VERIFY_PAD_PX 局部模板匹配)
+        //   校验命中 → 用**模板匹配的精确坐标**点 (不是缓存坐标, 避免累积误差)
+        //   校验失败 → 局部重扫 (find_wechat_taskbar_icon_in_range 已有, ~0.7s, 比全扫 4.6s 快)
+        //   局部重扫也失败 → 保留原重试逻辑 (1 次原地重试 + 全扫兜底)
+        let verified = verify_logo_at_cached_position(x, y);
+        match verified {
+            Some((vx, vy, vs)) => {
+                runtime_log::info(&format!(
+                    "[taskbar] 门卫: 校验通过 ✓ 用实测坐标 ({},{}) score={:.4} 点击 (旧缓存 ({},{}))",
+                    vx, vy, vs, x, y
+                ));
+                if try_click_and_verify(hwnd, vx, vy, FOREGROUND_VERIFY_MS, "校验后点击") {
+                    runtime_log::info(&format!(
+                        "[taskbar] 门卫: 校验后点击成功 ✓ ({})",
+                        x_ylabel(vx, vy)
+                    ));
+                    return Ok(());
+                }
+                // 校验通过但点击未生效 → 走原重试逻辑
+                runtime_log::warn("[taskbar] 门卫: 校验通过但点击未生效, 走原地重试");
+            }
+            None => {
+                // 校验失败 → 局部重扫 (老板原话: "微信换了位置会点击错误")
+                runtime_log::warn(&format!(
+                    "[taskbar] 门卫: 校验失败, 缓存 ({},{}) 附近无 logo → 局部重扫 ±{}px",
+                    x, y, 50
+                ));
+                match find_wechat_taskbar_icon_in_range(Some((
+                    (x - 50).max(0) as u32,
+                    (x + 50) as u32,
+                ))) {
+                    Ok(Some((nx, ny, ns))) => {
+                        runtime_log::info(&format!(
+                            "[taskbar] 门卫: 局部重扫发现新位置 ({},{}) score={:.4}",
+                            nx, ny, ns
+                        ));
+                        if try_click_and_verify(hwnd, nx, ny, FOREGROUND_VERIFY_MS, "局部重扫后") {
+                            // 局部重扫命中 → 更新缓存为新坐标 (避免下次又漂移)
+                            if let Ok(mut c) = ICON_CACHE.lock() {
+                                *c = Some((nx, ny));
+                            }
+                            return Ok(());
+                        }
+                        // 局部重扫命中但点击未生效 → 走原重试逻辑
+                        runtime_log::warn("[taskbar] 门卫: 局部重扫命中但点击未生效, 走原地重试");
+                    }
+                    Ok(None) => {
+                        runtime_log::warn("[taskbar] 门卫: 局部重扫未发现 logo, 走原重试逻辑");
+                    }
+                    Err(e) => {
+                        runtime_log::warn(&format!("[taskbar] 门卫: 局部重扫失败 ({}), 走原重试逻辑", e));
+                    }
+                }
+            }
+        }
 
         // P6 (老板 8/30 12:29 拍板修"问题 A"): 失败先原地重试, 不急着清缓存
         //   实测: 同样坐标第一次 800ms 超时, 第二次 447ms 就成功 → 坐标有效, 是还原慢。
@@ -929,5 +1132,23 @@ mod tests {
         // 这里只验证不 panic, 不验证结果正确性
         let _r = find_wechat_taskbar_icon_in_range(Some((0, 0)));  // 极小 x_range → 无匹配
         // 不论 Ok(None) 还是 Err, 都不应 panic
+    }
+
+    // v5.6.0 (9/6 老板 P0 修复): 任务栏漂移校验不 panic
+    //   缓存坐标越界 / 远离任务栏 → verify_logo_at_cached_position 应返 None (不 panic)
+    #[test]
+    fn test_verify_logo_at_cached_position_out_of_bounds_returns_none() {
+        // (0, 0) 远离任务栏, 应返 None
+        let r1 = verify_logo_at_cached_position(0, 0);
+        assert!(r1.is_none(), "(0,0) 远离任务栏应返 None, 实际 {:?}", r1);
+
+        // (-100, -100) 负坐标, 应返 None
+        let r2 = verify_logo_at_cached_position(-100, -100);
+        assert!(r2.is_none(), "(-100,-100) 负坐标应返 None, 实际 {:?}", r2);
+
+        // 极小范围裁剪 (任务栏位置 +50 px 偏移应足够让局部匹配失败)
+        let r3 = verify_logo_at_cached_position(100, 100);
+        // 任意结果都行, 关键是**不 panic**
+        let _ = r3;
     }
 }
