@@ -230,6 +230,103 @@ impl AiClient {
         s.personas = Some(p);
     }
 
+    /// v5.6.1 (老板 9/7 "基础人设是空的"): 出厂人设迁移。
+    ///   NSIS 升级对 persona.json 是 "改名备份→装新→还原旧文件" (installer.nsi 79-80/108-110),
+    ///   老装机位的 persona.json 永远停在出厂旧版: 新增 preset (weike_generic/microai_sales) 根本不存在,
+    ///   通用基础方案指向几十字的空壳副本 (pack_state.generic_persona=user_mtq1ynd8, 45 字)。
+    ///   启动时把出厂 preset (编译期内嵌 data/persona.json) 合并进本地:
+    ///   - 本地缺这个 id → 追加
+    ///   - 本地有但 system_prompt < 100 字 (空壳) → 用出厂版覆盖
+    ///   用户自定义 preset 一律不动; active 不改。
+    ///   随后修 pack_state.json: generic_persona 指向不存在的 id 或空壳 → 回 weike_generic。
+    pub fn persona_migrate_v561() {
+        let factory: PersonaStore = match serde_json::from_str(include_str!("../../data/persona.json")) {
+            Ok(v) => v,
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[persona] 出厂预设解析失败, 跳过迁移: {}", e));
+                return;
+            }
+        };
+        let mut store = PersonaStore::load();
+        let mut changed = 0usize;
+        // 9/6 精简时删除的出厂 preset, 老装机位还留着 → 清掉 (不碰用户自定义 user_*)
+        const DEPRECATED: [&str; 6] = [
+            "weike_ai",
+            "sales_assistant",
+            "sales_manager",
+            "auto_sales",
+            "slim_ecommerce",
+            "slim_onsite",
+        ];
+        let active_id = store.active.clone();
+        let before = store.presets.len();
+        store.presets.retain(|p| {
+            let keep = !(DEPRECATED.contains(&p.id.as_str()) && p.id != active_id);
+            if !keep {
+                changed += 1;
+            }
+            keep
+        });
+        if store.presets.len() != before {
+            crate::runtime_log::info(&format!(
+                "[persona] 迁移清理已废弃出厂预设 {} 个 ({} → {})",
+                before - store.presets.len(),
+                before,
+                store.presets.len()
+            ));
+        }
+        for fp in &factory.presets {
+            if fp.system_prompt.chars().count() < 100 {
+                continue;
+            }
+            match store.presets.iter_mut().find(|p| p.id == fp.id) {
+                Some(local) => {
+                    if local.system_prompt.chars().count() < 100 {
+                        local.system_prompt = fp.system_prompt.clone();
+                        changed += 1;
+                    }
+                }
+                None => {
+                    store.presets.push(fp.clone());
+                    changed += 1;
+                }
+            }
+        }
+        let weak = |id: &str| {
+            store
+                .presets
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.system_prompt.chars().count() < 100)
+                .unwrap_or(true)
+        };
+        let gs_path = crate::screenshot::data_path("pack_state.json");
+        if let Ok(txt) = std::fs::read_to_string(&gs_path) {
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                let gp = v
+                    .get("generic_persona")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if gp.is_empty() || weak(&gp) {
+                    v["generic_persona"] = serde_json::json!("weike_generic");
+                    if let Ok(s) = serde_json::to_string_pretty(&v) {
+                        if std::fs::write(&gs_path, s).is_ok() {
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if changed > 0 {
+            let path = crate::screenshot::data_path("persona.json");
+            if let Ok(s) = serde_json::to_string_pretty(&store) {
+                let _ = std::fs::write(&path, s);
+            }
+            crate::runtime_log::info(&format!("[persona] v5.6.1 出厂预设迁移完成 ({} 处修补)", changed));
+        }
+    }
+
     pub fn list_presets(&self) -> Vec<PersonaPreset> {
         let s = self.state.lock();
         s.personas.as_ref().map(|p| p.presets.clone()).unwrap_or_default()

@@ -1412,6 +1412,9 @@ fn apply_saved_geom(window: &tauri::WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // v5.6.1 (老板 9/7 "基础人设是空的"): 出厂人设迁移必须最先跑 —
+    //   AI_CLIENT 是 Lazy, 任何后续代码第一次碰它就会把 persona.json 灌进缓存
+    crate::ai::AiClient::persona_migrate_v561();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())  // A42: 升级场景 Toast 通知真人老板

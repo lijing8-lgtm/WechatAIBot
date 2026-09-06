@@ -2493,7 +2493,7 @@
             <div class="card card-select {p.active ? 'active' : ''}" style="cursor: default;">
               <div class="card-title">{p.name}</div>
               <div class="card-desc">{p.description}</div>
-              <div class="card-meta">{p.entry_count} 条 · 人设: {personaName(kbPackOverrides[p.industry] || p.persona_id) || "包内置"}</div>
+              <div class="card-meta">{p.entry_count} 条 · 人设: {personaName(kbPackOverrides[p.industry] || p.persona_id) || p.persona_name || "包内置"}</div>
               <div class="card-actions">
                 {#if p.active}
                   <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>
