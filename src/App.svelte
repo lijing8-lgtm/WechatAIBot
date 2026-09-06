@@ -252,10 +252,11 @@
   }
 
   // v3.1: 用户自定义人设编辑器
-  let personaEditing = $state(null);  // null | {id, name, scene, description, system_prompt, is_builtin, _copy?}
+  let personaEditing = $state(null);  // null | {id, name, scene, description, system_prompt, is_builtin, nickname, gender, birthday, hometown, _copy?}
   let personaNote = $state("");
   function openPersonaEditor(p, applyPack) {
-    personaEditing = { ...p, _applyPack: applyPack || null };
+    // v5.6.0 (9/6 老板拍板): 人设身份 4 字段 — 姓名/性别/生日/籍贯, 用户可编辑; 旧数据补空串
+    personaEditing = { nickname: "", gender: "", birthday: "", hometown: "", ...p, _applyPack: applyPack || null };
     personaNote = "";
   }
 
@@ -308,6 +309,7 @@
       description: "基于通用客服底稿修改",
       system_prompt: PERSONA_TEMPLATE,
       is_builtin: false,
+      nickname: "", gender: "", birthday: "", hometown: "",
       _applyPack: applyPack || null,
     };
     personaNote = "";
@@ -316,6 +318,7 @@
   // A18(老板 9/3 拍板): 复制任意人设(内置/行业套包)为自定义底稿 — "在已有基础上改"
   function copyPersona(p, applyPack) {
     personaEditing = {
+      nickname: "", gender: "", birthday: "", hometown: "",  // v5.6.0: 身份 4 字段兜底
       ...p,
       id: "user_" + Date.now().toString(36),
       name: p.name + "·副本",
@@ -2902,6 +2905,30 @@
         <div class="close-title">{personaEditing._copy ? '复制人设 (另存为自定义)' : '编辑自定义人设'}</div>
         <div style="display: flex; flex-direction: column; gap: 10px;">
           <input bind:value={personaEditing.name} placeholder="人设名称" />
+          <!-- v5.6.0 (9/6 老板拍板): 身份 4 字段 — 姓名/性别/生日/籍贯, 被问到时按此答, 留空=不透露 -->
+          <div class="identity-grid">
+            <div class="identity-field">
+              <label>姓名/称呼</label>
+              <input bind:value={personaEditing.nickname} placeholder="如: 小薇 / 王哥" />
+            </div>
+            <div class="identity-field">
+              <label>性别</label>
+              <select bind:value={personaEditing.gender}>
+                <option value="">不透露</option>
+                <option value="女">女</option>
+                <option value="男">男</option>
+              </select>
+            </div>
+            <div class="identity-field">
+              <label>生日</label>
+              <input bind:value={personaEditing.birthday} placeholder="如: 3月15日" />
+            </div>
+            <div class="identity-field">
+              <label>籍贯</label>
+              <input bind:value={personaEditing.hometown} placeholder="如: 四川成都" />
+            </div>
+          </div>
+          <div class="hint" style="margin: -4px 0 0;">客户问起时按上面设定回答；留空的项 AI 绝不编造，只说回头确认。没问不主动提。</div>
           <input bind:value={personaEditing.scene} placeholder="场景 (如: 销售 / 客服)" />
           <input bind:value={personaEditing.description} placeholder="一句话描述" />
           <textarea bind:value={personaEditing.system_prompt} rows="12" placeholder="系统提示词 (已预填通用客服底稿, 可自由修改)"></textarea>
@@ -3825,6 +3852,30 @@
 .plan-table .pt-dash { opacity: 0.35; }
 .plan-table tr.hot td { background: rgba(245, 166, 35, 0.07); }
 .plan-table tr.hot td.pt-cell.selected { background: var(--accent-dim); }
+
+/* v5.6.0 (9/6 老板拍板): 人设身份 4 字段编辑器 (姓名/性别/生日/籍贯) */
+.identity-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.identity-field { display: flex; flex-direction: column; gap: 4px; }
+.identity-field label {
+  font-size: 12px;
+  color: var(--text-secondary, #666);
+  font-weight: 500;
+}
+.identity-field input, .identity-field select {
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 13px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 8px;
+  background: var(--bg-card, #fff);
+  color: var(--text-1, #111827);
+  box-sizing: border-box;
+  width: 100%;
+}
 .buy-btn { margin-top: 16px; }
 .plans-tip {
   text-align: center; font-size: 12px; color: var(--text-tertiary, var(--text-3));

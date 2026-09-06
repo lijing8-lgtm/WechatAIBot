@@ -447,7 +447,10 @@ impl ReplyPipeline {
             // 读 persona.json 的 active 预设 system_prompt; 文件不存在则硬编码兜底
             crate::ai::AI_CLIENT.get_active_system_prompt_or_default()
         } else {
-            persona.to_string()
+            // v5.6.0 (9/6 老板拍板): 联系人定制的是语气/关系, "我是谁"(姓名/性别/生日/籍贯)
+            //   仍按全局人设答 — 追加身份块 (人设身份全空时返回空串, 零行为变化)
+            let idb = crate::ai::identity_block_of_active();
+            if idb.is_empty() { persona.to_string() } else { format!("{}\n{}", persona, idb.trim_start()) }
         };
         // P13-D (老板 8/30 22:21 拍板): 注入 chat 元信息 (今日/总条数 + 上次回复时间)
         // 生命周期: metadata 必须提到 block 外, 否则 &m 借用在 build_prompt_v2 调用结束后才释放

@@ -109,6 +109,55 @@ pub struct PersonaPreset {
     // v5.6.0 (9/6 老板反馈): 对话示例段 (3 条精选 Q+A + scene tag), 用于"看人设"弹层
     #[serde(default)]
     pub examples: Vec<crate::kb_pack::PersonaExample>,
+    // ===== v5.6.0 (9/6 老板拍板): 人设真实身份 4 字段 (拟人化答疑一致性) =====
+    // 用户在人设编辑器填, 调 LLM 时动态拼进系统提示词 (不落盘 system_prompt, 改填即生效)
+    #[serde(default)]
+    pub nickname: String,   // 对外称呼 (姓/名/店称呼, 如 "李婷" "小王" "婷姐"); 空=不透露
+    #[serde(default)]
+    pub gender: String,     // "女" / "男" / ""(不透露)
+    #[serde(default)]
+    pub birthday: String,   // "1995-03-15" 或 "3月15日"; 空=不透露
+    #[serde(default)]
+    pub hometown: String,   // 籍贯 "四川成都"; 空=不透露
+}
+
+/// v5.6.0 (9/6 老板拍板): 身份 4 字段 → 系统提示词注入块.
+/// 全空 → 返回空串 (老数据零行为变化, 不注入).
+/// 有填 → 注入"真实身份"块: 按设定答, 严禁编造, 没填的项被问到说"回头给您确认", 不主动推销隐私.
+pub fn identity_block(p: &PersonaPreset) -> String {    let nickname = p.nickname.trim();
+    let gender = p.gender.trim();
+    let birthday = p.birthday.trim();
+    let hometown = p.hometown.trim();
+    if nickname.is_empty() && gender.is_empty() && birthday.is_empty() && hometown.is_empty() {
+        return String::new();
+    }
+    let mut facts: Vec<String> = Vec::new();
+    if !nickname.is_empty() { facts.push(format!("姓名/称呼：{}", nickname)); }
+    if !gender.is_empty() { facts.push(format!("性别：{}", gender)); }
+    if !birthday.is_empty() { facts.push(format!("生日：{}", birthday)); }
+    if !hometown.is_empty() { facts.push(format!("籍贯：{}", hometown)); }
+    let mut unfilled: Vec<&str> = Vec::new();
+    if nickname.is_empty() { unfilled.push("姓名"); }
+    if gender.is_empty() { unfilled.push("性别"); }
+    if birthday.is_empty() { unfilled.push("生日"); }
+    if hometown.is_empty() { unfilled.push("籍贯"); }
+    let mut s = String::from("\n\n## 你的真实身份（用户设定的个人信息，聊天中涉及你个人的问题一律以此为准）\n");
+    s.push_str(&facts.join("\n"));
+    s.push_str("\n- 对方问你是不是机器人：你是老板本人/店里的接待，在微信上亲自回消息，不提 AI。\n");
+    s.push_str("- 涉及上面信息的问题按此答，一字不差；没设定");
+    if !unfilled.is_empty() {
+        s.push_str(&format!("（{}）", unfilled.join("、")));
+    }
+    s.push_str("的内容，一律说“这个我回头给您确认下”，严禁编造，也别说“没填/不想说”。\n");
+    s.push_str("- 对方没问你的个人信息，不主动交代。\n");
+    s
+}
+
+/// v5.6.0 (9/6 老板拍板): 当前 active 人设的身份块 (pipeline 白名单定制语气路径用 —
+/// 联系人级 persona 只改语气/关系, "我是谁"(姓名/性别/生日/籍贯)仍按全局人设答)
+pub fn identity_block_of_active() -> String {
+    let p = AI_CLIENT.active_persona();
+    identity_block(&p)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -138,7 +187,8 @@ impl PersonaStore {
     /// P11 (老板 8/30 16:14 拍板 B): 拿当前 active 预设的 system_prompt 文本
     /// 用于白名单条目 persona 字段为空时兜底, 给 LLM 完整约束
     pub fn get_active_system_prompt(&self) -> Option<String> {
-        self.get_active().map(|p| p.system_prompt.clone())
+        // v5.6.0 (9/6 老板拍板): 身份 4 字段 (姓名/性别/生日/籍贯) 动态拼入, 不落盘 system_prompt
+        self.get_active().map(|p| p.system_prompt.clone() + &identity_block(p))
     }
 }
 
@@ -199,6 +249,8 @@ impl AiClient {
                 system_prompt: "你是店里的接待, 帮老板看微信, 短句口语, 不发 emoji。".into(),
                 is_builtin: true,
                 examples: vec![],
+                // v5.6.0 (9/6): 身份 4 字段走 Default (空=不注入)
+                ..Default::default()
             })
     }
 
@@ -246,7 +298,8 @@ impl AiClient {
         }
         store.presets.retain(|p| p.id != id);
         if store.active == id {
-            store.active = "weike_ai".to_string();
+            // v5.6.0 (9/6 修复): weike_ai 已在人设精简时删除, 回退到实际存在的 microai_sales
+            store.active = "microai_sales".to_string();
         }
         let path = crate::screenshot::data_path("persona.json");
         let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
@@ -269,7 +322,7 @@ impl AiClient {
         let s = self.state.lock();
         if let Some(p) = &s.personas {
             if let Some(active) = p.get_active() {
-                return active.system_prompt.clone();
+                return active.system_prompt.clone() + &identity_block(active);
             }
         }
         // 状态里没有, 走一次盘
@@ -310,7 +363,9 @@ impl AiClient {
         let mut system = if !req.persona.trim().is_empty() && req.persona.len() > 50 {
             req.persona.clone()
         } else {
-            self.active_persona().system_prompt.clone()
+            // v5.6.0 (9/6 老板拍板): 兜底路径也拼身份 4 字段块 (姓名/性别/生日/籍贯)
+            let ap = self.active_persona();
+            ap.system_prompt.clone() + &identity_block(&ap)
         };
 
         // B1(老板 9/3 拍板): 标点/语气注入改函数化 + 语气词预算制, 详见 inject_style_rules
