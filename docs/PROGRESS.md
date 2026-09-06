@@ -97,3 +97,36 @@
 - [ ] 真机原地升级 (v5.6.0 运行中 → 退出 → 装 5.6.1): NSIS 逻辑已经沙箱验证, 只差在
   真装机位跑一次 (客户端在跑不能动, 由老板择时退出后安装, 或下轮授权后执行)。
 - [ ] 官网 zip / version.json / ECS 上传未做 (目标 P1-4 不含云端发布; 需要则下轮)。
+
+---
+
+## 2026-09-07 轮 3: P1-5 云端只读体检
+
+**做了什么** (全程只读: 未重启服务/未改账本/未动任何生产数据)
+
+1. 三服务探活: wechatbot-ai(6000) / wechatbot-auth(4460) / wechatbot-payment(4470)
+   systemd 全 active, 端口全 OPEN, HTTP 响应 4-5ms (404 on / = 无根路由, 正常)。
+2. 水位: 磁盘 21G/40G (57%, 余 17G); 内存 1787M/3499M (可用 1711M)。
+3. 备份验证: 生产库 weikeai_license (Users=1/Orders=6/Licenses=1/Referrals=0/Heartbeats=0)
+   现场 root mysqldump (1937B gz) → 下载本地存档
+   `tests/backups/weikeai_license_20260907.sql.gz` (SHA256 a9adf26014cd7bbc...) →
+   服务器影子库恢复 → **5/5 表行数对账一致** → 影子库已删除。
+
+**两个 P0 级基础设施发现 (修复涉及生产变更, 待老板拍板)**
+
+1. **微客AI 生产库没有任何每日备份**: cron (3:00/4:00) 只备 dingdong-server 的
+   dingdang_auth + aicheck 两库; weikeai_license 不在备份清单里。
+2. **现有每日备份全是 0 字节空壳**: /var/backups/dingdang_auth/ 近三天 gz 全部 0 字节。
+   根因: `dingdong_migrate` 用户权限不足 — 对 weikeai_license 无授权 (与本发现 1 相关),
+   且缺 PROCESS 权限导致 mysqldump 卡在 dump tablespaces (MySQL 8 行为), 管道 gzip
+   照样产出空文件, cron 不报错 (stderr 进了各自的 log)。
+   修法三选一: ① mysqldump 加 `--no-tablespaces` + 授权 weikeai_license SELECT
+   ② cron 改 root 跑 ③ 建专用备份用户最小授权。实测 `--no-tablespaces` 方案有效。
+
+**证据**
+
+- 探活/水位/对账输出: 本文件上文; 备份存档: tests/backups/weikeai_license_20260907.sql.gz
+
+**待老板**
+
+- [ ] 批准备份修复方案 (上面二选一/三选一), 批准后下轮落地 + 补 weikeai_license 进每日备份
