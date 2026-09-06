@@ -58,3 +58,42 @@
 
 - 无新增。fact_card A31 死代码修复会改变"学习资料提取"的可观察行为 (截断不再整块归零),
   属 bug 修复, 不改变任何拍板形态。
+
+---
+
+## 2026-09-07 轮 2: P1-4 安装链双验证 (v5.6.1 发布)
+
+**做了什么**
+
+1. 版本定版 5.6.1 (tauri.conf.json / Cargo.toml / installer.nsi APP_VERSION)。
+2. `build-msvc.ps1` 构建 release exe → 三重验证: mtime 09-07 05:04 (> commit 1724037) +
+   exe 内含新字面量 「拦截发送」/「发送库在册清单」/「5.6.1」 (防 stale 包铁律) +
+   SHA256 a91c1cfa8d847f34...
+3. NSIS 打包: `微客AI助手_5.6.1_x64-setup.exe` 38.18 MB, SHA256 **72e38a08a4721c64**...
+4. **全新装验证 PASS**: 静默 /S /D=C:\WechatAI-LocalTest → 装机位 exe 哈希 == 构建哈希;
+   data 树完整 (config/persona/kb_seed/kb_general/kb_auto/packs×6/models V6 ONNX/templates×4);
+   测试实例零残留 (老板真机实例 PID 28112 全程未动)。
+5. **覆盖升级模拟 PASS** (老板客户端正在运行, 原地升级须先退出 → 记待老板):
+   robocopy 真装机位 → 沙箱 C:\WechatAI-UpgradeSim → 记录 7 个数据文件哈希 →
+   静默升级 → 对账: kb_general/kb_auto/kb_pending/stats/rules/whitelist **6 文件字节级一致**;
+   persona.json 变更 = 升级后自启实例触发**设计内**运行时迁移 (version 1→2, 5 个出厂
+   preset 重写, 老板自定义人设 user_mtq4q44s active 保留, weike_generic 按设计移除);
+   exe 哈希 == 新构建 ✓; 无 .bak_upgrade 残留 ✓; industry_realestate.json 已清 ✓。
+6. 风险处置: /D 安装会劫持 HKCU InstallDir → 每轮测试后**还原注册表**指向真装机位
+   (实测两次劫持两次还原, 最终状态: InstallDir=C:\Users\Administrator\AppData\Local\WechatAIBot-Rust)。
+7. 固定入口覆盖: `D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe` ← 5.6.1 安装包
+   (SHA 两侧一致 72e38a08a4721c64)。
+8. 沙箱目录 (WechatAI-LocalTest / WechatAI-UpgradeSim) 已清理。
+
+**证据**
+
+- 安装包: D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe (SHA256 72e38a08a4721c64...)
+- 构建 exe: src-tauri/target/release/wechat-ai-bot.exe (SHA256 a91c1cfa8d847f34...)
+- 全新装/升级对账输出: 本文件上文记录 (哈希逐条)
+- git: 版本定版 + nsi bump commit
+
+**待老板**
+
+- [ ] 真机原地升级 (v5.6.0 运行中 → 退出 → 装 5.6.1): NSIS 逻辑已经沙箱验证, 只差在
+  真装机位跑一次 (客户端在跑不能动, 由老板择时退出后安装, 或下轮授权后执行)。
+- [ ] 官网 zip / version.json / ECS 上传未做 (目标 P1-4 不含云端发布; 需要则下轮)。
