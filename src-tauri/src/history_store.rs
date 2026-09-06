@@ -422,8 +422,10 @@ mod tests {
 
     #[test]
     fn test_extract_keywords() {
-        // 长度 2-12 区间
-        assert_eq!(extract_keywords("你好,世界"), vec!["你好".to_string(), "世界".to_string()]);
+        // 长度 2-12 区间 (提取内部用 HashSet, 顺序不保证 → 排序后比较)
+        let mut got = extract_keywords("你好,世界");
+        got.sort();
+        assert_eq!(got, vec!["世界".to_string(), "你好".to_string()]);
         // 过短 (1字) 过滤
         assert!(extract_keywords("a").is_empty());
         // 过长 (13字) 过滤

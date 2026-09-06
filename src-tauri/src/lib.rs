@@ -55,6 +55,8 @@ mod ime;
 pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
+#[cfg(test)]
+mod regression_tests; // v5.6.1 P0-2 (目标模式): mock 回归链路, scripts/run-tests.ps1 闸门
 
 // ==== 探针验收 API (examples/tsf_e2e_probe.rs 用, 生产逻辑原样透传, 不进安装包链路) ====
 pub fn ime_register_ensure() -> Result<crate::ime_register::RegOutcome, String> {
@@ -488,15 +490,49 @@ fn media_transcribe(media_b64: String, mime: String, prompt: String) -> Result<S
     crate::vision::transcribe_audio(&bytes, &mime, &prompt)
 }
 
+/// v5.6.1 P0-1 同类扫描修复: 直发命令末闸 — 前端 invoke 的图片/文件发送必须过
+/// 9/4 老板铁律的发送库末闸 (与 watcher 步骤9.5 同一闸刀): 只放行 data/media_send/
+/// 在册素材, 学习库/任意路径一律拒绝 (此前两个直发命令零校验, 绕过末闸直插当前聊天)。
+/// 接受绝对路径 (必须在数据目录内) 或相对路径 (data/ 起步); 返回归一化后的绝对路径。
+fn gate_sendable_path(path: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::Path::new(path);
+    let rel = if p.is_absolute() {
+        let data_dir = crate::screenshot::data_path("");
+        let rel = p
+            .strip_prefix(&data_dir)
+            .map_err(|_| format!("路径不在数据目录内, 拒绝发送: {}", path))?;
+        rel.to_string_lossy().to_string()
+    } else {
+        path.trim_start_matches("./").to_string()
+    };
+    if rel.contains("..") {
+        return Err(format!("路径含 '..' (防穿越), 拒绝发送: {}", path));
+    }
+    if !crate::media::is_sendable_ref(&rel) {
+        return Err(format!(
+            "素材不在发送库在册清单, 拒绝发送 (9/4 末闸铁律): {}",
+            path
+        ));
+    }
+    Ok(crate::screenshot::data_path(&rel))
+}
+
 #[tauri::command]
 fn send_image(path: String) -> Result<String, String> {
-    crate::input::send_image(&path)?;
+    let abs = gate_sendable_path(&path)?;
+    crate::input::send_image(&abs.to_string_lossy())?;
     Ok(format!("image sent: {}", path))
 }
 
 #[tauri::command]
 fn send_file(paths: Vec<String>) -> Result<String, String> {
-    let p: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+    // 先全量过闸, 再统一发送 (部分过闸部分拒绝 = 半途发送, 不允许)
+    let mut abs_all: Vec<String> = Vec::with_capacity(paths.len());
+    for p in &paths {
+        let abs = gate_sendable_path(p)?;
+        abs_all.push(abs.to_string_lossy().to_string());
+    }
+    let p: Vec<&str> = abs_all.iter().map(|s| s.as_str()).collect();
     crate::input::send_file(&p)?;
     Ok(format!("{} file(s) sent", p.len()))
 }
@@ -2011,4 +2047,31 @@ pub fn run() {
                 crate::runtime_log::info("[shutdown] 退出清理完成");
             }
         });
+}
+
+// ===== v5.6.1 P0-1 (老板目标模式 9/7): invoke 参数校验单测 (发送库末闸) =====
+#[cfg(test)]
+mod send_gate_tests {
+    use super::*;
+
+    #[test]
+    fn test_gate_rejects_absolute_path_outside_data_dir() {
+        // 系统目录任意 exe → 不在数据目录内, 必须拒绝
+        let r = gate_sendable_path(r"C:\Windows\System32\cmd.exe");
+        assert!(r.is_err(), "数据目录外路径必须拒绝: {:?}", r);
+    }
+
+    #[test]
+    fn test_gate_rejects_traversal() {
+        // 相对路径含 '..' → 防穿越拒绝 (在在册检查之前)
+        let r = gate_sendable_path("data/media_send/../../secret.txt");
+        assert!(r.is_err(), "含 '..' 路径必须拒绝: {:?}", r);
+    }
+
+    #[test]
+    fn test_gate_rejects_unregistered_send_library_item() {
+        // 路径在发送库目录内但不在册 (测试进程旁无 index.json) → 末闸拒绝
+        let r = gate_sendable_path("data/media_send/never_uploaded.png");
+        assert!(r.is_err(), "不在册素材必须拒绝: {:?}", r);
+    }
 }

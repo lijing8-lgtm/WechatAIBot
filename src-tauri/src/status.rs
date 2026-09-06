@@ -218,9 +218,13 @@ mod tests {
     #[test]
     fn history_capacity_limit() {
         STATUS.clear_history();
-        // 测试超过 100 条会丢最早的
+        // 测试超过 100 条会丢最早的。
+        // 注意: publish 有 E2 节流 (同 stage 5 秒内跳过), 旧测试连发 105 条 Replied
+        //   只会入历史 1 条。这里轮换其它测试不用的 stage, 相邻 publish stage 必不同
+        //   → 节流不触发, 纯测容量。
+        const CYCLE: [BotStage; 3] = [BotStage::ImageSent, BotStage::FileSent, BotStage::VoiceSent];
         for i in 0..105 {
-            STATUS.publish(BotStage::Replied, format!("chat{}", i), format!("msg{}", i));
+            STATUS.publish(CYCLE[i % 3].clone(), format!("chat{}", i), format!("msg{}", i));
         }
         let hist = STATUS.history_snapshot();
         assert_eq!(hist.len(), HISTORY_MAX);

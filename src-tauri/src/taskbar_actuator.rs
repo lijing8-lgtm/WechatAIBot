@@ -93,7 +93,23 @@ static ICON_CACHE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 /// 模板目录 (跟 unread_jumper.rs 约定一致: data/templates/)
 fn tpl_path(name: &str) -> PathBuf {
-    crate::screenshot::data_path(&format!("templates/{}", name))
+    templates_dir().join(name)
+}
+
+/// 模板目录解析。测试环境: 测试 exe 在 target/*/deps 下, 仓库模板不在旁边
+/// → cfg(test) 且目标不存在时回退仓库根 data/templates (生产不受影响: 装机位
+/// data/templates 由 NSIS 打包在 exe 旁)。
+fn templates_dir() -> PathBuf {
+    let p = crate::screenshot::data_path("templates");
+    if cfg!(test) && !p.exists() {
+        let alt = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join("templates");
+        if alt.exists() {
+            return alt;
+        }
+    }
+    p
 }
 
 /// P3: 预热扫描任务栏微信图标坐标 (登录后调, 后台线程不阻塞 UI)
@@ -832,8 +848,8 @@ fn load_taskbar_templates() -> Result<Vec<(String, RgbImage)>, String> {
     // v5.4.5 修复 (老板 8/31 00:27 反馈 "模板丢失了"):
     //   旧写法 tpl_path("").parent() → 错误抬高到 data\ 目录 (tpl_path("") 本身就是 templates 目录)
     //   日志铁证: 预热失败: 模板目录无 wechat_taskbar*.png: C:\WechatAI-Diag\data
-    //   正确: data_path("templates") 直接就是 templates 目录
-    let dir = crate::screenshot::data_path("templates");
+    //   正确: templates_dir() 直接就是 templates 目录
+    let dir = templates_dir();
     let mut names: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {

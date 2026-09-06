@@ -204,10 +204,11 @@ mod tests {
     fn text_differ_skip_short_lines() {
         let d = TextDiffer::new();
         let prev = None;
-        let cur = "hi\nhello\n";
+        let cur = "a\nhi\nhello\n";
         let new_lines = d.extract_new_lines(prev, cur);
-        // "hi" 长度 < 2, 跳过
-        assert_eq!(new_lines, vec!["hello"]);
+        // 长度闸按 UTF-8 字节数: len < 2 跳过 → 单字节 "a" 跳过, "hi" (2 字节) 保留
+        // (中文 1 字 = 3 字节, 永远不会被此闸误伤)
+        assert_eq!(new_lines, vec!["hi", "hello"]);
     }
 
     #[test]
@@ -233,19 +234,16 @@ mod tests {
     }
 
     #[test]
-    fn dedup_duplicate_within_60s_skip() {
+    fn dedup_zero_cooldown_allows_immediate_repeat() {
+        // 老板 8/30 P11-B + 9/2 零冷却铁律: CONTENT_TTL=0 / BUYER_COOLDOWN=0,
+        // 禁一切时间冷却, 100% 每条必回。本测试是拍板护栏: 若有人把 TTL/冷却改回正数即红。
         let f = DedupFilter::new();
         f.mark_replied("alice", Some("hello"));
-        // 同内容立即再发 → SkipDuplicate (TTL 60s)
-        assert_eq!(f.check("alice", "hello"), DedupResult::SkipDuplicate);
-    }
-
-    #[test]
-    fn dedup_cooldown_within_30s_skip() {
-        let f = DedupFilter::new();
+        // 同内容立即再问 → Allow (不再 SkipDuplicate)
+        assert_eq!(f.check("alice", "hello"), DedupResult::Allow);
+        // 不同内容连发 → Allow (不再 SkipCooldown)
         f.mark_replied("alice", Some("first message"));
-        // 不同内容, 但买家冷却 30s 内 → SkipCooldown
-        assert_eq!(f.check("alice", "second message"), DedupResult::SkipCooldown);
+        assert_eq!(f.check("alice", "second message"), DedupResult::Allow);
     }
 
     #[test]

@@ -1444,6 +1444,21 @@ fn process_one_round(
                 ));
             }
         }
+        // v5.6.1 P0-1 (老板目标模式): 发送前会话校验 — LLM 调用/首条延迟 (2~6s) 期间
+        //   老板手动点开另一会话, 窗口仍在前台 (send 步骤3 前台防线拦不住), 直接发 = 把
+        //   A 的回复打进 B 的聊天 (隐私事故)。重识别标题带, 与锚点不符 → 拦截发送。
+        //   拦截走 Err: 前端事件流可见, 且不会把内容写进 history (不对错误会话留回复记录)。
+        let now_title = reidentify_chat_title_band(hwnd, roi.left, roi.right);
+        if session_switched(&chat_title, &now_title) {
+            let msg = format!(
+                "[watcher] 步骤9 P0-1 会话拦截: 锚 '{}' → 现 '{}', 前端会话已切走, 拦截发送 (防串聊)",
+                chat_title, now_title
+            );
+            crate::runtime_log::warn(&msg);
+            crate::stats::record_session_guard();
+            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截发送 (防串聊)".to_string());
+            return Err("会话已切走, 已拦截发送".to_string());
+        }
         // v5.31 P1-4 重试逻辑抽成 send_with_retry (A27 拆条后每条气泡都要走一遍)
         send_with_retry(hwnd, bubble)?;
         // A27: 逐气泡登记 (回环加固 — OCR 下轮读到任一条都能被防线 2 剔除)
@@ -1457,7 +1472,18 @@ fn process_one_round(
     }
 
     // 9.5) 发送素材文件/图片 (老板 8/27 17:14+ 拍板: 素材 = AI 按需发给用户的文件)
+    //   v5.6.1 P0-1: 文字气泡发完后会话仍可能被切走, 素材同样要过会话校验 (每个素材前查一次)
     for mref in &media_refs {
+        let now_title = reidentify_chat_title_band(hwnd, roi.left, roi.right);
+        if session_switched(&chat_title, &now_title) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤9.5 P0-1 会话拦截: 锚 '{}' → 现 '{}', 拦截素材 {} (防串聊)",
+                chat_title, now_title, mref
+            ));
+            crate::stats::record_session_guard();
+            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截素材发送 (防串聊)".to_string());
+            return Err("会话已切走, 已拦截素材发送".to_string());
+        }
         // A33 双库末闸 (老板 9/4 拍板: 物理隔绝"学习素材误发客户", 绝对不允许发生):
         // 只放行发送库 (data/media_send/) 在册素材, 学习库/编造路径一律拦截
         if !crate::media::is_sendable_ref(mref) {
@@ -1709,10 +1735,82 @@ fn is_mentioned(blocks: &[OcrLine], my_nick: &str) -> bool {
     false
 }
 
+/// v5.6.1 P0-1 (老板目标模式 9/7): 会话切换判定 (纯函数, 可单测)
+///   锚点与当前标题都可识别 (非空非 '?') 且不相等 → 前端会话已被切走。
+///   锚点不可识别 (''/ '?') → 无法证明切走, 放行 (每条必回优先级更高);
+///   当前标题不可识别 (OCR 瞬时抖动) → 不判切走, 放行 (窗口级防线 = send 前台校验仍在)。
+/// P13-A (老板 8/30 拍板"发送前 OCR 二次校验取消") 不违背: 那条撤的是"校验消息新旧"
+///   (人类客服也回上一条话题); 这里只校验"会话身份", 不碰消息内容, 是 9/6 合并窗口
+///   会话锁定铁律 ("绝不跨会话串消息") 延伸到发送瞬间。
+fn session_switched(anchor: &str, current: &str) -> bool {
+    let a = anchor.trim();
+    let c = current.trim();
+    if a.is_empty() || a == "?" {
+        return false;
+    }
+    if c.is_empty() || c == "?" {
+        return false;
+    }
+    a != c
+}
+
+/// v5.6.1 P0-1: 发送前重识别当前会话标题 (轻量版 — 只 OCR 标题带 ~60 行, 不做整轮 OCR)
+///   坐标系: 子图 (x_sub, y_sub) → 原窗口 (x_sub + roi_left, y_sub + CHAT_TITLE_Y_TOP)
+///   失败 (截图/OCR 异常) 返回空串 = "当前不可识别" → session_switched 放行, 不吞回复
+fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i32) -> String {
+    let cap = match crate::capture::capture_window(hwnd) {
+        Ok(c) => c,
+        Err(_) => return String::new(),
+    };
+    let w = cap.width as i32;
+    const BAND_H: i32 = 60; // 标题带高度 (跟 process_one_round 步骤4 的 TITLE_BAND_H 同值: y 15..75)
+    let band_top = crate::roi_detector::CHAT_TITLE_Y_TOP;
+    let band_bot = band_top + BAND_H;
+    let band_w = roi_right - roi_left;
+    if band_w <= 0 {
+        return String::new();
+    }
+    let mut band = Vec::with_capacity((band_w * BAND_H * 3) as usize);
+    for y in band_top..band_bot.min(cap.height as i32) {
+        let row_start = ((y * w + roi_left) * 3) as usize;
+        let row_end = row_start + (band_w * 3) as usize;
+        if row_end > cap.bgr.len() {
+            return String::new();
+        }
+        band.extend_from_slice(&cap.bgr[row_start..row_end]);
+    }
+    let blocks = match crate::ocr::ocr_run(&band, band_w, band_bot.min(cap.height as i32) - band_top) {
+        Ok(b) => b,
+        Err(_) => return String::new(),
+    };
+    let x_left = crate::roi_detector::CHAT_TITLE_X_LEFT;
+    let x_right = w - crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET;
+    let nav: Vec<OcrLine> = blocks
+        .iter()
+        .map(|b| OcrLine {
+            text: b.text.clone(),
+            confidence: b.confidence,
+            x: b.x + roi_left,
+            y: b.y + band_top,
+            w: b.w,
+            h: b.h,
+        })
+        .filter(|b| {
+            b.y >= crate::roi_detector::CHAT_TITLE_Y_TOP
+                && b.y < crate::roi_detector::CHAT_TITLE_Y_BOTTOM
+                && b.x >= x_left
+                && b.x < x_right
+        })
+        .collect();
+    crate::whitelist::canonical_chat_title(&extract_chat_title(&nav, band_top))
+}
+
 /// 发送回复到微信输入框 (对标 alpha9 WechatDemoSender.SendTextAsync L142-217)
 /// 流程: 定位 input box → 点击 → 剪贴板 → Ctrl+V → Enter
 /// P13-A 已删 (老板 8/30 22:46 拍板): 发送前 OCR 二次校验取消
 ///   理由: 人类客服也这样 — 回复的是上一条问题, 新问题下一条继续回复 (事件驱动会触发第二次处理)
+///   v5.6.1 P0-1: 该拍板不覆盖"会话身份"校验 — 步骤9 每条气泡发送前由调用方
+///   verify_send_session 校验 chat_title 锚点 (只防串聊, 不校验消息新旧)
 fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     crate::runtime_log::info(&format!("[send] send_reply_to_wechat 内容长度={}", content.len()));
 
@@ -1846,13 +1944,15 @@ mod tests {
         // 构造: 白底图 + 对方灰色消息 (y=200) + 自己绿色消息 (y=300)
         // 自己: 绿底 BGR (155, 230, 165) → G > R+30 & G > B+20 & G > 200 → 排除
         // 对方: 灰底 BGR (250, 250, 250) → 保留
-        let w = 400;
+        // v5.6.1: 气泡画在 x>=CHAT_LIST_WIDTH(311) 右侧 — 老板 8/27 P0 左侧栏过滤会
+        //   拦掉旧测试画在 x=100..300 的气泡 (中心 200 < 311)
+        let w = 600;
         let h = 400;
         let mut bgr = vec![255u8; (w * h * 3) as usize]; // 白色背景
 
         // 画对方灰色气泡 (y=200 区域)
         for yy in 180..230 {
-            for xx in 100..300 {
+            for xx in 340..540 {
                 let idx = (yy * w + xx) as usize * 3;
                 bgr[idx] = 220;
                 bgr[idx + 1] = 220;
@@ -1861,7 +1961,7 @@ mod tests {
         }
         // 画自己绿色气泡 (y=300 区域)
         for yy in 280..330 {
-            for xx in 100..300 {
+            for xx in 340..540 {
                 let idx = (yy * w + xx) as usize * 3;
                 bgr[idx] = 155;
                 bgr[idx + 1] = 230;
@@ -1870,8 +1970,8 @@ mod tests {
         }
 
         let blocks = vec![
-            line("对方消息", 150, 205, 80, 20),
-            line("自己回复", 150, 305, 80, 20),
+            line("对方消息", 390, 205, 80, 20),
+            line("自己回复", 390, 305, 80, 20),
         ];
         let peer = extract_peer_latest_line(&blocks, &bgr, w, h, h);
         // 只应提取对方 (灰色, y=205)
@@ -1881,24 +1981,28 @@ mod tests {
     #[test]
     fn test_extract_peer_sorts_by_y_desc() {
         // 两条对方消息, Y 倒序 → 最新 (Y 大) 优先
-        let w = 400;
+        // v5.6.1: 气泡画在 x>=CHAT_LIST_WIDTH(311) 右侧 (同上)
+        let w = 600;
         let h = 400;
         let mut bgr = vec![255u8; (w * h * 3) as usize];
+        // 两条对方消息 y 差 = 25:
+        //   > 25 会触发"孤立时间戳"启发式 (top1 被当成时间戳降级), < 25 会触发同行合并;
+        //   恰好 25 两个分支都不进 → 纯测 Y 倒序取最新
         for yy in 100..150 {
-            for xx in 100..300 {
+            for xx in 340..540 {
                 let idx = (yy * w + xx) as usize * 3;
                 bgr[idx] = 220; bgr[idx+1] = 220; bgr[idx+2] = 220;
             }
         }
-        for yy in 200..250 {
-            for xx in 100..300 {
+        for yy in 125..175 {
+            for xx in 340..540 {
                 let idx = (yy * w + xx) as usize * 3;
                 bgr[idx] = 220; bgr[idx+1] = 220; bgr[idx+2] = 220;
             }
         }
         let blocks = vec![
-            line("旧消息", 150, 125, 60, 20),
-            line("新消息", 150, 225, 60, 20),
+            line("旧消息", 390, 125, 60, 20),
+            line("新消息", 390, 150, 60, 20),
         ];
         let peer = extract_peer_latest_line(&blocks, &bgr, w, h, h);
         assert_eq!(peer, "新消息");
@@ -1999,5 +2103,33 @@ mod tests {
         let out = pipeline_reason_zh(reason);
         // "冷却期内, 跳过" 是 hardcoded, 透传不替换
         assert_eq!(out, "冷却期内, 跳过");
+    }
+
+    // ===== v5.6.1 P0-1 (老板目标模式 9/7): 发送前会话校验 session_switched 单元测试 =====
+    #[test]
+    fn test_session_switched_same_title() {
+        assert!(!session_switched("李女士", "李女士"), "同会话不应判定切走");
+        assert!(!session_switched("老乡群(12)", "老乡群(12)"), "群名带人数同会话不判切走");
+        // trim 容错: OCR 常见首尾空白
+        assert!(!session_switched("李女士", " 李女士 "), "trim 后相同不判切走");
+    }
+
+    #[test]
+    fn test_session_switched_different_title() {
+        assert!(session_switched("李女士", "王先生"), "不同会话必须判切走 (防串聊核心场景)");
+        assert!(session_switched("李女士", "李女士2"), "不同名 (即使近似) 判切走");
+        assert!(session_switched("  李女士", "王先生  "), "trim 后仍不同判切走");
+    }
+
+    #[test]
+    fn test_session_switched_unreadable_fails_open() {
+        // 每条必回优先级高于防串聊: 任一侧不可识别 (''/ '?') 放行 (宁回错话题不吞回复)
+        assert!(!session_switched("李女士", ""), "当前标题空 (OCR 抖动) 放行");
+        assert!(!session_switched("李女士", "?"), "当前标题占位符放行");
+        assert!(!session_switched("", "王先生"), "锚点空 (vision 路径没拿到) 放行");
+        assert!(!session_switched("?", "王先生"), "锚点占位符放行");
+        assert!(!session_switched("", ""), "双侧空放行");
+        // 带空白字符的 '?' 也要识别为占位符
+        assert!(!session_switched("李女士", " ? "), "空白包裹的占位符放行");
     }
 }

@@ -41,6 +41,9 @@ pub struct DayStats {
     //   随 DayStats 按日清零; stats.json 落盘沿用现有链路
     #[serde(default)]
     pub kb_hit_map: std::collections::HashMap<String, u32>,
+    // v5.6.1 P0-1 (老板目标模式 9/7): 发送前会话校验拦截次数 (防串聊护栏触发计数)
+    #[serde(default)]
+    pub session_guards: u32,
 }
 
 /// 全局统计快照
@@ -180,6 +183,9 @@ pub fn today_kb_hit_map() -> Vec<(String, u32)> {
 }
 pub fn record_dead_loop() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dead_loops += 1; }
 pub fn record_blacklist_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.blacklist_skips += 1; }
+
+/// v5.6.1 P0-1: 发送前会话校验拦截计数 (防串聊护栏触发)
+pub fn record_session_guard() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.session_guards += 1; }
 
 /// M2: 计费口径回复计数 (limits.rs 周池/月池扣减依据); 今日已有条数供日防刷闸读
 pub fn record_llm_reply() {

@@ -174,8 +174,13 @@ fn extract_prompt(chunk: &str) -> String {
 /// 解析 LLM 输出为卡数组 (容错: fence 剥离 + 截取 [...] 区间)
 fn parse_cards(reply: &str, id_prefix: &str, source_ref: &str) -> Vec<FactCard> {
     let cleaned = crate::ai::strip_markdown_fence(reply);
+    // A31 真修 (v5.6.1 P0-2 测试暴露): 截断输出通常缺收口 ']' → rfind(']') = None,
+    //   旧代码此处直接 "无数组, 丢弃" 返回空, 下面的抢救逻辑是永远到不了的死代码。
+    //   现在: 有 '[' 无 ']' → 从 '[' 切到串尾交给下方抢救 (回退找最后一个 '}');
+    //   连 '[' 都没有才是真无数组。
     let json_str = match (cleaned.find('['), cleaned.rfind(']')) {
         (Some(a), Some(b)) if b > a => cleaned[a..=b].to_string(),
+        (Some(a), _) => cleaned[a..].to_string(),
         _ => {
             crate::runtime_log::warn(&format!("[fact_card] LLM 输出无数组, 丢弃 (前80字): {}", &cleaned.chars().take(80).collect::<String>()));
             return vec![];

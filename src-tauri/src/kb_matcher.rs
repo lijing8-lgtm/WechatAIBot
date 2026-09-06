@@ -293,11 +293,13 @@ mod tests {
     #[test]
     fn test_keyword_hit_priority() {
         // 老板拍板: 关键词命中是强匹配, 应直接采用 (L89-99)
+        // 注: 消息 "你好多少钱" (5 字) 命中的关键词是 "多少钱" (3 字, 5 <= 3*2=6)
+        //     → 走短消息纯命中路径 1.0, "价格" 不在消息里根本不会命中
         let entries = vec![entry(1, "多少钱", "99元", "价格,多少钱")];
         let r = KbMatcher::find_best(&entries, "你好多少钱", 0.7).unwrap();
         assert_eq!(r.reason, KbMatchReason::KeywordHit);
-        assert_eq!(r.score, KEYWORD_BASE_SCORE); // 0.9 (msg len=5 > kw len=2*2=4)
-        assert_eq!(r.matched_keyword, Some("价格".to_string()));
+        assert_eq!(r.score, KEYWORD_SHORT_SCORE);
+        assert_eq!(r.matched_keyword, Some("多少钱".to_string()));
     }
 
     #[test]

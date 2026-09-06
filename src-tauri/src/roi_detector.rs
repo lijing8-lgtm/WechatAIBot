@@ -148,11 +148,11 @@ mod tests {
 
     #[test]
     fn constants_are_correct() {
-        // 老板 8/15 01:19+ + 01:46+ 实测值不能动
+        // 老板 8/27 22:33+ 三图实测值 (v5.6.x 现行); 8/15 旧值 311/30/2 已废弃
         assert_eq!(INPUT_BOX_HEIGHT, 138);
-        assert_eq!(CHAT_LIST_WIDTH, 311);
-        assert_eq!(NAV_BAR_HEIGHT, 30);
-        assert_eq!(RIGHT_BORDER_WIDTH, 2);
+        assert_eq!(CHAT_LIST_WIDTH, 280);
+        assert_eq!(NAV_BAR_HEIGHT, 32);
+        assert_eq!(RIGHT_BORDER_WIDTH, 4);
         assert_eq!(BOTTOM_BORDER_HEIGHT, 5);
         // 老板 8/27 02:11+ 拍板 P2: 800x600 (保证联系人列可见 + chat content 够用)
         assert_eq!(MIN_WINDOW_WIDTH, 800);
@@ -162,24 +162,26 @@ mod tests {
     #[test]
     fn detects_hardcoded_roi() {
         // 老板机器 1236x916 窗口
+        // 公式: left=CHAT_LIST_WIDTH(280), top=NAV_BAR_HEIGHT(32), right=w-4,
+        //       ibb=h-5, bottom=ibb-138
         let gray = image::GrayImage::new(1236, 916);
         let roi = detect(&gray, None).expect("1236x916 >= 800x600");
-        assert_eq!(roi.left, 311);
-        assert_eq!(roi.top, 30);
-        assert_eq!(roi.right, 806);  // 916 - 110 (v5.40+: 旧 1234=1236-2, 老板 9/3 拍板缩右侧避 [×][□][─])
-        assert_eq!(roi.input_box_bottom_y, 911);  // 916 - 5
-        assert_eq!(roi.bottom, 773);  // 911 - 138
+        assert_eq!(roi.left, 280);
+        assert_eq!(roi.top, 32);
+        assert_eq!(roi.right, 1232); // 1236 - 4 (RIGHT_BORDER_WIDTH)
+        assert_eq!(roi.input_box_bottom_y, 911); // 916 - 5
+        assert_eq!(roi.bottom, 773); // 911 - 138
         assert_eq!(roi.method, "v11_hardcoded");
         assert_eq!(roi.confidence, 1.0);
     }
 
     #[test]
     fn detects_hardcoded_roi_1064_width() {
-        // v5.40+ (老板 9/3 17:42+ 拍板): 1064 宽窗口 roi.right = 954 (1064-110)
-        // 修复 log "群名(64)" OCR 末尾多 "目" 字 (右侧 [×][□][─] 被吃进 ROI)
+        // ROI 右边界 = 窗宽 - RIGHT_BORDER_WIDTH(4)。
+        // 注意: CHAT_TITLE_X_RIGHT_OFFSET(110) 只是标题 OCR 的 X 过滤, 不参与 ROI 计算
         let gray = image::GrayImage::new(1064, 916);
         let roi = detect(&gray, None).expect("1064x916 >= 800x600");
-        assert_eq!(roi.right, 954);  // 1064 - 110, 必须避开右侧三个窗口按钮
+        assert_eq!(roi.right, 1060); // 1064 - 4
     }
 
     #[test]
@@ -202,9 +204,9 @@ mod tests {
         // 800x600 边界应该 OK (>= MIN_WINDOW_WIDTH/HEIGHT)
         let gray = image::GrayImage::new(800, 600);
         let roi = detect(&gray, None).expect("800x600 >= MIN");
-        assert_eq!(roi.left, 311);
-        assert_eq!(roi.right, 798);  // 800 - 2
-        assert_eq!(roi.input_box_bottom_y, 595);  // 600 - 5
-        assert_eq!(roi.bottom, 457);  // 595 - 138
+        assert_eq!(roi.left, 280);
+        assert_eq!(roi.right, 796); // 800 - 4
+        assert_eq!(roi.input_box_bottom_y, 595); // 600 - 5
+        assert_eq!(roi.bottom, 457); // 595 - 138
     }
 }

@@ -331,7 +331,9 @@ mod tests {
         let s = build_request("abc", "你好");
         assert!(s.starts_with("{"));
         assert!(s.ends_with("}\n"));
-        assert!(s.contains("\"type\":\"submit\""));
+        // v5.5.5: type 必须是 "submitText" — 旧值 "submit" 会被 DLL 回 failed:protocolError
+        assert!(s.contains("\"type\":\"submitText\""));
+        assert!(!s.contains("\"type\":\"submit\"\""), "不得误匹配旧值");
         assert!(s.contains("\"protocolVersion\":1"));
         assert!(s.contains("\"sessionId\":\"abc\""));
         assert!(s.contains("\"text\":\"你好\""));
