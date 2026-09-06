@@ -516,6 +516,8 @@ fn process_one_round(
 ) -> Result<(String, String), String> {
     // A27: 记录本轮开始时刻 (秒回禁令用: 首条气泡发出时刻 - 本轮开始 ≥ 2s)
     let round_start = std::time::Instant::now();
+    // v5.6.0 (老板 9/6 拍板): 连发消息合并窗口的触发计数基线 (步骤6.5 用)
+    let fires_at_round_start = trigger_fires_total();
     // 2) v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一状态门卫 prepare_wechat_foreground
     //    激活不成功 → 中止本轮 (旧版"跳过激活继续"是乱点根源: 后续窗口内点击落到用户正在用的窗口上)
     crate::runtime_log::info("[watcher] 步骤2: prepare_wechat_foreground (统一门卫, 失败即中止)");
@@ -1158,6 +1160,104 @@ fn process_one_round(
 
     crate::runtime_log::info(&format!("[watcher] 步骤6: chat_title='{}' (v5.4.4 整图过滤, nav_blocks={} 个)", chat_title, nav_blocks.len()));
 
+    // 6.5) v5.6.0 (老板 9/6 拍板): 连发消息合并窗口
+    //   问题: 客户连发几条, AI 每条各开火一次 (回得比人快、比人碎)。
+    //     mpsc 串行队列保证"每条必回"但不会把"一波"合成"一条"。
+    //   做法: 本轮处理期间只要出现过新触发 (计数比轮初大), 就等 quiet 后重截图
+    //     + 重 OCR, 把 peer_latest/blocks/cap 换成最新 (多条堆叠时 pipeline TextDiffer
+    //     拼行逻辑自然接住)。循环直到安静或轮次上限 — 上限到了也回最新那条, 每条必回不吞不堆。
+    //   单条零延迟: 处理期间没有新触发, 本段一毫秒都不睡。
+    //   配置: config.json 顶层 "merge_window_ms" 覆盖 quiet 等待毫秒, 0 = 关闭; 缺省 1500。
+    {
+        const MERGE_QUIET_DEFAULT_MS: u64 = 1500;
+        const MERGE_MAX_ROUNDS: usize = 3;
+        let merge_ms = read_config_number("merge_window_ms").unwrap_or(MERGE_QUIET_DEFAULT_MS);
+        if merge_ms > 0 {
+            let mut merge_round: usize = 0;
+            let mut fires_seen = fires_at_round_start;
+            loop {
+                let fires_now = trigger_fires_total();
+                if fires_now <= fires_seen {
+                    break;
+                }
+                if merge_round >= MERGE_MAX_ROUNDS {
+                    crate::runtime_log::warn(&format!(
+                        "[watcher] 步骤6.5: 合并窗口到轮次上限 ({}), 按当前最新消息直接回复 (不吞不堆)",
+                        merge_round
+                    ));
+                    break;
+                }
+                merge_round += 1;
+                crate::runtime_log::info(&format!(
+                    "[watcher] 步骤6.5: 本轮处理期间检测到新触发 (+{}), 客户连发, 第 {} 轮等待 {}ms 看安静",
+                    fires_now - fires_seen,
+                    merge_round,
+                    merge_ms
+                ));
+                std::thread::sleep(std::time::Duration::from_millis(merge_ms));
+                // 重截图 + 重 OCR (跟步骤4同款 ROI 拼接), 取画面里最新的"对方一条"
+                let recapped = match crate::capture::capture_window(hwnd) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        crate::runtime_log::warn(&format!(
+                            "[watcher] 步骤6.5: 重截图失败 ({}), 按现有结果继续", e
+                        ));
+                        break;
+                    }
+                };
+                let mut new_roi_bgr: Vec<u8> = Vec::with_capacity((roi_w * ocr_h * 3) as usize);
+                for y in ocr_top..(ocr_top + TITLE_BAND_H).min(roi.bottom) {
+                    let rs = ((y * w + roi.left) * 3) as usize;
+                    new_roi_bgr.extend_from_slice(&recapped.bgr[rs..rs + (roi_w * 3) as usize]);
+                }
+                for y in split_y..roi.bottom {
+                    let rs = ((y * w + roi.left) * 3) as usize;
+                    new_roi_bgr.extend_from_slice(&recapped.bgr[rs..rs + (roi_w * 3) as usize]);
+                }
+                match crate::ocr::ocr_run(&new_roi_bgr, roi_w, ocr_h) {
+                    Ok(mut nb) => {
+                        for b in nb.iter_mut() {
+                            b.x += roi.left;
+                            b.y = if b.y < TITLE_BAND_H {
+                                b.y + ocr_top
+                            } else {
+                                b.y - TITLE_BAND_H + split_y
+                            };
+                        }
+                        let p2 = extract_peer_latest_line(&nb, &recapped.bgr, w, h, roi.bottom);
+                        if !p2.trim().is_empty() && p2.trim() != peer_latest.trim() {
+                            crate::runtime_log::info(&format!(
+                                "[watcher] 步骤6.5: peer_latest 更新 '{}' → '{}'",
+                                peer_latest, p2
+                            ));
+                            peer_latest = p2;
+                            blocks = nb;
+                            cap = recapped;
+                        } else if p2.trim().is_empty() && !peer_latest.trim().is_empty() {
+                            // 新一波以图片/表情包收尾: 文字路拿不到 → 保留原结果交给队列下一轮图片路
+                            crate::runtime_log::info("[watcher] 步骤6.5: 重 OCR 无对方文字 (可能图片消息), 按现有结果继续");
+                        } else {
+                            blocks = nb;
+                            cap = recapped;
+                        }
+                    }
+                    Err(e) => {
+                        crate::runtime_log::warn(&format!(
+                            "[watcher] 步骤6.5: 重 OCR 失败 ({}), 按现有结果继续", e
+                        ));
+                    }
+                }
+                fires_seen = fires_now;
+            }
+            if merge_round > 0 {
+                crate::runtime_log::info(&format!(
+                    "[watcher] 步骤6.5: 合并窗口结束 (等了 {} 轮), 最终 peer_latest='{}'",
+                    merge_round, peer_latest
+                ));
+            }
+        }
+    }
+
     // v5.17 (老板 8/31 18:10+ 拍板 B): OCR peer_latest vs 上次 LLM reply 比对剔除死循环
     //   sample_bubble_color 修了颜色判断 (v5.16), 但 OCR bbox 仍可能漏判 AI 自己的绿色气泡,
     //   runtime.log 18:08:28 实测: peer_latest='您好,有什么可以帮您?' (LLM 自己的回复)
@@ -1465,6 +1565,14 @@ fn read_config_bool(key: &str) -> Option<bool> {
         }
     }
     None
+}
+
+/// v5.6.0 (老板 9/6 拍板): 连发消息合并窗口配置读取 (config.json 顶层数字字段)
+fn read_config_number(key: &str) -> Option<u64> {
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    v.get(key).and_then(|x| x.as_u64())
 }
 
 fn pipeline_reason_zh(reason: &str) -> String {

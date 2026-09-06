@@ -625,6 +625,12 @@
   let rememberLogin = $state(true);        // 老板 8/26 拍板: 记住账号密码 30天 (默认勾选)
   let rememberDaysLeft = $state(0);        // 距到期天数 (仅显示用)
   let licenseActive = $state(false);        // 老板 8/26 12:59 拍板: 套餐激活状态 (false=AI走兜底)
+  // v5.6.0 (老板 9/6 拍板): 到期前提醒 — 已激活且剩余 ≤3 天时, 顶栏账号按钮转琥珀色 + 倒计时。
+  //   遵 8/28 16:25 拍板"主页不放横幅": 提醒只走账号按钮, 点按钮进账号页 (页内常驻购买/续费入口)
+  const trialSoon = $derived(
+    licenseActive && account && typeof account.days_left === "number" && account.days_left >= 0 && account.days_left <= 3
+  );
+  const trialSoonText = $derived(trialSoon ? (account.days_left === 0 ? "今日到期" : `${account.days_left} 天后到期`) : "");
   // 老板 8/28 12:00+ 拍板: 启动 10 分钟内不查授权/不显示横幅 (避免云端 verify 启动期失败误报)
   const APP_STARTED_AT = Date.now();
   const LICENSE_GRACE_MS = 10 * 60 * 1000;  // 10 分钟静默期
@@ -1834,11 +1840,12 @@
           class:badge-active={licenseActive}
           class:badge-inactive={!licenseActive}
           onclick={() => { page = "account"; }}
-          title={licenseActive ? "账号 (已激活)" : "账号 (未激活)"}
+          title={licenseActive ? (trialSoon ? `套餐${trialSoonText}, 点击续费` : "账号 (已激活)") : "账号 (未激活)"}
+          class:badge-soon={trialSoon}
         >
           账号
           <span class="badge-status-dot"></span>
-          <span class="badge-status-text">{licenseActive ? "已激活" : "未激活"}</span>
+          <span class="badge-status-text">{licenseActive ? (trialSoon ? `已激活 · ${trialSoonText}` : "已激活") : "未激活"}</span>
         </button>
         <button class="badge-logout" onclick={doLogout} title="退出登录">×</button>
       </div>
@@ -4748,6 +4755,13 @@
     border-color: color-mix(in srgb, var(--warn) 40%, transparent);
   }
   .badge-account-btn.badge-inactive:hover { background: var(--warn); color: #fff; }
+  /* v5.6.0 (老板 9/6 拍板): 到期前提醒 — 已激活但剩余 ≤3 天时账号按钮转琥珀色。
+     双类 .badge-active.badge-soon 提优先级压过 badge-active 及其 hover; 主页不放横幅 (遵 8/28 拍板) */
+  .badge-account-btn.badge-active.badge-soon {
+    background: var(--warn-dim); color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  }
+  .badge-account-btn.badge-active.badge-soon:hover { background: var(--warn); color: #fff; }
 
   /* 状态灯 (呼吸) */
   .status-dot.kind-working, .dot.kind-working { background: var(--accent); animation: pulse 1s infinite; }
