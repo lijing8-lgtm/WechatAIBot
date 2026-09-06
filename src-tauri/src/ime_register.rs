@@ -235,17 +235,23 @@ fn spawn_elevated_regsvr32(dll: &PathBuf) -> Result<(), String> {
 pub fn boot_register() {
     let _ = std::thread::Builder::new()
         .name("ime-register".into())
-        .spawn(|| match ensure_registered() {
-            Ok(RegOutcome::AlreadyOk) => {}
-            Ok(RegOutcome::NewlyRegistered) => {
-                crate::runtime_log::warn(
-                    "[ime-reg] 「微客 AI 输入」输入法已注册 (per-user) — TSF 键盘通道可用",
-                );
-            }
-            Err(e) => {
-                crate::runtime_log::warn(&format!(
-                    "[ime-reg] 输入法注册失败: {e} → 发送走剪贴板兜底"
-                ));
+        .spawn(|| {
+            // v5.6.0 (9/6): 延迟 30s 再注册 — 老板机装 OPENLESS 语言输入法, 注册瞬间会被其
+            //   检测到新 TSF 组件广播 → 触发语音输入自动开启 (弹录音体验差).
+            //   等 exe 启动后用户焦点离开安装程序 30s+ 再注册, OPENLESS 已无即时响应窗口.
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            match ensure_registered() {
+                Ok(RegOutcome::AlreadyOk) => {}
+                Ok(RegOutcome::NewlyRegistered) => {
+                    crate::runtime_log::warn(
+                        "[ime-reg] 「微客 AI 输入」输入法已注册 (per-user) — TSF 键盘通道可用",
+                    );
+                }
+                Err(e) => {
+                    crate::runtime_log::warn(&format!(
+                        "[ime-reg] 输入法注册失败: {e} → 发送走剪贴板兜底"
+                    ));
+                }
             }
         });
 }

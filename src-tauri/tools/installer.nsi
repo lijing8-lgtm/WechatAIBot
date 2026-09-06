@@ -60,8 +60,9 @@ Section "${APP_NAME} (必须)" SecMain
   File "${STAGING_DIR}\WebView2Loader.dll"
   File "${STAGING_DIR}\WechatAIBot.IME.dll"
   File "${STAGING_DIR}\WechatAIBotIme64.dll"
-  ; v5.5.5: 注册「微客 AI 输入」TSF 输入法 (per-user HKCU; 应用首启 ime_register 自愈注册双保险)
-  ExecWait '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\WechatAIBotIme64.dll"'
+  ; v5.6.0 (9/6): 不在安装期间 regsvr32 注册 TSF — 老板机装 OPENLESS 语言输入法, 注册瞬间被 OPENLESS
+  ;   检测到新 TSF 组件, 触发其语音输入自动开启 (弹录音), 影响体验. 改为 exe 首次启动后由 ime_register::boot_register
+  ;   后台线程静默注册 (不影响功能, 客户首次需要打字时已生效)
 
   ; === data\ 整树 (强制包含 OCR 模组 + config + persona + whitelist + kb_seed + 模板) ===
   ; 老板 9/6 上市审计必修2: 升级保留客户自有数据 — config (登录会话/auth_jwt/remember) +
