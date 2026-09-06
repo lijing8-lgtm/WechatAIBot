@@ -21,9 +21,11 @@ Unicode True
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUTPUT_EXE}"
-InstallDir "$PROGRAMFILES\WechatAIBot-Rust"
-InstallDirRegKey HKLM "Software\WechatAIBot-Rust" "InstallDir"
-RequestExecutionLevel admin
+; v5.6.0 (9/6): InstallDir 改 LOCALAPPDATA (HKCU 写不需 admin, 客户机无管理员也能装)
+;   配套 RequestExecutionLevel=user, HKLM 注册表键全部改 HKCU
+InstallDir "$LOCALAPPDATA\WechatAIBot-Rust"
+InstallDirRegKey HKCU "Software\微客AI助手" "InstallDir"
+RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
 
@@ -36,7 +38,8 @@ ShowUninstDetails show
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "${APP_NAME} 安装完成"
-!define MUI_FINISHPAGE_TEXT "已安装到 $INSTDIR$\r$\n如需卸载, 控制面板 → 程序与功能 → WechatAIBot-Rust"
+; v5.6.0 (9/6): 装完自动启动 (ExecShell), FINISH 提示同步说明
+!define MUI_FINISHPAGE_TEXT "已安装到 $INSTDIR$\r$\n应用正在自动启动...$\r$\n如未弹出, 双击桌面「${APP_NAME}」图标$\r$\n如需卸载, 控制面板 → 程序与功能 → ${APP_NAME}"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -83,14 +86,14 @@ Section "${APP_NAME} (必须)" SecMain
     Delete "$INSTDIR\data\persona.json"
     Rename "$INSTDIR\data\persona.json.bak_upgrade" "$INSTDIR\data\persona.json"
 
-  ; === 写注册表 (卸载用) ===
-  WriteRegStr HKLM "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "Software\${APP_NAME}" "Version" "${APP_VERSION}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayVersion" "${APP_VERSION}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "Publisher" "${APP_PUBLISHER}"
+  ; === 写注册表 (卸载用; v5.6.0 HKCU 写不需 admin) ===
+  WriteRegStr HKCU "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "Software\${APP_NAME}" "Version" "${APP_VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "Publisher" "${APP_PUBLISHER}"
 
   ; === 生成 Uninstall.exe ===
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -100,6 +103,19 @@ Section "${APP_NAME} (必须)" SecMain
   CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0 SW_SHOWNORMAL
+
+  ; === v5.6.0 (9/6): 装完自动启动 (HKCU 模式不需 UAC, ExecShell 即可) ===
+  ;   老板 9/6 反馈"装完就不见了"根因: 没装完启动逻辑, 桌面 lnk 路径还可能指空
+  ExecShell "" "$INSTDIR\${APP_EXE}"
+
+  ; === v5.6.0 (9/6): 老 v5.6.0 路径自动清理 (HKLM HKCU 双清) ===
+  ;   老板机器上可能残留 C:\Program Files\WechatAIBot-Rust (UAC 静默拒绝时建到一半)
+  ;   + HKLM 旧键 (NSIS 在 admin 提权被拒时也可能部分写入)
+  ;   一次过的迁移, 客户无感知
+  IfFileExists "$PROGRAMFILES\WechatAIBot-Rust\${APP_EXE}" 0 +3
+    RMDir /r "$PROGRAMFILES\WechatAIBot-Rust"
+    DeleteRegKey HKLM "Software\微客AI助手"
+    DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\微客AI助手"
 SectionEnd
 
 ; ==== 卸载 Section ====
@@ -118,12 +134,15 @@ Section "Uninstall"
   Delete "$INSTDIR\WechatAIBotIme64.dll"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  ; 删注册表
-  DeleteRegKey HKLM "Software\${APP_NAME}"
-  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+  ; 删注册表 (v5.6.0 HKCU 主路径 + HKLM 老路径双清)
+  DeleteRegKey HKCU "Software\${APP_NAME}"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
   ; 旧版(<=v5.4.5)英文名清理 (老板 9/1 21:45 拍板: 产品名 微客AI助手)
   DeleteRegKey HKLM "Software\WechatAIBot-Rust"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\WechatAIBot-Rust"
+  ; v5.6.0 之前可能有 HKLM HKCU 双注册表键残留 (admin 提权装过又 user 装过), 都清
+  DeleteRegKey HKLM "Software\微客AI助手"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\微客AI助手"
   ; 删快捷方式
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$DESKTOP\WechatAIBot-Rust.lnk"

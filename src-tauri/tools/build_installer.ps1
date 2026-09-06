@@ -115,4 +115,5 @@ Write-Host '[OK] installer built:'
 Write-Host ('   ' + $OutputExe + ' (' + $size + ' MB)')
 Write-Host ''
 Write-Host 'Next: silent install test'
-Write-Host ('   Start-Process -FilePath ''' + $OutputExe + ''' -ArgumentList ''/S'',''/D=C:\Program Files\WechatAIBot-Rust'' -PassThru -Wait')
+Write-Host ('   Start-Process -FilePath ''' + $OutputExe + ''' -ArgumentList ''/S'',''/D=C:\WechatAI-LocalTest'' -PassThru -Wait')
+Write-Host ('   (v5.6.0: InstallDir 改 $LOCALAPPDATA, HKCU 模式不需 UAC, 客户机无管理员也能装)')
