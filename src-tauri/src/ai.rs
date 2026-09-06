@@ -106,6 +106,9 @@ pub struct PersonaPreset {
     // v3.1 老板 8/28 拍"完整全部执行并检验": 区分内置 vs 用户自定义
     #[serde(default)]
     pub is_builtin: bool,
+    // v5.6.0 (9/6 老板反馈): 对话示例段 (3 条精选 Q+A + scene tag), 用于"看人设"弹层
+    #[serde(default)]
+    pub examples: Vec<crate::kb_pack::PersonaExample>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -195,6 +198,7 @@ impl AiClient {
                 // A26(老板 9/3 拍板 A+B) 补: 去"AI 客服"自称 + 与全局禁 emoji 对齐
                 system_prompt: "你是店里的接待, 帮老板看微信, 短句口语, 不发 emoji。".into(),
                 is_builtin: true,
+                examples: vec![],
             })
     }
 

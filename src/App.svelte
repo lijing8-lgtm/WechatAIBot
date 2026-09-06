@@ -103,12 +103,19 @@
     }
   }
   let personas = $state([]);
+  // v5.6.0 (9/6 老板反馈): 通用接待人设的对话示例 (从 personas 派生, 默认无示例时为空)
+  let weikeGenericExamples = $derived.by(() => {
+    const p = personas.find(p => p.id === "weike_generic");
+    return (p && Array.isArray(p.examples)) ? p.examples : [];
+  });
   let activePersona = $state(null);
   let kbGeneral = $state([]);
   let kbAuto = $state([]);
   // A16(老板 9/3): 内置 KB 分组已移除, 资料页 = 行业套包 + AI 建议 + 手动/auto KB
   // 行业套包条目编辑器 (null=收起; {industry, name, entries, note})
   let packEditor = $state(null);
+  // v5.6.0 (9/6 老板反馈): 方案卡"看人设"弹层 — 展示精选对话示例, 不空话不泄露 prompt
+  let personaExamplesDlg = $state(null);  // null | {name, examples:[{scene,q,a}], persona_name}
   // 行业套包 (kb_pack): 列表完全由 kb_pack_list_available 驱动, 前端不硬编码行业
   let kbPacks = $state([]);                  // PackMeta[] {industry,name,description,entry_count,has_persona,persona_id,persona_name,active}
   let kbPackBusy = $state(false);            // apply/unload 进行中 (按钮禁用态)
@@ -2424,6 +2431,9 @@
                 </button>
               {/if}
               <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "generic", picking: false }}>人设 ▾</button>
+              {#if weikeGenericExamples.length > 0}
+                <button class="btn btn-secondary btn-sm" onclick={() => personaExamplesDlg = { name: "通用基础方案", persona_name: "通用接待", examples: weikeGenericExamples }}>看人设</button>
+              {/if}
             </div>
           </div>
           {#each kbPacks as p (p.industry)}
@@ -2441,6 +2451,9 @@
                 {/if}
                 <button class="btn btn-secondary btn-sm" onclick={() => openPackEditor(p)}>条目管理</button>
                 <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "industry", industry: p.industry, picking: false }}>人设 ▾</button>
+                {#if p.persona_examples && p.persona_examples.length > 0}
+                  <button class="btn btn-secondary btn-sm" onclick={() => personaExamplesDlg = { name: p.name, persona_name: p.persona_name, examples: p.persona_examples }}>看人设</button>
+                {/if}
               </div>
             </div>
           {/each}
@@ -2956,6 +2969,33 @@
         {/if}
         <div class="hint" style="margin-top: 8px;">
           启用方案时话术与人设一并切换；换过的风格跟方案走（重启保留）。
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v5.6.0 (9/6 老板反馈): "看人设" 弹层 — 展示精选对话示例, 不空话不泄露系统提示词 -->
+  {#if personaExamplesDlg}
+    <div class="close-overlay" onclick={() => personaExamplesDlg = null}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(720px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
+        <div class="close-title">看人设 — {personaExamplesDlg.persona_name || personaExamplesDlg.name}</div>
+        <div class="hint" style="margin-bottom: 12px;">
+          这是 AI 在真实场景下会怎么说话的 3 个例子, 都是从这个套包现有条目里直接抽的.
+          <br/>看效果比看一句"专业可靠"实在.
+        </div>
+        <div style="overflow-y: auto; flex: 1; padding-right: 6px;">
+          {#each personaExamplesDlg.examples as ex, i (i)}
+            <div class="card" style="margin-bottom: 10px;">
+              <div class="card-title" style="font-size: 13px;">
+                场景 {i + 1}: <span style="color: var(--accent);">{ex.scene}</span>
+              </div>
+              <div class="kb-q" style="margin-top: 6px;">客户问: {ex.q}</div>
+              <div class="kb-a" style="margin-top: 4px;">AI 回: {ex.a}</div>
+            </div>
+          {/each}
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-secondary" onclick={() => personaExamplesDlg = null}>关闭</button>
         </div>
       </div>
     </div>

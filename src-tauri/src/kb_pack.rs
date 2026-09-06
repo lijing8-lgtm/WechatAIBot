@@ -56,7 +56,16 @@ pub struct PackMeta {
     pub has_persona: bool,
     pub persona_id: Option<String>,   // A19: 包内置人设 id (无则 None)
     pub persona_name: Option<String>, // A19: 包内置人设名
+    pub persona_examples: Vec<PersonaExample>, // v5.6.0 (9/6 老板反馈): 对话示例 (3 条精选 Q+A) 替代空描述
     pub active: bool,
+}
+
+/// 精选对话示例 (v5.6.0): 方案卡/资料页"看人设"用
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PersonaExample {
+    pub scene: String, // 场景标签 (如 "议价底线" "破损兜底")
+    pub q: String,      // 客户问题
+    pub a: String,      // AI 回答
 }
 
 // ====== 内存容器 (参照 kb.rs:60 写法) ======
@@ -98,6 +107,14 @@ pub(crate) fn parse_pack(text: &str) -> Result<IndustryPackFile, String> {
 }
 
 fn meta_of(pack: &IndustryPackFile, active: Option<&str>) -> PackMeta {
+    // examples 是 #[serde(default)] Vec, 不是 Option. 直接以空 Vec 兜底
+    let examples: Vec<PersonaExample> = pack.persona.as_ref()
+        .map(|p| p.examples.iter().map(|e| PersonaExample {
+            scene: e.scene.clone(),
+            q: e.q.clone(),
+            a: e.a.clone(),
+        }).collect())
+        .unwrap_or_default();
     PackMeta {
         industry: pack.industry.clone(),
         name: pack.name.clone(),
@@ -106,6 +123,7 @@ fn meta_of(pack: &IndustryPackFile, active: Option<&str>) -> PackMeta {
         has_persona: pack.persona.is_some(),
         persona_id: pack.persona.as_ref().map(|p| p.id.clone()),
         persona_name: pack.persona.as_ref().map(|p| p.name.clone()),
+        persona_examples: examples,
         active: active == Some(pack.industry.as_str()),
     }
 }
