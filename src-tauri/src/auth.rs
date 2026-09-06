@@ -92,7 +92,9 @@ impl AuthConfig {
             // v5.42+ (老板 9/3 17:55+ 拍板): credentials 字段从 auth 子对象读, 旧版写进了 ai 但启动也读 ai → ai 被反复覆写, phone/password 从来没真存过
             //   兼容回退: 老用户 ai 里若残留 phone/password 字段也读一次, 保证老数据不被丢
             phone: g_str(auth, "phone").or_else(|| g_str(ai, "phone")).unwrap_or_default(),
-            password: g_str(auth, "password").or_else(|| g_str(ai, "password")).unwrap_or_default(),
+            // v5.6.0 (老板 9/6 拍板): 记住密码 DPAPI 加密存储 — 磁盘上是 "dpapi:<b64>",
+            //   载入内存即解密 (明文只活在进程内); 老明文无前缀原样通过, 下次保存自动迁移
+            password: dpapi_unprotect(&g_str(auth, "password").or_else(|| g_str(ai, "password")).unwrap_or_default()),
             license_key: g_str(ai, "license_key").unwrap_or_default(),
             hwid: g_str(ai, "hwid").unwrap_or_default(),
             auth_jwt: g_str(auth, "auth_jwt").or_else(|| g_str(ai, "auth_jwt")).unwrap_or_default(),
@@ -590,13 +592,102 @@ pub fn auth_status() -> Value {
 
 /// 保存登录凭证 (老板 8/26 拍板: 可选记住账号密码 30天)
 /// 修复 2026-08-26 老板拍板: 拆分嵌套锁 — 闭包内 lock 会 deadlock
+// ===== v5.6.0 (老板 9/6 拍板): 记住密码 DPAPI 加密存储 =====
+// 磁盘格式: "dpapi:<base64(CryptProtectData)>" — Windows CurrentUser 作用域,
+//   同机同 Windows 账号才可解 (拷 config.json 到别的机器 = 废数据)。
+// 兼容: 老明文无前缀原样通过, 用户下次登录保存时自动迁移为加密。
+use base64::Engine as _;
+
+const DPAPI_PREFIX: &str = "dpapi:";
+
+/// 明文 → "dpapi:<b64>"; 加密失败 (极端) 退回明文存储, 绝不阻断登录主链
+pub fn dpapi_protect(plain: &str) -> String {
+    if plain.is_empty() {
+        return String::new();
+    }
+    use windows::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    unsafe {
+        let mut input = plain.as_bytes().to_vec();
+        let data_in = CRYPT_INTEGER_BLOB {
+            cbData: input.len() as u32,
+            pbData: input.as_mut_ptr(),
+        };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        let r = CryptProtectData(
+            &data_in,
+            windows::core::w!("weikeai-auth"),
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        );
+        if r.is_err() || out.pbData.is_null() || out.cbData == 0 {
+            crate::runtime_log::warn("[auth] DPAPI protect 失败 → 密码退回明文存储 (兼容)");
+            return plain.to_string();
+        }
+        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let _ = windows::Win32::Foundation::LocalFree(
+            windows::Win32::Foundation::HLOCAL(out.pbData.cast()),
+        );
+        format!("{DPAPI_PREFIX}{b64}")
+    }
+}
+
+/// "dpapi:<b64>" → 明文; 无前缀 (老明文) 原样返回; 解密失败 (换机/换账号) → 空 = 未记住
+pub fn dpapi_unprotect(stored: &str) -> String {
+    if stored.is_empty() {
+        return String::new();
+    }
+    let Some(b64) = stored.strip_prefix(DPAPI_PREFIX) else {
+        return stored.to_string();
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+        return String::new();
+    };
+    use windows::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    unsafe {
+        let mut input = bytes;
+        let data_in = CRYPT_INTEGER_BLOB {
+            cbData: input.len() as u32,
+            pbData: input.as_mut_ptr(),
+        };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        let r = CryptUnprotectData(
+            &data_in,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        );
+        if r.is_err() || out.pbData.is_null() || out.cbData == 0 {
+            crate::runtime_log::warn("[auth] DPAPI unprotect 失败 (换机/换 Windows 账号?) → 记住密码视为未存");
+            return String::new();
+        }
+        let s = String::from_utf8_lossy(std::slice::from_raw_parts(out.pbData, out.cbData as usize))
+            .into_owned();
+        let _ = windows::Win32::Foundation::LocalFree(
+            windows::Win32::Foundation::HLOCAL(out.pbData.cast()),
+        );
+        s
+    }
+}
+
 pub fn save_credentials(phone: &str, password: Option<&str>) -> Result<(), String> {
     // v5.42+ (老板 9/3 17:55+ 拍板): 改用 auth 子对象写盘, 旧 write_field_to_config 把 phone 写进了 ai 对象 (没人读, 所以 config.json 永远没 credentials)
+    // v5.6.0 (老板 9/6 拍板): 密码 DPAPI 加密落盘 (CurrentUser 作用域, 换机/换 Windows 账号不可解), 内存仍持明文供登录链使用
     let _ = write_auth_field_to_config("phone", phone);
     let (stored_pwd, remember_until) = match password {
         Some(p) if !p.is_empty() => {
             let until = now_unix() + 30 * 24 * 3600; // 30 天后过期
-            let _ = write_auth_field_to_config("password", p);
+            let _ = write_auth_field_to_config("password", &dpapi_protect(p));
             let _ = write_auth_field_to_config_int("remember_until", until);
             (p.to_string(), until)
         }
@@ -881,5 +972,26 @@ mod tests {
         let h = generate_hwid();
         assert_eq!(h.len(), 16);
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}
+#[cfg(test)]
+mod dpapi_tests {
+    use super::*;
+
+    #[test]
+    fn dpapi_roundtrip() {
+        let secret = "lijing1005";
+        let stored = dpapi_protect(secret);
+        assert!(stored.starts_with("dpapi:"), "存储格式应带 dpapi: 前缀, got: {stored}");
+        assert!(!stored.contains(secret), "密文不得包含明文片段");
+        assert_eq!(dpapi_unprotect(&stored), secret, "roundtrip 必须还原明文");
+    }
+
+    #[test]
+    fn dpapi_legacy_plaintext_passthrough() {
+        // 老明文无前缀 → 原样通过 (兼容存量 config.json)
+        assert_eq!(dpapi_unprotect("old_plain_pwd"), "old_plain_pwd");
+        assert_eq!(dpapi_unprotect(""), "");
+        assert_eq!(dpapi_protect(""), "");
     }
 }

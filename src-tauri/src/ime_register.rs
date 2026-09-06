@@ -25,7 +25,8 @@ use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary, HWND};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -111,6 +112,39 @@ fn call_dll_register_server(dll: &PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+/// v5.6.0 审计 E-1 (老板 9/6): 直接把 HKCU InprocServer32 默认值改指本目录 DLL。
+/// COM 指向本身只是 HKCU 一个注册表值 (免提权必成); 旧自愈依赖完整 DllRegisterServer,
+/// 非提权进程 E_FAIL → 漂移 (如生产机曾指向 C:\build_tmp 废弃目录) 永久滞留。
+/// HKLM CTF TIP 部分装机器已有 (安装器注册过), 缺失场景仍走提权自愈链路。
+fn set_registered_dll_path(dll: &PathBuf) -> Result<(), String> {
+    unsafe {
+        let sub = wide(INPROC_KEY);
+        let mut hkey = HKEY::default();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        ) != ERROR_SUCCESS
+        {
+            return Err("RegCreateKeyExW(HKCU InprocServer32) 失败".into());
+        }
+        let mut val = wide(&dll.to_string_lossy());
+        let bytes = std::slice::from_raw_parts(val.as_ptr() as *const u8, val.len() * 2);
+        let r = RegSetValueExW(hkey, PCWSTR::null(), 0, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(hkey);
+        if r != ERROR_SUCCESS {
+            return Err(format!("RegSetValueExW: {r:?}"));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RegOutcome {
     /// 注册表已指向本目录 DLL, 无动作
@@ -119,16 +153,21 @@ pub enum RegOutcome {
     NewlyRegistered,
 }
 
-/// 确保本目录的 TSF DLL 已按 per-user 注册 (幂等, 只做进程内注册, 不提权)
+/// 确保本目录的 TSF DLL 已按 per-user 注册 (幂等, 启动路径绝不弹窗)
+/// v5.6.0: 漂移修复改为「直写 HKCU 值」(必成) + 尽力进程内补全; 不再依赖完整 DllRegisterServer
 pub fn ensure_registered() -> Result<RegOutcome, String> {
     let dll = bundled_dll_path().ok_or("安装目录缺少 WechatAIBotIme64.dll")?;
     let want = dll.to_string_lossy().to_string();
-    if let Some(have) = registered_dll_path() {
-        if have.eq_ignore_ascii_case(&want) {
-            return Ok(RegOutcome::AlreadyOk);
-        }
+    match registered_dll_path() {
+        Some(have) if have.eq_ignore_ascii_case(&want) => return Ok(RegOutcome::AlreadyOk),
+        _ => {}
     }
-    call_dll_register_server(&dll)?;
+    // 1) 尽力跑完整 DllRegisterServer (新机器补 CTF TIP 用)。
+    //    注意顺序: 非提权下它会在 profile 失败后执行 DeleteComServerRegistration() 删 HKCU COM 键 —
+    //    所以直写值必须放在它之后 (实测 9/6: 先写后跑 → 键被删净 → 反变未注册)。
+    let _ = call_dll_register_server(&dll);
+    // 2) 直写 COM 指向 (免提权, 必成) — 兜底任何删除/漂移 (审计 E-1)
+    set_registered_dll_path(&dll)?;
     match registered_dll_path() {
         Some(have) if have.eq_ignore_ascii_case(&want) => Ok(RegOutcome::NewlyRegistered),
         other => Err(format!("注册后 InprocServer32 异常: {other:?}")),
