@@ -1160,22 +1160,29 @@ fn process_one_round(
 
     crate::runtime_log::info(&format!("[watcher] 步骤6: chat_title='{}' (v5.4.4 整图过滤, nav_blocks={} 个)", chat_title, nav_blocks.len()));
 
-    // 6.5) v5.6.0 (老板 9/6 拍板): 连发消息合并窗口
-    //   问题: 客户连发几条, AI 每条各开火一次 (回得比人快、比人碎)。
-    //     mpsc 串行队列保证"每条必回"但不会把"一波"合成"一条"。
-    //   做法: 本轮处理期间只要出现过新触发 (计数比轮初大), 就等 quiet 后重截图
-    //     + 重 OCR, 把 peer_latest/blocks/cap 换成最新 (多条堆叠时 pipeline TextDiffer
-    //     拼行逻辑自然接住)。循环直到安静或轮次上限 — 上限到了也回最新那条, 每条必回不吞不堆。
+    // 6.5) v5.6.0 (老板 9/6 拍板): 连发消息合并窗口 (铁律: 一个消息音锁定一个回复)
+    //   问题: 同一会话客户连发几条, AI 每条各开火一次 (回得比人快、比人碎)。
+    //     mpsc 串行队列保证"每条必回"但不会把同一会话的"一波"合成"一条"。
+    //   做法: 本轮处理期间只要出现过新触发 (计数比轮初大), 就等 quiet 后重截图 + 重 OCR,
+    //     把 peer_latest/blocks/cap 换成最新 (多条堆叠时 pipeline TextDiffer 拼行逻辑自然接住)。
+    //   ⚠ 会话锁定 (老板 9/6 追加): 合并只允许发生在"同一个会话"。重截图后先重新识别
+    //     会话标题, 只有与本轮锚点 chat_title 完全一致才继续吸收新消息; 标题变了 =
+    //     另一个人的消息把前端会话切走了 → 立刻停止合并、保持本轮结果照常回复,
+    //     那个人的消息由其自身触发开火的独立轮次回复。绝不跨会话串消息、绝不吞任何一条。
     //   单条零延迟: 处理期间没有新触发, 本段一毫秒都不睡。
     //   配置: config.json 顶层 "merge_window_ms" 覆盖 quiet 等待毫秒, 0 = 关闭; 缺省 1500。
     {
         const MERGE_QUIET_DEFAULT_MS: u64 = 1500;
         const MERGE_MAX_ROUNDS: usize = 3;
         let merge_ms = read_config_number("merge_window_ms").unwrap_or(MERGE_QUIET_DEFAULT_MS);
-        if merge_ms > 0 {
+        // 会话锚点 = 本轮已识别的 chat_title (canonical)。锚点缺失 (''/ '?') 时无法证明
+        // "同会话", 为守住"一音一回复"铁律, 直接不合并 (各条消息各自成轮)。
+        let merge_anchor_title = chat_title.clone();
+        let merge_title_ok = !merge_anchor_title.is_empty() && merge_anchor_title != "?";
+        if merge_ms > 0 && merge_title_ok {
             let mut merge_round: usize = 0;
             let mut fires_seen = fires_at_round_start;
-            loop {
+            'merge: loop {
                 let fires_now = trigger_fires_total();
                 if fires_now <= fires_seen {
                     break;
@@ -1189,13 +1196,14 @@ fn process_one_round(
                 }
                 merge_round += 1;
                 crate::runtime_log::info(&format!(
-                    "[watcher] 步骤6.5: 本轮处理期间检测到新触发 (+{}), 客户连发, 第 {} 轮等待 {}ms 看安静",
+                    "[watcher] 步骤6.5: 本轮处理期间检测到新触发 (+{}), 会话 '{}' 内连发, 第 {} 轮等待 {}ms 看安静",
                     fires_now - fires_seen,
+                    merge_anchor_title,
                     merge_round,
                     merge_ms
                 ));
                 std::thread::sleep(std::time::Duration::from_millis(merge_ms));
-                // 重截图 + 重 OCR (跟步骤4同款 ROI 拼接), 取画面里最新的"对方一条"
+                // 重截图 + 重 OCR (跟步骤4同款 ROI 拼接), 先验会话再取"对方最新一条"
                 let recapped = match crate::capture::capture_window(hwnd) {
                     Ok(c) => c,
                     Err(e) => {
@@ -1224,6 +1232,23 @@ fn process_one_round(
                                 b.y - TITLE_BAND_H + split_y
                             };
                         }
+                        // 会话锁定校验: 重识别标题, 与本轮锚点不符 (含识别为空) → 前端会话
+                        //   已被另一个人的消息切走 → 停止合并, 保持本轮 peer_latest 回复本会话,
+                        //   新会话由其自身触发开火的独立轮次负责。
+                        let recap_nav: Vec<OcrLine> = nb
+                            .iter()
+                            .filter(|b| b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right)
+                            .cloned()
+                            .collect();
+                        let recap_title = crate::whitelist::canonical_chat_title(&extract_chat_title(&recap_nav, roi.top));
+                        if recap_title != merge_anchor_title {
+                            crate::runtime_log::warn(&format!(
+                                "[watcher] 步骤6.5: 会话切换 (锚 '{}' → 现 '{}'), 新触发来自他人会话, 停止合并, 本轮照常回复锚会话, 他人消息由其独立轮次回复",
+                                merge_anchor_title,
+                                if recap_title.is_empty() { "(空)" } else { &recap_title }
+                            ));
+                            break 'merge;
+                        }
                         let p2 = extract_peer_latest_line(&nb, &recapped.bgr, w, h, roi.bottom);
                         if !p2.trim().is_empty() && p2.trim() != peer_latest.trim() {
                             crate::runtime_log::info(&format!(
@@ -1251,8 +1276,8 @@ fn process_one_round(
             }
             if merge_round > 0 {
                 crate::runtime_log::info(&format!(
-                    "[watcher] 步骤6.5: 合并窗口结束 (等了 {} 轮), 最终 peer_latest='{}'",
-                    merge_round, peer_latest
+                    "[watcher] 步骤6.5: 合并窗口结束 (等了 {} 轮), 会话 '{}' 最终 peer_latest='{}'",
+                    merge_round, merge_anchor_title, peer_latest
                 ));
             }
         }
