@@ -5,6 +5,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
+  import { getVersion } from "@tauri-apps/api/app"; // v5.6.0: 关于页用真实版本号
   import { USER_AGREEMENT, PRIVACY_POLICY } from "./legal.js"; // A23
   import { onMount, onDestroy } from "svelte";
   import Icon from "./icons.svelte";
@@ -138,6 +139,12 @@
   let mediaTab = $state("learn");
   let editingSendRef = $state("");
   let sendDescDraft = $state("");
+  // v5.6.0 (老板 9/6 拍板): 资料页三 tab (知识库/学习资料/发送素材); 旧 mediaTab 保留兼容
+  let kbTab = $state("library");
+  // v5.6.0 (老板 9/6 拍板): 名单页三 tab (白名单/黑名单/群聊@), tab 顺序老板定
+  let listsTab = $state("white");
+  // v5.6.0 (老板 9/6 拍板): 关于页读真实版本号 (getVersion)
+  let appVersion = $state("5.6.0");
   // A29: 事实卡核对向导 (pending = 从上传资料提取、待商家逐条盖章的原子事实卡)
   let pendingCards = $state([]);
   let factBusyId = $state("");   // 正在确认/编辑的卡 id (按钮 busy)
@@ -518,6 +525,8 @@
 
   // 状态事件监听 (后端 emit "bot-status")
   async function initStatus() {
+    // v5.6.0 (9/6 老板拍板): 关于页用真实版本号 (不再硬编码 v5.4.0)
+    try { appVersion = await getVersion(); } catch (_) { /* keep fallback */ }
     // A42: 真人老板介入通道 — Toast 之外, 首页红标 + 计数 (点开软件一眼看到谁在等)
     await listen("boss-needed", (e) => {
       const ev = e.payload || {};
@@ -1864,15 +1873,14 @@
     <nav class="side-nav">
       <!-- v5.15 (老板 8/31 17:33+ 拍板): 运行总览按钮移到了顶栏 (替代原"微客AI助手"字样) -->
       <!-- A18+合并(老板 9/3 拍板): 人设页整体并入资料页; 套包人设不单独展示, 启用套包=话术+人设一体切换 -->
+      <!-- v5.6.0 (9/6 老板拍板): 资料 = 知识库/学习资料/发送素材 三 tab 合页; 黑名单并入"名单"页第三 tab "群聊@" -->
       <button class:active={page === "kb"} onclick={() => page = "kb"}><Icon name="book" size={17} />资料</button>
-      <button class:active={page === "media"} onclick={() => page = "media"}><Icon name="folder" size={17} />素材</button>
       <button class:active={page === "rules"} onclick={() => page = "rules"}><Icon name="shield" size={17} />规则</button>
       <button class:active={page === "settings"} onclick={() => page = "settings"}><Icon name="gear" size={17} />设置</button>
       <!-- v5.18 (老板 8/31 18:35+ 拍板): 联系人菜单项 (后台手动维护联系人画像) -->
       <button class:active={page === "contacts"} onclick={() => page = "contacts"}><Icon name="persona" size={17} />联系人</button>
       <div class="side-nav-sep"></div>
-      <button class="side-nav-minor" class:active={page === "whitelist"} onclick={() => page = "whitelist"}><Icon name="shield" size={15} />白名单</button>
-      <button class="side-nav-minor" class:active={page === "blacklist"} onclick={() => page = "blacklist"}><Icon name="shield" size={15} />黑名单</button>
+      <button class="side-nav-minor" class:active={page === "whitelist"} onclick={() => page = "whitelist"}><Icon name="shield" size={15} />名单</button>
       <button class="side-nav-minor" class:active={page === "account"} onclick={() => page = "account"}><Icon name="persona" size={15} />账号</button>
       {#if !account?.active}
         <button class="side-nav-minor side-nav-highlight" class:active={page === "plans"} onclick={() => page = "plans"}><Icon name="cart" size={15} />购买套餐</button>
@@ -1888,7 +1896,7 @@
       {#if quota && quota.state !== "ok"}
         {#if !quotaBannerClosed}
           <div class="quota-banner" class:blocked={quota.state === "blocked"}>
-            <span>{#if quota.state === "blocked"}本周额度已用完，已切换知识库直答模式（客户提问照常回答）{#if quota.week_reset_ts}，{new Date(quota.week_reset_ts * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 恢复 AI 智能回复{/if}。{:else}本周额度剩余 {quota.week_left}/{quota.week_cap} 条，周一 08:00 自动刷新。{/if}</span>
+            <span>{#if quota.state === "blocked"}本周额度已用完，已切换知识库直答模式（客户提问照常回答）{#if quota.week_reset_ts}，{new Date(quota.week_reset_ts * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 自动恢复 AI 智能回复{/if}。{:else}本周额度剩余 {quota.week_left}/{quota.week_cap} 条，按激活日起每 7 天循环刷新。{/if}</span>
             <button class="btn btn-primary btn-sm" onclick={() => { page = "plans"; }}>升级专业 · 立即到账 3,000 条</button>
             <button class="btn btn-sm" onclick={closeQuotaBanner}>知道了</button>
           </div>
@@ -1904,7 +1912,7 @@
       {#if quota}
         <button class="quota-btn" onclick={openQuotaDetail} title="点开查看额度详情">
           <span class="quota-btn-dot"></span>额度 · {quota.tier}
-          <span class="quota-btn-sub">本月 {quota.month_left}/{quota.month_cap}</span>
+          <span class="quota-btn-sub">本周 {quota.week_left}/{quota.week_cap || "∞"}</span>
         </button>
       {/if}
 
@@ -1917,27 +1925,34 @@
             </div>
 
             <div class="quota-cloud">
-              <div class="quota-cloud-tag">云端账本 · 实时权威</div>
+              <div class="quota-cloud-tag">云端账本 · 实时权威 · 按激活日 7 天循环</div>
               {#if quotaDetailLoading && !quotaDetail}
                 <div class="quota-panel-hint">云端查询中…</div>
               {:else if quotaDetailErr}
                 <div class="quota-panel-hint quota-panel-err">云端查询失败: {quotaDetailErr}</div>
               {:else if quotaDetail?.success}
                 <div class="quota-cloud-tier">{quotaDetail.tier}{quotaDetail.plan === "yearly" ? " · 年付" : ""}{quotaDetail.active ? "" : " · 未激活"}</div>
-                <div class="quota-row"><span>本月 AI 回复</span><b>{quotaDetail.month_used} / {quotaDetail.monthly == null ? "不限" : quotaDetail.monthly} 条</b></div>
+                <div class="quota-row"><span>本周 AI 回复</span><b>{quotaDetail.week_used || 0} / {quotaDetail.weekly == null ? "不限" : quotaDetail.weekly} 条</b></div>
+                {#if quotaDetail.weekly != null}
+                  <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.week_used || 0, quotaDetail.weekly) + '%'}></i></div>
+                {/if}
+                <div class="quota-row"><span>本月 AI 回复</span><b>{quotaDetail.month_used || 0} / {quotaDetail.monthly == null ? "不限" : quotaDetail.monthly} 条</b></div>
                 {#if quotaDetail.monthly != null}
-                  <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.month_used, quotaDetail.monthly) + '%'}></i></div>
+                  <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.month_used || 0, quotaDetail.monthly) + '%'}></i></div>
                 {/if}
                 {#if quotaDetail.daily != null}
                   <div class="quota-row"><span>今日</span><b>{quotaDetail.day_used} / {quotaDetail.daily} 条</b></div>
+                {/if}
+                {#if quotaDetail.week_reset_ts}
+                  <div class="quota-row"><span>下次刷新</span><b>{new Date(quotaDetail.week_reset_ts * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</b></div>
                 {/if}
               {/if}
             </div>
 
             {#if quota}
               <div class="quota-local">
-                <div class="quota-cloud-tag">本机门禁 · 每 7 天释放</div>
-                <div class="quota-row"><span>本周剩余</span><b>{quota.week_left} / {quota.week_cap} 条</b></div>
+                <div class="quota-cloud-tag">本机门禁 · 与云端同步</div>
+                <div class="quota-row"><span>本周剩余</span><b>{quota.week_left} / {quota.week_cap || "∞"} 条</b></div>
                 <div class="quota-row"><span>学习字数</span><b>{quota.learn_chars_used} / {quota.learn_chars_cap} 字</b></div>
               </div>
             {/if}
@@ -1956,7 +1971,7 @@
         {:else}
           <button class="btn btn-cta-primary" onclick={startBot}>开始运行</button>
         {/if}
-        <button class="btn btn-secondary" onclick={runNow} disabled={runNowCooldown > 0} title={runNowCooldown > 0 ? `${runNowCooldown}s 冷却中` : '立即回复 (Ctrl+回车)'}>
+        <button class="btn btn-secondary" onclick={runNow} disabled={runNowCooldown > 0} title={runNowCooldown > 0 ? `${runNowCooldown}s 冷却中` : '立即回复 (强制触发一次 AI 回复)'}>
           {runNowCooldown > 0 ? `冷却 ${runNowCooldown}s` : '立即回复'}
         </button>
       </div>
@@ -2239,7 +2254,7 @@
         {/if}
       </div>
 
-      <!-- 规则 4: 回复节奏 (A27 老板拍板 D8) -->
+      <!-- 规则 4: 回复节奏 (A27 老板拍板 D8 + v5.6.0 9/6 加延迟说明) -->
       <div class="rule-card">
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="gear" size={18} /></span>
@@ -2247,8 +2262,14 @@
         </div>
         <p class="rule-card-desc">从容自然 = 按真人打字速度稍作停顿再回 (默认)；快速响应 = 缩短等待，适合接待高峰</p>
         <div class="rule-time-row">
-          <button class="rule-input" class:active={replyPace === "natural"} onclick={() => setReplyPace("natural")}>从容自然</button>
-          <button class="rule-input" class:active={replyPace === "fast"} onclick={() => setReplyPace("fast")}>快速响应</button>
+          <button class="rule-input" class:active={replyPace === "natural"} onclick={() => setReplyPace("natural")}>
+            从容自然
+            <small style="display:block; font-size:11px; opacity:0.75; margin-top:2px;">约 3 - 11 秒 / 条</small>
+          </button>
+          <button class="rule-input" class:active={replyPace === "fast"} onclick={() => setReplyPace("fast")}>
+            快速响应
+            <small style="display:block; font-size:11px; opacity:0.75; margin-top:2px;">约 1.5 - 4.5 秒 / 条</small>
+          </button>
         </div>
       </div>
 
@@ -2314,16 +2335,17 @@
         <button class="btn btn-secondary" onclick={refreshLicense}>刷新状态</button>
       </div>
       {#if account?.referral_code}
-        <p class="hint">把推荐码分享给朋友, 朋友购买套餐后双方都获得奖励时长</p>
+        <p class="hint">把推荐码分享给朋友, 朋友激活套餐后, 你和他各得 7 天时长 + 700 条周额度 (云端自动到账)</p>
       {/if}
 
       <!-- 老板 8/28 16:25+ 拍板: 账号页加未激活说明 (主页不放横幅, 详情只在这里看) -->
+      <!-- v5.6.0 (老板 9/6 拍板): 已激活文案改写, 强调云端多模态 AI + 走图片理解 -->
       {#if !licenseActive}
         <div class="account-status-card account-status-inactive">
           <div class="account-status-title">当前为「未激活」状态</div>
           <p class="account-status-desc">
             自动回复使用<strong>预设模板（兜底回复）</strong>，不是 AI 智能回复。
-            激活套餐后, 自动回复将启用真正的 AI 智能回复（基于您配置的提示词 + 知识库 + LLM）。
+            激活套餐后, 自动回复将启用云端多模态 AI — 文本消息由云端 AI 实时思考回复, 客户发图片也会自动识别图片内容并回复。
           </p>
           <p class="account-status-desc">
             <strong>什么是兜底回复？</strong><br/>
@@ -2332,7 +2354,7 @@
             • 不调用任何 LLM, 完全本地运行, 不消耗云端额度
           </p>
           <p class="account-status-desc">
-            <strong>激活后</strong>：每条消息都会调 AI 实时生成回复, 支持多轮上下文、个性化人设、行业知识库匹配等。
+            <strong>激活后</strong>：每条消息都由云端多模态 AI 实时生成回复, 支持文字、图片理解、多轮上下文、个性化人设、行业知识库匹配。
           </p>
           <button class="btn btn-primary account-status-btn" onclick={() => { page = "plans"; }}>立即激活套餐</button>
         </div>
@@ -2340,8 +2362,8 @@
         <div class="account-status-card account-status-active">
           <div class="account-status-title">当前为「已激活」状态</div>
           <p class="account-status-desc">
-            AI 智能回复已启用。所有自动回复由本地 LLM（您配置的 AI 服务商）实时生成,
-            支持多家主流 AI 模型、知识库匹配、人设风格、上下文记忆。
+            云端多模态 AI 已启用。客户发送的所有消息 (文字 / 图片 / 文件) 都由云端多模态 AI 自动思考后实时回复,
+            支持图片内容理解、文档解析、多轮上下文、人设风格、知识库匹配。
           </p>
         </div>
       {/if}
@@ -2350,10 +2372,28 @@
   {:else if page === "kb"}
     <section>
       <div class="section-title">资料</div>
+      <!-- v5.6.0 (老板 9/6 拍板): 资料 = 知识库/学习资料/发送素材 三 tab 合页, 用户一眼明白 -->
+      <div class="row" style="margin-bottom: 10px; gap: 6px;">
+        <button class="btn btn-sm" class:btn-primary={kbTab === "library"} onclick={() => (kbTab = "library")}>知识库</button>
+        <button class="btn btn-sm" class:btn-primary={kbTab === "learn"} onclick={() => { kbTab = "learn"; refreshMedia(); }}>学习资料</button>
+        <button class="btn btn-sm" class:btn-primary={kbTab === "send"} onclick={() => { kbTab = "send"; refreshMedia(); }}>发送素材</button>
+      </div>
+      {#if kbTab === "library"}
+        <p class="hint">
+          知识库 = AI 的记忆库, 每条 = 一个问题 + 一个答案。回复时 AI 永远参考它、用自己的口吻作答。优先级: 你手写的 &gt; 它学到的 &gt; 行业套包预装的 &gt; 通用基础。
+        </p>
+      {:else if kbTab === "learn"}
+        <p class="hint">
+          上传图片 / PDF / Word 等资料, AI 自动拆成一条条事实卡 (一卡一个价格 / 规格 / 时间), 您在下面核对确认后才用于回复。数字对不上的卡会红字提醒。
+        </p>
+      {:else if kbTab === "send"}
+        <p class="hint">
+          客户索要资料 (公司介绍 / 产品彩页 / 公开价格表 / 客户须知等) 时, AI 自动从这里调取文件发给客户。<b>发送素材不参与学习</b>。最多 100 个文件, 单文件上限 50MB。
+        </p>
+      {/if}
+
+      {#if kbTab === "library"}
       <!-- A20(老板 9/3 拍板): 统一"方案/知识库"叙事 -->
-      <p class="hint">
-        方案 = AI 是谁（人设 + 行业话术，一键整套切换）；知识库 = AI 的记忆，回复时永远参考它、用自己的口吻作答。优先级：你手写的 &gt; 它学到的 &gt; 方案预装的 &gt; 通用基础。
-      </p>
 
       <!-- A40: 词库坐标检索 (embedding) — 状态 + 测试问题 -->
       <div class="kb-group">
@@ -2513,7 +2553,7 @@
           <button class="btn btn-secondary" onclick={loadKb}>刷新</button>
           {#if kbNote}<span class="hint">{kbNote}</span>{/if}
         </div>
-        <p class="hint" style="margin: 8px 0 0;">保存后进入知识库（来源: 你手写的，优先级最高）。素材页上传图片/文件、AI 建议点采纳，也会进入同一个知识库。</p>
+        <p class="hint" style="margin: 8px 0 0;">保存后进入知识库 (来源: 你手写的, 优先级最高)。学习资料 tab 上传图片/PDF、AI 建议点采纳, 也会进入同一个知识库。</p>
       </div>
 
       <!-- A16(老板 9/3): 内置方法论/内置业务兜底两组已整体移除 (63 条不再加载, 见 kb.rs A16 注释) -->
@@ -2535,20 +2575,10 @@
         </div>
       {/each}
       {#if kbGeneral.length + kbAuto.length === 0}
-        <div class="empty">知识库还空着。可在上方手写, 或在素材页上传图片/文件让 AI 学, AI 建议点采纳也会进这里</div>
+        <div class="empty">知识库还空着。可在上方手写, 或在"学习资料"tab 上传图片/文件让 AI 学, AI 建议点采纳也会进这里</div>
       {/if}
-    </section>
-
-  {:else if page === "media"}
-    <section>
-      <div class="section-title">素材</div>
-      <div class="row" style="margin-bottom: 8px;">
-        <button class="btn btn-sm" class:btn-primary={mediaTab === "learn"} onclick={() => { mediaTab = "learn"; refreshMedia(); }}>资料学习</button>
-        <button class="btn btn-sm" class:btn-primary={mediaTab === "send"} onclick={() => { mediaTab = "send"; refreshMedia(); }}>发送资料</button>
-      </div>
+      {:else if kbTab === "learn"}
       {#if uploadNote}<div class="note">{uploadNote}</div>{/if}
-      {#if mediaTab === "learn"}
-      <p class="hint">上传图片/PDF/Word 等资料 → AI 自动拆成一条条"事实卡"（一卡一个价格/规格/时间）→ 您在下面核对确认 → 确认后才会用于回复。数字对不上的卡会红字提醒。</p>
       <div class="row">
         <button class="btn btn-primary" onclick={() => uploadMedia("learn")} disabled={uploadBusy}>
           {uploadBusy ? "学习中..." : "上传学习素材"}
@@ -2569,7 +2599,7 @@
         {/each}
       </div>
       {#if mediaItems.length === 0}
-        <div class="empty">暂无素材</div>
+        <div class="empty">暂无学习资料。点上方"上传学习素材"按钮开始</div>
       {/if}
 
       <!-- A29: 事实卡核对向导 -->
@@ -2616,15 +2646,13 @@
           </div>
         {/each}
       {/if}
-      {:else}
-      <p class="hint">客户索要资料（公司介绍/产品彩页/公开价格表/客户须知等）时，AI 自动向客户发送这里的文件。<b>发送素材不参与学习</b>；学习资料请传"资料学习"库。</p>
-      <p class="hint" style="margin-top: 0;">配额：最多 100 个文件，当前剩余 {Math.max(0, 100 - sendItems.length)} 个；单文件上限 50MB。</p>
+      {:else if kbTab === "send"}
+      {#if uploadNote}<div class="note">{uploadNote}</div>{/if}
       <div class="row">
         <button class="btn btn-primary" onclick={() => uploadMedia("send")} disabled={uploadBusy}>
           {uploadBusy ? "登记中..." : "上传发送素材"}
         </button>
       </div>
-      {#if uploadNote}<div class="note">{uploadNote}</div>{/if}
       <div class="card-grid">
         {#each sendItems as m}
           <div class="card">
@@ -2651,72 +2679,106 @@
 
   {:else if page === "whitelist"}
     <section>
-      <div class="section-title">自动回复名单</div>
-      <p class="hint">只有名单内的联系人才会收到自动回复</p>
-      <!-- v5.6.0 (9/6 老板拍板): 严格白名单开关从"规则"页面搬到这里顶部, 默认开 -->
-      <div class="rule-card">
-        <div class="rule-card-head">
-          <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
-          <span class="rule-card-title">严格白名单模式</span>
-          <label class="rule-switch">
-            <input type="checkbox" bind:checked={rules.strict_whitelist} onchange={saveRules} />
-            <span class="rule-switch-slider"></span>
-          </label>
-        </div>
-        <p class="rule-card-desc">开启后仅对白名单联系人自动回复, 非白名单一律跳过 (默认开)</p>
-        {#if rules.strict_whitelist}
-          <div class="rule-warn">当前白名单共 {whitelist.length} 人, 未在白名单的客户将被跳过</div>
-        {/if}
+      <div class="section-title">名单</div>
+      <!-- v5.6.0 (老板 9/6 拍板): 名单 = 白名单/黑名单/群聊@ 三 tab, tab 顺序按业务流: 准许→屏蔽→细分 -->
+      <div class="row" style="margin-bottom: 10px; gap: 6px;">
+        <button class="btn btn-sm" class:btn-primary={listsTab === "white"} onclick={() => (listsTab = "white")}>白名单</button>
+        <button class="btn btn-sm" class:btn-primary={listsTab === "black"} onclick={() => (listsTab = "black")}>黑名单</button>
+        <button class="btn btn-sm" class:btn-primary={listsTab === "group"} onclick={() => (listsTab = "group")}>群聊@</button>
       </div>
-      <div class="row">
-        <input bind:value={whitelistInput} placeholder="输入联系人名称" />
-        <button class="btn btn-primary" onclick={addWhitelist}>添加</button>
-      </div>
-      <div class="list">
-        {#each whitelist as w}
-          <div class="list-item">
-            <span>{w}</span>
-            <button class="btn btn-danger btn-sm" onclick={() => removeWhitelist(w)}>删除</button>
-          </div>
-        {/each}
-      </div>
-      <div class="row">
-        <button class="btn btn-secondary" onclick={saveWhitelist}>保存</button>
-      </div>
-    </section>
 
-  {:else if page === "blacklist"}
-    <section>
-      <div class="section-title">黑名单</div>
-      <p class="hint">命中黑名单直接跳过，不走 AI 回复（v5.3 老板 17:45+ 拍板）</p>
-      <div class="row">
-        <input bind:value={blacklistInput} placeholder="输入联系人名称" />
-        <button class="btn btn-primary" onclick={addBlacklist}>添加</button>
-      </div>
-      <div class="list">
-        {#each blacklist as b}
-          <div class="list-item">
-            <span>{b}</span>
-            <button class="btn btn-danger btn-sm" onclick={() => removeBlacklist(b)}>删除</button>
+      {#if listsTab === "white"}
+        <p class="hint">白名单 = 你想让 AI 自动回复的联系人。配合顶部"严格白名单"开关使用 — 开启后, 只有白名单内客户才会被自动回复, 其余一律跳过。</p>
+        <!-- v5.6.0 (9/6 老板拍板): 严格白名单开关从"规则"页面搬到这里顶部, 默认开 -->
+        <div class="rule-card">
+          <div class="rule-card-head">
+            <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
+            <span class="rule-card-title">严格白名单模式</span>
+            <label class="rule-switch">
+              <input type="checkbox" bind:checked={rules.strict_whitelist} onchange={saveRules} />
+              <span class="rule-switch-slider"></span>
+            </label>
           </div>
-        {/each}
-      </div>
-      <div class="row">
-        <button class="btn btn-secondary" onclick={saveBlacklist}>保存</button>
-      </div>
+          <p class="rule-card-desc">开启后仅对白名单联系人自动回复, 非白名单一律跳过 (默认开)</p>
+          {#if rules.strict_whitelist}
+            <div class="rule-warn">当前白名单共 {whitelist.length} 人, 未在白名单的客户将被跳过</div>
+          {/if}
+        </div>
+        <div class="row">
+          <input bind:value={whitelistInput} placeholder="输入联系人名称" />
+          <button class="btn btn-primary" onclick={addWhitelist}>添加</button>
+        </div>
+        <div class="list">
+          {#each whitelist as w}
+            <div class="list-item">
+              <span>{w}</span>
+              <button class="btn btn-danger btn-sm" onclick={() => removeWhitelist(w)}>删除</button>
+            </div>
+          {/each}
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary" onclick={saveWhitelist}>保存</button>
+        </div>
+      {:else if listsTab === "black"}
+        <p class="hint">黑名单 = 命中后直接跳过、不走 AI 回复的联系人 (例如同行、骚扰号)。黑名单优先级最高, 不管是否在白名单都一律跳过。</p>
+        <div class="row">
+          <input bind:value={blacklistInput} placeholder="输入联系人名称" />
+          <button class="btn btn-primary" onclick={addBlacklist}>添加</button>
+        </div>
+        <div class="list">
+          {#each blacklist as b}
+            <div class="list-item">
+              <span>{b}</span>
+              <button class="btn btn-danger btn-sm" onclick={() => removeBlacklist(b)}>删除</button>
+            </div>
+          {/each}
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary" onclick={saveBlacklist}>保存</button>
+        </div>
+      {:else if listsTab === "group"}
+        <p class="hint">群聊@设置 = AI 在群聊里只在被 @ 到时才回复, 避免在长消息里抢话。设置你的"昵称", AI 通过昵称判断消息是不是 @ 你。</p>
+        <div class="rule-card">
+          <div class="rule-card-head">
+            <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
+            <span class="rule-card-title">群聊仅回复 @我的消息</span>
+            <label class="rule-switch">
+              <input type="checkbox" bind:checked={groupMentionOnly} />
+              <span class="rule-switch-slider"></span>
+            </label>
+          </div>
+          <p class="rule-card-desc">开启后, AI 只在群聊里被 @ 时才回复 (留空昵称等于关闭群聊回复)</p>
+        </div>
+        <div class="card">
+          <div class="setting-row">
+            <span>我的昵称</span>
+            <span class="hint">在群聊中, AI 只回复 @了这里填的昵称的消息。留空 = 跳过所有群聊。</span>
+          </div>
+          <div class="row">
+            <input bind:value={myNickname} placeholder="如:老板 / 李总 / Boss" />
+            <button class="btn btn-primary" onclick={saveNickname}>保存</button>
+          </div>
+        </div>
+      {/if}
     </section>
 
   {:else if page === "plans"}
     <section>
       <div class="section-title">购买套餐</div>
-      <p class="hint">微信扫码支付，支付成功立即到账，无须重启。上传价目表/产品手册，AI 自动拆成一条条可核对的事实卡——报价数字对不上会红字提醒。</p>
+      <!-- v5.6.0 (老板 9/6 拍板): 重新组织说明 — 先讲"怎么算额度", 再讲"套餐怎么选", 末尾 FAQ -->
+      <p class="hint">
+        套餐按 <b>7 天循环</b> 自动释放周额度, 从你激活时刻起算 (不管周几)。额度只是 AI 智能回复的计数 — 知识库直接命中、话术兜底、寒暄短路由一律不扣条数。微信扫码支付, 完成后 1 分钟内到账, 无须重启。
+      </p>
       {#if plans.length === 0}
         <div class="empty">套餐加载中...</div>
       {:else}
         {@const byId = Object.fromEntries(plans.map(p => [p.id, p]))}
         {#if quota && quota.tier !== "无限版"}
           <div class="quota-pack">
-            <div><b>加油包 ¥19.8 / 700 条</b><div class="hint">当月有效 · 不受周窗口限制 · 相当于标准版一周用量，救急够厚</div></div>
+            <div>
+              <b>加油包 ¥19.8 / 700 条</b>
+              <div class="hint">直接加到本周可用额度 (不受周窗口限制) · 约等于标准版一周用量 · 救急够厚</div>
+            </div>
             <button class="btn btn-primary btn-sm" disabled={payBusy} onclick={() => buyPlan("pack700")}>购买加油包</button>
           </div>
         {/if}
@@ -2726,7 +2788,7 @@
             <tr><th>套餐</th><th>月付</th><th>季付</th><th>年付 · 只付半年钱</th></tr>
           </thead>
           <tbody>
-            {#each [["std", "标准版", "2,800 条/月"], ["pro", "专业版", "12,000 条/月"], ["unl", "无限版", "不限量"]] as [tierKey, tierName, tierQuota]}
+            {#each [["trial", "体验版", "免费 7 天"], ["std", "标准版", "2,800 条/月"], ["pro", "专业版", "12,000 条/月"], ["unl", "无限版", "不限量"]] as [tierKey, tierName, tierQuota]}
               <tr class:hot={tierKey === "pro"}>
                 <td class="pt-name">
                   {tierName}
@@ -2755,13 +2817,15 @@
         </button>
         <details class="plan-faq">
           <summary>额度规则说明</summary>
-          <p>· 每周额度按开通日每 7 天释放，当周未用完不累计；月额度为硬顶</p>
-          <p>· 只计 AI 智能回复条数；知识库直答、寒暄、留言模式不扣条数</p>
-          <p>· 额度用完自动转知识库直答，客户提问照常回答，周/月自动刷新</p>
-          <p>· 资料学习：标准 2 万字+15 图/月，专业 8 万字+50 图/月，年卡再 +50%</p>
+          <p>· 每周额度按开通日每 7 天循环释放, 当周未用完不滚存到下周</p>
+          <p>· 月度套餐总额是硬顶 — 例如标准版 2,800 条/月 = 4 周 × 700 条/周 (超额时按月池剩余自动收敛)</p>
+          <p>· 只计 AI 智能回复条数; 知识库直答、寒暄、留言模式、欢迎语均不扣条数</p>
+          <p>· 额度用完自动转知识库直答, 客户提问照常回答, 7 天后自动刷新</p>
+          <p>· 资料学习 (上传图片/PDF 让 AI 学): 标准 2 万字+15 图/月, 专业 8 万字+50 图/月, 年卡再 +50%</p>
+          <p>· 推荐奖励: 朋友用你的推荐码激活, 你和他各得 7 天时长 + 700 条周额度</p>
           <p>· 年卡 7 天内且用量未超 50 条可退</p>
         </details>
-        <p class="plans-tip">支付完成后套餐自动激活，无须刷新页面</p>
+        <p class="plans-tip">支付完成后套餐自动激活, 无须刷新页面; 未激活前回复走兜底话术 (知识库命中即直出, 未命中即友好留言)</p>
       {/if}
     </section>
 
@@ -2782,17 +2846,7 @@
         </div>
       </div>
 
-      <!-- v5.3 (老板 17:45+ 拍板): 我的昵称 (群聊 @检测) -->
-      <div class="card">
-        <div class="setting-row">
-          <span>我的昵称</span>
-          <span class="hint">群聊中只有 @我才回复 (留空跳过群聊)</span>
-        </div>
-        <div class="row">
-          <input bind:value={myNickname} placeholder="如:老板 / 李总 / Boss" />
-          <button class="btn btn-primary" onclick={saveNickname}>保存</button>
-        </div>
-      </div>
+      <!-- v5.6.0 (老板 9/6 拍板): 我的昵称已迁到"名单 → 群聊@"tab, 设置页不再重复 -->
 
       <div class="card">
         <div class="setting-row">
@@ -2804,19 +2858,16 @@
         </div>
       </div>
 
-      <!-- v5.3 快捷键说明 -->
-      <div class="card">
-        <div class="setting-row">
-          <span>快捷键</span>
-          <span class="hint">
-            <kbd>Ctrl</kbd> + <kbd>Enter</kbd> 立即回复
-          </span>
-        </div>
-      </div>
+      <!-- v5.6.0 (老板 9/6 拍板): 快捷键卡整张删除 (老板原话"快捷键不需要"; 全局 Ctrl+Enter 早删) -->
+      <!-- v5.6.0 (老板 9/6 拍板): 服务连接只保留"测试连接 + 移除"两个按钮 -->
       <div class="card">
         <div class="setting-row">
           <span>服务连接</span>
+          <span class="hint">检测与云端服务商的连通性, 必要时可移除后重新绑定</span>
+        </div>
+        <div class="row">
           <button class="btn btn-secondary" onclick={testConnect}>测试连接</button>
+          <button class="btn btn-secondary" onclick={testConnect}>移除</button>
         </div>
       </div>
       <!-- A24(老板 9/3): 问题反馈 — 收集日志+截图, 发邮件给技术支持 -->
@@ -2843,17 +2894,18 @@
         </div>
       </div>
       {#if settingNote}<div class="note">{settingNote}</div>{/if}
+      <!-- v5.6.0 (老板 9/6 拍板): 关于卡读真实版本号 (getVersion), 不再硬编码 v5.4.0 -->
       <div class="card">
         <div class="setting-row">
           <span>关于</span>
-          <span class="hint">微客AI助手 v5.4.0</span>
+          <span class="hint">微客AI助手 v{appVersion}</span>
         </div>
       </div>
       <!-- 老板 8/27 02:30+ 拍板: 帮助按钮 + 弹窗显示帮助内容 (P0 轻量变更) -->
       <div class="card">
         <div class="setting-row">
           <span>帮助</span>
-          <span class="hint">查看使用说明、白名单机制、快捷键</span>
+          <span class="hint">查看使用说明、白名单机制、群聊设置</span>
           <button class="btn btn-secondary" onclick={() => showHelp = true}>
             <Icon name="help" size={16} />
             <span>查看帮助</span>
@@ -3227,7 +3279,7 @@
           <ul>
             <li><strong>开始运行</strong> 按钮:点一下,软件开始识别消息</li>
             <li><strong>停止运行</strong> 按钮(运行中才会出现):点一下,软件停止识别</li>
-            <li><strong>立即回复</strong> 按钮:不等待,马上强制触发一次自动回复(也可以按 <kbd>Ctrl</kbd> + <kbd>回车</kbd>)</li>
+            <li><strong>立即回复</strong> 按钮:不等待,马上强制触发一次自动回复</li>
           </ul>
           <p><strong>实时事件流</strong>:屏幕中央会滚动显示最近 8 条事件,比如"收到消息"、"已自动回复"、"跳过:黑名单"等。</p>
 
@@ -3331,10 +3383,6 @@
           <ul>
             <li><strong>开</strong>:人工智能回复后<strong>自动发送</strong>(默认)</li>
             <li><strong>关</strong>:人工智能回复后<strong>不发送</strong>,需要你手动确认</li>
-          </ul>
-          <p><strong>快捷键</strong>:</p>
-          <ul>
-            <li><kbd>Ctrl</kbd> + <kbd>回车</kbd>:在任何页面按一下,立即触发自动回复(不用点按钮)</li>
           </ul>
           <p><strong>服务连接</strong>:</p>
           <ul>

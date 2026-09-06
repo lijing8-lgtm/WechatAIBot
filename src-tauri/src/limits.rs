@@ -108,6 +108,12 @@ static PENDING_WEEK: AtomicU32 = AtomicU32::new(0);
 static TICK_STARTED: AtomicBool = AtomicBool::new(false);
 static LAST_TICK: AtomicI64 = AtomicI64::new(0);
 
+// ===== v5.6.0 (老板 9/6) 云端快照: 显示口径以云端为准, 本地只做撞墙拦截 =====
+//   云端 /api/ai/quota 7 天滚动权威账本 (v3 月池预扣+周池释放)
+//   后台 quota_tick_once 每 30 分钟拉一次; 老账本没值不影响, 新账本下完全替代本地显示
+//   无限版 (Unl) 不走云端覆盖 — 它月池无限, 云端 quota_info 字段可能是 0 / Infinity 噪声
+static CLOUD_SNAP: parking_lot::RwLock<Option<serde_json::Value>> = parking_lot::RwLock::new(None);
+
 /// 回复链路唯一入口: 无锁读标志 (后台 tick 每 30 分钟刷新)
 pub fn reply_blocked_cached() -> Option<&'static str> {
     match BLOCKED_FLAG.load(Ordering::Relaxed) {
@@ -151,6 +157,34 @@ pub fn quota_tick_once() {
         None => BLOCKED_FLAG.store(0, Ordering::Relaxed),
     }
     LAST_TICK.store(now_unix(), Ordering::Relaxed);
+    // 云端快照刷新 (best-effort, 失败保留上次值不报错, 不影响本地闸)
+    refresh_cloud_snap();
+}
+
+/// v5.6.0 老板 9/6 拍板: 显示口径以云端为准, 本地账本只做撞墙拦截
+///   - 云端取得到 → 写入 CLOUD_SNAP (status_json 据此覆盖显示字段)
+///   - 云端取不到 (网络/没登录/返回空) → 静默保留旧快照, 不刷日志骚扰
+fn refresh_cloud_snap() {
+    match cloud_quota_fetch_impl() {
+        Ok(v) => {
+            if let Some(obj) = v.get("quota_info").cloned().or(Some(v.clone())) {
+                if let Some(inner) = obj.as_object() {
+                    // 必须至少有 weekly/week_used 之一才算有效快照, 避免空响应覆盖
+                    if inner.contains_key("weekly") || inner.contains_key("week_used") || inner.contains_key("monthly") {
+                        *CLOUD_SNAP.write() = Some(obj);
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[quota-tick] cloud snap refresh FAIL: {}", e));
+        }
+    }
+}
+
+/// 前端云端卡片调用: 取快照原文, 由前端根据字段有无自行渲染
+pub fn cloud_snap() -> Option<serde_json::Value> {
+    CLOUD_SNAP.read().clone()
 }
 
 fn now_unix() -> i64 {
@@ -427,7 +461,7 @@ pub fn status_json() -> serde_json::Value {
             && (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64) > 0;
         if warn_w || warn_m { "warn" } else { "ok" }
     };
-    serde_json::json!({
+    let mut j = serde_json::json!({
         "plan": crate::auth::account_plan_cached(),
         "tier": tier_name,
         "month_cap": if month_cap == u32::MAX { 0 } else { month_cap },
@@ -448,7 +482,32 @@ pub fn status_json() -> serde_json::Value {
         "block_ack": s.block_ack,
         "state": state,
         "kb_direct_mode": t != Tier::Unl,
-    })
+        "cloud_snap": CLOUD_SNAP.read().clone(),
+    });
+    // v5.6.0 (老板 9/6) 云端显示覆盖: 仅非无限档覆盖, 无限档 quota 字段是 ∞ 不能瞎覆盖
+    if t != Tier::Unl {
+        if let Some(snap) = CLOUD_SNAP.read().as_ref().and_then(|v| v.as_object()).cloned() {
+            let map = j.as_object_mut().expect("json!() always returns Object");
+            let overlay = |m: &mut serde_json::Map<String, serde_json::Value>, k: &str, cloud: &str| {
+                if let Some(v) = snap.get(cloud).and_then(|x| x.as_i64()) {
+                    m.insert(k.to_string(), serde_json::json!(v.max(0)));
+                }
+            };
+            overlay(map, "month_cap", "monthly");
+            overlay(map, "month_used", "month_used");
+            overlay(map, "month_left", "month_left");
+            overlay(map, "week_cap", "week_cap");
+            overlay(map, "week_used", "week_used");
+            overlay(map, "week_left", "week_left");
+            overlay(map, "bonus", "bonus");
+            if let Some(v) = snap.get("week_reset_ts").and_then(|x| x.as_i64()) {
+                if v > 0 {
+                    map.insert("week_reset_ts".to_string(), serde_json::json!(v));
+                }
+            }
+        }
+    }
+    j
 }
 
 /// 老板 9/6 需求「额度详情」+ 9/5 晚实测教训: 云端 2800 用满时本地还显示全满 —
