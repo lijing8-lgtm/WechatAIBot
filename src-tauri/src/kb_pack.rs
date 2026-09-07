@@ -101,6 +101,11 @@ fn industry_valid(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_lowercase() || c == '_')
 }
 
+/// v5.7.1 纯函数 (供单测): 预置扫描的文件名过滤 (跳过 .bak_a26/.kwbak 等残留)
+pub(crate) fn is_industry_pack_file_name(name: &str) -> bool {
+    name.starts_with("industry_") && name.ends_with(".json")
+}
+
 /// 纯解析: JSON 文本 → IndustryPackFile
 pub(crate) fn parse_pack(text: &str) -> Result<IndustryPackFile, String> {
     serde_json::from_str(text).map_err(|e| format!("parse pack json: {}", e))
@@ -186,6 +191,60 @@ pub fn load_base() -> Result<usize, String> {
     }
     crate::runtime_log::info(&format!("[pack] base loaded: {} 条", n));
     Ok(n)
+}
+
+/// v5.7.1 (老板 9/7 拍板根治): 启动预置全部行业套包内嵌人设进 persona.json。
+///   旧逻辑: 包内嵌 persona 只在用户点"应用此方案"时才 sync_persona 进 persona.json →
+///   从未 apply 过的方案打开「编辑此人设」显示"当前方案没有可编辑的人设" (老板装机位截图铁证)。
+///   镜像人设 is_builtin=true 是只读的 (A17: 命令层拒手动切换/删除; 客户定制走 persona_overrides),
+///   每次启动强制 upsert = 出厂定稿跟进的正确通道 (NSIS 升级还原旧 persona.json, 不预置就永远停留老文案)。
+///   不改 active / 不动 user_* 自建; 失败只 warn 不阻塞启动。base_common 的 pack_common 由 load_base 自带。
+pub fn preload_pack_personas() {
+    let dir = packs_dir();
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let mut files: Vec<std::path::PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .map(|n| is_industry_pack_file_name(&n.to_string_lossy()))
+                .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    let mut synced = 0usize;
+    let mut failed = 0usize;
+    for path in files {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(_) => {
+                failed += 1;
+                continue;
+            }
+        };
+        let pack = match parse_pack(&text) {
+            Ok(p) => p,
+            Err(_) => {
+                failed += 1;
+                continue;
+            }
+        };
+        if let Some(pp) = &pack.persona {
+            match upsert_persona_no_activate(pp) {
+                Ok(()) => synced += 1,
+                Err(e) => {
+                    failed += 1;
+                    crate::runtime_log::warn(&format!("[pack] 预置人设 {} 失败: {}", pp.id, e));
+                }
+            }
+        }
+    }
+    crate::runtime_log::warn(&format!(
+        "[pack] 预置套包人设: {} 成功, {} 跳过/失败",
+        synced, failed
+    ));
 }
 
 /// 激活行业套包 (前端命令入口, 含 persona 联动)
@@ -443,6 +502,8 @@ pub fn boot() {
             0
         }
     };
+    // v5.7.1 (老板 9/7 拍板根治): 预置全部行业包内嵌人设, 未 apply 的方案「编辑此人设」不再为空
+    preload_pack_personas();
     let mut active_name = "none".to_string();
     if let Some(ind) = read_state().active.filter(|a| industry_valid(a)) {
         match apply_inner(ind.clone(), false) {
@@ -651,6 +712,49 @@ pub fn entry_delete(industry: String, q: String) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // v5.7.1 (老板 9/7 拍板根治): 预置逻辑文件名过滤 — .bak/.kwbak 残留绝不进预置 (防脏数据上脸)
+    #[test]
+    fn is_industry_pack_file_name_only_plain_json() {
+        assert!(is_industry_pack_file_name("industry_ecommerce.json"));
+        assert!(is_industry_pack_file_name("industry_hr.json"));
+        assert!(!is_industry_pack_file_name("industry_b2b.json.bak_a26"));
+        assert!(!is_industry_pack_file_name("industry_local_store.json.kwbak"));
+        assert!(!is_industry_pack_file_name("base_common.json")); // base 由 load_base 单独管
+        assert!(!is_industry_pack_file_name("industry_notes.txt"));
+    }
+
+    // v5.7.1: 出厂定稿一致性闸 — 5 个行业包必须带内嵌人设 (id/名称/280~320 字/3 examples),
+    //   任何一次"精简定稿"改了 repo 包文件忘了配套 → 启动预置会把空/短人设上客户机脸, 该测试在 CI 挡下
+    #[test]
+    fn factory_packs_have_finalized_embedded_persona() {
+        let cases = [
+            ("industry_b2b.json", "pack_b2b", "批发档口老板"),
+            ("industry_ecommerce.json", "pack_ecommerce", "电商店主"),
+            ("industry_onsite.json", "pack_onsite", "上门调度师傅"),
+            ("industry_local_store.json", "pack_local_store", "门店店长"),
+            ("industry_hr.json", "pack_hr", "HR经理"),
+        ];
+        for (file, want_id, want_name) in cases {
+            let text = match file {
+                "industry_b2b.json" => include_str!("../../data/packs/industry_b2b.json"),
+                "industry_ecommerce.json" => include_str!("../../data/packs/industry_ecommerce.json"),
+                "industry_onsite.json" => include_str!("../../data/packs/industry_onsite.json"),
+                "industry_local_store.json" => include_str!("../../data/packs/industry_local_store.json"),
+                _ => include_str!("../../data/packs/industry_hr.json"),
+            };
+            let pack = parse_pack(text).unwrap_or_else(|e| panic!("{} 解析失败: {}", file, e));
+            let p = pack.persona.unwrap_or_else(|| panic!("{} 缺内嵌 persona", file));
+            assert_eq!(p.id, want_id, "{} 内嵌 id 漂移", file);
+            assert_eq!(p.name, want_name, "{} 内嵌 name 漂移", file);
+            let chars = p.system_prompt.chars().filter(|c| !c.is_whitespace()).count();
+            assert!((200..=330).contains(&chars), "{} prompt 去空格 {} 字越界", file, chars);
+            assert!(p.examples.len() >= 2, "{} examples 少于 2 条", file);
+        }
+        // edu 例外: 无内嵌 persona, 走 kb_pack 代码层联动 builtin course_consultant (9/7 拍板)
+        let edu = parse_pack(include_str!("../../data/packs/industry_edu.json")).expect("edu 解析");
+        assert!(edu.persona.is_none(), "edu 不应带内嵌 persona (builtin 接管)");
+    }
 
     const GOOD: &str = r#"{
         "pack_version": 1, "industry": "testind", "name": "测试包", "icon": "x",
