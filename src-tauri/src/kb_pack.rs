@@ -230,6 +230,14 @@ fn apply_inner(industry: String, persona_sync: bool) -> Result<usize, String> {
                     if let Err(e) = sync_persona(p) {
                         crate::runtime_log::warn(&format!("[pack] persona 同步失败(不影响 KB): {}", e));
                     }
+                } else if industry == "edu" {
+                    // 2026-09-07 拍板: edu 套包无内嵌 persona → 默认切 builtin course_consultant
+                    //   5 个套包对应 5 个人设: b2b/ecommerce/onsite/local_store/hr 各自内嵌;
+                    //   edu 由 builtin 接管 (course_consultant: 课程顾问)
+                    match set_persona_active("course_consultant") {
+                        Ok(()) => crate::runtime_log::info("[pack] apply persona(builtin fallback): course_consultant"),
+                        Err(e) => crate::runtime_log::warn(&format!("[pack] edu 切 builtin course_consultant 失败(不影响): {}", e)),
+                    }
                 }
             }
         }
