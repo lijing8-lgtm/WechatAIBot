@@ -266,8 +266,14 @@ impl AiClient {
             }
             store.version = factory.version;
         }
-        // 9/6 精简时删除的出厂 preset + v5.6.1 删掉的 weike_generic (并到 base_common 人设), 老装机位还留着 → 清掉
-        const DEPRECATED: [&str; 7] = [
+        // v5.6.5 (老板 9/7 反馈"还是老的"铁证):
+        //   DEPRECATED 名单不全, 老板机的 persona.json 仍残留老 preset:
+        //   - tech_support / designer / office_clerk (v5.6.0 5 builtin 里的 3 个, v5.6.2 commit 81091ad 删了但没加进清理名单)
+        //   - pack_custom (industry_custom.json 套包的 sync_persona 写入, v5.6.2 commit 81091ad 删 industry_custom.json 但 persona.json 里的 pack_custom preset 永不被清)
+        //   老 prompt 还在 → AI 还在用旧 system_prompt → 老板看着"根本没修复"
+        //   扩展为 11 项: 7 老精简 + 4 v5.6.2 删的出厂 builtin/人设
+        const DEPRECATED: [&str; 11] = [
+            // v5.6.0 → v5.6.1 精简 (9/6 拍板 11→5 builtin, 9/7 v5.6.2 又删 3 个 builtin, 9/6 weike_generic 并入 base_common)
             "weike_ai",
             "sales_assistant",
             "sales_manager",
@@ -275,6 +281,12 @@ impl AiClient {
             "slim_ecommerce",
             "slim_onsite",
             "weike_generic",
+            // v5.6.2 (9/7 commit 81091ad) 删的 3 个 builtin
+            "tech_support",
+            "designer",
+            "office_clerk",
+            // v5.6.2 (9/7 commit 81091ad) 删 industry_custom.json 时未清理的 sync_persona 残留
+            "pack_custom",
         ];
         let active_id = store.active.clone();
         let before = store.presets.len();

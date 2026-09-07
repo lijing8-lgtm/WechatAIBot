@@ -8,7 +8,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.6.4"
+!define APP_VERSION "5.6.5"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -95,6 +95,15 @@ Section "${APP_NAME} (必须)" SecMain
   Delete "$INSTDIR\data\packs\industry_realestate.json"
   Delete "$INSTDIR\data\packs\industry_realestate.json.bak_a26"
   Delete "$INSTDIR\data\packs\industry_realestate.json.kwbak"
+
+  ; === Bug-7 v5.6.5 (老板 9/7 反馈"人设和套包内容还是老的"):
+  ;   v5.6.2 commit 81091ad 删了 industry_custom.json (高端定制), 但 NSIS 装包只 File /r 进新模板,
+  ;   老 industry_custom.json 不会被自动删除, 客户机 data/packs/ 持续残留 → 后端枚举仍能读到"高端定制"套包
+  ;   → UI "5 套包" 中包含已删的高端定制, 老板看着"还是老的".
+  ;   升级时主动 Delete 老文件 + .bak 残留 (跟 industry_realestate 同样处理).
+  Delete "$INSTDIR\data\packs\industry_custom.json"
+  Delete "$INSTDIR\data\packs\industry_custom.json.bak_a26"
+  Delete "$INSTDIR\data\packs\industry_custom.json.kwbak"
 
   SetOutPath "$INSTDIR\data"
   File /r "${STAGING_DIR}\data\*.*"
