@@ -958,8 +958,24 @@ fn updater_get_cached_update() -> Option<serde_json::Value> {
 //   装完 NSIS 会拉起新 exe --update, 当前进程返回 ok 前台弹"即将重启升级"
 #[tauri::command]
 fn updater_download_and_install(version_info: serde_json::Value) -> Result<String, String> {
-    let info: crate::updater::VersionInfo = serde_json::from_value(version_info)
-        .map_err(|e| format!("invalid version_info: {}", e))?;
+    // v5.7.2 hardening: 前端传入的可能是面板上的陈旧缓存 (云端已换包时 SHA 对不上),
+    //   下载前强制重新拉一次 version.json, 拉取失败才退回前端传入的信息
+    let info: crate::updater::VersionInfo = match updater::check_update(updater::DEFAULT_VERSION_URL) {
+        Ok(fresh) => {
+            if fresh.sha256 != serde_json::from_value::<serde_json::Value>(version_info.clone())
+                .ok()
+                .and_then(|v| v.get("sha256").and_then(|s| s.as_str().to_owned()))
+                .unwrap_or_default()
+            {
+                crate::runtime_log::info("[updater] 面板缓存与云端不一致, 已用云端最新信息");
+            }
+            fresh
+        }
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[updater] 重拉 version.json 失败 ({}), 用面板缓存", e));
+            serde_json::from_value(version_info).map_err(|e| format!("invalid version_info: {}", e))?
+        }
+    };
     let zip_path = updater::download_and_verify(&info)?;
     let inst_dir = std::env::current_exe()
         .ok()
