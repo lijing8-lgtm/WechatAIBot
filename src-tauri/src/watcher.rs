@@ -977,7 +977,7 @@ fn process_one_round(
         //   图片消息聊天区无文字 → nav_blocks 为空 → extract_chat_title 返回空
         //   → 若无兜底, 5.5 会在"拿不到 chat title"处直接放弃, 图片消息仍处理不了。
         //   同一个会话标题不变, 用上次成功拿到的标题兜底。
-        let raw_title = extract_chat_title(&nav_blocks, roi.top);
+        let raw_title = extract_chat_title(&nav_blocks, roi.top, w);
         let vision_title = if raw_title.is_empty() {
             let fallback = LAST_CHAT_TITLE
                 .lock()
@@ -1166,9 +1166,9 @@ fn process_one_round(
     //    v5.4.4 (老板 8/29 11:44+ 拍板 D): nav_blocks 来自 4.7 纯过滤 (无二次 OCR), extract_chat_title 的 Y/X filter 保留为防御性二次校验
     let chat_title = if vision_used {
         // vision 路径已提前拿过 title (nav bar)
-        extract_chat_title(&nav_blocks, roi.top)
+        extract_chat_title(&nav_blocks, roi.top, w)
     } else {
-        extract_chat_title(&nav_blocks, roi.top)
+        extract_chat_title(&nav_blocks, roi.top, w)
     };
 
     // A12-2A(老板 9/2 18:13 拍板): OCR 标题杂质归一化 — 单点收口
@@ -1272,7 +1272,7 @@ fn process_one_round(
                             .filter(|b| b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right)
                             .cloned()
                             .collect();
-                        let recap_title = crate::whitelist::canonical_chat_title(&extract_chat_title(&recap_nav, roi.top));
+                        let recap_title = crate::whitelist::canonical_chat_title(&extract_chat_title(&recap_nav, roi.top, w));
                         if recap_title != merge_anchor_title {
                             crate::runtime_log::warn(&format!(
                                 "[watcher] 步骤6.5: 会话切换 (锚 '{}' → 现 '{}'), 新触发来自他人会话, 停止合并, 本轮照常回复锚会话, 他人消息由其独立轮次回复",
@@ -1602,13 +1602,19 @@ fn cap_to_jpeg_bytes(cap: &crate::capture::WindowCapture) -> Result<Vec<u8>, Str
 ///   旧实现依赖 ROI 内 blocks (ROI left=280 把 '李' 字裁掉), 现在 nav bar 单独整宽 OCR, '李先生' 完整
 /// v5.4.3 (老板 8/28 17:58+ 拍板 B): 子图 OCR 范围裁到标题区 (y∈[15,60], x∈[w*0.30, w*0.70])
 ///   跳过左侧搜索框 + 右侧按钮, filter 防御性兜底
-fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32) -> String {
-    // 老板 8/28 17:58+ 拍板 B: 防御性 Y filter, 子图已按 Y+X 范围裁过, 这里再过滤一次 Y
+fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
+    // 老板 8/28 17:58+ 拍板 B: 防御性 Y/X filter, 子图已按 Y+X 范围裁过, 这里再过滤一次
+    // v5.6.4 (老板 9/7 拍板): 必传 w 加 X 过滤 — 之前只过滤 Y 范围, 右侧 [×][□][─] 三图标
+    //   (实测约 w-110 到 w 区间) 进入 OCR 结果, PaddleOCR 把「×」识别为「目」、「、」识别为「、」,
+    //   末尾多字 bug (runtime.log L93 铁证: '家电生态圈10群(465)目、' → 真名 '家电生态圈10群(465)').
+    //   CHAT_TITLE_X_RIGHT_OFFSET=110 是这个窗口宽度的容差, 跟 roi_detector 的 nav 区一致
     let top = crate::roi_detector::CHAT_TITLE_Y_TOP;
     let bot = crate::roi_detector::CHAT_TITLE_Y_BOTTOM;
+    let x_left = crate::roi_detector::CHAT_TITLE_X_LEFT;
+    let x_right = w - crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET;
     let mut title_blocks: Vec<&OcrLine> = nav_blocks
         .iter()
-        .filter(|b| b.y >= top && b.y < bot)
+        .filter(|b| b.y >= top && b.y < bot && b.x >= x_left && b.x < x_right)
         .collect();
     title_blocks.sort_by(|a, b| a.x.cmp(&b.x));
 
@@ -1802,7 +1808,7 @@ fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i32) -> Stri
                 && b.x < x_right
         })
         .collect();
-    crate::whitelist::canonical_chat_title(&extract_chat_title(&nav, band_top))
+    crate::whitelist::canonical_chat_title(&extract_chat_title(&nav, band_top, w))
 }
 
 /// 发送回复到微信输入框 (对标 alpha9 WechatDemoSender.SendTextAsync L142-217)
@@ -2045,10 +2051,10 @@ mod tests {
         // 步骤 4.7 已经把 nav_blocks.y 偏移回窗口坐标 (加过 NAV_BAR_HEIGHT=32)
         // v5.4.3 (老板 8/28 17:58+ 拍板 B): 起点改成 15, X 范围裁到中间 1/3, 跳搜索框+按钮
         let nav_blocks = vec![
-            line("李", 270, 32, 12, 16),    // 旧 ROI 裁掉的 '李' 字, 现在保留
-            line("先生", 285, 32, 30, 16),  // nav bar '先生'
+            line("李", 290, 32, 12, 16),    // v5.6.4 X 过滤: ≥ X_LEFT=285 才保留
+            line("先生", 305, 32, 30, 16),  // nav bar '先生'
         ];
-        let title = extract_chat_title(&nav_blocks, 32); // roi.top=32 兼容旧调用, filter 用 CHAT_TITLE_Y_TOP=15
+        let title = extract_chat_title(&nav_blocks, 32, 1180); // roi.top=32 兼容旧调用, filter 用 CHAT_TITLE_Y_TOP=15
         assert_eq!(title, "李先生");
     }
 
@@ -2060,7 +2066,7 @@ mod tests {
             line(" 美团拼好饭群", 520, 15, 130, 28), // 群名第二部分
             line(" (94)", 650, 15, 60, 28),          // 群人数
         ];
-        let title = extract_chat_title(&nav_blocks, 15); // roi_top=15 (CHAT_TITLE_Y_TOP)
+        let title = extract_chat_title(&nav_blocks, 15, 1180); // roi_top=15 (CHAT_TITLE_Y_TOP)
         assert_eq!(title, "[\"飞虹北村] 美团拼好饭群 (94)");
     }
 
@@ -2071,8 +2077,26 @@ mod tests {
             line("正确标题", 400, 30, 80, 20),  // y=30 在 [15,60] 内
             line("误识别", 400, 80, 60, 20),    // y=80 在 [15,60] 外, 应该被过滤
         ];
-        let title = extract_chat_title(&nav_blocks, 15);
+        let title = extract_chat_title(&nav_blocks, 15, 1180);
         assert_eq!(title, "正确标题");
+    }
+
+    /// v5.6.4 测试: filter 跳过窗口右侧 [×][□][─] 三图标 OCR 误识别
+    ///   老板 9/7 拍板: runtime.log L93 铁证 '家电生态圈10群(465)目、'
+    ///   真实群名是 '家电生态圈10群(465)', OCR 把窗口右侧 × 按钮识别成「目」、「、」是噪声
+    ///   修复: extract_chat_title 加 X 过滤, x_right = w - 110 (CHAT_TITLE_X_RIGHT_OFFSET)
+    #[test]
+    fn test_extract_chat_title_filter_x_range_right_icons() {
+        let w = 1180_i32;
+        let nav_blocks = vec![
+            line("家电生态圈10群", 300, 30, 120, 20),  // x=300 在 [285, 1070) 内, 真实标题第一段
+            line("(465)", 430, 30, 60, 20),           // x=430 在区间内, 群人数
+            line("目", 1075, 30, 20, 20),             // x=1075 ≥ 1070, 应被过滤 (窗口按钮 × 误识别)
+            line("、", 1100, 30, 20, 20),             // x=1100 ≥ 1070, 应被过滤 (噪声)
+        ];
+        let title = extract_chat_title(&nav_blocks, 15, w);
+        assert_eq!(title, "家电生态圈10群(465)",
+            "右侧窗口按钮 OCR 误识别的 '目'、'、' 必须被 X 过滤掉, 不应混入 chat_title");
     }
 
     // v5.33 (老板 9/1 10:34+ 拍 C): pipeline_reason_zh 单元测试
