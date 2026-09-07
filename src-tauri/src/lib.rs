@@ -57,6 +57,7 @@ mod whitelist;
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
 #[cfg(test)]
 mod regression_tests; // v5.6.1 P0-2 (目标模式): mock 回归链路, scripts/run-tests.ps1 闸门
+mod soak; // v5.6.1 P0-3 (老板目标模式): 测试挂机模式 (WEIKEAI_SOAK=1 门, 生产零影响)
 
 // ==== 探针验收 API (examples/tsf_e2e_probe.rs 用, 生产逻辑原样透传, 不进安装包链路) ====
 pub fn ime_register_ensure() -> Result<crate::ime_register::RegOutcome, String> {
@@ -1448,6 +1449,13 @@ fn apply_saved_geom(window: &tauri::WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // v5.6.1 P0-3 (老板目标模式): 测试挂机模式走纯 headless — 不创建窗口/不碰微信/
+    //   不连云端 (端点指向进程内 mock), 挂真实原生服务层 (quota tick/pipeline/看门狗)。
+    //   必须在 tauri Builder 之前: 正式实例同标识运行时 WebView2 UDF 被锁, 窗口创建即失败。
+    if crate::soak::enabled() {
+        crate::soak::run_headless();
+        return;
+    }
     // v5.6.1 (老板 9/7 "基础人设是空的"): 出厂人设迁移必须最先跑 —
     //   AI_CLIENT 是 Lazy, 任何后续代码第一次碰它就会把 persona.json 灌进缓存
     crate::ai::AiClient::persona_migrate_v561();
