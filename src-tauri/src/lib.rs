@@ -936,6 +936,91 @@ fn updater_check(url: String) -> Result<serde_json::Value, String> {
     Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
 }
 
+// v5.7.0 (老板 9/7 拍板): 默认 URL 自检 (前端不用传 url, 走内置白名单)
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn updater_check_default() -> Result<serde_json::Value, String> {
+    let info = updater::check_update(crate::updater::DEFAULT_VERSION_URL)?;
+    Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
+}
+
+// v5.7.0: 返回启动自检缓存 (data/pending_update.json), 前端启动后读
+#[tauri::command]
+fn updater_get_cached_update() -> Option<serde_json::Value> {
+    updater::read_cached_update().map(|i| serde_json::to_value(i).unwrap_or(serde_json::Value::Null))
+}
+
+// v5.7.0: 用户在设置页点"立即更新"调用 — 下载 + SHA256 校验 + 静默 NSIS 装
+//   装完 NSIS 会拉起新 exe --update, 当前进程返回 ok 前台弹"即将重启升级"
+#[tauri::command]
+fn updater_download_and_install(version_info: serde_json::Value) -> Result<String, String> {
+    let info: crate::updater::VersionInfo = serde_json::from_value(version_info)
+        .map_err(|e| format!("invalid version_info: {}", e))?;
+    let zip_path = updater::download_and_verify(&info)?;
+    let inst_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    updater::silent_install(&zip_path, &inst_dir)?;
+    // 写缓存: NSIS 装完调 ExecShell "$INSTDIR\微客AI助手.exe" --update
+    // 当前进程必须退出才能让 NSIS 覆盖 exe
+    updater::write_cached_update(&info)?;
+    Ok(zip_path.to_string_lossy().to_string())
+}
+
+// v5.7.0: 用户点"下次再说"或更新完成后清缓存
+#[tauri::command]
+fn updater_clear_cached_update() -> Result<(), String> {
+    updater::clear_cached_update()
+}
+
+// v5.7.0: 启动时异步自检 (老板 9/7 拍板: 启动自检不阻塞 UI, 有更新写缓存, 启动后用户点设置页按钮才显示)
+fn spawn_startup_update_check() {
+    std::thread::spawn(|| {
+        let local_version = env!("CARGO_PKG_VERSION");
+        crate::runtime_log::info(&format!(
+            "[updater] 启动自检 (本地 v{}, 后台)",
+            local_version
+        ));
+        let result = updater::check_update(updater::DEFAULT_VERSION_URL);
+        match result {
+            Ok(info) => {
+                if updater::is_newer(&info.version, local_version) {
+                    crate::runtime_log::info(&format!(
+                        "[updater] 启动自检: 发现新版本 v{} (本地 v{})",
+                        info.version, local_version
+                    ));
+                    if let Err(e) = updater::write_cached_update(&info) {
+                        crate::runtime_log::warn(&format!("[updater] 写缓存失败: {}", e));
+                    }
+                } else {
+                    crate::runtime_log::info(&format!(
+                        "[updater] 启动自检: 已是最新 v{}",
+                        local_version
+                    ));
+                }
+            }
+            Err(e) => {
+                // 启动自检失败 = 不打扰用户, 只记 log
+                crate::runtime_log::info(&format!("[updater] 启动自检失败 (非阻塞): {}", e));
+            }
+        }
+    });
+}
+
+// v5.7.0: 检测命令行 --update 标志 — NSIS 装完后拉起新进程时传入
+//   当前进程退出, NSIS 覆盖 exe, 新进程启动检测到 pending_update.json 写 log + 不再提示
+fn handle_self_update_cli_flag() {
+    if updater::should_self_update() {
+        crate::runtime_log::info("[updater] 启动带 --update 标志 (NSIS 升级回调), 清理 pending 缓存");
+        let _ = updater::clear_cached_update();
+    }
+}
+
 // ====== Phase A: 双 KB (通用 + 自动) ======
 // A16(老板 9/3): kb_search_unified 命令已删 (死代码, 前端零调用, HANDOVER §5.2)
 
@@ -1459,6 +1544,10 @@ pub fn run() {
     // v5.6.1 (老板 9/7 "基础人设是空的"): 出厂人设迁移必须最先跑 —
     //   AI_CLIENT 是 Lazy, 任何后续代码第一次碰它就会把 persona.json 灌进缓存
     crate::ai::AiClient::persona_migrate_v561();
+    // v5.7.0 (老板 9/7 拍板): 启动带 --update 标志 → 清理 pending 缓存 (NSIS 装完回调)
+    handle_self_update_cli_flag();
+    // v5.7.0: 启动异步自检云端更新 (不阻塞 UI, 写缓存 data/pending_update.json)
+    spawn_startup_update_check();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())  // A42: 升级场景 Toast 通知真人老板
@@ -1609,6 +1698,11 @@ pub fn run() {
             stats_save,
             stats_load,
             updater_check,
+            updater_check_default,
+            updater_get_cached_update,
+            updater_download_and_install,
+            updater_clear_cached_update,
+            get_app_version,
             // A16(老板 9/3): kb_search_unified + 内置 KB 5 命令已删 (内置 KB 整体移除)
             kb_auto_list,
             kb_auto_count,

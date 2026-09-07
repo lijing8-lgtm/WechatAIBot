@@ -519,6 +519,70 @@
   let autoSend = $state(true);
   let settingNote = $state("");
 
+  // ── v5.7.0 (老板 9/7 拍板): 软件更新状态 ──
+  //   state: idle | checking | downloading | done
+  //   cachedInfo: 启动自检缓存的 VersionInfo (前端只展示, 不阻塞 UI)
+  let updater = $state({
+    state: "idle",
+    cachedInfo: null,
+    error: "",
+    lastCheckAt: "",
+  });
+  // appVersion 复用 L153 的 $state (initStatus 里 getVersion() 填真实版本)
+
+  async function checkForUpdate() {
+    updater.state = "checking";
+    updater.error = "";
+    try {
+      const info = await invoke("updater_check_default");
+      updater.cachedInfo = info;
+      updater.lastCheckAt = new Date().toLocaleString("zh-CN", { hour12: false });
+      if (info.version === appVersion) {
+        updater.state = "done";
+      } else {
+        updater.state = "idle"; // 有新版 → 显示「立即更新」按钮
+      }
+    } catch (e) {
+      updater.error = "检查失败: " + String(e);
+      updater.state = "idle";
+    }
+  }
+
+  async function startUpdate() {
+    if (!updater.cachedInfo) return;
+    if (!confirm(`确认升级到 v${updater.cachedInfo.version}?\n\n下载安装包后会自动重启应用。`)) return;
+    updater.state = "downloading";
+    updater.error = "";
+    try {
+      await invoke("updater_download_and_install", { versionInfo: updater.cachedInfo });
+      // NSIS 装完会拉起新进程 (带 --update), 当前进程即将被覆盖
+      // 给用户一个 Toast 提示即将重启
+      settingNote = `正在升级到 v${updater.cachedInfo.version}…\n升级完成后会自动重启。`;
+    } catch (e) {
+      updater.error = "升级失败: " + String(e);
+      updater.state = "idle";
+    }
+  }
+
+  async function dismissUpdate() {
+    try {
+      await invoke("updater_clear_cached_update");
+      updater.cachedInfo = null;
+    } catch (e) {
+      updater.error = "清除失败: " + String(e);
+    }
+  }
+
+  // 启动时: 读启动自检缓存 (appVersion 由 initStatus → getVersion() 负责, 不重复取)
+  onMount(async () => {
+    try {
+      const cached = await invoke("updater_get_cached_update");
+      if (cached && cached.version) {
+        updater.cachedInfo = cached;
+      }
+    } catch {}
+  });
+
   // ── X 关闭弹窗 (老板 8/25 12:33+ 拍板: 最小化/退出 + 记住选择) ──
   let closeDialog = $state(false);
   let closeRemember = $state(false);
@@ -2859,6 +2923,50 @@
             <button class="theme-btn {theme === 'system' ? 'active' : ''}" onclick={() => applyTheme('system')}>跟随</button>
           </div>
         </div>
+      </div>
+
+      <!-- v5.7.0 (老板 9/7 拍板): 软件更新 (热更新 + 启动自检缓存) -->
+      <div class="card">
+        <div class="setting-row">
+          <span>软件更新</span>
+          <span class="hint">
+            {#if updater.state === "checking"}
+              正在检查…
+            {:else if updater.state === "downloading"}
+              正在下载安装包…
+            {:else if updater.cachedInfo && updater.cachedInfo.version !== appVersion}
+              发现新版 v{updater.cachedInfo.version}（当前 v{appVersion}）
+            {:else if updater.lastCheckAt}
+              已是最新 v{appVersion}（{updater.lastCheckAt}）
+            {:else}
+              启动时自动检查云端更新
+            {/if}
+          </span>
+          {#if updater.state === "idle" || updater.state === "done"}
+            <button class="primary" disabled={updater.state === "checking"} onclick={checkForUpdate}>
+              检查更新
+            </button>
+          {/if}
+        </div>
+        {#if updater.cachedInfo && updater.cachedInfo.version !== appVersion && updater.state === "idle"}
+          <div class="setting-row">
+            <span class="hint">{updater.cachedInfo.changelog || "无更新说明"}</span>
+            <div class="row" style="display:flex;gap:8px;">
+              <button class="primary" onclick={startUpdate}>立即更新</button>
+              <button onclick={dismissUpdate}>下次提醒</button>
+            </div>
+          </div>
+        {/if}
+        {#if updater.state === "downloading"}
+          <div class="setting-row">
+            <span class="hint">下载完成后会自动安装并重启，新版 v{updater.cachedInfo?.version ?? ""}</span>
+          </div>
+        {/if}
+        {#if updater.error}
+          <div class="setting-row">
+            <span style="color:#c0392b">⚠ {updater.error}</span>
+          </div>
+        {/if}
       </div>
 
       <!-- v5.6.0 (老板 9/6 拍板): 我的昵称已迁到"名单 → 群聊@"tab, 设置页不再重复 -->

@@ -8,7 +8,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.6.5"
+!define APP_VERSION "5.7.0"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -153,7 +153,9 @@ Section "${APP_NAME} (必须)" SecMain
 
   ; === v5.6.0 (9/6): 装完自动启动 (HKCU 模式不需 UAC, ExecShell 即可) ===
   ;   老板 9/6 反馈"装完就不见了"根因: 没装完启动逻辑, 桌面 lnk 路径还可能指空
-  ExecShell "" "$INSTDIR\${APP_EXE}"
+  ; v5.7.0 (9/7 老板拍板): 带 --update 标志启动, 让新进程检测到"刚被升级过", 清掉 pending_update.json
+  ;   区分普通启动 vs 升级回调: 普通 = 用户双击图标, 升级 = NSIS 装完后自动拉起
+  ExecShell "" "$INSTDIR\${APP_EXE}" "--update"
 
   ; === v5.6.0 (9/6): 老 v5.6.0 路径自动清理 (HKLM HKCU 双清) ===
   ;   老板机器上可能残留 C:\Program Files\WechatAIBot-Rust (UAC 静默拒绝时建到一半)
