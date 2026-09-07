@@ -8,12 +8,16 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// A30(老板 9/3 拍板): 历史裁剪 8 轮 → 4 轮 —
-///   成本工程: 8 轮全文 ≈ 输入 -15%. 长期信息不丢:
+/// v5.6.3 (老板 9/7 拍板): 历史 4 轮 → 10 轮 —
+///   微信聊天平均一句十几个字, 10 轮 ≈ 240 字上下文 ≈ 320 tokens, token 成本 +1.25x
+///   (qwen3.7-flash ¥0.0006/条, 500 条体验套餐 +¥0.3, 几乎无感)
+///   长期信息不丢:
 ///   - 客户画像 (profile.rs ai_profile/user_profile) 已注入 system 兜底
 ///   - RAG 历史相似 (history.db search_similar top5) 负责跨轮记忆
-///   4 轮 = 8 条 messages (4 user + 4 assistant), 够承接"刚才说的那个"级指代
-const MAX_TURNS: usize = 4;
+///   - embedding 语义检索 (v5.5.5-poc3 qwen3.7-text-embedding-flash) 负责跨会话命中
+///   10 轮 = 20 条 messages (10 user + 10 assistant), 真人回忆上 10 条微信能力内,
+///   不会"刚才说的那个"指代错. 与 RAG + embedding 互补: 短期 10 轮够长 + 长期双路检索
+const MAX_TURNS: usize = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
