@@ -1,8 +1,8 @@
-   Compiling wechat-ai-bot v5.6.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling wechat-ai-bot v5.6.5 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 warning: unused imports: `KbMatchReason` and `KbMatchResult`
-    --> src\ai.rs:1032:38
+    --> src\ai.rs:1044:38
      |
-1032 |     use crate::kb_matcher::{KbEntry, KbMatchReason, KbMatchResult};
+1044 |     use crate::kb_matcher::{KbEntry, KbMatchReason, KbMatchResult};
      |                                      ^^^^^^^^^^^^^  ^^^^^^^^^^^^^
      |
      = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
@@ -104,17 +104,17 @@ warning: unused import: `IsWindowVisible`
    |                         ^^^^^^^^^^^^^^^
 
 warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-plugin-opener instead.
-   --> src\lib.rs:747:60
+   --> src\lib.rs:748:60
     |
-747 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+748 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
     |                                                            ^^^^^^^
     |
     = note: `#[warn(deprecated)]` on by default
 
 warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
-   --> src\lib.rs:747:17
+   --> src\lib.rs:748:17
     |
-747 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+748 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
     |                 ^^^^
 
 warning: unused import: `Read`
@@ -124,9 +124,9 @@ warning: unused import: `Read`
    |               ^^^^
 
 warning: unused variable: `e`
-   --> src\ai.rs:712:13
+   --> src\ai.rs:724:13
     |
-712 |         Err(e) => {
+724 |         Err(e) => {
     |             ^ help: if this is intentional, prefix it with an underscore: `_e`
     |
     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
@@ -165,9 +165,9 @@ warning: variable does not need to be mutable
     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused variable: `name`
-  --> src\context.rs:46:26
+  --> src\context.rs:50:26
    |
-46 | fn chat_id_from_filename(name: &str) -> Option<String> {
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
    |                          ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
 
 warning: unused variable: `w`
@@ -291,9 +291,9 @@ warning: method `get_by_id` is never used
     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 warning: function `entry` is never used
-    --> src\ai.rs:1034:8
+    --> src\ai.rs:1046:8
      |
-1034 |     fn entry(id: i64, q: &str, a: &str, kw: &str) -> KbEntry {
+1046 |     fn entry(id: i64, q: &str, a: &str, kw: &str) -> KbEntry {
      |        ^^^^^
 
 warning: fields `user` and `account` are never read
@@ -336,21 +336,21 @@ warning: type alias `EngineGetLastPeak` is never used
    |      ^^^^^^^^^^^^^^^^^
 
 warning: function `chat_id_from_filename` is never used
-  --> src\context.rs:46:4
+  --> src\context.rs:50:4
    |
-46 | fn chat_id_from_filename(name: &str) -> Option<String> {
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
    |    ^^^^^^^^^^^^^^^^^^^^^
 
 warning: methods `clear` and `list_chats` are never used
-   --> src\context.rs:130:12
+   --> src\context.rs:134:12
     |
- 53 | impl ContextStore {
+ 57 | impl ContextStore {
     | ----------------- methods in this implementation
 ...
-130 |     pub fn clear(&self, chat_id: &str) {
+134 |     pub fn clear(&self, chat_id: &str) {
     |            ^^^^^
 ...
-139 |     pub fn list_chats(&self) -> Vec<String> {
+143 |     pub fn list_chats(&self) -> Vec<String> {
     |            ^^^^^^^^^^
 
 warning: function `crop_and_resize` is never used
@@ -574,9 +574,9 @@ warning: method `set_error` is never used
    |            ^^^^^^^^^
 
 warning: function `read_config_bool` is never used
-    --> src\watcher.rs:1637:4
+    --> src\watcher.rs:1643:4
      |
-1637 | fn read_config_bool(key: &str) -> Option<bool> {
+1643 | fn read_config_bool(key: &str) -> Option<bool> {
      |    ^^^^^^^^^^^^^^^^
 
 warning: constant `CLICK_DELAY_MS` is never used
@@ -697,74 +697,75 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib test) generated 95 warnings (run `cargo fix --lib -p wechat-ai-bot --tests` to apply 29 suggestions)
-    Finished `release` profile [optimized] target(s) in 4m 18s
-     Running unittests src\lib.rs (target\release\deps\wechat_ai_bot_lib-e51462c6203d071b.exe)
+    Finished `release` profile [optimized] target(s) in 9m 22s
+     Running unittests src\lib.rs (target\release\deps\wechat_ai_bot_lib-c374648f2c4dba66.exe)
 
-running 168 tests
+running 169 tests
 test ai::phase2_tests::test_build_prompt_v2_no_kb_no_rag ... ok
 test ai::phase2_tests::test_build_prompt_v2_with_kb_in_prompt ... ok
-test ai::phase2_tests::test_build_prompt_v2_with_rag ... ok
 test ai::phase2_tests::test_build_prompt_v2_with_profile ... ok
-test ai::phase2_tests::test_build_prompt_v2_with_metadata ... ok
 test ai::phase2_tests::test_kb_inprompt_has_block ... ok
-test ai::phase2_tests::test_kb_high_score_no_longer_direct ... ok
 test ai::phase2_tests::test_kb_none_mode ... ok
+test ai::phase2_tests::test_kb_high_score_no_longer_direct ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_rag ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_metadata ... ok
 test ai::tests::extract_media_refs_handles_inline_bracket ... ok
 test ai::tests::extract_media_refs_keeps_plain_reply ... ok
 test ai::tests::extract_media_refs_parses_file_and_image ... ok
 test ai::tests::kb_entry_serialization ... ok
 test ai::tests::parse_empty_fields_filled ... ok
-test ai::tests::parse_markdown_fenced_json ... ok
-test ai::tests::parse_invalid_json_uses_fallback ... ok
 test ai::tests::parse_priority_out_of_range_clamped ... ok
 test ai::tests::parse_strict_json ... ok
+test ai::tests::parse_invalid_json_uses_fallback ... ok
+test ai::tests::parse_markdown_fenced_json ... ok
 test auth::dpapi_tests::dpapi_legacy_plaintext_passthrough ... ok
-test calibrate::tests::calib_state_serialize ... ok
 test calibrate::tests::rect_default ... ok
+test calibrate::tests::calib_state_serialize ... ok
 test cropper::tests::resize_scale_constant_0_8 ... ok
-test core_trigger::tests::thresholds_match_naudio_v1 ... ok
 test dedup::tests::dedup_first_call_allow ... ok
-test dedup::tests::dedup_short_ack_passes_cooldown ... ok
-test dedup::tests::md5_hex_known_value ... ok
+test core_trigger::tests::thresholds_match_naudio_v1 ... ok
+test auth::dpapi_tests::dpapi_roundtrip ... ok
 test dedup::tests::text_differ_dedup_within_current ... ok
+test dedup::tests::md5_hex_known_value ... ok
+test dedup::tests::dedup_zero_cooldown_allows_immediate_repeat ... ok
+test dedup::tests::text_differ_empty_current ... ok
+test dedup::tests::dedup_short_ack_passes_cooldown ... ok
 test dedup::tests::text_differ_skip_short_lines ... ok
 test fact_card::tests::test_card_to_entry ... ok
-[2026-09-07 04:47:05.820] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 2 张 (尾部不完整卡已弃, 原错误: EOF while parsing a value at line 1 column 91)
-[2026-09-07 04:47:05.824] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 2 张 (尾部不完整卡已弃, 原错误: EOF while parsing a list at line 1 column 58)
-[2026-09-07 04:47:05.824] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 1 张 (尾部不完整卡已弃, 原错误: EOF while parsing a string at line 1 column 45)
-[2026-09-07 04:47:05.824] [WARN] [fact_card] LLM 输出无数组, 丢弃 (前80字): 随便说点什么
-test dedup::tests::dedup_zero_cooldown_allows_immediate_repeat ... ok
-test dedup::tests::text_differ_extract_new_lines_basic ... ok
-test dedup::tests::text_differ_empty_current ... ok
-test auth::dpapi_tests::dpapi_roundtrip ... ok
-test fact_card::tests::test_parse_cards_fenced_and_dirty ... ok
-test fact_card::tests::test_number_tokens ... ok
-[2026-09-07 04:47:05.824] [WARN] [fact_card] JSON 解析失败(含截断抢救失败): key must be a string at line 1 column 3
-[2026-09-07 04:47:05.827] [WARN] [fg] ensure_in_foreground: hwnd null, return false
-test fact_card::tests::test_stale_hint ... ok
-test fact_card::tests::test_verify_numbers_pass ... ok
 test fact_card::tests::test_split_chunks ... ok
+[2026-09-07 12:55:40.890] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 2 张 (尾部不完整卡已弃, 原错误: EOF while parsing a value at line 1 column 91)
+[2026-09-07 12:55:40.892] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 2 张 (尾部不完整卡已弃, 原错误: EOF while parsing a list at line 1 column 58)
+[2026-09-07 12:55:40.892] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 1 张 (尾部不完整卡已弃, 原错误: EOF while parsing a string at line 1 column 45)
+[2026-09-07 12:55:40.892] [WARN] [fact_card] LLM 输出无数组, 丢弃 (前80字): 随便说点什么
+[2026-09-07 12:55:40.892] [WARN] [fact_card] JSON 解析失败(含截断抢救失败): key must be a string at line 1 column 3
 test fact_card::tests::test_parse_cards_truncated_salvage ... ok
 test fact_card::tests::test_verify_numbers_reject ... ok
+[2026-09-07 12:55:40.892] [WARN] [fg] ensure_in_foreground: hwnd null, return false
 test foreground::tests::null_hwnd_returns_false ... ok
+test dedup::tests::text_differ_extract_new_lines_basic ... ok
+test fact_card::tests::test_number_tokens ... ok
+test fact_card::tests::test_parse_cards_fenced_and_dirty ... ok
+test fact_card::tests::test_stale_hint ... ok
+test fact_card::tests::test_verify_numbers_pass ... ok
 test history_store::tests::test_extract_keywords ... ok
-test auth::tests::hwid_format ... ok
 test history_store::tests::test_create_and_save ... ok
-test history_store::tests::test_search_similar_by_keyword ... ok
+test history_store::tests::test_save_last_reply_empty_skips ... ok
+test auth::tests::hwid_format ... ok
 test image_detect::tests::test_inner_stddev_pure_color ... ok
 test image_detect::tests::test_inner_stddev_textured ... ok
-test history_store::tests::test_save_last_reply_empty_skips ... ok
 test ime_register::tests::inproc_key_matches_guids_h ... ok
 test kb::tests::auto_kb_dedup_by_q_and_source_ref ... ok
-test kb::tests::kb_import_json_accepts_both_formats ... ok
 test kb::tests::backward_compat_kb_search_returns_first_hit ... ok
+test kb::tests::kb_import_json_accepts_both_formats ... ok
 test kb_context_builder::tests::test_empty_matches ... ok
 test kb_context_builder::tests::test_high_score_no_longer_direct ... ok
 test kb_context_builder::tests::test_in_prompt_mode_mid_score ... ok
 test kb_context_builder::tests::test_max_prompt_items_limit ... ok
+test history_store::tests::test_clear ... ok
+test history_store::tests::test_metadata_excludes_internal_rows ... ok
+test kb_matcher::tests::test_empty_message ... ok
 test kb_context_builder::tests::test_none_mode_low_score ... ok
 test kb_context_builder::tests::test_prompt_block_truncate ... ok
-test kb_matcher::tests::test_empty_message ... ok
 test kb_matcher::tests::test_exact_match ... ok
 test kb_matcher::tests::test_fuzzy_match ... ok
 test kb_matcher::tests::test_keyword_hit_priority ... ok
@@ -776,29 +777,29 @@ test kb_pack::tests::industry_valid_rejects_traversal_and_bad_chars ... ok
 test kb_pack::tests::pack_version_must_be_number_not_string ... ok
 test kb_pack::tests::parse_pack_ok_with_numeric_fields_and_unknown_locked ... ok
 test kb_pack::tests::persona_null_and_missing_both_tolerated ... ok
-test history_store::tests::test_save_last_ocr_idempotent_overwrite ... ok
-test history_store::tests::test_metadata_excludes_internal_rows ... ok
-test history_store::tests::test_clear ... ok
-test history_store::tests::test_search_recent ... ok
 test kb_pack::tests::persona_present_parsed_into_preset ... ok
 test kb_suggest::tests::adopted_not_in_list ... ok
 test kb_suggest::tests::decide_merge_vs_push ... ok
-test kb_suggest::tests::jaccard_basic ... ok
 test kb_suggest::tests::decide_skip_ignored_high_sim ... ok
-test kb_suggest::tests::parse_keywords_splits_and_caps ... ok
-[2026-09-07 04:47:05.923] [WARN] [pack] 跳过损坏套包 industry_broken.json: parse pack json: key must be a string at line 1 column 3
-[2026-09-07 04:47:05.933] [WARN] [pack] 跳过损坏套包 industry_broken.json: parse pack json: key must be a string at line 1 column 3
-test kb_suggest::tests::decide_skip_when_units_too_few ... ok
+[2026-09-07 12:55:40.986] [WARN] [pack] 跳过损坏套包 industry_broken.json: parse pack json: key must be a string at line 1 column 3
+test history_store::tests::test_search_recent ... ok
+test history_store::tests::test_search_similar_by_keyword ... ok
+test history_store::tests::test_save_last_ocr_idempotent_overwrite ... ok
 test kb_suggest::tests::decide_skip_short_and_image ... ok
+test kb_suggest::tests::decide_skip_when_units_too_few ... ok
+test kb_suggest::tests::jaccard_basic ... ok
+test kb_suggest::tests::parse_keywords_splits_and_caps ... ok
+test media::tests::media_index_serialize_roundtrip ... ok
+[2026-09-07 12:55:41.001] [WARN] [pack] 跳过损坏套包 industry_broken.json: parse pack json: key must be a string at line 1 column 3
+test media::tests::media_item_serialize_with_all_fields ... ok
 test kb_suggest::tests::prune_evicts_oldest_pending ... ok
 test kb_suggest::tests::suggestions_file_roundtrip ... ok
-test media::tests::media_index_serialize_roundtrip ... ok
-test media::tests::media_item_serialize_with_all_fields ... ok
-test profile::tests::profile_path_sanitizes_chinese ... ok
-test media::tests::sha1_empty ... ok
-test profile::tests::profile_serialize_roundtrip ... ok
 test media::tests::sha1_known ... ok
+test media::tests::sha1_empty ... ok
+test profile::tests::profile_path_sanitizes_chinese ... ok
+test profile::tests::profile_serialize_roundtrip ... ok
 test profile::tests::profile_set_and_get_roundtrip ... ok
+test kb_pack::tests::metas_from_dir_skips_corrupt_and_kwbak ... ok
 test profile::tests::profile_touch_increments ... ok
 test reply_pace::tests::test_bubble_gap_bounds ... ok
 test reply_pace::tests::test_delay_cap ... ok
@@ -813,128 +814,126 @@ test reply_pace::tests::test_split_question_ending ... ok
 test reply_pace::tests::test_split_short_no_split ... ok
 test reply_pace::tests::test_split_too_long_no_split ... ok
 test reply_pace::tests::test_two_bubbles_read_by_ocr_no_retrigger ... ok
-test kb_pack::tests::metas_from_dir_skips_corrupt_and_kwbak ... ok
 test history_store::tests::test_sent_bubbles_roundtrip ... ok
 test reply_pipeline::tests::test_dead_loop_detection ... ok
-[2026-09-07 04:47:05.999] [WARN] [pipeline] 步骤0.1 SKIP: empty_user_text (OCR 无对方有效文本, 不回复防连发)
+test reply_pipeline::tests::test_empty_whitelist_most_strict ... ok
+[2026-09-07 12:55:41.051] [WARN] [pipeline] 步骤0.1 SKIP: empty_user_text (OCR 无对方有效文本, 不回复防连发)
 test regression_tests::regression_mock::e2e_empty_text_is_skipped_no_reply_loop ... ok
 test regression_tests::regression_mock::e2e_off_whitelist_message_is_skipped ... ok
-test reply_pipeline::tests::test_empty_whitelist_most_strict ... ok
-[2026-09-07 04:47:06.008] [WARN] [pipeline] 白名单 '李女士' persona 字段空, 用 persona.json 的 active 预设 (老板 8/30 16:14 拍板 B)
+[2026-09-07 12:55:41.064] [WARN] [pipeline] 白名单 '李女士' persona 字段空, 用 persona.json 的 active 预设 (老板 8/30 16:14 拍板 B)
+test reply_pipeline::tests::test_kb_direct_hit ... ok
+test reply_pipeline::tests::test_history_save_and_rag ... ok
 test reply_pipeline::tests::test_truncate_300 ... ok
-[2026-09-07 04:47:06.011] [ERROR] [roi] ❌ 微信窗口太小 (600x500), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
-test roi_cache::tests::cache_returns_err_when_no_contacts_template ... ok
-[2026-09-07 04:47:06.011] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
-test roi_cache::tests::invalidate_clears_cache ... ok[2026-09-07 04:47:06.012] [WARN] [p4] 素材索引 0 项
-[2026-09-07 04:47:06.012] [WARN] [p4] 素材匹配完成
-[2026-09-07 04:47:06.012] [WARN] [p4] 额度检查完成 blocked=None
-[2026-09-07 04:47:06.012] [WARN] [p4] call_llm 进入
+test roi_cache::tests::invalidate_clears_cache ... ok
+[2026-09-07 12:55:41.100] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-07 12:55:41.100] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-07 12:55:41.101] [WARN] [p4] 素材索引 0 项
+[2026-09-07 12:55:41.110] [WARN] [p4] 素材匹配完成
+[2026-09-07 12:55:41.110] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-07 12:55:41.110] [WARN] [p4] call_llm 进入
+[2026-09-07 12:55:41.110] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`在吗`, 加 hint 避免套开场白
+[2026-09-07 12:55:41.110] [WARN] [p4] 素材索引 0 项
+[2026-09-07 12:55:41.110] [WARN] [p4] 素材匹配完成
+[2026-09-07 12:55:41.110] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-07 12:55:41.111] [WARN] [p4] call_llm 进入
+[2026-09-07 12:55:41.111] [ERROR] [roi] ❌ 微信窗口太小 (600x500), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-07 12:55:41.115] [WARN] [p4] 素材索引 0 项
+[2026-09-07 12:55:41.123] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-07 12:55:41.123] [WARN] [p4] 素材匹配完成
+[2026-09-07 12:55:41.123] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-07 12:55:41.124] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-07 12:55:41.126] [WARN] [p4] call_llm 进入
+test reply_pipeline::tests::test_not_in_whitelist_skip ... ok[2026-09-07 12:55:41.126] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
 
-[2026-09-07 04:47:06.013] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-07 12:55:41.124] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-07 12:55:41.126] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+test roi_cache::tests::cache_returns_err_when_no_contacts_template ... ok[2026-09-07 12:55:41.126] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+
+[2026-09-07 12:55:41.126] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
 test roi_cache::tests::max_age_constant ... ok
-[2026-09-07 04:47:06.014] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
-[2026-09-07 04:47:06.014] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
-[2026-09-07 04:47:06.014] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
 test roi_detector::tests::accepts_min_window_size ... ok
+[2026-09-07 12:55:41.148] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-07 12:55:41.150] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-07 12:55:41.150] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
 test roi_detector::tests::constants_are_correct ... ok
+test reply_pipeline::tests::test_in_whitelist_passes ... ok
 test roi_detector::tests::detects_hardcoded_roi ... ok
 test roi_detector::tests::detects_hardcoded_roi_1064_width ... ok
-[2026-09-07 04:47:06.016] [WARN] [pipeline] 步骤1 KB 命中: mode=InPrompt score=1.00 Q='在吗'
-[2026-09-07 04:47:06.016] [ERROR] [roi] ❌ 微信窗口太小 (400x400), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
-[2026-09-07 04:47:06.017] [ERROR] [roi] ❌ 微信窗口太小 (799x600), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
-[2026-09-07 04:47:06.017] [ERROR] [roi] ❌ 微信窗口太小 (800x599), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
-[2026-09-07 04:47:06.017] [ERROR] [roi] ❌ 微信窗口太小 (100x100), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
-test roi_detector::tests::rejects_window_too_small ... ok
-[2026-09-07 04:47:06.018] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
 test rules::tests::test_cross_midnight_window ... ok
-test rules::tests::test_empty_string_fallback ... ok
-test rules::tests::test_normal_window ... ok
+[2026-09-07 12:55:41.157] [ERROR] [roi] ❌ 微信窗口太小 (400x400), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-07 12:55:41.169] [ERROR] [roi] ❌ 微信窗口太小 (799x600), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-07 12:55:41.169] [ERROR] [roi] ❌ 微信窗口太小 (800x599), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-07 12:55:41.171] [ERROR] [roi] ❌ 微信窗口太小 (100x100), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-07 12:55:41.174] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+[2026-09-07 12:55:41.174] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+test history_store::tests::test_sent_bubbles_keep_8 ... ok
+test roi_detector::tests::rejects_window_too_small ... ok
 test rules::tests::test_normalize_hhmm ... ok
+test rules::tests::test_normal_window ... ok
+test rules::tests::test_empty_string_fallback ... ok
+test send_gate_tests::test_gate_rejects_traversal ... ok
+[2026-09-07 12:55:41.176] [WARN] [p4] 素材索引 0 项
+[2026-09-07 12:55:41.176] [WARN] [p4] 素材匹配完成
+[2026-09-07 12:55:41.176] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-07 12:55:41.176] [WARN] [p4] call_llm 进入
+test send_gate_tests::test_gate_rejects_unregistered_send_library_item ... ok
+[2026-09-07 12:55:41.177] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-07 12:55:41.178] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-07 12:55:41.178] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+test status::tests::history_capacity_limit ... ok
 test semantic_cache::tests::test_normalize ... ok
 test send_gate_tests::test_gate_rejects_absolute_path_outside_data_dir ... ok
-test send_gate_tests::test_gate_rejects_traversal ... ok
-test send_gate_tests::test_gate_rejects_unregistered_send_library_item ... ok
 test stats::tests::day_stats_metrics ... ok
 test stats::tests::unix_ts_to_date_basic ... ok
-test status::tests::history_capacity_limit ... ok
-test status::tests::stage_default_kind_mapping ... ok
+[2026-09-07 12:55:41.182] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
 test status::tests::status_publish_no_panic ... ok
-test reply_pipeline::tests::test_history_save_and_rag ... ok
 test status::tests::throttle_skips_repeated_publish ... ok
-test taskbar_actuator::tests::test_find_taskbar_rect_exists ... ok
 test taskbar_actuator::tests::test_get_system_dpi_scale_returns_positive ... ok
-test reply_pipeline::tests::test_kb_direct_hit ... ok
-[2026-09-07 04:47:06.033] [WARN] [p4] 素材索引 0 项
-[2026-09-07 04:47:06.033] [WARN] [p4] 素材匹配完成
-[2026-09-07 04:47:06.033] [WARN] [p4] 额度检查完成 blocked=None
-[2026-09-07 04:47:06.033] [WARN] [p4] call_llm 进入
-test reply_pipeline::tests::test_not_in_whitelist_skip ... ok
+test status::tests::stage_default_kind_mapping ... ok
+test taskbar_actuator::tests::test_find_taskbar_rect_exists ... ok
+test taskbar_actuator::tests::test_load_taskbar_templates_has_at_least_one ... ok
+test trigger::tests::trigger_mode_is_message_peak ... ok
 test taskbar_actuator::tests::test_tpl_path ... ok
-[2026-09-07 04:47:06.036] [WARN] [p4] call_llm_impl 进入 (隔离线程)
-[2026-09-07 04:47:06.037] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
-test trigger::tests::trigger_mode_is_message_peak ... [2026-09-07 04:47:06.037] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
-ok
-[2026-09-07 04:47:06.037] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
 test tsf_client::tests::test_build_request_shape ... ok
-test tsf_client::tests::test_json_escape ... ok
-test tsf_client::tests::test_parse_committed ... ok
 test tsf_client::tests::test_parse_rejected_with_code ... ok
 test tsf_client::tests::test_pick_pipe_for_pid ... ok
+test tsf_client::tests::test_json_escape ... ok
+test tsf_client::tests::test_parse_committed ... ok
 test unread_jumper::tests::badge_roi_matches_boss_measure ... ok
 test unread_jumper::tests::green_circle_matches_boss_measure ... ok
 test unread_jumper::tests::row1_matches_boss_measure ... ok
-test regression_tests::regression_mock::e2e_whitelist_message_produces_reply ... ok
+test watcher::tests::test_extract_chat_title_filter_x_range_right_icons ... ok
 test watcher::tests::test_extract_chat_title ... ok
-test watcher::tests::test_extract_chat_title_filter_y_range ... ok
 test watcher::tests::test_extract_chat_title_v5_4_3 ... ok
-test watcher::tests::test_extract_peer_filters_own_green ... ok
-test watcher::tests::test_pipeline_reason_zh_non_whitelist_passthrough ... ok
-test watcher::tests::test_extract_peer_sorts_by_y_desc ... ok
+test watcher::tests::test_extract_chat_title_filter_y_range ... ok
 test watcher::tests::test_pipeline_reason_zh_whitelist_empty_list ... ok
+test watcher::tests::test_extract_peer_filters_own_green ... ok
+test watcher::tests::test_extract_peer_sorts_by_y_desc ... ok
+test watcher::tests::test_pipeline_reason_zh_non_whitelist_passthrough ... ok
 test watcher::tests::test_pipeline_reason_zh_whitelist_with_count ... ok
 test watcher::tests::test_sample_bubble_gray_is_peer ... ok
-[2026-09-07 04:47:06.049] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`在吗`, 加 hint 避免套开场白
-[2026-09-07 04:47:06.049] [WARN] [p4] 素材索引 0 项
-[2026-09-07 04:47:06.049] [WARN] [p4] 素材匹配完成
-[2026-09-07 04:47:06.049] [WARN] [p4] 额度检查完成 blocked=None
-[2026-09-07 04:47:06.049] [WARN] [p4] call_llm 进入
-test taskbar_actuator::tests::test_load_taskbar_templates_has_at_least_one ... ok
-[2026-09-07 04:47:06.051] [WARN] [p4] call_llm_impl 进入 (隔离线程)
-[2026-09-07 04:47:06.051] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
-[2026-09-07 04:47:06.051] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
 test watcher::tests::test_sample_bubble_green_is_own ... ok
 test watcher::tests::test_session_switched_different_title ... ok
 test watcher::tests::test_session_switched_same_title ... ok
-[2026-09-07 04:47:06.052] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
 test watcher::tests::test_session_switched_unreadable_fails_open ... ok
-test reply_pipeline::tests::test_in_whitelist_passes ... ok
-[2026-09-07 04:47:06.068] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
-[2026-09-07 04:47:06.069] [WARN] [p4] 素材索引 0 项
-[2026-09-07 04:47:06.069] [WARN] [p4] 素材匹配完成
-[2026-09-07 04:47:06.069] [WARN] [p4] 额度检查完成 blocked=None
-[2026-09-07 04:47:06.069] [WARN] [p4] call_llm 进入
-[2026-09-07 04:47:06.070] [WARN] [p4] call_llm_impl 进入 (隔离线程)
-[2026-09-07 04:47:06.070] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
-[2026-09-07 04:47:06.070] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
-[2026-09-07 04:47:06.071] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
-test history_store::tests::test_sent_bubbles_keep_8 ... ok
-[2026-09-07 04:47:06.085] [WARN] [pipeline] 步骤0.1 SKIP: empty_user_text (OCR 无对方有效文本, 不回复防连发)
-[2026-09-07 04:47:06.087] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
-[2026-09-07 04:47:06.088] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`！！！？？？？`, 加 hint 避免套开场白
-[2026-09-07 04:47:06.088] [WARN] [p4] 素材索引 0 项
-[2026-09-07 04:47:06.088] [WARN] [p4] 素材匹配完成
-[2026-09-07 04:47:06.088] [WARN] [p4] 额度检查完成 blocked=None
-[2026-09-07 04:47:06.088] [WARN] [p4] call_llm 进入
-[2026-09-07 04:47:06.088] [WARN] [p4] call_llm_impl 进入 (隔离线程)
-[2026-09-07 04:47:06.088] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
-[2026-09-07 04:47:06.089] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
-[2026-09-07 04:47:06.089] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
-test regression_tests::regression_mock::e2e_pipeline_always_decides_never_hangs ... ok
-[2026-09-07 04:47:06.106] [WARN] [taskbar] 校验: 缓存坐标 (0,-1032) 超出任务栏局部范围 (1920x48), 视为漂移
+test regression_tests::regression_mock::e2e_whitelist_message_produces_reply ... ok
+[2026-09-07 12:55:41.293] [WARN] [pipeline] 步骤0.1 SKIP: empty_user_text (OCR 无对方有效文本, 不回复防连发)
+[2026-09-07 12:55:41.297] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-07 12:55:41.300] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`！！！？？？？`, 加 hint 避免套开场白
+[2026-09-07 12:55:41.300] [WARN] [p4] 素材索引 0 项
+[2026-09-07 12:55:41.300] [WARN] [p4] 素材匹配完成
+[2026-09-07 12:55:41.300] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-07 12:55:41.300] [WARN] [p4] call_llm 进入
 test taskbar_actuator::tests::test_find_wechat_taskbar_icon_empty_range_returns_err ... ok
-[2026-09-07 04:47:06.156] [WARN] [taskbar] 校验: 缓存坐标 (-100,-1132) 超出任务栏局部范围 (1920x48), 视为漂移
-[2026-09-07 04:47:06.199] [WARN] [taskbar] 校验: 缓存坐标 (100,-932) 超出任务栏局部范围 (1920x48), 视为漂移
+[2026-09-07 12:55:41.307] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-07 12:55:41.308] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-07 12:55:41.308] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-07 12:55:41.309] [WARN] [taskbar] 校验: 缓存坐标 (0,-1032) 超出任务栏局部范围 (1920x48), 视为漂移
+[2026-09-07 12:55:41.312] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+test regression_tests::regression_mock::e2e_pipeline_always_decides_never_hangs ... ok
+[2026-09-07 12:55:41.367] [WARN] [taskbar] 校验: 缓存坐标 (-100,-1132) 超出任务栏局部范围 (1920x48), 视为漂移
+[2026-09-07 12:55:41.407] [WARN] [taskbar] 校验: 缓存坐标 (100,-932) 超出任务栏局部范围 (1920x48), 视为漂移
 test taskbar_actuator::tests::test_verify_logo_at_cached_position_out_of_bounds_returns_none ... ok
 
-test result: ok. 168 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+test result: ok. 169 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
 
