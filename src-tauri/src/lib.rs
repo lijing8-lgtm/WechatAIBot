@@ -1502,7 +1502,50 @@ fn set_login_mode_impl(window: &tauri::WebviewWindow, login: bool) {
         let _ = window.set_size(tauri::LogicalSize::new(1180.0, 860.0));
     }
     let _ = window.center();
-    crate::runtime_log::info(&format!("[window] login_mode={} (A45)", login));
+    crate::runtime_log::info("[window] 启动居中 (A6)");
+}
+
+/// v5.7.2 (老板 9/7 拍板"每次打开软件都触发千问录音"根因修复):
+///   tao 的 set_focus 抢不到前台时会注入一次 左Alt+KEYEVENTF_EXTENDEDKEY
+///   (tao window.rs force_window_active; 带扩展位被全局热键软件判成"右Alt",
+///   千问录音热键=右Alt → 每次启动都触发千问开始录音)。
+///   本函数用 AttachThreadInput 抢前台, 全程零按键注入, 替代所有 window.set_focus()。
+fn focus_window_no_keys(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND as WinHWND;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+    };
+    let _ = window.unminimize();
+    let hwnd = match window.hwnd() {
+        Ok(h) => h,
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[window] focus_window_no_keys: 取 hwnd 失败 {}", e));
+            return;
+        }
+    };
+    unsafe {
+        let h = WinHWND(hwnd.0 as *mut std::ffi::c_void);
+        if GetForegroundWindow() == h {
+            return;
+        }
+        // 先直抢 (托盘点击等场景进程持有用户输入 grant, 一次就成功)
+        if SetForegroundWindow(h).as_bool() {
+            return;
+        }
+        // 失败 → AttachThreadInput 经典法 (不注任何按键)
+        let fg = GetForegroundWindow();
+        let fg_tid = GetWindowThreadProcessId(fg, None);
+        let cur_tid = GetCurrentThreadId();
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
+        let _ = BringWindowToTop(h);
+        let _ = SetForegroundWindow(h);
+        if attached {
+            let _ = AttachThreadInput(fg_tid, cur_tid, false);
+        }
+    }
+    crate::runtime_log::info("[window] focus_window_no_keys (v5.7.2 零按键注入)");
 }
 
 #[tauri::command]
@@ -1555,7 +1598,7 @@ pub fn run() {
             // 老板 8/18 11:00+ 拍板 4 大需求 #1: 第二实例通知老实例, 老实例 show + 退
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
-                let _ = window.set_focus();
+                focus_window_no_keys(&window);
                 let _ = window.unminimize();
             }
         }))
@@ -1762,7 +1805,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
-                let _ = window.set_focus();
+                focus_window_no_keys(&window);
             }
         }))
         .setup(|app| {
@@ -1778,7 +1821,8 @@ pub fn run() {
                 }
                 // A22(老板 9/3): visible=false 启动隐藏, 尺寸恢复完再显示 — 消除"先大后对"闪烁
                 let _ = window.show();
-                let _ = window.set_focus();
+                // v5.7.2: 禁用 tao set_focus (内部注 Alt 触发千问录音), 改零按键抢前台
+                focus_window_no_keys(&window);
             }
             // v5.3.2 老板 8/25 18:10+ 拍板: 单实例锁 (双开 EXE 第二次应拒绝, 唤醒已开窗口)
             // tauri-plugin-single-instance: 第二次启动时回调本闭包, 不再创建新 EXE
@@ -1830,7 +1874,7 @@ pub fn run() {
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
                                 let _ = w.unminimize();
-                                let _ = w.set_focus();
+                                focus_window_no_keys(&w);
                             }
                         }
                         "exit" => {
@@ -1851,7 +1895,7 @@ pub fn run() {
                                     crate::runtime_log::info("[tray] 左键 click → show 主窗口");
                                     let _ = w.show();
                                     let _ = w.unminimize();
-                                    let _ = w.set_focus();
+                                    focus_window_no_keys(&w);
                                 }
                             }
                         }
