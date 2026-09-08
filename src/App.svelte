@@ -508,6 +508,22 @@
       .then(np => { replyPace = np; })
       .catch(e => console.error("[set_reply_pace] 失败:", e));
   }
+  // 老板 9/8 拍板: 位置卡片自动发送 (开关 + 发第几条位置收藏, 后端 fav_card)
+  let favCardEnabled = $state(false);
+  let favCardIndex = $state(1);
+  $effect(() => {
+    if (!rulesLoaded) return;
+    invoke("get_fav_card_config")
+      .then(c => { favCardEnabled = !!c.enabled; favCardIndex = c.index || 1; })
+      .catch(() => {});
+  });
+  function setFavCard(enabled, index) {
+    if (typeof enabled === "boolean") favCardEnabled = enabled;
+    if (typeof index === "number") favCardIndex = index;
+    invoke("set_fav_card_config", { enabled: favCardEnabled, index: favCardIndex })
+      .then(c => { favCardEnabled = !!c.enabled; favCardIndex = c.index || 1; })
+      .catch(e => console.error("[set_fav_card_config] 失败:", e));
+  }
   // v5.3 我的昵称 (群聊@检测用)
   let myNickname = $state("");
   // v5.3 群聊 @我 toggle
@@ -2408,6 +2424,34 @@
             <small style="display:block; font-size:11px; opacity:0.75; margin-top:2px;">约 1.5 - 4.5 秒 / 条</small>
           </button>
         </div>
+      </div>
+
+      <!-- 老板 9/8 拍板: 位置卡片自动发送 (收藏定位, 后端 fav_card) -->
+      <div class="rule-card">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="send" size={18} /></span>
+          <span class="rule-card-title">位置卡片自动发送</span>
+          <label class="rule-switch">
+            <input type="checkbox" checked={favCardEnabled} onchange={(e) => setFavCard(e.currentTarget.checked)} />
+            <span class="rule-switch-slider"></span>
+          </label>
+        </div>
+        <p class="rule-card-desc">客户问"店在哪 / 怎么走 / 发个定位"时，自动把微信收藏里的位置(定位卡片)发给客户</p>
+        {#if favCardEnabled}
+          <div class="rule-time-row">
+            <span class="rule-time-label">发送收藏里的第</span>
+            <select class="rule-input" style="width:auto" value={favCardIndex}
+                    onchange={(e) => setFavCard(undefined, parseInt(e.currentTarget.value))}>
+              <option value={1}>1</option>
+              <option value={2}>2</option>
+              <option value={3}>3</option>
+              <option value={4}>4</option>
+              <option value={5}>5</option>
+            </select>
+            <span class="rule-time-label">条位置</span>
+          </div>
+        {/if}
+        <p class="rule-card-desc" style="font-size:11px; opacity:0.75;">设置方法: 手机微信 → 我 → 收藏 → 右上角 + 新建 → 点键盘上方的"位置" → 选你的店铺地址保存，电脑微信会自动同步。保存后在这里勾选开启。</p>
       </div>
 
       <!-- A43 (老板 9/5 拍板): 砍价让利授权 — 老板设上限, AI 严格遵守 -->
