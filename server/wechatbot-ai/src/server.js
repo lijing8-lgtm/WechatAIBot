@@ -33,6 +33,7 @@ const express = require("express");
 const axios = require("axios");
 const jwt = require("jsonwebtoken");
 const quota = require('./quota');
+const crypto = require("crypto");
 
 const PORT = parseInt(process.env.PORT || "6000");
 const JWT_SECRET = process.env.JWT_SECRET; if (!JWT_SECRET) throw new Error("JWT_SECRET env required (发布安全: 不再提供默认值)");
@@ -284,7 +285,7 @@ app.get("/api/ai/quota", authMiddleware, async (req, res) => {
   res.json({ success: true, user_id: userId, plan: planActive.plan, active: planActive.active, ...info });
 });
 
-// A40: embedding 路由 — text-embedding-v3 (512 维) 通过 OpenAI 兼容端点
+// A40(9/4): text-embedding-v3 (512 维). 老板 9/5 拍板 v5.5.5-poc3 切换 qwen3.7-text-embedding-flash (0.063 元/百万向量, 比 v4 多语言+AIRBench-zh 提升)
 //   复用 DashScope keyPool 6 keys + cooldown 30s + JWT 鉴权
 //   老板拍板: 双路并行取高分 (关键词 + embedding), 0.0007 元/千 token
 app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
@@ -298,8 +299,8 @@ app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
       return res.status(400).json({ success: false, error: "texts 每个 1-2048 字" });
     }
     const dimension = parseInt((req.body || {}).dimension || "512");
-    if (![512, 768, 1024, 1536].includes(dimension)) {
-      return res.status(400).json({ success: false, error: "dimension 必须是 512/768/1024/1536" });
+    if (![512, 768, 1024].includes(dimension)) {
+      return res.status(400).json({ success: false, error: "dimension 必须是 512/768/1024 (qwen3.7-text-embedding-flash max 1024)" });
     }
 
     // 复用 callUpstreamAI 那套 keyPool + cooldown, 改写成 embedding
@@ -313,11 +314,11 @@ app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
       if (!k) throw new Error("all_keys_cooling_down");
       const url = `${UPSTREAM_BASE.replace("/compatible-mode/v1", "")}/compatible-mode/v1/embeddings`;
       const body = {
-        model: "text-embedding-v3",
+        model: "qwen3.7-text-embedding-flash",
         input: arr,
         encoding_format: "float",
       };
-      if (dimension !== 1536) body.dimensions = dimension;  // v3 默认 1024, 可改 512/768/1024
+      if (dimension !== 1024) body.dimensions = dimension;  // qwen3.7-text-embedding-flash 默认 1024, 可改 512/768/1024
       try {
         const r = await axios.post(url, body, {
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${k.key}` },
@@ -328,7 +329,7 @@ app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
           keyPool.markSuccess(k.id);
           // 按输入顺序返回向量
           const vectors = r.data.data.map(d => d.embedding);
-          return res.json({ success: true, model: "text-embedding-v3", dimension, vectors, usage: r.data.usage || null });
+          return res.json({ success: true, model: "qwen3.7-text-embedding-flash", dimension, vectors, usage: r.data.usage || null });
         }
         lastErr = `status=${r.status} body=${JSON.stringify(r.data).slice(0, 200)}`;
         keyPool.markFailed(k.id, r.status);
@@ -350,6 +351,224 @@ app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
   }
 });
 
+// ========================================================================
+// 物流查询 (快递100) — POST /api/express/query
+//   场景: 客户在微信里发来快递运单号 → 桌面端提取单号 → 调本端点 → 快递100 → 轨迹回给 AI 组织回复话术
+//   客户端零 key: KUAIDI100_KEY / KUAIDI100_CUSTOMER 只在云端 .env, 客户端只认本端点
+//
+//   官方接口出处 (2026-09-08 核实):
+//     1) 单号识别 GET  http://www.kuaidi100.com/autonumber/auto?num=<单号>&key=<key>
+//     2) 实时查询 POST https://poll.kuaidi100.com/poll/query.do
+//        官方文档 https://api.kuaidi100.com/document/5f0ffb5ebc8da837cbd8aefc.html
+//
+//   签名 (文档 1.3 / 错误码 503):
+//     sign = MD5(param + key + customer), 拼接顺序 param→key→customer, 中间无分隔符, 结果转 32 位大写
+//
+//   计费口径 (官方):
+//     · 同一运单号 40 天内多次查询不重复扣费 → 轨迹查询可以放心查
+//     · 单号识别接口是另算的 → 识别结果进程内缓存 24h, 避免重复烧钱
+//     · 官方另有提醒: "请控制每一单查询频率至少在半小时以上, 否则会造成锁单" (文档开头)
+//
+//   硬红线: key / customer / sign 绝不落日志、绝不进返回体; 日志里的单号一律掩码 (保留前 4 后 4)
+// ========================================================================
+const KD100_POLL_URL = "https://poll.kuaidi100.com/poll/query.do";
+const KD100_AUTONUM_URL = "http://www.kuaidi100.com/autonumber/auto";
+const KD100_TIMEOUT_MS = 8000;                          // 8s 超时, 不能拖死微信回复
+const KD100_COMPANY_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 单号识别结果缓存 24h
+const KD100_TRACE_LIMIT = 8;                            // traces 只留最近 8 条, 防 prompt 过长
+
+// 单号识别结果缓存: 单号 -> {com, name, cachedAt}
+const _kdCompanyCache = new Map();
+
+// 常见快递公司编码 -> 中文名 (实时查询接口不返回公司名, 只有走识别才有; 这里做兜底)
+const KD100_COM_NAMES = {
+  yuantong: "圆通速递", yunda: "韵达快递", shentong: "申通快递", zhongtong: "中通快递",
+  shunfeng: "顺丰速运", ems: "EMS", jd: "京东物流", huitongkuaidi: "百世快递",
+  debangkuaidi: "德邦快递", youshuwuliu: "优速快递", zhaijisong: "宅急送",
+  tiantian: "天天快递", guotongkuaidi: "国通快递", annengwuliu: "安能快运",
+  suning: "苏宁物流", youzhengguonei: "邮政快递包裹", kuaijiesudi: "快捷速递",
+};
+
+// state 枚举 (官方文档 1.6 基础物流状态, 原样照抄):
+//   0在途 1揽收 2疑难 3签收 4退签 5派件 6退回 7转投 8清关
+//   10待清关 11清关中 12已清关 13清关异常 14拒签
+const KD100_STATE_TEXT = {
+  "0": "在途", "1": "揽收", "2": "疑难", "3": "签收", "4": "退签",
+  "5": "派件", "6": "退回", "7": "转投", "8": "清关", "10": "待清关",
+  "11": "清关中", "12": "已清关", "13": "清关异常", "14": "拒签",
+};
+
+// 单号掩码 (日志红线): 保留前 4 后 4, 中间打 *
+function maskNumber(n) {
+  const s = String(n || "");
+  if (s.length <= 8) return s.slice(0, 2) + "***" + s.slice(-2);
+  return s.slice(0, 4) + "*".repeat(Math.min(s.length - 8, 12)) + s.slice(-4);
+}
+
+// ---- 每日配额闸 (老板 9/8 铁令: "避免过度利用, 费用高涨") ----
+//   快递100 是按次计费的 (0.025 元/次, 注册赠送额度有限), 必须防单个账号刷爆。
+//   注意: 同一单号 40 天内不重复扣费, 所以真正烧钱的是"大量不同单号",
+//   因此闸门按 user_id + 自然日计数 (不按单号, 单号级节流在客户端做 30 分钟防锁单)。
+const KD100_DAILY_LIMIT = parseInt(process.env.KUAIDI100_DAILY_LIMIT || "20", 10); // 默认 20 次/天/账号
+const _kdDaily = new Map(); // userId -> { day: "YYYY-MM-DD", count: n }
+
+function kdDailyTake(userId) {
+  const day = new Date().toISOString().slice(0, 10); // UTC 日切, 与 quota.js 口径一致
+  const cur = _kdDaily.get(userId);
+  if (!cur || cur.day !== day) {
+    if (_kdDaily.size > 20000) _kdDaily.clear(); // 防无界增长
+    _kdDaily.set(userId, { day, count: 1 });
+    return { ok: true, used: 1, limit: KD100_DAILY_LIMIT };
+  }
+  if (cur.count >= KD100_DAILY_LIMIT) {
+    return { ok: false, used: cur.count, limit: KD100_DAILY_LIMIT };
+  }
+  cur.count += 1;
+  return { ok: true, used: cur.count, limit: KD100_DAILY_LIMIT };
+}
+
+// 快递100 签名: MD5(param + key + customer) → 32 位大写
+function kd100Sign(param, key, customer) {
+  return crypto.createHash("md5").update(param + key + customer, "utf8").digest("hex").toUpperCase();
+}
+
+// 单号识别: 命中缓存直接返回, 未命中调 autonumber (另计费用, 结果写缓存)
+async function kd100AutoNumber(num, key) {
+  const cached = _kdCompanyCache.get(num);
+  if (cached && Date.now() - cached.cachedAt < KD100_COMPANY_CACHE_TTL_MS) {
+    return { com: cached.com, name: cached.name, cached: true };
+  }
+  const r = await axios.get(KD100_AUTONUM_URL, {
+    params: { num, key },
+    timeout: KD100_TIMEOUT_MS,
+    validateStatus: () => true,
+  });
+  if (r.status < 200 || r.status >= 300) throw new Error(`autonumber_http_${r.status}`);
+  const list = Array.isArray(r.data) ? r.data : [];
+  if (!list.length || !list[0] || !list[0].comCode) throw new Error("autonumber_no_match");
+  const com = String(list[0].comCode).toLowerCase();
+  const name = list[0].name || KD100_COM_NAMES[com] || com;
+  if (_kdCompanyCache.size > 2000) _kdCompanyCache.clear(); // 防无界增长
+  _kdCompanyCache.set(num, { com, name, cachedAt: Date.now() });
+  return { com, name, cached: false };
+}
+
+app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
+  let maskedNum = "-";
+  try {
+    const number = (req.body || {}).number;
+    const company = (req.body || {}).company;
+    const phone = (req.body || {}).phone;
+
+    if (typeof number !== "string" || !number.trim()) {
+      return res.status(400).json({ success: false, error: "number 必填" });
+    }
+    const num = number.trim();
+    // 官方口径单号长度 6-32, 这里放宽到 40 容忍 OCR 误带字符
+    if (num.length < 6 || num.length > 40) {
+      return res.status(400).json({ success: false, error: "number 长度需 6-40" });
+    }
+    maskedNum = maskNumber(num);
+    if (company !== undefined && (typeof company !== "string" || !company.trim())) {
+      return res.status(400).json({ success: false, error: "company 必须是非空字符串" });
+    }
+    if (phone !== undefined && typeof phone !== "string") {
+      return res.status(400).json({ success: false, error: "phone 必须是字符串" });
+    }
+
+    const key = process.env.KUAIDI100_KEY;
+    const customer = process.env.KUAIDI100_CUSTOMER;
+    if (!key || !customer) {
+      // 未开通物流查询: 不发外网请求, 客户端降级为"反问客户要单号"既有话术, 不能因此报错崩掉
+      console.warn(`[EXPRESS] not_configured skip num=${maskedNum}`);
+      return res.status(503).json({ success: false, error: "express_not_configured", message: "物流查询未开通" });
+    }
+
+    // 每日配额闸: 超了就不再发外网请求 (成本控制, 不是错误)
+    const q = kdDailyTake(req.user.user_id);
+    if (!q.ok) {
+      console.warn(`[EXPRESS] quota_exceeded user=${req.user.user_id} num=${maskedNum} used=${q.used}/${q.limit}`);
+      return res.status(429).json({
+        success: false,
+        error: "express_quota_exceeded",
+        message: "今日物流查询次数已达上限, 明日 0 点自动刷新",
+        quota: { used: q.used, limit: q.limit },
+      });
+    }
+
+    // 公司编码: 客户端传了就直接用, 没传先走单号识别 (带 24h 缓存)
+    let com = company ? company.trim().toLowerCase() : "";
+    let comName = KD100_COM_NAMES[com] || com;
+    if (!com) {
+      const auto = await kd100AutoNumber(num, key);
+      com = auto.com;
+      comName = auto.name;
+    }
+
+    // resultv2=4: 开通行政区域解析 + 轨迹带物流状态名称 (给 AI 组织话术用)
+    const paramObj = { com, num, resultv2: "4" };
+    if (phone && phone.trim()) paramObj.phone = phone.trim(); // 顺丰/中通必填
+    const param = JSON.stringify(paramObj);
+    const sign = kd100Sign(param, key, customer);
+
+    const r = await axios.post(
+      KD100_POLL_URL,
+      new URLSearchParams({ customer, sign, param }).toString(), // 官方要求 x-www-form-urlencoded
+      {
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        timeout: KD100_TIMEOUT_MS,
+        validateStatus: () => true,
+      }
+    );
+
+    const d = r.data || {};
+    // 官方用 HTTP 200 + returnCode=200 表示成功, 业务错误是 {result:false, returnCode, message} (见文档 1.8/1.9)
+    const bizFail = d.result === false || (d.returnCode && String(d.returnCode) !== "200");
+    if (r.status < 200 || r.status >= 300 || bizFail) {
+      const brief = String(d.message || "").slice(0, 80);
+      const rc = String(d.returnCode || "");
+      // 顺丰/中通等必须带手机号后四位, 缺了会失败 → 给客户端可识别标记,
+      // 让 AI 向客户补问尾号 (老板 9/8 拍板 B 方案: 不预先问所有人, 查不到再补问)
+      const needPhone = rc === "408" || /手机号|手机尾号|后四位|收件人手机号/.test(brief);
+      console.error(`[EXPRESS] upstream FAIL num=${maskedNum} status=${r.status} returnCode=${rc || "-"} needPhone=${needPhone} msg=${brief}`);
+      return res.status(502).json({
+        success: false,
+        error: needPhone ? "need_phone_tail" : "快递100 查询失败",
+        return_code: rc,
+        message: needPhone ? "该快递需要手机号后四位" : brief || "上游无结果, 请确认单号与快递公司是否正确",
+      });
+    }
+
+    // 官方: data 为全量倒序 (时间最新的在最前) → 直接取前 8 条即"最近 8 条", 保持官方顺序不反转
+    const raw = Array.isArray(d.data) ? d.data : [];
+    const traces = raw.slice(0, KD100_TRACE_LIMIT).map((t) => ({
+      time: t.ftime || t.time || "",
+      desc: String(t.context || "").slice(0, 200),
+    }));
+    const state = String(d.state === undefined || d.state === null ? "0" : d.state);
+    // ischeck: 官方 "0未签收 1已签收", 缺失时按 state=3(签收) 兜底
+    const ischeck = String(d.ischeck === undefined || d.ischeck === null ? "" : d.ischeck);
+    const signed = ischeck === "1" || (ischeck === "" && state === "3");
+
+    console.log(`[EXPRESS] OK user=${req.user.user_id} num=${maskedNum} com=${com} state=${state} traces=${traces.length}`);
+    return res.json({
+      success: true,
+      data: {
+        number: num,
+        company: com,
+        company_name: comName,
+        state,
+        state_text: KD100_STATE_TEXT[state] || "未知",
+        signed,
+        traces,
+      },
+    });
+  } catch (e) {
+    console.error(`[EXPRESS] ERROR: num=${maskedNum} ${e.message}`);
+    res.status(502).json({ success: false, error: `物流查询失败: ${String(e.message).slice(0, 120)}` });
+  }
+});
+
 app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
   // A38 发布安全: quota 闸 (按 user_id 月度限额, 与客户端 limits.rs 四档对齐)
   const userId = req.user.user_id;
@@ -363,8 +582,10 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
       success: false,
       error: quotaResult.reason,
       message: quotaResult.reason === 'quota_daily'
-        ? "今日已达上限, 明日 0 点自动刷新"
-        : "本月额度已用完, 升级套餐或下月 1 号自动刷新",
+        ? "今日回复已达上限, 请明天再试"
+        : (quotaResult.quota_info?.tier === '未激活'
+            ? "当前套餐未激活或已到期, 续费后即可继续智能回复"
+            : "本周额度已用完, 下周自动释放; 升级套餐可立即获得更多额度"),
       quota_info: quotaResult.quota_info,
     });
   }
@@ -420,6 +641,28 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
       error: `上游 dashscope 错误: ${e.message}`,
     });
   }
+});
+
+// ========================================================================
+// 内部端点 (推荐奖励): wechatbot-auth 注册成功时调用, 给指定 user_ids 的周池加额度
+//   与外部接口隔离: 不走 JWT/限流, 改用共享 INTERNAL_TOKEN (Bearer) 鉴权, 仅 127.0.0.1 内网可达
+// ========================================================================
+const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || "";
+app.post("/internal/quota-bonus", (req, res) => {
+  if (!INTERNAL_TOKEN) {
+    return res.status(503).json({ success: false, error: "INTERNAL_TOKEN not configured" });
+  }
+  const auth = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  if (auth !== INTERNAL_TOKEN) {
+    return res.status(401).json({ success: false, error: "unauthorized" });
+  }
+  const { user_ids, amount } = req.body || {};
+  if (!Array.isArray(user_ids) || user_ids.length === 0 || !(amount > 0)) {
+    return res.status(400).json({ success: false, error: "user_ids[] 与 amount 必填" });
+  }
+  const results = user_ids.map((uid) => ({ user_id: uid, bonus: quota.addBonus(uid, amount) }));
+  console.log(`[INTERNAL] quota-bonus amount=${amount} users=[${user_ids.join(",")}]`);
+  res.json({ success: true, results });
 });
 
 // 全局错误处理
