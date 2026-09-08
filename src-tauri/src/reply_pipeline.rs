@@ -114,6 +114,16 @@ fn strip_sticker_marker(text: &str) -> (String, Option<String>) {
     (clean_lines.join("\n").trim().to_string(), name)
 }
 
+/// 9/9 P0 修复: sticker_attach 此前构造后从未挂回 result.reply → 表情包永不发送 (功能瘫痪)。
+/// 追加为独立末行 — extract_media_refs (watcher 步骤9) 只认整行标记, 行内拼接会穿帮给客户;
+/// history/回环比对/dead_loop 仍用干净文本, 内部标记只进发送链路。
+fn append_sticker_marker(clean_reply: &str, attach: &Option<String>) -> String {
+    match attach {
+        Some(mark) if !mark.trim().is_empty() => format!("{}\n{}", clean_reply, mark),
+        _ => clean_reply.to_string(),
+    }
+}
+
 /// 通知真人老板需要介入: 系统 Toast + 前端事件 (多端同步, 老板手机上直接回复)
 fn notify_boss_needed(chat_title: &str, preview: &str, source: &str) {
     let body = format!("【{}】{}", chat_title, preview);
@@ -704,7 +714,7 @@ impl ReplyPipeline {
         }
         crate::runtime_log::info(&format!("[pipeline] 步骤5: 截断后 {} 字符", reply_text.chars().count()));
 
-        result.reply = Some(reply_text.clone());
+        result.reply = Some(append_sticker_marker(&reply_text, &sticker_attach));
         result.confidence = 0.8;
         result.latency_ms = sw.elapsed().as_millis() as u64;
 
@@ -1187,6 +1197,19 @@ mod tests {
         let (clean3, name3) = strip_sticker_marker("a\n[表情]x.png\n[表情]y.png");
         assert_eq!(clean3, "a");
         assert_eq!(name3.as_deref(), Some("x.png"));
+    }
+
+    // 9/9 P0 回归: append_sticker_marker 必须产出 extract_media_refs 能解析的独立末行
+    #[test]
+    fn test_append_sticker_marker() {
+        let attached = append_sticker_marker("哈哈 太逗了", &Some("[SEND_IMAGE:data/media/stickers/x.png]".into()));
+        let (clean, refs) = crate::ai::extract_media_refs(&attached);
+        assert_eq!(clean, "哈哈 太逗了", "标记剥离后正文无损");
+        assert_eq!(refs, vec!["data/media/stickers/x.png".to_string()]);
+        // 无附件原样
+        assert_eq!(append_sticker_marker("普通回复", &None), "普通回复");
+        // 空串标记防误伤
+        assert_eq!(append_sticker_marker("普通回复", &Some(String::new())), "普通回复");
     }
 
     #[test]
