@@ -70,8 +70,11 @@ pub fn find_wechat_window() -> Option<WindowRect> {
 /// 保存校准结果到 config.json 的 window_rect 段
 pub fn save_calib(rect: &WindowRect) -> Result<(), String> {
     let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
-    let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    // 安全审计修复 (9/8): 读失败/解析失败一律中止写入 — 旧实现从 {} 起步,
+    //   config.json 被占用瞬间读空 → 整个配置被清成骨架 (9/8 登录闪退根因之一)
+    let s = std::fs::read_to_string(&path).map_err(|e| format!("read config.json: {} (拒绝写入防止丢配置)", e))?;
+    let mut v: serde_json::Value = serde_json::from_str(&s)
+        .map_err(|e| format!("parse config.json: {} (拒绝写入防止丢配置)", e))?;
     let state = CalibState {
         window_rect: Some(rect.clone()),
         calibrated_at: now_unix(),

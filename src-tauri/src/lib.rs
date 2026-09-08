@@ -850,9 +850,12 @@ fn bl_check(chat_title: String) -> bool {
 fn set_my_nickname(nickname: String) -> Result<String, String> {
     whitelist::set_my_nickname(nickname.clone());
     // 持久化到 data/config.json my_nickname 字段
+    // 安全审计修复 (9/8): 读失败/解析失败一律中止写入 — 旧实现从 {} 起步整写,
+    //   config.json 被占用的瞬间读空 → 12 键配置被清成骨架 → ai.endpoint 丢失 → 登录闪退
     let path = screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
-    let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    let s = std::fs::read_to_string(&path).map_err(|e| format!("read config.json: {} (拒绝写入防止丢配置)", e))?;
+    let mut v: serde_json::Value = serde_json::from_str(&s)
+        .map_err(|e| format!("parse config.json: {} (拒绝写入防止丢配置)", e))?;
     v["my_nickname"] = serde_json::Value::String(nickname.clone());
     std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
         .map_err(|e| format!("write config.json: {}", e))?;
@@ -869,9 +872,11 @@ fn get_my_nickname() -> String {
 fn set_reply_pace(pace: String) -> Result<String, String> {
     let normalized = crate::reply_pace::set_pace(&pace).to_string();
     // 持久化到 data/config.json reply_pace 字段 (重启后 PACE Lazy 自动恢复)
+    // 安全审计修复 (9/8): 读失败/解析失败一律中止写入 (同 set_my_nickname, 防清空配置)
     let path = screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
-    let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    let s = std::fs::read_to_string(&path).map_err(|e| format!("read config.json: {} (拒绝写入防止丢配置)", e))?;
+    let mut v: serde_json::Value = serde_json::from_str(&s)
+        .map_err(|e| format!("parse config.json: {} (拒绝写入防止丢配置)", e))?;
     v["reply_pace"] = serde_json::Value::String(normalized.clone());
     std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
         .map_err(|e| format!("write config.json: {}", e))?;
@@ -1435,8 +1440,10 @@ fn set_close_behavior(behavior: String) -> Result<String, String> {
         return Err(format!("invalid behavior: {}", behavior));
     }
     let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
-    let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    // 安全审计修复 (9/8): 读失败/解析失败一律中止写入, 防清空配置
+    let s = std::fs::read_to_string(&path).map_err(|e| format!("read config: {} (拒绝写入防止丢配置)", e))?;
+    let mut v: serde_json::Value = serde_json::from_str(&s)
+        .map_err(|e| format!("parse config: {} (拒绝写入防止丢配置)", e))?;
     v["close_behavior"] = serde_json::Value::String(behavior.clone());
     std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
         .map_err(|e| format!("write config: {}", e))?;
@@ -1548,8 +1555,17 @@ fn write_window_geom(geom: &WindowGeom) {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
-    let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    // 安全审计修复 (9/8): 读失败/解析失败一律放弃写入 — 此函数由 resize debounce 高频触发,
+    //   config.json 被占用瞬间读空 → 从 {} 起步整写 → 12 键配置被清成骨架
+    //   (9/8 "登录成功但闪退登录页" 的头号根因: ai.endpoint 被清掉)
+    let s = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(_) => return, // 文件暂不可读: 放弃本次几何落盘, 下次 resize 再写
+    };
+    let mut v: serde_json::Value = match serde_json::from_str(&s) {
+        Ok(v) => v,
+        Err(_) => return, // 解析失败: 宁可不写也不能覆盖
+    };
     v["window_geom"] = serde_json::json!({
         "x": geom.x, "y": geom.y, "w": geom.w, "h": geom.h,
     });

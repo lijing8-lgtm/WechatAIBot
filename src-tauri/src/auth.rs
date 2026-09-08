@@ -271,6 +271,23 @@ impl AuthClient {
         }
     }
 
+    /// 安全审计回归修复 (9/8 登录闪退根因): config=None 时现场重读 config.json
+    ///   旧行为: AUTH Lazy 首次访问时若 config.json 不存在/暂不可读 → config=None 永久固化,
+    ///   之后 save_credentials 写盘也不刷新 → login()/account_info() 永远报 "auth config missing"
+    ///   → doLogin "登录成功"但被 refreshAccount 弹回登录页 (老板 9/8 23:24 实锤)。
+    ///   修法: 三个入口 (login/account_info/remember_login) 先 ensure, None 则重读一次磁盘。
+    fn ensure_config_loaded(&self) {
+        let needs_reload = self.config.lock().as_ref().is_none();
+        if needs_reload {
+            if let Some(cfg) = AuthConfig::from_config_json() {
+                let mut slot = self.config.lock();
+                if slot.as_ref().map(|c| c.phone.is_empty() && c.auth_jwt.is_empty()).unwrap_or(true) {
+                    *slot = Some(cfg);
+                }
+            }
+        }
+    }
+
     /// 确保有 HS256 JWT, 没有或过期就去登录
     /// BUG-7 (老板 9/5 20:35+): auth_jwt_at 旧版写成字符串, 加载器解析失败 → 这里 age 巨大 → 误判过期
     ///   → login() → 内存 password 已被 P0 F-1 清空 → 报「ai.password 为空」→ 上层转译成「未登录」
@@ -306,6 +323,7 @@ impl AuthClient {
 
     /// 用 phone + password 登录 wechatbot-auth 拿 HS256 JWT
     pub fn login(&self) -> Result<String, String> {
+        self.ensure_config_loaded();
         let cfg_lock = self.config.lock();
         let cfg = cfg_lock.as_ref().ok_or("auth config missing (config.json ai.endpoint/auth_url/phone)")?;
         if cfg.phone.is_empty() {
@@ -350,6 +368,7 @@ impl AuthClient {
     /// BUG-7 (老板 9/5 20:35+): phone 非空 + password 空 (P0 F-1 后常态) + JWT 有缓存 → 不应再判「未登录」,
     ///   应让 ensure_token() 直接用缓存 JWT 去 verify (后端 401 再走前端登录)。
     pub fn account_info(&self) -> Result<Value, String> {
+        self.ensure_config_loaded();
         let (auth_url, has_any_creds) = {
             let cfg_lock = self.config.lock();
             let cfg = cfg_lock.as_ref().ok_or("auth config missing")?;
@@ -736,6 +755,7 @@ fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
 
 /// v5.3.1 老板 8/26 拍板: 用 config.json 里的 phone + password 自动登录 (remember_login)
 pub fn remember_login() -> Result<Value, String> {
+    AUTH_CLIENT.ensure_config_loaded();
     let (phone, password) = {
         let cfg_lock = AUTH_CLIENT.config.lock();
         let cfg = cfg_lock.as_ref().ok_or("auth config missing")?;
