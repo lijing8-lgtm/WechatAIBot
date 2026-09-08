@@ -96,6 +96,48 @@ pub static PIPELINE: once_cell::sync::Lazy<parking_lot::Mutex<crate::reply_pipel
 ///       fire 不被吞 (Mutex 阻塞保证一定处理), 老 fire 不被打断 (不 cancel)
 pub static PROCESS_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+/// 老板 9/8 拍板 (收藏定位卡片发送): 面板操作期间暂停新 fire
+///
+/// 背景: 文字气泡发完后会点开微信「收藏」面板点选定位卡片再点「发送」——
+///   面板期间微信处于弹层状态, 若此时新 fire 进来抢前台/抢鼠标, 卡片会点飞甚至发错会话。
+///
+/// 互斥本身已由 PROCESS_LOCK 保证 (面板操作同步跑在 process_one_round 内, 持锁不放),
+///   这里是老板要求的**双保险**: 显式置位 → 主循环与 process_once 入口阻塞等。
+///
+/// 复位由 fav_card::PauseGuard (RAII Drop) 保证, 含所有异常路径。
+/// 上限保护: 等待方最多等 PAUSE_FIRE_MAX_WAIT_MS, 超时打 warn 后照常处理
+///   (绝不 continue / return Err —— 老板铁令: 每条消息必须回复, 不能丢 fire)
+pub static PAUSE_FIRE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// PAUSE_FIRE 阻塞等上限 (面板硬超时 10s + 2s 余量)。防标志位卡住导致永久阻塞
+///   (永久阻塞会让看门狗 420s 判定卡死并自愈重启进程)
+const PAUSE_FIRE_MAX_WAIT_MS: u64 = 12_000;
+
+/// 阻塞等 PAUSE_FIRE 复位。返回 true = 正常等到; false = 超时兜底 (照样继续处理)
+fn wait_pause_fire_clear(where_: &str) -> bool {
+    if !PAUSE_FIRE.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
+    }
+    crate::runtime_log::info(&format!(
+        "[loop] {} 面板操作中, 阻塞等 PAUSE_FIRE 复位 (fire 不丢, 只排队)",
+        where_
+    ));
+    let start = std::time::Instant::now();
+    loop {
+        if !PAUSE_FIRE.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        if start.elapsed().as_millis() as u64 >= PAUSE_FIRE_MAX_WAIT_MS {
+            crate::runtime_log::warn(&format!(
+                "[loop] {} PAUSE_FIRE 等待 {}ms 超时 (标志位疑似卡住), 强制继续处理 (铁令: 不丢 fire)",
+                where_, PAUSE_FIRE_MAX_WAIT_MS
+            ));
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// 完整处理一次消息 (激活微信→截图→识别→名单→KB/AI→发送)
 /// 事件触发 + 立即回复按钮 都调这个
 /// 返回 (chat_title, reply_text) 或 Err
@@ -125,6 +167,8 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
         "processing_lock_stale".to_string()
     })?;
     crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
+    // 老板 9/8 双保险: 收藏定位卡片面板操作期间, 阻塞等 (不丢 fire)
+    wait_pause_fire_clear("process_once");
     crate::reply_pipeline::stage_mark(1); // A45 看门狗埋点: 本轮开始
 
     // v5.4.4 (老板 8/29 14:26 反馈铁令): 微信未运行直接中止, 不发"收到消息"误导事件流
@@ -257,6 +301,8 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
             crate::runtime_log::info(
                 "[loop] 收到消息, 进入 pipeline (串行排队)",
             );
+            // 老板 9/8 双保险: 收藏定位卡片面板操作期间, 阻塞等 (不丢 fire, 不 continue)
+            wait_pause_fire_clear("主循环");
             // A45b (老板 9/5 卡死二次修复): 本轮处理放隔离线程 + 180s 等待上限 —
             //   线程卡死时主循环线程不再陪葬, 到点放弃并继续接收新消息
             let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<(String, String), String>>();

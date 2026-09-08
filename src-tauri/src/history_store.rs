@@ -192,6 +192,52 @@ impl HistoryStore {
         Ok(out)
     }
 
+    /// 老板 9/8 拍板 (收藏定位卡片 OCR 污染防线): 登记已发出的定位卡片
+    ///   定位卡片发出后, 地址文本会留在聊天区 → 下轮 OCR 抓到 → AI 自己回自己
+    ///   **独立 key sent_card::{chat}**, 不复用 sent_bubble (那个只留最近 8 条,
+    ///   写卡片会挤掉真实气泡, 削弱 A27 原有防线)
+    ///   每 chat 只保留最近 4 条 (只做"本会话发过卡片"的持久标记 + 文本比对余量)
+    pub fn save_sent_card(&self, chat_title: &str, text: &str) -> Result<(), String> {
+        if text.trim().is_empty() {
+            return Ok(()); // 空文本不存, 避免比对误命中
+        }
+        let mut conn = self.connect()?;
+        let key = format!("sent_card::{}", chat_title);
+        let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![text, text, key, now],
+        )
+        .map_err(|e| format!("保存 sent card 失败: {}", e))?;
+        tx.execute(
+            "DELETE FROM history WHERE source = ?1 AND id NOT IN (
+                SELECT id FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 4
+            )",
+            params![key],
+        )
+        .map_err(|e| format!("清理旧 sent card 失败: {}", e))?;
+        tx.commit().map_err(|e| format!("提交 sent card 事务失败: {}", e))?;
+        Ok(())
+    }
+
+    /// 老板 9/8: 取该 chat 最近已发出的定位卡片文本 (新→旧, 最多 4 条)
+    pub fn load_recent_sent_cards(&self, chat_title: &str) -> Result<Vec<String>, String> {
+        let conn = self.connect()?;
+        let key = format!("sent_card::{}", chat_title);
+        let mut stmt = conn
+            .prepare("SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 4")
+            .map_err(|e| format!("prepare 失败: {}", e))?;
+        let rows = stmt
+            .query_map(params![key], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("读 sent card 失败: {}", e))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
+        }
+        Ok(out)
+    }
+
     /// 简单 LIKE 关键词检索 (取最近 N 条)
     /// 对标 alpha9 SearchSimilarAsync L67-111
     /// 后续可替换为 embedding 余弦相似度
