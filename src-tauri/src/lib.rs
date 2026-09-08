@@ -6,6 +6,7 @@
 mod ai;
 mod auth;
 pub mod engine_trigger;   // v5.4.4 老板 8/29 13:13+ 铁令: 文件名去 audio 字眼 (panic 路径 + 符号表暴露)
+mod express;          // 老板 9/8: 物流轨迹接入 (单号识别 + 云端 /api/express/query 代理, 客户端零密钥)
 pub use engine_trigger as event_trigger;       // 对外别名 (核心机密保护)
 mod calibrate;
 // A13(老板 9/2 19:38 拍板): few-shot 模块整体删除 (每轮白烧 50~120 字, 风格锚定交给压缩后的标点规范)
@@ -964,7 +965,7 @@ fn updater_download_and_install(version_info: serde_json::Value) -> Result<Strin
         Ok(fresh) => {
             if fresh.sha256 != serde_json::from_value::<serde_json::Value>(version_info.clone())
                 .ok()
-                .and_then(|v| v.get("sha256").and_then(|s| s.as_str().to_owned()))
+                .and_then(|v| v.get("sha256").and_then(|s| s.as_str()).map(|s| s.to_string()))
                 .unwrap_or_default()
             {
                 crate::runtime_log::info("[updater] 面板缓存与云端不一致, 已用云端最新信息");
@@ -1570,6 +1571,12 @@ fn set_login_mode(window: tauri::WebviewWindow, login: bool) -> Result<(), Strin
     Ok(())
 }
 
+// 老板 9/8: 物流轨迹查询 (前端手动查件入口, 与主链路同一实现/同一云端代理)
+#[tauri::command]
+fn express_query(number: String, phone: Option<String>) -> Result<crate::express::ExpressInfo, String> {
+    crate::express::express_query_throttled(&number, phone.as_deref())
+}
+
 /// v5.6: 启动时恢复窗口位置/大小
 /// A6(老板 9/2 09:51 拍板 #1): 打开软件窗口必须居中 —
 ///   旧版恢复上次 x/y, 老板上次拖到右边 (1108,198) 被记住 → 每次打开都贴边
@@ -1811,6 +1818,8 @@ pub fn run() {
             set_window_size,
             // A45 登录页瘦身: 未登录小窗 / 登录成功恢复主窗
             set_login_mode,
+            // 老板 9/8: 物流轨迹查询 (前端手动查件也走同一条云端代理)
+            express_query,
         ])
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // v5.3.2 老板 8/25 18:10+ 拍板: 第二个 EXE 启动 → 唤醒已运行窗口 + 聚焦

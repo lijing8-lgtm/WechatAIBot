@@ -299,7 +299,18 @@ impl ReplyPipeline {
         // 0.8 A30-D12 语义缓存查询 (老板 9/3 拍板): 7 天内同店问过归一化相同的问题,
         //   且当时是基于商家盖章卡生成的真实回复 (写入侧把关) → 直接复用, 零 token.
         //   命中后仍走 history/回环防线记录, 与正常回复路径同等对待
-        if let Some(cached) = crate::semantic_cache::get(user_text) {
+        // 快递例外 (老板 9/8): normalize_query 保留数字 → 同一单号归一化后完全稳定,
+        //   缓存命中会直返 7 天前的旧轨迹 (答错比不答更糟) → 命中快递意图的轮次不读缓存
+        let express_no_pre = crate::express::detect_express_intent(user_text);
+        let cached_hit: Option<String> = if express_no_pre.is_some() {
+            crate::runtime_log::info(
+                "[pipeline] 步骤0.8 SKIP 缓存读: 命中快递单号意图, 旧轨迹不能直返",
+            );
+            None
+        } else {
+            crate::semantic_cache::get(user_text)
+        };
+        if let Some(cached) = cached_hit {
             let cached = strip_trailing_periods(&cached);
             result.action = "reply".to_string();
             result.reply = Some(cached.clone());
@@ -417,6 +428,10 @@ impl ReplyPipeline {
         } else {
             user_text.to_string()
         };
+        // 快递意图 (老板 9/8): 多行 OCR 场景下 final_user_text 比 user_text 覆盖更全,
+        //   单号可能落在新行里 → 这里再判一次, 取两个结果的并集
+        let express_no = express_no_pre
+            .or_else(|| crate::express::detect_express_intent(&final_user_text));
 
         // 3. build prompt (persona + 客户长期画像 + KB context + RAG, 对标 alpha9 L203)
         //   v3.1 老板 8/28 拍"完整全部执行并检验": 接入联系人画像, 让 AI 越聊越懂客户
@@ -483,6 +498,67 @@ impl ReplyPipeline {
         // A30(老板 9/3 拍板): hint 含当轮 OCR 文本, 属动态段 — 改拼 user 而不是 system,
         //   保住"system 会话内恒定"的前缀缓存不变量
         let (system_prompt, user_prompt) = inject_ambiguous_msg_hint(system_prompt, &final_user_text, user_prompt);
+        // 3.5 快递轨迹注入 (老板 9/8): 实时事实 → 只准拼 user 段尾部 (system 恒定才吃前缀缓存)。
+        //   在 call_llm 之前同步跑完 (自带 3s 超时), 不吃 LLM 的 45s 硬超时预算;
+        //   失败/超时/云端未配置 → 静默跳过, 不注入, 继续正常回复 (A9 铁令: 每条消息都必须回复)
+        // 3.5a 定「查哪个单号 + 带什么尾号」(老板 9/8 方案 B 闭环):
+        //   ① 本轮消息里就有单号 → 直接用
+        //   ② 本轮只有裸 4 位数字 ("8000") 且上一轮刚问过尾号 → 接回 pending 单号一起查
+        //      (不这么做的话客户补的尾号永远用不上, 方案 B 是残的)
+        let (query_no, query_phone) = match express_no.as_deref() {
+            Some(no) => (Some(no.to_string()), crate::express::detect_phone_tail(&final_user_text)),
+            None => match crate::express::extract_tail_for_pending(&final_user_text) {
+                Some(tail) => match crate::express::take_pending_number(chat_title) {
+                    Some(pending_no) => {
+                        crate::runtime_log::warn(&format!(
+                            "[pipeline] 步骤3.5a: 客户补发尾号 → 接回待补单号 {} + 尾号 {}",
+                            pending_no, tail
+                        ));
+                        (Some(pending_no), Some(tail))
+                    }
+                    None => (None, None),
+                },
+                None => (None, None),
+            },
+        };
+        let user_prompt = match query_no.as_deref() {
+            None => user_prompt,
+            Some(no) => {
+                crate::runtime_log::info(&format!("[pipeline] 步骤3.5: 快递意图命中 no='{}' → 查轨迹", no));
+                // 走节流入口: 30 分钟内同单号只查一次 (快递100 官方: 高频查询会锁单)
+                // 注: need_phone_tail (官方 408 被拒) 不算失败, 不进节流表, 允许带尾号重试
+                match crate::express::express_query_throttled(no, query_phone.as_deref()) {
+                    Ok(info) => {
+                        // 查到了 → 这个会话不再等尾号 (pending 已在 take 时清掉, 这里兜个底)
+                        let _ = crate::express::take_pending_number(chat_title);
+                        crate::runtime_log::warn(&format!(
+                            "[pipeline] 步骤3.5: 轨迹注入 {} / {} / {} ({} 节点)",
+                            info.number, info.company_name, info.state_text, info.traces.len()
+                        ));
+                        format!("{}{}", user_prompt, crate::express::format_express_block(&info))
+                    }
+                    Err(e) => {
+                        // 缺手机尾号 (老板 9/8 方案 B): 仍然要回复, 只是内容变成"请客户补发尾号"
+                        if crate::express::is_need_phone_tail_err(&e) {
+                            crate::express::note_pending_number(chat_title, no);
+                            crate::runtime_log::warn(&format!(
+                                "[pipeline] 步骤3.5: 缺手机尾号 no='{}' → 注入补问提示块 (等客户补尾号 10 分钟): {}",
+                                no, e
+                            ));
+                            format!("{}{}", user_prompt, crate::express::format_need_phone_block(no))
+                        } else {
+                            // 未配置是常态不是故障 → debug; 其它错误也不 block 回复, 只记 info
+                            if e.starts_with(crate::express::ERR_NOT_CONFIGURED) {
+                                crate::runtime_log::debug(&format!("[pipeline] 步骤3.5: 跳过 ({}): {}", crate::express::ERR_NOT_CONFIGURED, e));
+                            } else {
+                                crate::runtime_log::info(&format!("[pipeline] 步骤3.5: 轨迹查询失败, 静默跳过: {}", e));
+                            }
+                            user_prompt
+                        }
+                    }
+                }
+            }
+        };
         crate::runtime_log::debug(&format!("[pipeline] 步骤3: system_prompt.len={}, user_prompt.len={}", system_prompt.len(), user_prompt.len()));
 
         // 4. LLM 调用 (对标 alpha9 L206-217, maxTokens 256)
@@ -631,7 +707,11 @@ impl ReplyPipeline {
         // 7.5 A30-D12 语义缓存写入 (老板 9/3 拍板): 只缓存"商家核对盖章的答案"派生回复.
         //   资格 = KB top 命中 stamped=true 且 score >= 0.6 且本轮 LLM 真实回复 且非寒暄轮
         //   (寒暄轮本身不注 KB, 无盖章依据; 蹭词低分命中直返有答非所问风险 → 门槛挡住)
-        if !smalltalk && !llm_degraded && !result.reason.contains("llm_fallback_mock") {
+        //   快递轮次额外排除 (老板 9/8): 轨迹是实时的, 写进缓存会污染 7 天
+        //   (读取侧已在 0.8 拦, 这里拦写入 — 否则第一次查询的旧轨迹会被后续轮次复用)
+        if !smalltalk && !llm_degraded && !result.reason.contains("llm_fallback_mock")
+            && express_no.is_none()
+        {
             if let Some(top) = &kb_ctx.top_match {
                 if top.entry.stamped && top.score >= crate::semantic_cache::WRITE_MIN_SCORE {
                     crate::semantic_cache::put(
