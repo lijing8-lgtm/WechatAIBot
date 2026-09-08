@@ -5,7 +5,8 @@
 //
 // 端点:
 //   POST /api/ai/chat  - 桌面端 → wechatbot-ai → dashscope qwen3.8-flash → 响应
-//   GET  /health       - 健康检查 (含 6 key 池状态)
+//   GET  /health          - 健康检查 (精简版, 不泄露 key 池信息)
+//   GET  /internal/health - 完整 key 池状态 (环回 + INTERNAL_TOKEN, 运维用)
 //
 // 老板铁令: AI key 必须由服务端持有, wechatbot-ai 持 key, 客户端零 key
 require("dotenv").config();
@@ -249,24 +250,12 @@ res.setHeader("Access-Control-Allow-Credentials", "true");
 
 // 健康检查
 app.get("/health", (req, res) => {
-  const now = Date.now();
-  const keyInfo = keyPool.keys.map((k) => ({
-    id: k.id,
-    active: k.cooldownUntil <= now,
-    cooldown_remaining_ms: Math.max(0, k.cooldownUntil - now),
-    failures: k.failures,
-  }));
+  // 安全审计 P2-2 (9/8): /health 公开响应不再泄露 key 池容量指纹;
+  // 完整 key 池状态移至 /internal/health (环回 + INTERNAL_TOKEN)
   res.json({
     status: "ok",
     service: "wechatbot-ai",
-    mode: "qwen3.7-flash-direct",
     model: UPSTREAM_MODEL,
-    upstream: UPSTREAM_BASE,
-    key_pool: {
-      total: keyPool.keys.length,
-      active: keyInfo.filter((k) => k.active).length,
-      keys: keyInfo,
-    },
     uptime: process.uptime(),
     time: new Date().toISOString(),
   });
@@ -669,7 +658,51 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
 //   与外部接口隔离: 不走 JWT/限流, 改用共享 INTERNAL_TOKEN (Bearer) 鉴权, 仅 127.0.0.1 内网可达
 // ========================================================================
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || "";
+
+// 安全审计 P2-1 (9/8): 内部端点代码层强制环回, 不再只依赖 ECS 安全组
+const LOOPBACK_ADDRS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+function loopbackOnly(req, res) {
+  const ra = (req.socket && req.socket.remoteAddress) || "";
+  if (!LOOPBACK_ADDRS.has(ra)) {
+    res.status(403).json({ success: false, error: "internal endpoint is loopback-only" });
+    return false;
+  }
+  return true;
+}
+
+// 内部运维端点: 完整 key 池状态 (环回 + INTERNAL_TOKEN)
+app.get("/internal/health", (req, res) => {
+  if (!loopbackOnly(req, res)) return;
+  if (!INTERNAL_TOKEN) {
+    return res.status(503).json({ success: false, error: "INTERNAL_TOKEN not configured" });
+  }
+  const auth = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  if (auth !== INTERNAL_TOKEN) {
+    return res.status(401).json({ success: false, error: "unauthorized" });
+  }
+  const now = Date.now();
+  const keyInfo = keyPool.keys.map((k) => ({
+    id: k.id,
+    active: k.cooldownUntil <= now,
+    cooldown_remaining_ms: Math.max(0, k.cooldownUntil - now),
+    failures: k.failures,
+  }));
+  res.json({
+    status: "ok",
+    mode: "qwen3.7-flash-direct",
+    upstream: UPSTREAM_BASE,
+    key_pool: {
+      total: keyPool.keys.length,
+      active: keyInfo.filter((k) => k.active).length,
+      keys: keyInfo,
+    },
+    uptime: process.uptime(),
+    time: new Date().toISOString(),
+  });
+});
+
 app.post("/internal/quota-bonus", (req, res) => {
+  if (!loopbackOnly(req, res)) return;
   if (!INTERNAL_TOKEN) {
     return res.status(503).json({ success: false, error: "INTERNAL_TOKEN not configured" });
   }
