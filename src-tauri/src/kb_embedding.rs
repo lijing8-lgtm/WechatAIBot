@@ -47,6 +47,28 @@ fn embed_cache() -> &'static RwLock<std::collections::HashMap<String, Vec<f32>>>
     EMBED_CACHE.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
 }
 
+// ── 9/9 老板拍板: 修 kb_embed 429 刷屏 (云端 /api/embed 限流 30/min) ──
+/// 全局节流: 两次远程 embed 请求最小间隔 2s (60/30 = 2s 安全间隔)
+const MIN_REQ_INTERVAL_MS: u64 = 2000;
+/// 429 冷却起点 60s, 每次连续 429 翻倍, 封顶 10 分钟
+const BACKOFF_START_SECS: u64 = 60;
+const BACKOFF_MAX_SECS: u64 = 600;
+
+static LAST_REQ: OnceLock<RwLock<Option<Instant>>> = OnceLock::new();
+fn last_req() -> &'static RwLock<Option<Instant>> {
+    LAST_REQ.get_or_init(|| RwLock::new(None))
+}
+/// 429 后的全局冷却截止时刻; 冷却期内 embed_remote 直接降级关键词, 不打网络不刷日志
+static BACKOFF_UNTIL: OnceLock<RwLock<Option<Instant>>> = OnceLock::new();
+fn backoff_until() -> &'static RwLock<Option<Instant>> {
+    BACKOFF_UNTIL.get_or_init(|| RwLock::new(None))
+}
+/// 连续 429 计数 (成功后归零); 用于只在新等级升级时 log 一次
+static BACKOFF_LEVEL: OnceLock<std::sync::atomic::AtomicU32> = OnceLock::new();
+fn backoff_level() -> &'static std::sync::atomic::AtomicU32 {
+    BACKOFF_LEVEL.get_or_init(|| std::sync::atomic::AtomicU32::new(0))
+}
+
 /// 老板 wechatai endpoint (config.json ai.auth_url 同根域)
 fn embed_url() -> String {
     // ai.endpoint 是 ai-proxy; auth 走 auth_url; embed 跟 ai 走
@@ -75,6 +97,23 @@ pub fn embed_remote(text: &str) -> Option<Vec<f32>> {
     if let Some(v) = embed_cache().read().get(&key) {
         return Some(v.clone());
     }
+    // 429 冷却期内: 直接降级关键词路径 (零网络请求, 不刷日志)
+    if let Some(until) = *backoff_until().read() {
+        if Instant::now() < until {
+            return None;
+        }
+    }
+    // 全局节流: 距上次请求不足 2s 就等待 (回填批量连发 37ms 的根治)
+    {
+        let mut last = last_req().write();
+        if let Some(t) = *last {
+            let elapsed = t.elapsed().as_millis() as u64;
+            if elapsed < MIN_REQ_INTERVAL_MS {
+                std::thread::sleep(Duration::from_millis(MIN_REQ_INTERVAL_MS - elapsed));
+            }
+        }
+        *last = Some(Instant::now());
+    }
     // A38: 拿 JWT 复用现有 ai 客户端鉴权
     let token = crate::auth::AUTH_CLIENT.ensure_token().ok()?;
 
@@ -93,9 +132,29 @@ pub fn embed_remote(text: &str) -> Option<Vec<f32>> {
         .ok()?;
 
     if !resp.status().is_success() {
-        crate::runtime_log::warn(&format!("[kb_embed] embed HTTP {}", resp.status().as_u16()));
+        let status = resp.status().as_u16();
+        if status == 429 {
+            // 9/9 修复: 429 指数退避 — 冷却期内全模块静默降级关键词, 只在等级升级时 log 一次
+            let level = backoff_level().fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let secs = BACKOFF_START_SECS
+                .saturating_mul(1u64 << (level - 1).min(20))
+                .min(BACKOFF_MAX_SECS);
+            let secs = if secs < BACKOFF_START_SECS { BACKOFF_START_SECS } else { secs };
+            *backoff_until().write() = Some(Instant::now() + Duration::from_secs(secs));
+            // 每个新等级只 log 一次 (等级 1,2,4,8...), 不再 37ms 连发刷屏
+            if level == 1 || level.is_power_of_two() {
+                crate::runtime_log::warn(&format!(
+                    "[kb_embed] 429 限流, 冷却 {}s (第{}级), 期间降级关键词路径", secs, level
+                ));
+            }
+        } else {
+            crate::runtime_log::warn(&format!("[kb_embed] embed HTTP {}", status));
+        }
         return None;
     }
+    // 成功: 429 计数归零, 清冷却
+    backoff_level().store(0, std::sync::atomic::Ordering::SeqCst);
+    *backoff_until().write() = None;
     let parsed: serde_json::Value = resp.json().ok()?;
     // 老板 9/5 拍板: 记服务端返的 model 名 (qwen3.7-text-embedding-flash 等) — 排查「模型到底用对没」
     if let Some(model_name) = parsed.get("model").and_then(|m| m.as_str()) {

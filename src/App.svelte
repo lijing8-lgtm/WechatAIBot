@@ -172,27 +172,7 @@
   let whitelistInput = $state("");
   // A40: 词库坐标检索 (embedding) — 资料页状态显示 + 测试问题面板
   let embedIndexedCount = $state(null);  // null=加载中
-  // A41: 规则页演练 (dry-run)
-  let dryRunQuery = $state("");
-  let dryRunResult = $state(null);
-  let dryRunNote = $state("");
-  let dryRunBusy = $state(false);
-  async function runDryRun() {
-    if (!dryRunQuery.trim() || dryRunBusy) return;
-    dryRunBusy = true;
-    dryRunNote = "";
-    dryRunResult = null;
-    try {
-      dryRunResult = await invoke("kb_dry_run", { query: dryRunQuery });
-      if (dryRunResult.mode === "invalid") {
-        dryRunNote = dryRunResult.message || "输入无效";
-        dryRunResult = null;
-      }
-    } catch (e) {
-      dryRunNote = "演练失败: " + e;
-    }
-    dryRunBusy = false;
-  }
+  // 9/9 老板拍板: 规则页"测试输入演练"卡删除, dryRun* 状态与 runDryRun 一并清理
   let embedTestQuery = $state("");
   let embedTestResults = $state([]);
   let embedTestNote = $state("");
@@ -1860,12 +1840,7 @@
     } catch (e) { settingNote = "保存失败: " + e; }
   }
 
-  async function testConnect() {
-    try {
-      await invoke("hello");
-      settingNote = "服务已连接";
-    } catch (e) { settingNote = "连接失败: " + e; }
-  }
+  // 9/9 老板拍板: 设置页"服务连接"卡删除, testConnect 一并清理
 
   // 启动后台静默校准 (老板 17:45+ 拍板: 完全从用户视线移除)
   async function silentCalibrate() {
@@ -2443,52 +2418,6 @@
     <section class="rules-section">
       <div class="section-title">规则</div>
       <p class="hint">自定义触发/回复规则，覆盖默认行为</p>
-
-      <!-- A41 (老板 9/5 拍板): 测试输入演练 — 配完规则/知识库后, 模拟一条客户消息验证效果.
-           走真实检索链路 (关键词+语义), 不调 AI 不发消息不计费 -->
-      <div class="rule-card dry-run-card">
-        <div class="rule-card-head">
-          <span class="rule-card-icon"><Icon name="book" size={18} /></span>
-          <span class="rule-card-title">测试输入 (演练)</span>
-        </div>
-        <p class="rule-card-desc">模拟一条客户消息，立刻看到知识库会不会命中、命中哪一条。不消耗 AI 额度，不发送任何消息。</p>
-        <div class="rule-add">
-          <input class="rule-input" style="flex:1" placeholder="模拟客户提问, 如: 怎么退款 / 几点关门" bind:value={dryRunQuery}
-                 onkeydown={(e) => e.key === "Enter" && runDryRun()} />
-          <button class="btn btn-primary rule-add-btn" onclick={runDryRun} disabled={!dryRunQuery.trim() || dryRunBusy}>
-            {dryRunBusy ? '演练中...' : '演练'}
-          </button>
-        </div>
-        {#if dryRunNote}
-          <p class="hint">{dryRunNote}</p>
-        {/if}
-        {#if dryRunResult}
-          <div class="dry-run-result">
-            {#if dryRunResult.mode === 'None' || !dryRunResult.top_q}
-              <div class="dry-run-miss">未命中知识库 — AI 会按人设用自己的话自由回答 (语义检索也没找到相近条目)</div>
-            {:else}
-              <div class="dry-run-hit">
-                <span class="dry-run-badge">{dryRunResult.reason_name}</span>
-                <span class="dry-run-score">相似度 {(dryRunResult.top_score * 100).toFixed(0)}%</span>
-                <span class="dry-run-mode">参考知识库回复客户</span>
-              </div>
-              <div class="dry-run-qa">
-                <div class="dry-run-q">客户问: {dryRunQuery}</div>
-                <div class="dry-run-a">命中条目: {dryRunResult.top_q}</div>
-                <div class="dry-run-a2">参考答案: {dryRunResult.top_a}</div>
-              </div>
-              {#if dryRunResult.candidates && dryRunResult.candidates.length > 1}
-                <div class="dry-run-cands">
-                  <div class="dry-run-cands-title">其他候选 ({dryRunResult.candidates.length - 1})</div>
-                  {#each dryRunResult.candidates.slice(1) as c}
-                    <div class="dry-run-cand"><span>{c.q}</span><span class="dry-run-cand-score">{(c.score * 100).toFixed(0)}% · {c.reason}</span></div>
-                  {/each}
-                </div>
-              {/if}
-            {/if}
-          </div>
-        {/if}
-      </div>
 
       <!-- 规则 1: 关键词触发 -->
       <div class="rule-card">
@@ -3274,17 +3203,7 @@
       </div>
 
       <!-- v5.6.0 (老板 9/6 拍板): 快捷键卡整张删除 (老板原话"快捷键不需要"; 全局 Ctrl+Enter 早删) -->
-      <!-- v5.6.0 (老板 9/6 拍板): 服务连接只保留"测试连接 + 移除"两个按钮 -->
-      <div class="card">
-        <div class="setting-row">
-          <span>服务连接</span>
-          <span class="hint">检测与云端服务商的连通性, 必要时可移除后重新绑定</span>
-        </div>
-        <div class="row">
-          <button class="btn btn-secondary" onclick={testConnect}>测试连接</button>
-          <button class="btn btn-secondary" onclick={testConnect}>移除</button>
-        </div>
-      </div>
+      <!-- 9/9 老板拍板: 服务连接卡整张删除; 关于卡整张删除 -->
       <!-- A24(老板 9/3): 问题反馈 — 收集日志+截图, 发邮件给技术支持 -->
       <div class="card">
         <div class="setting-row">
@@ -3309,13 +3228,7 @@
         </div>
       </div>
       {#if settingNote}<div class="note">{settingNote}</div>{/if}
-      <!-- v5.6.0 (老板 9/6 拍板): 关于卡读真实版本号 (getVersion), 不再硬编码 v5.4.0 -->
-      <div class="card">
-        <div class="setting-row">
-          <span>关于</span>
-          <span class="hint">微客AI助手 v{appVersion}</span>
-        </div>
-      </div>
+      <!-- 9/9 老板拍板: 关于卡整张删除 -->
       <!-- 老板 8/27 02:30+ 拍板: 帮助按钮 + 弹窗显示帮助内容 (P0 轻量变更) -->
       <div class="card">
         <div class="setting-row">
