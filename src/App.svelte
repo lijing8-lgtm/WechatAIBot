@@ -524,6 +524,18 @@
       .then(c => { favCardEnabled = !!c.enabled; favCardIndex = c.index || 1; })
       .catch(e => console.error("[set_fav_card_config] 失败:", e));
   }
+  // 老板 9/8 拍板: 快递查询 + 位置卡片 = 专业版/无限版专属; 标准版/体验版点击 → 提示升级
+  // 档位口径与后端 limits.rs tier_name 一致 (quota.tier 来自 limits_status)
+  function planAllowsProFeature() {
+    const t = quota?.tier;
+    return t === "专业版" || t === "无限版";
+  }
+  function requirePro(featureName) {
+    if (planAllowsProFeature()) return true;
+    const go = confirm(`${featureName}为专业版 / 无限版专属功能。\n\n当前账号: ${quota?.tier || "标准版"}。是否前往升级？`);
+    if (go) page = "plans";
+    return false;
+  }
   // v5.3 我的昵称 (群聊@检测用)
   let myNickname = $state("");
   // v5.3 群聊 @我 toggle
@@ -2426,17 +2438,19 @@
         </div>
       </div>
 
-      <!-- 老板 9/8 拍板: 位置卡片自动发送 (收藏定位, 后端 fav_card) -->
+      <!-- 老板 9/8 拍板: 位置卡片自动发送 (收藏定位, 后端 fav_card) — 专业版/无限版专属 -->
       <div class="rule-card">
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="send" size={18} /></span>
           <span class="rule-card-title">位置卡片自动发送</span>
+          <span class="pro-badge">PRO</span>
           <label class="rule-switch">
-            <input type="checkbox" checked={favCardEnabled} onchange={(e) => setFavCard(e.currentTarget.checked)} />
+            <input type="checkbox" checked={favCardEnabled}
+                   onchange={(e) => { if (!e.currentTarget.checked) { setFavCard(false); return; } if (requirePro("自动发送定位")) setFavCard(true); }} />
             <span class="rule-switch-slider"></span>
           </label>
         </div>
-        <p class="rule-card-desc">客户问"店在哪 / 怎么走 / 发个定位"时，自动把微信收藏里的位置(定位卡片)发给客户</p>
+        <p class="rule-card-desc">客户问"店在哪 / 怎么走 / 发个定位"时，自动把微信收藏里的位置(定位卡片)发给客户。专业版 / 无限版可用</p>
         {#if favCardEnabled}
           <div class="rule-time-row">
             <span class="rule-time-label">发送收藏里的第</span>
@@ -2452,6 +2466,21 @@
           </div>
         {/if}
         <p class="rule-card-desc" style="font-size:11px; opacity:0.75;">设置方法: 手机微信 → 我 → 收藏 → 右上角 + 新建 → 点键盘上方的"位置" → 选你的店铺地址保存，电脑微信会自动同步。保存后在这里勾选开启。</p>
+      </div>
+
+      <!-- 老板 9/8 拍板: 快递查询自动回复 — 专业版/无限版专属 (后端 express_query 门禁已内置) -->
+      <div class="rule-card">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="cart" size={18} /></span>
+          <span class="rule-card-title">快递查询自动回复</span>
+          <span class="pro-badge">PRO</span>
+        </div>
+        <p class="rule-card-desc">客户发来快递运单号时，自动查物流轨迹并回复最新物流状态，无需手动查询。专业版 / 无限版可用</p>
+        {#if planAllowsProFeature()}
+          <p class="rule-card-desc" style="font-size:12px; color:var(--text-2);">当前账号已开通，客户发运单号即自动生效，无需设置</p>
+        {:else}
+          <button class="btn btn-secondary btn-sm" onclick={() => requirePro("快递查询")}>升级解锁</button>
+        {/if}
       </div>
 
       <!-- A43 (老板 9/5 拍板): 砍价让利授权 — 老板设上限, AI 严格遵守 -->
@@ -4330,6 +4359,12 @@
   }
   .rule-card-icon { color: var(--brand-500, var(--accent)); display: inline-flex; }
   .rule-card-title { font-size: 15px; font-weight: 600; flex: 1; }
+  /* PRO 专属徽标 (老板 9/8: 快递查询/位置卡片挂标) */
+  .pro-badge {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
+    color: var(--text-2); border: 1px solid var(--border-strong);
+    border-radius: 4px; padding: 1px 6px; margin-left: 6px; flex-shrink: 0;
+  }
   .rule-card-desc { font-size: 13px; color: var(--text-2); margin: 4px 0 10px; }
   /* 开关 */
   .rule-switch { position: relative; display: inline-block; width: 36px; height: 20px; cursor: pointer; }

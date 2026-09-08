@@ -1556,29 +1556,36 @@ fn process_one_round(
     //   老板拍板约束: 只发一个定位; 坐标内置; 商家只配 开关 + 发第几条; 不做列表项 OCR
     //   防刷屏: fav_card 内部按 chat_title 记录, 每会话本次进程内只发一次
     if crate::fav_card::is_address_intent(&peer_latest) {
-        crate::runtime_log::info(&format!(
-            "[watcher] 步骤9.6: 命中地址意图 peer_latest='{}', 尝试发收藏定位卡片",
-            peer_latest
-        ));
-        match crate::fav_card::try_send_location_card(hwnd, &chat_title) {
-            Ok(()) => {
-                STATUS.publish(BotStage::CardSent, chat_title.clone(), "定位已发送".to_string());
-                // 落盘供下轮防线 3 剔除 (地址文本拿不到, 存哨兵; 实际靠地址特征判定)
-                if let Err(e) = crate::history_store::HISTORY.save_sent_card(
-                    &chat_title,
-                    crate::fav_card::LOCATION_CARD_SENTINEL,
-                ) {
+        // 老板 9/8 拍板: 定位卡片为专业版/无限版专属, 标准版/体验版即使 config 开了也跳过 (安全侧)
+        if !crate::limits::pro_feature_enabled() {
+            crate::runtime_log::info(
+                "[watcher] 步骤9.6: 命中地址意图, 但定位卡片为专业版/无限版专属, 当前档位跳过",
+            );
+        } else {
+            crate::runtime_log::info(&format!(
+                "[watcher] 步骤9.6: 命中地址意图 peer_latest='{}', 尝试发收藏定位卡片",
+                peer_latest
+            ));
+            match crate::fav_card::try_send_location_card(hwnd, &chat_title) {
+                Ok(()) => {
+                    STATUS.publish(BotStage::CardSent, chat_title.clone(), "定位已发送".to_string());
+                    // 落盘供下轮防线 3 剔除 (地址文本拿不到, 存哨兵; 实际靠地址特征判定)
+                    if let Err(e) = crate::history_store::HISTORY.save_sent_card(
+                        &chat_title,
+                        crate::fav_card::LOCATION_CARD_SENTINEL,
+                    ) {
+                        crate::runtime_log::warn(&format!(
+                            "[watcher] 步骤9.6: save_sent_card 失败 (不影响发送): {}",
+                            e
+                        ));
+                    }
+                }
+                Err(e) => {
                     crate::runtime_log::warn(&format!(
-                        "[watcher] 步骤9.6: save_sent_card 失败 (不影响发送): {}",
+                        "[watcher] 步骤9.6: 定位卡片未发送 (静默降级, 不影响已发回复): {}",
                         e
                     ));
                 }
-            }
-            Err(e) => {
-                crate::runtime_log::warn(&format!(
-                    "[watcher] 步骤9.6: 定位卡片未发送 (静默降级, 不影响已发回复): {}",
-                    e
-                ));
             }
         }
     }

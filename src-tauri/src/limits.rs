@@ -51,6 +51,26 @@ pub fn tier() -> Tier {
     }
 }
 
+/// 纯函数判档: 哪些 plan 字符串带快递查询 (与云端 quota.js L69-73 判档口径一致)。
+/// 独立成纯函数是为了可单测 —— tier() 读全局 plan 缓存, 单测里隔离不了。
+fn plan_allows_express(plan: &str) -> bool {
+    let s = plan.to_lowercase();
+    s.contains("unl") || s.contains("pro")
+}
+
+/// 快递查询是否对当前账号开放 (老板 9/8 拍板: **专业版 / 无限版专属**, 标准版和体验版没有)。
+/// 注意: tier() 读的是异步刷新的 plan 缓存, 首次启动未刷新时回落 Std → 门禁**默认关闭**(安全侧),
+///   最坏是这一次不查; 宁可不查也不能让标准版白嫖付费接口。
+pub fn express_feature_enabled() -> bool {
+    plan_allows_express(&crate::auth::account_plan_cached())
+}
+
+/// 老板 9/8 拍板: 位置卡片自动发送与快递查询同档 — 专业版/无限版专属。
+/// 与 express_feature_enabled 同口径 (同一组 plan 字符串判定), 独立命名只为调用点语义清晰。
+pub fn pro_feature_enabled() -> bool {
+    express_feature_enabled()
+}
+
 fn caps() -> (u32, u32, Option<u32>, u64, u32) {
     // (月池, 周释放, 日防刷?, 学习字数, 学习图片)
     match tier() {
@@ -538,4 +558,22 @@ pub fn cloud_quota_fetch_impl() -> Result<serde_json::Value, String> {
         return Err(format!("quota HTTP {}: {}", status.as_u16(), msg));
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_allows_express;
+
+    /// 老板 9/8 拍板: 快递查询是专业版 / 无限版专属
+    #[test]
+    fn express_gate_pro_and_unl_only() {
+        // 放行
+        for p in ["pro", "pro_monthly", "pro_yearly", "PRO", "unl", "unl_yearly", "UNL"] {
+            assert!(plan_allows_express(p), "专业/无限版应放行: {p}");
+        }
+        // 拒绝
+        for p in ["std", "std_monthly", "std_yearly", "trial", "monthly", "yearly", ""] {
+            assert!(!plan_allows_express(p), "标准/体验版应拒绝: {p}");
+        }
+    }
 }
