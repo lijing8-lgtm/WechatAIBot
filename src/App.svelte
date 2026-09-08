@@ -2214,8 +2214,10 @@
             {#if quota}
               <div class="quota-local">
                 <div class="quota-cloud-tag">本机门禁 · 与云端同步</div>
-                <div class="quota-row"><span>本周剩余</span><b>{quota.week_left} / {quota.week_cap || "∞"} 条</b></div>
-                <div class="quota-row"><span>学习字数</span><b>{quota.learn_chars_used} / {quota.learn_chars_cap} 字</b></div>
+                <!-- 9/9 老板纠偏: "剩余"是单数概念, 不能渲染成 X/Y 分数 (700/700 看着像已用满);
+                     剩余给单值, 上限作小字附注 -->
+                <div class="quota-row"><span>本周剩余</span><b>{quota.week_cap ? quota.week_left + " 条" : "∞"}<small class="quota-cap-hint">{quota.week_cap ? `（上限 ${quota.week_cap} 条）` : ""}</small></b></div>
+                <div class="quota-row"><span>学习字数（已用/上限）</span><b>{quota.learn_chars_used} / {quota.learn_chars_cap} 字</b></div>
               </div>
             {/if}
 
@@ -5265,6 +5267,7 @@
   .quota-cloud .quota-cloud-tag { color: #047857; }
   .quota-cloud-tier { font-size: 14px; font-weight: 700; color: #065f46; margin-bottom: 6px; }
   .quota-row { display: flex; justify-content: space-between; padding: 3px 0; }
+  .quota-cap-hint { font-size: 11px; font-weight: 400; color: #6b7280; margin-left: 4px; }
   .quota-bar {
     height: 6px; background: #e5e7eb; border-radius: 3px; overflow: hidden; margin: 6px 0 2px;
   }
