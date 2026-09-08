@@ -496,14 +496,12 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
       });
     }
 
-    // 公司编码: 客户端传了就直接用, 没传先走单号识别 (带 24h 缓存)
+    // 公司编码: 客户端传了就直接用; 没传就**故意留空**, 让快递100 自己判断是哪家。
+    // 9/8 真机实测: 单号识别接口(autonumber) 返回 601 不可用 (官方口径: 需正式充值套餐后才开通),
+    //   而实时查询时 com 留空, 快递100 会自动识别 (实测申通单号一次命中, 且识别不额外收费)。
+    //   → 不再调识别接口: 省钱 + 少一个失败点。公司名在查询成功后用上游返回的 com 映射。
     let com = company ? company.trim().toLowerCase() : "";
     let comName = KD100_COM_NAMES[com] || com;
-    if (!com) {
-      const auto = await kd100AutoNumber(num, key);
-      com = auto.com;
-      comName = auto.name;
-    }
 
     // resultv2=4: 开通行政区域解析 + 轨迹带物流状态名称 (给 AI 组织话术用)
     const paramObj = { com, num, resultv2: "4" };
@@ -549,6 +547,11 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
     // ischeck: 官方 "0未签收 1已签收", 缺失时按 state=3(签收) 兜底
     const ischeck = String(d.ischeck === undefined || d.ischeck === null ? "" : d.ischeck);
     const signed = ischeck === "1" || (ischeck === "" && state === "3");
+    // com 留空自动识别时, 上游会把识别结果放在 d.com → 反填编码与中文名
+    if (!com && d.com) {
+      com = String(d.com).toLowerCase();
+      comName = KD100_COM_NAMES[com] || com;
+    }
 
     console.log(`[EXPRESS] OK user=${req.user.user_id} num=${maskedNum} com=${com} state=${state} traces=${traces.length}`);
     return res.json({
@@ -558,7 +561,9 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
         company: com,
         company_name: comName,
         state,
-        state_text: KD100_STATE_TEXT[state] || "未知",
+        // 9/8 实测: state 会返回官方 0-14 表之外的细分码 (如 1002=运输中),
+        //   查不到映射时不显示"未知"吓人, 用 ischeck 兜底成"已签收/在途"; AI 主要看 traces 说话
+        state_text: KD100_STATE_TEXT[state] || (signed ? "已签收" : "在途"),
         signed,
         traces,
       },
