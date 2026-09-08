@@ -1,0 +1,105 @@
+# 微客AI助手 — AI 交接文档 (HANDOFF)
+
+> **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
+> 版本: 2026-09-08 | 交接自: 上一任接手 AI | 当前线上版本: **v5.7.2**
+
+---
+
+## 1. 项目一页纸
+
+- **产品**: 微客AI助手 — Windows 桌面端微信 AI 自动回复软件（已上市销售的商品软件，客户可见的一切文案必须用对外话术）。
+- **仓库**: `D:\minimax_backup\workspace\WechatAIBot-Rust`（git 分支 master）
+- **GitHub**: `22109906/WechatAIBot`（private）
+- **技术栈**: Tauri 2.11.5 + Rust（MSVC 链）+ React 前端；云端 Node.js（auth/payment/ai）跑在 ECS。
+- **官网**: https://dingdang.asia/microai/
+- **ECS**: `root@59.110.222.241`（2核/3.4GB，跑 ai:6000 / auth:4460 / payment:4470 + nginx 静态站）。密钥 `C:\Users\Administrator\.ssh\dingdang_ecs.pem`。**只有 3.4GB 内存，新常驻进程前必查 OOM；未经老板批准不动生产（只读探活可以）。**
+
+## 2. 当前状态快照（2026-09-08）
+
+刚完成 **v5.7.2 hotfix 全链发布**，修复老板实机报的「双击打开微客AI 触发千问录音」bug：
+
+- 根因: tao 0.35.3 `set_focus` 抢不到前台时注入 `VK_LMENU + KEYEVENTF_EXTENDEDKEY`（SendInput "小黑客"），千问全局热键=右Alt，把这条注入解码成右Alt → 弹录音。窗口 `visible:false` 启动 + show + set_focus 是触发路径。
+- 修法: `lib.rs` 新增 `focus_window_no_keys()`（SetForegroundWindow → AttachThreadInput+BringWindowToTop 兜底，**全程零按键注入**），替换全部 5 处 `window.set_focus()`。
+- 三个 commit（均已 push）:
+  - `70efbde` — v5.7.2 根因修复本体
+  - `2eb24bd` — 热更包内层文件名对齐 + changelog 换对外话术
+  - `a5d0dea` — updater 加固：**下一版才生效**（立即更新前强制重拉 version.json，防面板陈旧缓存导致 SHA 误报）
+
+发布链状态（全部已核对一致）:
+
+| 项 | 值 |
+|---|---|
+| NSIS 安装包 | `src-tauri\target\release\bundle\nsis\微客AI助手_5.7.2_x64-setup.exe` |
+| 客户分发 zip | `release-artifacts\WeikeAI-v5.7.2-setup.zip`，内层文件名必须是 `微客AI助手_setup.exe`（见 §5 铁律） |
+| zip SHA256 | `99a9d511c23cb4717aee1da6fc7ee935ff5a8560c52ce0b91a15c6536e8a3a93` |
+| 云端 version.json | 同上 SHA，changelog=「优化程序启动与版本升级体验，提升运行稳定性」 |
+| 远程实测 | `sha256sum` 对账 99a9d511… ✓；zip 条目名 UTF-8 EFS 位 ✓ |
+| 老板固定入口 | `D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe` 已覆盖为 5.7.2 ✓ |
+| 测试 | 174/174 全绿（必须走 `scripts/run-tests.ps1`，见 §6） |
+
+## 3. 阻塞在老板侧的事（接手 AI 无法代做，不要自行推进）
+
+1. **v5.7.2 真机验收（当前最高优先级）**: 老板在旧版客户端点「检查更新」→ 确认文案变成对外话术 → 点「立即更新」→ 重启到 v5.7.2 → **重点验收：双击打开微客AI，千问不再弹录音**。
+   - 若他再报「SHA256 不匹配」: 面板缓存陈旧，让他先点「检查更新」或重启 app（代码级根治在 a5d0dea，随下一版生效）。
+   - 若报其它失败: 拿 `data/pending_update.json` + `%LOCALAPPDATA%\WechatAIBot-Rust\data\runtime.log` 里 `[updater]` 行原样让老板贴，**禁止让 LLM 编造错误原因**（见 §4 铁律）。
+2. **目标模式遗留清单（老板的活 bug 线程优先，未给信号前不要重启）**: P0-1 会话校验防护、P0-2 一键回归脚本、P0-3 夜间挂机（结构性阻塞需老板二选一：app 内 mock 测试模式 vs 专用测试机）、P1-4 安装链双验证、P1-5 云端体检、P2-6 上市物料。详见 `docs/PROGRESS.md`（注意其末尾轮次停留在 5.6.1，之后被 5.7.x 链覆盖，以本文件为准）。
+3. **智谱按量计费接入**: 等老板给按量 API key + 省钱/质量优先级，不要自行选型。
+
+## 4. 老板铁律（违反过一次就会被骂，全部有原话背书）
+
+- **对外文案禁写内部 bug**: changelog / 官网 / 弹窗 / 通知只写对外话术（如「优化启动与升级体验，提升运行稳定性」）；根因细节只进 memory 和 commit message。老板原话「你不能乱写，我要上市的软件了。内部bug不要写。」
+- **不发真实客户消息；不花一分钱；不动生产 ECS（只探活）；不重构已拍板的形态/定价/人设；每步验收物进文件。**
+- **安装包固定入口**: 每次发布后 `cp` 覆盖 `D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe`，老板令「以后不要让我问安装包在哪」。
+- **出包必查 mtime 链**: exe mtime 必须晚于对应 commit 时间，防 stale dist 包（历史踩过多次）。
+- **零冷却 + 串行队列**: 回复链路 100% 每条必回，禁止任何时间冷却；单飞 worker + FIFO。
+- **LLM 禁编造错误码/拒绝话术**: 工具返空或返错时，必须拿原始 JSON/原始日志给老板看，禁止脑补解释（历史踩坑：自编 401 话术被识破）。
+- **别在两个极端跳**: 听到「重新考虑」先停 3 秒自问「我听懂真实信号了吗」再动手。
+- **平台方法按蜂答原结构 1:1**，自创启发式会导致焦点乱跳（微客AI 与钉钉客服 DingDangCS 通用教训）。
+- 需要老板本人的事（真机微信实测、B 端合规、文档决策点）→ 记「待老板」，不要自行决定。
+
+## 5. 发布全流程（每次新版照此走，一步一验收物）
+
+1. 改版本号三处对齐: `src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/tools/installer.nsi` 的 `!define APP_VERSION`。
+2. 构建: **必须** 在仓库根跑 `build-msvc.ps1`（rustup 默认是 gnu 链，ort-sys 无 gnu 预编译，gnu 必挂）。
+3. 测试: `powershell -File scripts/run-tests.ps1`（直接 `cargo test` 必死，见 §6）。
+4. NSIS: 在 `src-tauri/tools` 下执行 `C:\Users\Administrator\AppData\Local\tauri\NSIS\makensis.exe -INPUTCHARSET UTF8 installer.nsi`。**注意：`C:\NSIS\makensis.exe` 会挂（MUI 宏不兼容），必须用 Tauri 自带的这份。**
+5. **热更 zip 打包铁律**: updater.rs L175 硬编码解压后找 `微客AI助手_setup.exe` —— 内层文件名**必须**是这个（不带版本号），先把 NSIS 产物改名再 `Compress-Archive`；打包后用 zip 条目校验 UTF-8 EFS 标志位（gpFlag 0x800），否则客户端中文文件名解码失败。
+6. 算 zip SHA256 → 更新 `release-artifacts/version.json`（changelog 用对外话术！）→ scp zip + version.json + `website/index.html`（softwareVersion / 下载 h2 / URL / SHA 前8位大写 / 底部时间戳）到 ECS `/var/www/dingdang.asia/microai/`。**删旧版 zip，`.bak-*` 也会公网 200，用 rm 不用 mv。**
+7. 远程验证: `curl` version.json + `sha256sum` 下载回来的 zip 对账。
+8. `cp` 固定入口（§4）。
+9. commit + push；验收物/证据追加进 `docs/PROGRESS.md`。
+
+## 6. 本机环境与已踩过的坑（省钱省时，别重踩）
+
+- **node**: 在 `/d/nodejs`（Git Bash 里可能不在 PATH）；**nsis** 见 §5；MSVC 14.44.35207 在 `C:\msvc`，SDK `C:\kits`（10.0.22621.0），`build-msvc.ps1` 已配好。
+- **cargo test 0xc0000139**（STATUS_ENTRYPOINT_NOT_FOUND）: 真根因 = 测试二进制缺 comctl32 v6 manifest（tao/tray-icon 导入 `TaskDialogIndirect`），**与 DirectML 无关**。`build.rs` 认 `WEIKEAI_TEST_MANIFEST=1` 注入 tests.manifest，所以永远走 `scripts/run-tests.ps1`。
+- **windows crate 0.58 用嵌套模块路径**: `Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId}`（不是下划线扁平路径）；`AttachThreadInput` 在 System::Threading 不在 KeyboardAndMouse；`HWND` 内部是 `*mut c_void`，Tauri 的 `hwnd()` 要 `hwnd.0 as *mut std::ffi::c_void`。
+- **PowerShell 5 三个坑**: ① Git Bash 的 `/tmp` ≠ PS 的 `C:\tmp`；② `[IO.Compression.ZipFile]` 要先 `Add-Type -AssemblyName System.IO.Compression.FileSystem`；③ PS5 把无 BOM 的 UTF-8 `.ps1` 按 ANSI 读 → 脚本里的中文字面量全部乱码，**写含中文的 ps1 必须先加 UTF-8 BOM**。
+- **PS 控制台 GBK 显示**: `cat` 出来中文乱码不代表文件坏了，用 `node -e JSON.parse` 验真身。
+- **grep minified HTML 数标签用 `grep -o | wc -l`**，`grep -c` 按行计会假阴性；`curl` 打 prod 可能 403（CF），改用 vercel 预览域 + `-L`。
+- **release-artifacts/ 是 gitignored**（version.json 是云端+本地产物，不上仓库，by design）。
+
+## 7. 关键源码地图
+
+| 文件 | 作用 / 关键点 |
+|---|---|
+| `src-tauri/src/lib.rs` | 主进程。`focus_window_no_keys()`（~L1508，v5.7.2 新）；setup 钩子启动 show；单实例回调 ×2；托盘菜单 show / 托盘左键 —— 这 5 处历史上都是 `set_focus()`，现全部走零按键；`updater_download_and_install`（a5d0dea 加固点） |
+| `src-tauri/src/updater.rs` | 热更新。`DEFAULT_VERSION_URL` 指向 ECS version.json；启动自检缓存 → `data/pending_update.json`；`silent_install` L175 硬编码内层文件名 `微客AI助手_setup.exe` |
+| `src-tauri/src/taskbar_actuator.rs` | 任务栏微信图标点击 + 位置漂移校验（v5.6.0 已上线） |
+| `src-tauri/src/runtime_log.rs` | 运行日志（老板取证就贴这个） |
+| `tauri.conf.json` | `visible:false` 隐藏启动（A22 拍板的形态，勿改） |
+| `cloud/`（auth/payment/ai） | ECS 上跑的 Node 服务；quota 有周窗口 + 月池预扣逻辑（见 memory 5.6.0 系列条目） |
+
+## 8. 持久记忆系统（比本文件更细的历史在这里）
+
+机器级 memory 目录: `C:\Users\Administrator\.zcode\cli\memories\projects\default-dcb083377bfa19cd\memory\`，索引 `MEMORY.md` 每次会话自动加载。与本交接最相关的条目：
+- `weikeai-v572-focus-alt-qianwen.md` — 千问录音案完整根因链 + 打包约定 + 构建坑
+- `feedback-changelog-external-voice.md` — 对外话术铁律（老板原话）
+- `weikeai-cargo-test-manifest-rootcause.md` / `weikeai-website-deploy-procedure.md` / `weikeai-installer-paths.md` / `weikeai-ecs-infra.md`
+- v5.6.0 / v5.7.0 / v5.7.1 各系列条目（定价、人设 5+5、周月额度池、热更链、TSF 输入法通道…）
+
+**约定: 新的经验教训、老板反馈、根因结论 → 落 memory 文件并更新 MEMORY.md 索引；仓库里已能查到的代码结构不用记。**
+
+## 9. 立即行动指引（接手 AI 到岗后的第一件事）
+
+等老板回报 v5.7.2 验收结果（§3-1）。通过了 → 把验收证据追加 `docs/PROGRESS.md`、memory 记「老板实测通过」、a5d0dea 加固在下一版顺带生效（**不要为它单独发包**，v5.7.2 在途，云端工件已对账一致，无证据禁止重发）。失败 → 按 §3-1 取证流程来，拿原始日志，不猜。
