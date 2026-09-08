@@ -158,6 +158,51 @@ pub fn find_wechat_main_window() -> Option<HWND> {
     }
 }
 
+/// v5.37 微信登录态三态 (9/9 目标模式 R2):
+///   find_wechat_main_window 只认 title 含"微信" (老板 8/25 拍板, 不动),
+///   但未登录时屏幕上是 296x388 扫码窗, 同标题 → 被当成主窗 → 截图/OCR 全程空转,
+///   状态页却显示"等待消息中" (假活, 老板 9/9 UX 走查 P2 盲区)。
+///   修法: 用 GetWindowPlacement 的还原尺寸区分 — 扫码窗宽 <400, 主窗 >=400
+///   (与 calibrate_now 合理性检查同阈值); 还原尺寸最小化时也有效, 不打扰微信。
+pub enum WechatLoginState {
+    /// 主窗在 (已登录, 含最小化)
+    LoggedIn(HWND),
+    /// 只有扫码窗 (未登录)
+    ScanQr,
+    /// 微信没开
+    NotFound,
+}
+
+/// 判定还原尺寸是否够主窗门槛 (pub(crate) 供单测)
+pub(crate) fn login_size_ok(w: i32, h: i32) -> bool {
+    w >= 400 && h >= 300
+}
+
+pub fn wechat_login_state() -> WechatLoginState {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+    let Some(hwnd) = find_wechat_main_window() else {
+        return WechatLoginState::NotFound;
+    };
+    let mut p = WINDOWPLACEMENT::default();
+    p.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    // GetWindowPlacement 失败时保守当已登录 (不因 API 异常把已登录误报成未登录)
+    let ok = unsafe { GetWindowPlacement(hwnd, &mut p) }.is_ok();
+    if !ok {
+        crate::runtime_log::warn("[watcher] GetWindowPlacement 失败, 保守按已登录处理");
+        return WechatLoginState::LoggedIn(hwnd);
+    }
+    let w = p.rcNormalPosition.right - p.rcNormalPosition.left;
+    let h = p.rcNormalPosition.bottom - p.rcNormalPosition.top;
+    if login_size_ok(w, h) {
+        WechatLoginState::LoggedIn(hwnd)
+    } else {
+        crate::runtime_log::info(&format!(
+            "[watcher] 微信还原尺寸 {}x{} < 400x300 → 判定为扫码窗 (未登录)", w, h
+        ));
+        WechatLoginState::ScanQr
+    }
+}
+
 /// 拿进程名 (Win32 OpenProcess + GetModuleFileNameExW, 老板 v2.5.18 真跑通路径)
 /// 8/25 老板拍: QueryFullProcessImageNameW 在 windows crate 0.58 不可用, 换 GetModuleFileNameExW
 /// Python 已验证: GetModuleFileNameExW 返回 23, path="D:\微信\weixin\Weixin.exe"
@@ -1474,7 +1519,7 @@ fn process_one_round(
             );
             crate::runtime_log::warn(&msg);
             crate::stats::record_session_guard();
-            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截发送 (防串聊)".to_string());
+            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截发送 (防止回复错人)".to_string());
             return Err("会话已切走, 已拦截发送".to_string());
         }
         // v5.31 P1-4 重试逻辑抽成 send_with_retry (A27 拆条后每条气泡都要走一遍)
@@ -1499,7 +1544,7 @@ fn process_one_round(
                 chat_title, now_title, mref
             ));
             crate::stats::record_session_guard();
-            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截素材发送 (防串聊)".to_string());
+            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截素材发送 (防止回复错人)".to_string());
             return Err("会话已切走, 已拦截素材发送".to_string());
         }
         // A33 双库末闸 (老板 9/4 拍板: 物理隔绝"学习素材误发客户", 绝对不允许发生):
@@ -1724,7 +1769,7 @@ fn pipeline_reason_zh(reason: &str) -> String {
         // 新版: "不在自动回复名单 (共 N 个)" 或 "不在自动回复名单 (名单为空, 最严模式)"
         //   chat 名由 STATUS.publish 的 chat_title 参数单独传 (前端事件流已展示)
         let count_zh = if r.contains("empty (most strict") {
-            "名单为空, 最严模式".to_string()
+            "名单为空".to_string()
         } else if let Some(start) = r.find("(in ") {
             let after = &r[start + 4..];
             if let Some(end) = after.find(" chats)") {
@@ -2207,5 +2252,19 @@ mod tests {
         assert!(!session_switched("", ""), "双侧空放行");
         // 带空白字符的 '?' 也要识别为占位符
         assert!(!session_switched("李女士", " ? "), "空白包裹的占位符放行");
+    }
+}
+
+#[cfg(test)]
+mod login_state_tests {
+    use super::*;
+
+    #[test]
+    fn test_login_size_ok_thresholds() {
+        // 9/9 真机实测: 扫码窗 296x388, 主窗 1069x849
+        assert!(!login_size_ok(296, 388), "扫码窗必须判未登录");
+        assert!(login_size_ok(1069, 849), "主窗必须判已登录");
+        assert!(login_size_ok(800, 600), "小屏主窗也要过");
+        assert!(!login_size_ok(0, 0));
     }
 }

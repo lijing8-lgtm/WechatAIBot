@@ -1534,17 +1534,33 @@ struct WindowGeom {
     h: u32,
 }
 
+/// v5.37 (9/9 目标模式 R2): 幽灵几何识别 — 窗口最小化时 outer_position=(-32000,-32000)、
+///   outer_size=160x28, 旧版 debounce 照写盘 (实测 config.json 被污染), 下次登录
+///   set_login_mode_impl(false) 读到它会把窗口捏成 660x480 小方块。
+///   判无效条件: 坐标在屏幕外 或 尺寸 < 300x200 (dingdangcs rc38 同款判据)。
+fn geom_sane(x: i32, y: i32, w: u32, h: u32) -> bool {
+    !(x <= -30000 || y <= -30000 || w < 300 || h < 200)
+}
+
 fn read_window_geom() -> Option<WindowGeom> {
     let path = crate::screenshot::data_path("config.json");
     let s = std::fs::read_to_string(&path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&s).ok()?;
     let g = v.get("window_geom")?;
-    Some(WindowGeom {
+    let g = WindowGeom {
         x: g.get("x")?.as_i64()? as i32,
         y: g.get("y")?.as_i64()? as i32,
         w: g.get("w")?.as_u64()? as u32,
         h: g.get("h")?.as_u64()? as u32,
-    })
+    };
+    if !geom_sane(g.x, g.y, g.w, g.h) {
+        crate::runtime_log::warn(&format!(
+            "[window] 丢弃幽灵 window_geom ({},{}) {}x{}, 回退默认尺寸",
+            g.x, g.y, g.w, g.h
+        ));
+        return None;
+    }
+    Some(g)
 }
 
 fn write_window_geom(geom: &WindowGeom) {
@@ -1750,7 +1766,20 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_millis(800));
                     if let Some(app) = APP_HANDLE.lock().ok().and_then(|g| g.clone()) {
                         if let Some(w) = app.get_webview_window(&label) {
+                            // v5.37: 最小化瞬间 (800ms debounce 窗口期内) outer=(-32000,160x28)
+                            //   幽灵值, 拒写 — 双保险 (读侧 geom_sane 也在)
+                            if w.is_minimized().unwrap_or(false) {
+                                crate::runtime_log::info("[window] 最小化中, 跳过 window_geom 写盘");
+                                return;
+                            }
                             if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
+                                if !geom_sane(pos.x, pos.y, size.width, size.height) {
+                                    crate::runtime_log::warn(&format!(
+                                        "[window] 幽灵几何 ({},{}) {}x{}, 拒写 window_geom",
+                                        pos.x, pos.y, size.width, size.height
+                                    ));
+                                    return;
+                                }
                                 write_window_geom(&WindowGeom {
                                     x: pos.x, y: pos.y, w: size.width, h: size.height,
                                 });
@@ -2368,5 +2397,24 @@ mod send_gate_tests {
         // 路径在发送库目录内但不在册 (测试进程旁无 index.json) → 末闸拒绝
         let r = gate_sendable_path("data/media_send/never_uploaded.png");
         assert!(r.is_err(), "不在册素材必须拒绝: {:?}", r);
+    }
+}
+
+#[cfg(test)]
+mod geom_sane_tests {
+    use super::*;
+
+    #[test]
+    fn test_ghost_minimized_rect_rejected() {
+        // 9/9 实测污染值: 最小化 → (-32000,-32000) 160x28
+        assert!(!geom_sane(-32000, -32000, 160, 28), "幽灵矩形必须判无效");
+        assert!(!geom_sane(100, 100, 160, 28), "尺寸过小必须判无效");
+    }
+
+    #[test]
+    fn test_normal_rects_accepted() {
+        assert!(geom_sane(622, 130, 752, 778));
+        assert!(geom_sane(590, 140, 736, 739));
+        assert!(geom_sane(-8, -8, 1936, 1048), "最大化负坐标是正常的");
     }
 }

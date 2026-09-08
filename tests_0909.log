@@ -1,0 +1,16 @@
+== cargo test --release --lib (log: D:\minimax_backup\workspace\WechatAIBot-Rust\tests\last-run\cargo-test-20260909-012549.log)
+旧条目联系人为空但仍应导�?
+
+failures:
+    express::tests::t11_throttle_reuse_on_success
+    express::tests::t12_throttle_skip_on_failure
+    fav_card::tests::fallback_panel_rect_centers_in_window
+    history_store::tests::test_export_csv_excludes_sentinels
+    history_store::tests::test_migrate_add_chat_title
+
+test result: FAILED. 211 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.29s
+
+error: test failed, to rerun pass `--lib`
+== 结果统计:
+   test result: FAILED. 211 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.29s
+EXIT=101

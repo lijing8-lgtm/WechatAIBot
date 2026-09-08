@@ -2158,7 +2158,7 @@
       {#if quota && quota.state !== "ok"}
         {#if !quotaBannerClosed}
           <div class="quota-banner" class:blocked={quota.state === "blocked"}>
-            <span>{#if quota.state === "blocked"}本周额度已用完，已切换知识库直答模式（客户提问照常回答）{#if quota.week_reset_ts}，{new Date(quota.week_reset_ts * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 自动恢复 AI 智能回复{/if}。{:else}本周额度剩余 {quota.week_left}/{quota.week_cap} 条，按激活日起每 7 天循环刷新。{/if}</span>
+            <span>{#if quota.state === "blocked"}本周额度已用完，已切换知识库直答模式（客户提问照常回答）{#if quota.week_reset_ts}，{new Date(quota.week_reset_ts * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 自动恢复 AI 智能回复{/if}。{:else}本周额度剩余 {quota.week_left} 条（共 {quota.week_cap} 条），按激活日起每 7 天循环刷新。{/if}</span>
             <button class="btn btn-primary btn-sm" onclick={() => { page = "plans"; }}>升级专业 · 立即到账 3,000 条</button>
             <button class="btn btn-sm" onclick={closeQuotaBanner}>知道了</button>
           </div>
@@ -2174,7 +2174,7 @@
       {#if quota}
         <button class="quota-btn" onclick={openQuotaDetail} title="点开查看额度详情">
           <span class="quota-btn-dot"></span>额度 · {quota.tier}
-          <span class="quota-btn-sub">本周 {quota.week_left}/{quota.week_cap || "∞"}</span>
+          <span class="quota-btn-sub">本周剩余 {quota.week_left} 条</span>
         </button>
       {/if}
 

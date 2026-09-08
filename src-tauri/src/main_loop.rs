@@ -173,10 +173,25 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
 
     // v5.4.4 (老板 8/29 14:26 反馈铁令): 微信未运行直接中止, 不发"收到消息"误导事件流
     //   覆盖 run_now (手动) + 音频触发 (事件) 两条路径的共同入口
-    if crate::watcher::find_wechat_main_window().is_none() {
-        crate::runtime_log::warn("[loop] 微信未运行, 中止 process_once (老板铁令: 微信没开不得回复)");
-        STATUS.publish(BotStage::Skipped, "", "微信未运行, 无法处理");
-        return Err("微信未运行".to_string());
+    // v5.37 (9/9 目标模式 R2 "出错有温度"): 区分「微信没开」和「没登录只挂着扫码窗」——
+    //   扫码窗同标题会被 find_wechat_main_window 找到, 旧版从此空转截二维码还显示
+    //   "等待消息中" (假活)。现在明确告诉用户"扫码后自动开始"。
+    match crate::watcher::wechat_login_state() {
+        crate::watcher::WechatLoginState::NotFound => {
+            crate::runtime_log::warn("[loop] 微信未运行, 中止 process_once (老板铁令: 微信没开不得回复)");
+            STATUS.publish(BotStage::Skipped, "", "微信未运行, 无法处理");
+            return Err("微信未运行".to_string());
+        }
+        crate::watcher::WechatLoginState::ScanQr => {
+            crate::runtime_log::warn("[loop] 微信停在扫码窗 (未登录), 中止 process_once");
+            STATUS.publish(
+                BotStage::Skipped,
+                "",
+                "微信还没登录: 用手机扫码登录后就会自动开始回复",
+            );
+            return Err("微信未登录(扫码窗)".to_string());
+        }
+        crate::watcher::WechatLoginState::LoggedIn(_) => {}
     }
 
     // 老板 8/28 07:12+ 拍板: 文案细化 (chat 还没拿到, 留空; watcher 内部已发带 chat 的 Skipped, 这里只是兜底)
@@ -198,12 +213,30 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
         Err(e) => {
             // watcher 内部已经发了带 chat 的 Skipped, 这里只兜底 (5 秒节流避免重复刷屏)
             // 仅当 chat 信息没拿到时这条才出现在事件流
-            STATUS.publish(BotStage::Skipped, "", format!("跳过: {}", e));
+            STATUS.publish(BotStage::Skipped, "", humanize_skip_err(&e));
             crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
         }
     }
     crate::runtime_log::info("[loop] 释放 PROCESS_LOCK");
     result
+}
+
+/// v5.37 (9/9 目标模式 "出错有温度"): 事件流兜底文案人话化 —
+///   旧版把内部错误串原样端给用户 ("跳过: 步骤9 重试前激活失败: click_at 失败:
+///   SetCursorPos 失败", 9/9 凌晨锁屏/虚拟鼠标脱离时实测刷屏)。
+///   按错误类别映射成用户能懂+知道下一步的人话; 未识别的保持原文兜底。
+fn humanize_skip_err(e: &str) -> String {
+    // 激活/点击类失败: 锁屏、无鼠标、任务栏找不到图标都落在这类
+    if e.contains("SetCursorPos") || e.contains("click_at") || e.contains("激活失败") {
+        return "电脑暂时操作不了微信窗口 (可能锁屏或鼠标不可用), 恢复后新消息会自动继续回复".to_string();
+    }
+    if e.contains("微信未运行") {
+        return "微信没在运行, 打开微信并登录后会自动继续".to_string();
+    }
+    if e.contains("微信未登录") {
+        return "微信还没登录: 用手机扫码登录后就会自动开始回复".to_string();
+    }
+    format!("跳过: {}", e)
 }
 
 // 主循环线程: 收到事件触发后处理
@@ -334,4 +367,23 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
         crate::runtime_log::info("[loop] 主循环退出");
         STATUS.publish(BotStage::Waiting, "", "已停止运行");
     });
+}
+
+#[cfg(test)]
+mod humanize_tests {
+    use super::humanize_skip_err;
+
+    #[test]
+    fn test_cursor_failures_map_to_human_text() {
+        let e = "步骤9 重试前激活失败: click_at 失败: SetCursorPos 失败";
+        let out = humanize_skip_err(e);
+        assert!(out.contains("锁屏"), "应提示锁屏可能: {}", out);
+        assert!(out.contains("自动继续"), "应说明会自动恢复: {}", out);
+        assert!(!out.contains("click_at"), "不得泄露内部术语: {}", out);
+    }
+
+    #[test]
+    fn test_unknown_err_keeps_original() {
+        assert_eq!(humanize_skip_err("某个未知错误"), "跳过: 某个未知错误");
+    }
 }

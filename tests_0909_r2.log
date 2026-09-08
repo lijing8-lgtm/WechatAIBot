@@ -1,0 +1,16 @@
+== cargo test --release --lib (log: D:\minimax_backup\workspace\WechatAIBot-Rust\tests\last-run\cargo-test-20260909-020156.log)
+thread 'history_store::tests::test_export_csv_excludes_sentinels' (48856) panicked at src\history_store.rs:737:9:
+assertion `left == right` failed: 只应导出 1 条真实交�?  left: 18446744073709551615
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    history_store::tests::test_export_csv_excludes_sentinels
+
+test result: FAILED. 215 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.30s
+
+error: test failed, to rerun pass `--lib`
+== 结果统计:
+   test result: FAILED. 215 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.30s
+EXIT=101

@@ -55,12 +55,6 @@ warning: unused import: `std::collections::HashSet`
 14 | use std::collections::HashSet;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: unused import: `Instant`
-  --> src\kb_embedding.rs:16:27
-   |
-16 | use std::time::{Duration, Instant};
-   |                           ^^^^^^^
-
 warning: unused import: `std::time::Duration`
   --> src\main_loop.rs:10:5
    |
@@ -92,17 +86,17 @@ warning: unused import: `IsWindowVisible`
    |                         ^^^^^^^^^^^^^^^
 
 warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-plugin-opener instead.
-   --> src\lib.rs:748:60
+   --> src\lib.rs:750:60
     |
-748 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+750 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
     |                                                            ^^^^^^^
     |
     = note: `#[warn(deprecated)]` on by default
 
 warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
-   --> src\lib.rs:748:17
+   --> src\lib.rs:750:17
     |
-748 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+750 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
     |                 ^^^^
 
 warning: unused import: `Read`
@@ -112,17 +106,17 @@ warning: unused import: `Read`
    |               ^^^^
 
 warning: unused variable: `e`
-   --> src\ai.rs:724:13
+   --> src\ai.rs:734:13
     |
-724 |         Err(e) => {
+734 |         Err(e) => {
     |             ^ help: if this is intentional, prefix it with an underscore: `_e`
     |
     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused variable: `has_any_creds`
-   --> src\auth.rs:353:24
+   --> src\auth.rs:372:24
     |
-353 |         let (auth_url, has_any_creds) = {
+372 |         let (auth_url, has_any_creds) = {
     |                        ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_any_creds`
 
 warning: variable `count` is assigned to, but never used
@@ -183,9 +177,9 @@ warning: unused variable: `v`
     |              ^ help: if this is intentional, prefix it with an underscore: `_v`
 
 warning: unused variable: `new_count`
-   --> src\reply_pipeline.rs:398:17
+   --> src\reply_pipeline.rs:443:17
     |
-398 |             let new_count = new_lines.len();
+443 |             let new_count = new_lines.len();
     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_count`
 
 warning: unnecessary `unsafe` block
@@ -206,17 +200,17 @@ warning: unused variable: `cls_name`
    |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cls_name`
 
 warning: value assigned to `cap` is never read
-    --> src\watcher.rs:1292:29
+    --> src\watcher.rs:1337:29
      |
-1292 | ...                   cap = recapped;
+1337 | ...                   cap = recapped;
      |                       ^^^
      |
      = help: maybe it is overwritten before being read?
 
 warning: value assigned to `cap` is never read
-    --> src\watcher.rs:1298:29
+    --> src\watcher.rs:1343:29
      |
-1298 | ...                   cap = recapped;
+1343 | ...                   cap = recapped;
      |                       ^^^
      |
      = help: maybe it is overwritten before being read?
@@ -292,9 +286,9 @@ warning: fields `id` and `phone` are never read
     = note: `LoginUser` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 warning: function `write_field_to_config_int` is never used
-   --> src\auth.rs:724:4
+   --> src\auth.rs:743:4
     |
-724 | fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
+743 | fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
     |    ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: type alias `EngineGetLastPeak` is never used
@@ -361,12 +355,12 @@ warning: fields `id`, `source`, and `created_at` are never read
    = note: `HistoryItem` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
 
 warning: method `recent` is never used
-   --> src\history_store.rs:264:12
+   --> src\history_store.rs:334:12
     |
  42 | impl HistoryStore {
     | ----------------- method in this implementation
 ...
-264 |     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
+334 |     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
     |            ^^^^^^
 
 warning: function `paste_and_send` is never used
@@ -388,27 +382,27 @@ warning: constant `MOUSEEVENTF_ABSOLUTE` is never used
     |       ^^^^^^^^^^^^^^^^^^^^
 
 warning: function `remove` is never used
-   --> src\kb_embedding.rs:203:8
+   --> src\kb_embedding.rs:262:8
     |
-203 | pub fn remove(source_ref: &str) {
+262 | pub fn remove(source_ref: &str) {
     |        ^^^^^^
 
 warning: function `cloud_snap` is never used
-   --> src\limits.rs:189:8
+   --> src\limits.rs:203:8
     |
-189 | pub fn cloud_snap() -> Option<serde_json::Value> {
+203 | pub fn cloud_snap() -> Option<serde_json::Value> {
     |        ^^^^^^^^^^
 
 warning: function `reply_warn` is never used
-   --> src\limits.rs:309:8
+   --> src\limits.rs:323:8
     |
-309 | pub fn reply_warn() -> bool {
+323 | pub fn reply_warn() -> bool {
     |        ^^^^^^^^^^
 
 warning: function `block_ack_done` is never used
-   --> src\limits.rs:337:8
+   --> src\limits.rs:351:8
     |
-337 | pub fn block_ack_done() -> bool {
+351 | pub fn block_ack_done() -> bool {
     |        ^^^^^^^^^^^^^^
 
 warning: function `load_voice_icon_template` is never used
@@ -418,9 +412,9 @@ warning: function `load_voice_icon_template` is never used
    |    ^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: function `media_get` is never used
-   --> src\media.rs:357:8
+   --> src\media.rs:365:8
     |
-357 | pub fn media_get(source_ref: &str) -> Option<MediaItem> {
+365 | pub fn media_get(source_ref: &str) -> Option<MediaItem> {
     |        ^^^^^^^^^
 
 warning: function `find_voice_icon` is never used
@@ -448,22 +442,22 @@ warning: constant `MAX_SCAN_UP` is never used
     |           ^^^^^^^^^^^
 
 warning: fields `kb_matcher` and `kb_ctx_builder` are never read
-   --> src\reply_pipeline.rs:148:5
+   --> src\reply_pipeline.rs:182:5
     |
-147 | pub struct ReplyPipeline {
+181 | pub struct ReplyPipeline {
     |            ------------- fields in this struct
-148 |     kb_matcher: KbMatcher,
+182 |     kb_matcher: KbMatcher,
     |     ^^^^^^^^^^
-149 |     kb_ctx_builder: KbContextBuilder,
+183 |     kb_ctx_builder: KbContextBuilder,
     |     ^^^^^^^^^^^^^^
 
 warning: associated function `from_whitelist` is never used
-   --> src\reply_pipeline.rs:179:12
+   --> src\reply_pipeline.rs:213:12
     |
-158 | impl ReplyPipeline {
+192 | impl ReplyPipeline {
     | ------------------ associated function in this implementation
 ...
-179 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
+213 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
     |            ^^^^^^^^^^^^^^
 
 warning: method `invalidate` is never used
@@ -589,10 +583,24 @@ warning: method `set_error` is never used
 71 |     pub fn set_error(&self, e: String) {
    |            ^^^^^^^^^
 
+warning: field `0` is never read
+   --> src\watcher.rs:169:14
+    |
+169 |     LoggedIn(HWND),
+    |     -------- ^^^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+169 -     LoggedIn(HWND),
+169 +     LoggedIn(()),
+    |
+
 warning: function `read_config_bool` is never used
-    --> src\watcher.rs:1643:4
+    --> src\watcher.rs:1740:4
      |
-1643 | fn read_config_bool(key: &str) -> Option<bool> {
+1740 | fn read_config_bool(key: &str) -> Option<bool> {
      |    ^^^^^^^^^^^^^^^^
 
 warning: constant `CLICK_DELAY_MS` is never used
@@ -718,5 +726,4 @@ help: use `let _ = ...` to ignore the resulting value
 118 |         let _ = DeleteDC(mem_dc);
     |         +++++++
 
-warning: `wechat-ai-bot` (lib) generated 97 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 25 suggestions)
-    Finished `release` profile [optimized] target(s) in 10m 56s
+warning: `wechat-ai-bot` (lib) generated 97 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 24 suggestions)
