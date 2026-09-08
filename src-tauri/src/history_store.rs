@@ -533,8 +533,8 @@ mod tests {
     fn test_search_similar_by_keyword() {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("你们的发货时间", "3天内发货", "manual").unwrap();
-        s.save("价格多少", "99元", "auto").unwrap();
+        s.save("测试会话", "你们的发货时间", "3天内发货", "manual").unwrap();
+        s.save("测试会话", "价格多少", "99元", "auto").unwrap();
         let r = s.search_similar("发货", 5).unwrap();
         assert!(!r.is_empty());
         assert!(r[0].user_msg.contains("发货"));
@@ -545,9 +545,9 @@ mod tests {
     fn test_search_recent() {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("a", "A", "manual").unwrap();
-        s.save("b", "B", "manual").unwrap();
-        s.save("c", "C", "manual").unwrap();
+        s.save("测试会话", "a", "A", "manual").unwrap();
+        s.save("测试会话", "b", "B", "manual").unwrap();
+        s.save("测试会话", "c", "C", "manual").unwrap();
         let r = s.recent(2).unwrap();
         assert_eq!(r.len(), 2);
         // DESC 排序, 最新的是 "c"
@@ -574,7 +574,7 @@ mod tests {
     fn test_clear() {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("a", "A", "manual").unwrap();
+        s.save("测试会话", "a", "A", "manual").unwrap();
         assert_eq!(s.count().unwrap(), 1);
         s.clear().unwrap();
         assert_eq!(s.count().unwrap(), 0);
