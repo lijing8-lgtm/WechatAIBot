@@ -33,38 +33,43 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// 主窗口: 聊天工具栏「收藏」按钮 —— X 相对窗口左边, Y 相对窗口**底边**往上
 ///   (工具栏贴着窗口底部, 用底边锚定比顶边锚定更抗窗口高度变化)
-/// 【待真机校准】当前值为占位, 真机量出后回填
-pub const FAV_OPEN_DX: i32 = 300;
-pub const FAV_OPEN_DY_FROM_BOTTOM: i32 = 60;
+/// 【已实测 9/8 15:30】窗口标准化 1069×849 @ (303,76), 100% DPI, _probe_all2.ps1 实点验证:
+///   工具栏 6 图标中心 y≈806 (距底 43); 收藏立方体 = 第 2 个图标, x≈345
+///   (旧值 457/39 实为「截图剪刀」按钮, 已修正)
+/// 【若微信版本改工具栏布局, 需重新实测】
+pub const FAV_OPEN_DX: i32 = 345;
+pub const FAV_OPEN_DY_FROM_BOTTOM: i32 = 43;
 
-/// 收藏弹层 fallback 区域 (EnumChildWindows 找不到弹层子窗时用)
-///   相对主窗口左上角的 (x, y, w, h) —— 面板是中央弹层, 大致居中
-/// 【待真机校准】
-pub const FAV_PANEL_FB_DX: i32 = 120;
-pub const FAV_PANEL_FB_DY: i32 = 80;
-pub const FAV_PANEL_FB_W: i32 = 720;
-pub const FAV_PANEL_FB_H: i32 = 520;
+/// 收藏弹层 fallback 区域 —— 【已实测 9/8 15:30】面板是**窗口居中**弹层
+///   实测 1069×849 窗口内: 面板 origin=(171,135), 尺寸 722×568
+///   → 原点改为按窗口居中动态计算 (fallback_panel_rect), 不再用固定偏移
+///   (旧固定偏移 120/80 只在 1069×849 窗口成立, 换窗口尺寸必点偏)
+pub const FAV_PANEL_FB_W: i32 = 722;
+pub const FAV_PANEL_FB_H: i32 = 568;
+/// 居中原点的实测微偏移 (面板中心比窗口中心偏左 2 / 偏上 6)
+pub const FAV_PANEL_CENTER_OFF_X: i32 = -2;
+pub const FAV_PANEL_CENTER_OFF_Y: i32 = -6;
 
-/// 弹层内: 左侧分类导航「位置」—— 相对弹层左上角
-/// 【待真机校准】
-pub const FAV_CAT_LOCATION_DX: i32 = 60;
-pub const FAV_CAT_LOCATION_DY: i32 = 240;
+/// 弹层内: 左侧分类导航「位置」行中心 —— 相对弹层左上角
+/// 【已实测 9/8 15:30】绿色高亮行 (窗口系 y≈525 - 面板 top 135)
+pub const FAV_CAT_LOCATION_DX: i32 = 69;
+pub const FAV_CAT_LOCATION_DY: i32 = 390;
 
-/// 弹层内: 第 1 条卡片的可点区域中心 —— 相对弹层左上角
-/// 【待真机校准】
-pub const FAV_CARD_DX: i32 = 360;
-pub const FAV_CARD_DY: i32 = 140;
+/// 弹层内: 第 1 条卡片**单选圆圈中心** (最稳点击点, 点卡片任意处亦可) —— 相对弹层左上角
+/// 【已实测 9/8 15:30】圆圈窗口系 (381,250) - 面板 origin (171,135)
+pub const FAV_CARD_DX: i32 = 210;
+pub const FAV_CARD_DY: i32 = 115;
 
 /// 弹层内: 相邻两张卡片中心的 Y 间距 (第 N 条 = FAV_CARD_DY + (N-1) * PITCH)
-/// 【待真机校准】
-pub const FAV_CARD_ROW_PITCH: i32 = 64;
+/// 【已实测 9/8 15:30】卡1圆圈 y=250 → 卡2圆圈 y=377 (窗口系)
+pub const FAV_CARD_ROW_PITCH: i32 = 130;
 
-/// 弹层内: 底部固定按钮「发送」/「取消」—— 相对弹层左上角
-/// 【待真机校准】
-pub const FAV_SEND_DX: i32 = 560;
-pub const FAV_SEND_DY: i32 = 480;
+/// 弹层内: 底部固定按钮「发送」/「取消」中心 —— 相对弹层左上角
+/// 【已实测 9/8 15:30】发送在未选中卡片前置灰, 点了无效但无害
+pub const FAV_SEND_DX: i32 = 498;
+pub const FAV_SEND_DY: i32 = 528;
 pub const FAV_CANCEL_DX: i32 = 640;
-pub const FAV_CANCEL_DY: i32 = 480;
+pub const FAV_CANCEL_DY: i32 = 528;
 
 // ══════════════════════════════════════════════════════════════════════════
 // 非坐标常量
@@ -304,10 +309,13 @@ fn find_fav_panel(parent: HWND, parent_rect: &RECT) -> Option<RECT> {
     Some(r)
 }
 
-/// fallback 弹层矩形 (主窗口 rect + 固定偏移)
+/// fallback 弹层矩形 —— 面板是**窗口居中**弹层 (9/8 实测: 1069×849 窗口内 origin=(171,135),
+/// 尺寸 722×568, 面板中心比窗口中心偏左2/上6), 故按窗口尺寸动态求原点, 抗任意窗口大小
 fn fallback_panel_rect(m: &RECT) -> RECT {
-    let left = m.left + FAV_PANEL_FB_DX;
-    let top = m.top + FAV_PANEL_FB_DY;
+    let w = m.right - m.left;
+    let h = m.bottom - m.top;
+    let left = m.left + (w - FAV_PANEL_FB_W) / 2 + FAV_PANEL_CENTER_OFF_X;
+    let top = m.top + (h - FAV_PANEL_FB_H) / 2 + FAV_PANEL_CENTER_OFF_Y;
     RECT {
         left,
         top,
@@ -630,5 +638,44 @@ mod tests {
     fn sentinel_is_stable_marker() {
         assert!(!LOCATION_CARD_SENTINEL.is_empty());
         assert!(!looks_like_address(LOCATION_CARD_SENTINEL));
+    }
+
+    // ============ 面板原点窗口居中 (9/8 实测校准) ============
+
+    #[test]
+    fn fallback_panel_rect_centers_in_window() {
+        // 9/8 实测基准: 1069×849 窗口 @ (303,76), 面板 origin=(171,135) 尺寸 722×568
+        let m = RECT { left: 303, top: 76, right: 303 + 1069, bottom: 76 + 849 };
+        let r = fallback_panel_rect(&m);
+        assert_eq!(r.left, 303 + (1069 - FAV_PANEL_FB_W) / 2 + FAV_PANEL_CENTER_OFF_X);
+        assert_eq!(r.top, 76 + (849 - FAV_PANEL_FB_H) / 2 + FAV_PANEL_CENTER_OFF_Y);
+        assert_eq!(r.right - r.left, FAV_PANEL_FB_W);
+        assert_eq!(r.bottom - r.top, FAV_PANEL_FB_H);
+        // 与实测值对齐 (±3px 容差): 实测 origin=(171,135)
+        assert!((r.left - 171).abs() <= 3, "left={} 应≈171", r.left);
+        assert!((r.top - 135).abs() <= 3, "top={} 应≈135", r.top);
+    }
+
+    #[test]
+    fn fallback_panel_rect_survives_other_window_sizes() {
+        // 商家窗口 800×600 时也不 panic 且面板完整落在窗口内
+        let m = RECT { left: 100, top: 50, right: 100 + 800, bottom: 50 + 600 };
+        let r = fallback_panel_rect(&m);
+        assert!(r.left >= m.left && r.top >= m.top);
+        assert!(r.right <= m.right && r.bottom <= m.bottom);
+        assert_eq!(r.right - r.left, FAV_PANEL_FB_W);
+    }
+
+    #[test]
+    fn measured_points_inside_measured_panel() {
+        // 9/8 实测的 4 个面板内点击点必须落在实测面板矩形内 (防回归)
+        let panel = RECT { left: 171, top: 135, right: 171 + FAV_PANEL_FB_W, bottom: 135 + FAV_PANEL_FB_H };
+        assert_in_rect(171 + FAV_CAT_LOCATION_DX, 135 + FAV_CAT_LOCATION_DY, &panel).unwrap();
+        assert_in_rect(171 + FAV_CARD_DX, 135 + FAV_CARD_DY, &panel).unwrap();
+        assert_in_rect(171 + FAV_SEND_DX, 135 + FAV_SEND_DY, &panel).unwrap();
+        assert_in_rect(171 + FAV_CANCEL_DX, 135 + FAV_CANCEL_DY, &panel).unwrap();
+        // 第 3 张卡也必须在面板内 (PITCH 变大后别点出界)
+        let y3 = card_y_offset(3);
+        assert!(135 + y3 <= panel.bottom, "卡3 y={} 越出面板底 {}", y3, panel.bottom);
     }
 }
