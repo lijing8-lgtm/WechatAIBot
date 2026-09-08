@@ -190,3 +190,48 @@ v5.6.1 安装包已覆盖固定入口, 云端体检全过 (2 个 P0 备份隐患
    (NSIS 升级逻辑已沙箱验证, 数据保留实测通过)。
 4. [发布] 5.6.1 官网/自动更新上线: scp website/{version.json,downloads/WeikeAI-v5.6.1-setup.zip,
    index.html,faq/,features/} → ECS /var/www/dingdang.asia/microai/。上传即生效, 等老板发话。
+
+---
+
+## 2026-09-09 轮 6: 老板验收反馈修复 + 全功能逻辑审计 + 云端备份落地
+
+**老板验收反馈与处置**
+
+1. 登录后窗口变大 (老板报) — **根因修复**: 9/6 的 set_login_mode(false) 强制重置
+   1180x860, 该 resize 触发 800ms debounce 写盘 → window_geom 被污染 (实测 1196x885),
+   下次启动 apply_saved_geom 恢复大窗, 死循环。改: 恢复记忆尺寸 / 无记忆默认最小
+   必要 736x739; LOGIN_MODE 守卫核实覆盖 (lib.rs:1736, 登录小窗期间不写盘)。
+   装机位污染 geom 已手工复位 736x739 @ (741,98) (bak-20260909-pregeomfix)。
+2. 三卡消失 — 老板确认 ✓
+3. 429 日志核实 — runtime.log 全文 0 处 "429", 无刷屏 ✓ (2s 节流+退避生效)
+
+**B 云端备份 (老板批准执行)**: /opt/wechatbot-ai/scripts/mysql_backup_weikeai.sh
+(--no-tablespaces --single-transaction, 500B 假备份自检, 留30天);
+首备 1958B 实数据 (5 CREATE TABLE + 3 INSERT); cron 每日 04:30 已挂;
+日志 /var/log/weikeai_backup.log。此前 weikeai_license 生产库零备份。
+
+**C push**: cbad449..92926c7 (10 commits) + 本轮 5a026cf, 全部上 GitHub。
+
+**D 人设注入疑点核实**: 交接文档记录的问题已在 ai.rs A26 修复落地
+(req.persona>50 字节判据采用 pipeline 完整 system); 5 处 AiRequest 构造点逐一核对
+(reply_pipeline L875/L907 传完整 prompt, media/fact_card/lib 走全局人设兜底是有意设计),
+kb_suggest 短 prompt 56 字节 >50 亦正确采用。无需再动码, 交接文档该条已过时。
+
+**⑥ 全功能逻辑审计** (config 写点/缓存守卫/参数校验/前端 invoke):
+- config 写点: write_window_geom 读失败/解析失败即中止 ✓, 空 json!({}) 兜底残留 0 处 ✓
+- 语义缓存: degraded 兜底 + quota_blocked 双闸禁入缓存 (reply_pipeline L640/L767) ✓
+- fav_card_index normalize clamp ✓; 前端单文件 App.svelte 121 invoke/196 try-catch ✓
+- 修复1: notify_boss_needed APP_HANDLE lock().unwrap() → into_inner 降级 (锁中毒不再 panic)
+- 修复2: export_csv 文件名秒级→毫秒 (并行导出同名互覆, 单测实锤读到半截文件;
+  生产双击导出同踩) — 这是本轮唯一发现的真 P1 产品 bug
+- 测试修复4处 (均为测试自身过期/写错, 代码无恙): express t11/t12 预置 pro 档
+  (3780bbc 门禁后未跟上), fav_card 面板断言补窗口偏移 (实测值是窗口相对坐标),
+  history migrate 断言极性反了; 新增 auth.rs #[cfg(test)] test_set_plan_cache 钩子
+
+**证据**: commit 5a026cf (6 文件); 测试 216/216 全绿 (tests/last-run/cargo-test-20260909-*.log);
+构建 build_release.bat EXIT=0, exe mtime 02:29:58 > commit 02:22:14 (mtime 链 ✓);
+部署双位置 SHA256 一致 6c7c966727f69f6a (源/装机/诊断三处), 部署前客户端已确认关闭;
+回滚备份 .bak-20260909-preWinfix 双位置各一。
+
+**待老板**: ① 重启客户端验证窗口不再变大 (登录一次 + 拖窗随意) ② CSV 导出正常
+③ 留意夜 composed 备份 (明早 /var/log/weikeai_backup.log 应有 04:30 OK 行)。
