@@ -235,3 +235,42 @@ kb_suggest 短 prompt 56 字节 >50 亦正确采用。无需再动码, 交接文
 
 **待老板**: ① 重启客户端验证窗口不再变大 (登录一次 + 拖窗随意) ② CSV 导出正常
 ③ 留意夜 composed 备份 (明早 /var/log/weikeai_backup.log 应有 04:30 OK 行)。
+
+---
+
+## 2026-09-09 轮 7: 新功能可用性核查 — 抓获表情包 P0 瘫痪并修复
+
+**老板问**: 新加的功能都能用吗? 自动发文件逻辑对不对? → 逐链路静态走查 + 单测实证。
+
+**自动发文件 (SEND_FILE/SEND_IMAGE) — 链路健康 ✓**
+ai_call_media 注入发送库清单 (A33 只注入发送库) → AI 末行追加标记 → extract_media_refs
+按整行剥离 → watcher 步骤9 发完文字气泡 → 步骤9.5 逐个发素材, 三道闸齐全:
+① P0-1 会话校验 (每个素材前重识别标题带) ② is_sendable_ref 末闸 (SEND_ROOT 前缀
++ ".." 穿越拦截 + 在册校验; 表情包走 stickers/ 在册放行) ③ 存在性检查。
+双层 data/ 路径约定全程一致 (root 常量自带 data/ 前缀), 排除双层拼接 bug。
+
+**表情包 — 抓获 P0 并修复**: strip_sticker_marker 剥出 [表情] 标记后 sticker_attach
+被正确构造, 但 result.reply 赋值时从未消费 → watcher 永远收不到素材标记, **表情包
+0 发送 (功能上线以来整体瘫痪)**。修复 append_sticker_marker() 追加独立末行
+(extract 只认整行), history/回环/死循环仍用干净文本; 新增回归单测闭环。
+commit 36b25bd, STICKER_INTERVAL=10 (每10条配1张)。
+
+**其余新功能接线核对 (前端 invoke ↔ 后端命令 ↔ 主链路调用) 全部通过 ✓**
+| 功能 | 主链路 | 前后端命令对 |
+|---|---|---|
+| 定位卡片 | watcher.rs:1558 地址意图→try_send_location_card | set/get_fav_card ✓ |
+| 快递查询 | reply_pipeline:338/467/542 意图→节流查询 | express_query ✓ (pro/unl 门禁) |
+| 多语种提示词 | ai.rs:647 system 注入 | (纯后端) |
+| KB 时效提醒 | kb.rs stale 检测 | kb_stale_count / ack_all ✓ |
+| KB 冲突检测 | conflict_check_and_record | kb_conflict_list / resolve ✓ |
+| CSV 导出 | history_store.export_csv (毫秒文件名) | history_export_csv / open_exports_dir ✓ |
+| 表情包配置 | sticker_prompt_block→AI→剥离→补发 | get/set_sticker_config ✓ |
+命令契约三方核对 (147 defs): "定义未注册"=0, "前端 invoke 无命令"=0 ✓
+(等价 contract_check.py 用 node 重写: src-tauri/target/_regression/contract_check.cjs)
+
+**证据**: 测试 217/217 全绿 (新增 test_append_sticker_marker);
+构建 EXIT=0, exe mtime 03:13:57 > commit 02:52:34 ✓;
+双位置部署 SHA 三方一致 16008181fe014ef1, 部署前客户端确认已关闭。
+
+**待老板**: 真机验证表情包 (素材页上传表情包+开开关后, 客户聊天凑 ~10 轮触发 1 张;
+或临时把 STICKER_INTERVAL 调小观察)。
