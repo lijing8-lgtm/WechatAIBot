@@ -10,7 +10,7 @@
 - **产品**: 微客AI助手 — Windows 桌面端微信 AI 自动回复软件（已上市销售的商品软件，客户可见的一切文案必须用对外话术）。
 - **仓库**: `D:\minimax_backup\workspace\WechatAIBot-Rust`（git 分支 master）
 - **GitHub**: `22109906/WechatAIBot`（private）
-- **技术栈**: Tauri 2.11.5 + Rust（MSVC 链）+ React 前端；云端 Node.js（auth/payment/ai）跑在 ECS。
+- **技术栈**: Tauri 2.11.5 + Rust（MSVC 链）+ **Svelte 5 + Vite 6 前端**（`src/App.svelte` 单文件大 UI + `src/main.js`；⚠️ 曾有 AI 误记为 React，2026-09-08 核验 `package.json` 实锤：svelte ^5 / @sveltejs/vite-plugin-svelte / vite ^6，**零 react 依赖**。写前端代码前先确认 package.json，别信本文件旧版描述）；云端 Node.js（auth/payment/ai）跑在 ECS。
 - **官网**: https://dingdang.asia/microai/
 - **ECS**: `root@59.110.222.241`（2核/3.4GB，跑 ai:6000 / auth:4460 / payment:4470 + nginx 静态站）。密钥 `C:\Users\Administrator\.ssh\dingdang_ecs.pem`。**只有 3.4GB 内存，新常驻进程前必查 OOM；未经老板批准不动生产（只读探活可以）。**
 
