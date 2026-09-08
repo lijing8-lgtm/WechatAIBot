@@ -65,12 +65,6 @@ pub fn express_feature_enabled() -> bool {
     plan_allows_express(&crate::auth::account_plan_cached())
 }
 
-/// 老板 9/8 拍板: 位置卡片自动发送与快递查询同档 — 专业版/无限版专属。
-/// 与 express_feature_enabled 同口径 (同一组 plan 字符串判定), 独立命名只为调用点语义清晰。
-pub fn pro_feature_enabled() -> bool {
-    express_feature_enabled()
-}
-
 fn caps() -> (u32, u32, Option<u32>, u64, u32) {
     // (月池, 周释放, 日防刷?, 学习字数, 学习图片)
     match tier() {

@@ -2438,19 +2438,17 @@
         </div>
       </div>
 
-      <!-- 老板 9/8 拍板: 位置卡片自动发送 (收藏定位, 后端 fav_card) — 专业版/无限版专属 -->
+      <!-- 老板 9/8 拍板: 位置卡片自动发送 (收藏定位, 后端 fav_card) — 零成本, 全系列可用 -->
       <div class="rule-card">
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="send" size={18} /></span>
           <span class="rule-card-title">位置卡片自动发送</span>
-          <span class="pro-badge">PRO</span>
           <label class="rule-switch">
-            <input type="checkbox" checked={favCardEnabled}
-                   onchange={(e) => { if (!e.currentTarget.checked) { setFavCard(false); return; } if (requirePro("自动发送定位")) setFavCard(true); }} />
+            <input type="checkbox" checked={favCardEnabled} onchange={(e) => setFavCard(e.currentTarget.checked)} />
             <span class="rule-switch-slider"></span>
           </label>
         </div>
-        <p class="rule-card-desc">客户问"店在哪 / 怎么走 / 发个定位"时，自动把微信收藏里的位置(定位卡片)发给客户。专业版 / 无限版可用</p>
+        <p class="rule-card-desc">客户问"店在哪 / 怎么走 / 发个定位"时，自动把微信收藏里的位置(定位卡片)发给客户。全部版本可用</p>
         {#if favCardEnabled}
           <div class="rule-time-row">
             <span class="rule-time-label">发送收藏里的第</span>
