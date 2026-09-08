@@ -820,6 +820,12 @@ static PLAN_CACHE: once_cell::sync::Lazy<Mutex<Option<(String, i64)>>> =
 /// 缓存过期 → 直接返回上次值 + spawn 一个后台刷新线程, 调用方永不阻塞
 static PLAN_REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 9/9 仅供单测: 预置档位缓存 (express 节流测试需要过专业版门禁; 生产路径零调用)
+#[cfg(test)]
+pub fn test_set_plan_cache(plan: &str) {
+    *PLAN_CACHE.lock() = Some((plan.to_string(), now_unix()));
+}
+
 /// 当前档位字符串 (limits.rs tier() 解析); 未刷新过时先回上次缓存或标准档, verify 由后台线程异步刷
 /// 老版 cache miss 同步 HTTP GET (reqwest blocking) 跑在 webview 主线程 → 前端 60s 轮询触发 UI stall
 pub fn account_plan_cached() -> String {

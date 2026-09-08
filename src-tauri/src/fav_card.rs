@@ -653,9 +653,11 @@ mod tests {
         assert_eq!(r.top, 76 + (849 - FAV_PANEL_FB_H) / 2 + FAV_PANEL_CENTER_OFF_Y);
         assert_eq!(r.right - r.left, FAV_PANEL_FB_W);
         assert_eq!(r.bottom - r.top, FAV_PANEL_FB_H);
-        // 与实测值对齐 (±3px 容差): 实测 origin=(171,135)
-        assert!((r.left - 171).abs() <= 3, "left={} 应≈171", r.left);
-        assert!((r.top - 135).abs() <= 3, "top={} 应≈135", r.top);
+        // 与实测值对齐 (±3px 容差): 9/9 修正 — 实测 origin=(171,135) 是窗口相对坐标
+        //   (当时窗口在屏幕原点量得), 窗口 @ (303,76) 时屏上应为 303+171 / 76+135。
+        //   公式复现: left=303+173-2=474 ✓  top=76+140-6=210 (135+76=211, 差 1px 在容差内) ✓
+        assert!((r.left - (303 + 171)).abs() <= 3, "left={} 应≈474", r.left);
+        assert!((r.top - (76 + 135)).abs() <= 3, "top={} 应≈211", r.top);
     }
 
     #[test]

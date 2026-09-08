@@ -1615,10 +1615,18 @@ fn set_login_mode_impl(window: &tauri::WebviewWindow, login: bool) {
         let _ = window.set_size(tauri::LogicalSize::new(640.0, 760.0));
     } else {
         let _ = window.set_min_size(Some(tauri::LogicalSize::new(640.0, 560.0)));
-        // v5.6.0 (9/6 老板反馈 "登录后窗口变大"): 登录成功后强制重置主窗到默认尺寸 1180x860,
-        //   不读 window_geom — 历史记住的小窗尺寸 (如 536x739) 会污染主窗体验.
-        //   用户主动 resize 后由 on_window_event 写入新 geom, 后续 apply_saved_geom 才会用.
-        let _ = window.set_size(tauri::LogicalSize::new(1180.0, 860.0));
+        // v5.36 (老板 9/9 反馈 "登录后窗口变大了, 不是最小必要窗口"): 9/6 的强制 1180x860
+        //   自身就会触发 Resized → 800ms debounce 把它写进 window_geom (实测被污染成
+        //   1196x885), 下次启动 apply_saved_geom 又恢复大窗, 死循环。
+        //   改为: 有主窗记忆恢复记忆尺寸 (LOGIN_MODE 守卫已保证记忆里不会是登录小窗),
+        //   无记忆给最小必要默认 736x739 (9/8 老板手工重置基线)。此后 geom 只反映用户
+        //   主动 resize。read_window_geom 的 w/h 是 PhysicalSize (apply_saved_geom 同约定)。
+        let g = read_window_geom();
+        let (w, h) = match g {
+            Some(g) => (g.w.max(660), g.h.max(480)),
+            None => (736, 739),
+        };
+        let _ = window.set_size(tauri::PhysicalSize::new(w, h));
     }
     let _ = window.center();
     crate::runtime_log::info("[window] 启动居中 (A6)");

@@ -119,7 +119,8 @@ fn notify_boss_needed(chat_title: &str, preview: &str, source: &str) {
     let body = format!("【{}】{}", chat_title, preview);
     crate::runtime_log::warn(&format!("[boss] 需人工介入 source={} chat='{}' preview='{}'", source, chat_title, preview));
     use tauri_plugin_notification::NotificationExt;
-    if let Some(app) = crate::APP_HANDLE.lock().unwrap().as_ref() {
+    // 9/9 审计: lock 中毒会让通知路径永久 panic, 沿用 write_window_geom 的 into_inner 惯例降级
+    if let Some(app) = crate::APP_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = app.notification().builder()
             .title("微客AI · 需要你出场")
             .body(&body)

@@ -417,7 +417,9 @@ impl HistoryStore {
     pub fn export_csv(&self) -> Result<String, String> {
         let dir = crate::screenshot::data_path("exports");
         std::fs::create_dir_all(&dir).map_err(|e| format!("创建 exports 目录失败: {}", e))?;
-        let file_name = format!("history_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+        // 9/9: 文件名加毫秒 — 秒级时间戳下同秒两次导出 (含并行单测) 会同名互覆,
+        //   实锤过测试竞态 (读到对方/半截文件), 生产上双击导出同样会踩
+        let file_name = format!("history_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S%3f"));
         let path = dir.join(file_name);
 
         let conn = self.connect()?;
@@ -703,7 +705,9 @@ mod tests {
         assert!(content.contains("旧客户消息") == false && content.contains("新客户消息") == false, "列应为表头: 时间,联系人...");
         assert!(content.contains("时间,联系人,客户消息,AI回复,来源"));
         assert!(content.contains("新客户"), "新条目应带联系人");
-        assert!(!content.contains("旧消息"), "旧条目联系人为空但仍应导出");
+        // 9/9 修正: 断言极性原本写反 — 语义应是"旧条目联系人为空但仍应导出",
+        //   即 CSV 里必须出现旧条目内容 (含 旧消息); 原来却断言 !contains 必然失败
+        assert!(content.contains("旧消息"), "旧条目联系人为空但仍应导出");
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(csv).ok();
         std::fs::remove_dir(dir).ok();

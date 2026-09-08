@@ -601,6 +601,8 @@ mod tests {
 
     #[test]
     fn t11_throttle_reuse_on_success() {
+        // 9/9: 3780bbc 在节流前加了专业版门禁, 本测试须预置 pro 档才能走到节流路径
+        crate::auth::test_set_plan_cache("pro");
         let no = "THROTTLE_OK_1";
         seed(no, Some(sample_info(no)), Duration::from_secs(60));
         // ① 第二次调用命中复用, 不发请求
@@ -614,6 +616,7 @@ mod tests {
 
     #[test]
     fn t12_throttle_skip_on_failure() {
+        crate::auth::test_set_plan_cache("pro");
         let no = "THROTTLE_FAIL_1";
         seed(no, None, Duration::from_secs(60));
         assert_eq!(throttle_check(no), ThrottleState::Skip);
