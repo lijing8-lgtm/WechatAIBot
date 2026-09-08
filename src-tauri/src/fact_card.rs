@@ -382,6 +382,7 @@ fn card_to_entry(card: &FactCard) -> KbEntry {
         priority: 4, // 商家核对过的事实, 高于普通 auto(3)
         source: "upload".into(),
         created_at: now_unix(),
+        checked_at: 0,
         source_ref: card.source_ref.clone(),
     }
 }

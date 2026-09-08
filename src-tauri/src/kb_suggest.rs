@@ -283,6 +283,7 @@ pub fn adopt(id: i64) -> Result<usize, String> {
         priority: 7,
         source: "auto".to_string(),
         created_at: now_secs(),
+        checked_at: 0,
         source_ref: format!("suggest:{}", id),
     };
     crate::kb::kb_auto_add(entry)?;

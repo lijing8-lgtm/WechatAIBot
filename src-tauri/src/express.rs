@@ -214,6 +214,13 @@ fn note_query_result(number: String, res: &Result<ExpressInfo, String>) {
 
 /// 带节流的查询入口 (主链路 / 前端命令都走这里, 唯一发请求的地方是 express_query_impl)
 pub fn express_query_throttled(number: &str, phone: Option<&str>) -> Result<ExpressInfo, String> {
+    // 专业版门禁 (老板 9/8 拍板: 标准版不含快递查询)。
+    // 放在节流之前: 档位不够时连节流表都不碰, 零外网请求、零额度占用。
+    // 返回 Err 而非 panic: reply_pipeline 对非 need_phone_tail 的 Err 一律静默跳过,
+    //   客户侧不会看到任何"套餐/版本"字样, AI 照常走普通物流话术。
+    if !crate::limits::express_feature_enabled() {
+        return Err("express: 当前档位不含快递查询".to_string());
+    }
     let key = number.trim().to_string();
     match throttle_check(&key) {
         ThrottleState::Reuse(info) => return Ok(info),

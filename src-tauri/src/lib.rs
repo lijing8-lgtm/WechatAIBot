@@ -1100,6 +1100,52 @@ fn kb_embed_search(query: String) -> Vec<crate::kb_embedding::EmbedMatch> {
     crate::kb_embedding::search(&query)
 }
 
+// ============ F1/F2/F4 (老板 9/8 拍板): 会话导出 / KB 时效 / KB 冲突 ============
+
+/// F1: 导出全部会话历史 → data/exports/history_YYYYMMDD_HHMMSS.csv (UTF-8 BOM), 返回绝对路径
+#[tauri::command]
+fn history_export_csv() -> Result<String, String> {
+    crate::history_store::HISTORY.export_csv()
+}
+
+/// F1: 用资源管理器打开导出目录 (open_report_dir 同款实现)
+#[tauri::command]
+fn open_exports_dir() -> Result<(), String> {
+    let dir = crate::screenshot::data_path("exports");
+    if !dir.is_dir() {
+        return Err("导出目录不存在".into());
+    }
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("打开目录失败: {}", e))?;
+    Ok(())
+}
+
+/// F2: KB 时效 — 超过 30 天未核对的条目数 (manual + auto, 行业包不参与)
+#[tauri::command]
+fn kb_stale_count() -> u64 {
+    crate::kb::kb_stale_count()
+}
+
+/// F2: 一键核对全部过期条目 (checked_at=now), 返回处理条数
+#[tauri::command]
+fn kb_stale_ack_all() -> usize {
+    crate::kb::kb_stale_ack_all()
+}
+
+/// F4: KB 冲突列表 (ts 降序)
+#[tauri::command]
+fn kb_conflict_list() -> Vec<serde_json::Value> {
+    crate::kb::kb_conflict_list()
+}
+
+/// F4: 解决冲突 — action ∈ keep_new(删旧条目)/keep_old(删新增条目)/keep_both(仅删记录), 返回剩余冲突数
+#[tauri::command]
+fn kb_conflict_resolve(id: String, action: String) -> Result<usize, String> {
+    crate::kb::kb_conflict_resolve(&id, &action)
+}
+
 // ============ A41 (老板 9/5 拍板): 规则页"测试输入"演练 ============
 /// 模拟客户消息 → 走真实 KB 检索链路 (关键词双路 + embedding), 但:
 ///   不调 LLM / 不发微信 / 不计费 / 不进统计 — 商家配置后自助验证效果
@@ -1170,15 +1216,18 @@ fn media_list(purpose: String) -> Vec<crate::media::MediaItem> {
 }
 
 /// 上传素材 (A33 双库: learn = 抽卡学习; send = 只登记不学习, 供自动外发)
+/// as_sticker (老板 9/8 拍板): learn + 图片扩展时传 true → 登记为表情包 (只存场景, 不学习);
+/// Option 参数, 前端旧调用不传该字段时 = None → false, 行为不变
 #[tauri::command]
 fn media_upload(
     src_path: String,
     purpose: String,
     desc: Option<String>,
+    as_sticker: Option<bool>,
 ) -> Result<crate::media::MediaItem, String> {
     match purpose.as_str() {
         "send" => crate::media::media_upload_send(&src_path, desc.as_deref().unwrap_or("")),
-        _ => crate::media::media_upload(&src_path),
+        _ => crate::media::media_upload(&src_path, as_sticker.unwrap_or(false)),
     }
 }
 
@@ -1220,6 +1269,25 @@ async fn cloud_quota_fetch() -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn media_delete(source_ref: String) -> Result<(), String> {
     crate::media::media_delete(&source_ref)
+}
+
+/// 列出表情包 (老板 9/8 拍板: name=文件名, scene=使用场景, source_ref)
+#[tauri::command]
+fn media_list_stickers() -> Vec<crate::media::StickerInfo> {
+    crate::media::media_list_stickers()
+}
+
+/// 表情包开关读 (config.json sticker_enabled, 默认 false)
+#[tauri::command]
+fn get_sticker_config() -> serde_json::Value {
+    serde_json::json!({ "enabled": crate::media::sticker_enabled() })
+}
+
+/// 表情包开关写 (拿 config_write_lock, 防 resize debounce 覆盖)
+#[tauri::command]
+fn set_sticker_config(enabled: bool) -> Result<serde_json::Value, String> {
+    crate::media::set_sticker_enabled(enabled)?;
+    Ok(serde_json::json!({ "enabled": crate::media::sticker_enabled() }))
 }
 
 // ====== Phase E: CRM 会话画像 ======
@@ -1802,6 +1870,15 @@ pub fn run() {
             kb_embed_search,
             // A41: 规则页演练 (dry-run 不烧 token)
             kb_dry_run,
+            // F1: 会话导出 CSV
+            history_export_csv,
+            open_exports_dir,
+            // F2: KB 时效提醒
+            kb_stale_count,
+            kb_stale_ack_all,
+            // F4: KB 冲突检测
+            kb_conflict_list,
+            kb_conflict_resolve,
             llm_summarize_to_kb,
             media_load,
             media_list,

@@ -28,6 +28,10 @@ pub struct KbEntry {
     /// 创建时间 (unix epoch seconds), 0 表示未知
     #[serde(default)]
     pub created_at: i64,
+    /// F2: 最近一次商家核对时间 (unix epoch seconds), 0=从未核对
+    /// 时效判定用 effective = checked_at>0 ? checked_at : created_at
+    #[serde(default)]
+    pub checked_at: i64,
     /// 来源引用 (旧: "kb_seed.json"; 新: "image:data/media/images/foo.png" / "doc:data/media/files/bar.pdf")
     #[serde(default)]
     pub source_ref: String,
@@ -137,6 +141,7 @@ pub fn kb_general_add(q: String, a: String) -> Result<KbEntry, String> {
         priority: 0,
         source: "manual".into(),
         created_at: crate::auth::now_unix_pub(),
+        checked_at: 0,
         source_ref: String::new(),
     };
     let mut k = KB_GENERAL.write();
@@ -148,6 +153,8 @@ pub fn kb_general_add(q: String, a: String) -> Result<KbEntry, String> {
     }
     drop(k);
     kb_general_save()?;
+    // F4: 写入成功后做冲突检测 (零 LLM 成本, 任何失败静默跳过)
+    conflict_check_and_record(&entry.q, &entry.a, "general", "");
     Ok(entry)
 }
 
@@ -183,12 +190,18 @@ pub fn kb_auto_add(entry: KbEntry) -> Result<(), String> {
     }
     if replaced {
         k.last_updated = now();
+        drop(k);
+        // F4: 同卡更新 (改价场景) — source_ref 相同会被 conflict_check 自剔除, 不记冲突
+        conflict_check_and_record(&entry.q, &entry.a, "auto", &entry.source_ref);
         return Ok(());
     }
     // 同 q (无 source_ref) 视为更新, 删除旧的
     k.entries.retain(|e| !(e.q == entry.q && e.source_ref.is_empty() && entry.source_ref.is_empty()));
-    k.entries.push(entry);
+    k.entries.push(entry.clone());
     k.last_updated = now();
+    drop(k);
+    // F4: 写入成功后做冲突检测 (零 LLM 成本, 覆盖 ai 总结/事实卡盖章/建议采纳全部入口)
+    conflict_check_and_record(&entry.q, &entry.a, "auto", &entry.source_ref);
     Ok(())
 }
 
@@ -244,6 +257,297 @@ pub fn kb_auto_clear() -> Result<usize, String> {
     k.entries.clear();
     k.last_updated = now();
     Ok(n)
+}
+
+// ====== F2: KB 时效提醒 (老板 9/8 拍板) ======
+
+/// 时效窗口: 30 天 (2592000 秒)
+const STALE_WINDOW_SECS: i64 = 30 * 24 * 3600;
+
+/// 条目是否过期: created_at>0 且 (checked_at>0 ? checked_at : created_at) 距今超 30 天
+/// 行业包 packs 只读, 不参与时效检查 (只查 general + auto)
+fn is_stale_entry(e: &KbEntry, now_secs: i64) -> bool {
+    if e.created_at <= 0 {
+        return false;
+    }
+    let effective = if e.checked_at > 0 { e.checked_at } else { e.created_at };
+    now_secs - effective > STALE_WINDOW_SECS
+}
+
+/// 过期条目数 (kb_general + kb_auto, 手动 + 自动)
+pub fn kb_stale_count() -> u64 {
+    let now_secs = now();
+    let mut n = 0u64;
+    {
+        let k = KB_GENERAL.read();
+        for e in &k.entries {
+            if is_stale_entry(e, now_secs) { n += 1; }
+        }
+    }
+    let k = KB_AUTO.read();
+    for e in &k.entries {
+        if is_stale_entry(e, now_secs) { n += 1; }
+    }
+    n
+}
+
+/// 一键核对全部过期条目: checked_at=now 并写回对应 JSON 文件, 返回处理条数
+pub fn kb_stale_ack_all() -> usize {
+    let now_secs = now();
+    let mut n = 0usize;
+    {
+        let mut k = KB_GENERAL.write();
+        for e in k.entries.iter_mut() {
+            if is_stale_entry(e, now_secs) {
+                e.checked_at = now_secs;
+                n += 1;
+            }
+        }
+    }
+    if n > 0 {
+        if let Err(e) = kb_general_save() {
+            crate::runtime_log::warn(&format!("[kb] stale_ack 写回 kb_general.json 失败: {}", e));
+        }
+    }
+    {
+        let mut k = KB_AUTO.write();
+        for e in k.entries.iter_mut() {
+            if is_stale_entry(e, now_secs) {
+                e.checked_at = now_secs;
+                n += 1;
+            }
+        }
+        k.last_updated = now_secs;
+    }
+    let auto_path = crate::screenshot::data_path("kb_auto.json");
+    if let Err(e) = kb_auto_save(&auto_path.to_string_lossy()) {
+        crate::runtime_log::warn(&format!("[kb] stale_ack 写回 kb_auto.json 失败: {}", e));
+    }
+    if n > 0 {
+        crate::runtime_log::info(&format!("[kb] stale_ack: 已核对 {} 条过期 KB", n));
+    }
+    n
+}
+
+// ====== F4: KB 冲突检测 (零 LLM 成本, 纯向量) ======
+
+const KB_CONFLICT_FILE: &str = "kb_conflicts.json";
+const KB_CONFLICT_SIM_MIN: f64 = 0.85; // cosine 0~1 口径, Top1 ≥ 0.85 视为同题
+
+/// 冲突文件读写锁 (串行化 load-modify-write)
+static CONFLICT_LOCK: once_cell::sync::Lazy<parking_lot::Mutex<()>> =
+    once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(()));
+
+/// 答案归一化: 去空白/标点 (含全角→半角后过滤)/大小写, 用于"新旧答案是否真不同"
+fn normalize_answer(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{3000}' => ' ',                          // 全角空格
+            '\u{FF01}'..='\u{FF5E}' =>                  // 全角 ASCII 区 → 半角
+                ((c as u32 - 0xFEE0) as u8) as char,
+            _ => c,
+        })
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn kb_conflicts_path() -> std::path::PathBuf {
+    crate::screenshot::data_path(KB_CONFLICT_FILE)
+}
+
+fn load_conflicts() -> Vec<serde_json::Value> {
+    std::fs::read_to_string(kb_conflicts_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_conflicts(list: &[serde_json::Value]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(list).map_err(|e| format!("serialize conflicts: {}", e))?;
+    std::fs::write(kb_conflicts_path(), json)
+        .map_err(|e| format!("write {}: {}", KB_CONFLICT_FILE, e))
+}
+
+/// 定位 Top1 旧条目所在 store (仅 general / auto 参与冲突解决; packs 只读不参与)
+fn find_entry_store(q: &str) -> Option<&'static str> {
+    if KB_GENERAL.read().entries.iter().any(|e| e.q == q) {
+        return Some("general");
+    }
+    if KB_AUTO.read().entries.iter().any(|e| e.q == q) {
+        return Some("auto");
+    }
+    None
+}
+
+/// F4: 写入成功后调用 — 向量检索 Top1 同题不同答案 → 记入 kb_conflicts.json
+/// 任何失败 (向量库未初始化/远程失败/文件 IO) log warn 静默返回, 绝不影响原写入流程 (A9 铁令)
+/// store: 新条目落库位置 ("general"/"auto"); new_source_ref: 新条目 source_ref (用于剔除自身/同卡更新)
+#[cfg(not(test))]
+pub(crate) fn conflict_check_and_record(new_q: &str, new_a: &str, store: &str, new_source_ref: &str) {
+    if let Err(e) = conflict_check_inner(new_q, new_a, store, new_source_ref) {
+        crate::runtime_log::warn(&format!(
+            "[kb] conflict_check 静默跳过 (不影响写入): q='{}' err={}",
+            new_q.chars().take(30).collect::<String>(), e
+        ));
+    }
+}
+
+/// 测试环境空实现: 单测不发起远程 embed 调用
+#[cfg(test)]
+pub(crate) fn conflict_check_and_record(_new_q: &str, _new_a: &str, _store: &str, _new_source_ref: &str) {}
+
+#[cfg(not(test))]
+fn conflict_check_inner(new_q: &str, new_a: &str, store: &str, new_source_ref: &str) -> Result<(), String> {
+    if new_q.trim().is_empty() {
+        return Ok(());
+    }
+    // 索引为空 → 不打远程 embed, 直接跳过 (省一次网络调用)
+    if crate::kb_embedding::count_indexed() == 0 {
+        return Ok(());
+    }
+    let matches = crate::kb_embedding::search(new_q);
+    let top = match matches.into_iter().next() {
+        Some(m) => m,
+        None => return Ok(()), // 无 Top1 或远程失败静默返空
+    };
+    if top.score < KB_CONFLICT_SIM_MIN {
+        return Ok(());
+    }
+    // 自身/同卡更新 (改价清缓存场景): source_ref 相同 → 不算冲突
+    if !new_source_ref.is_empty() && top.source_ref == new_source_ref {
+        return Ok(());
+    }
+    // 归一化后答案相同 → 只是表述差异, 不算冲突
+    if normalize_answer(&top.a) == normalize_answer(new_a) {
+        return Ok(());
+    }
+    // 旧条目必须真实存在于 general/auto (packs 只读不参与, 索引残留行跳过)
+    let store_old = match find_entry_store(&top.q) {
+        Some(s) => s,
+        None => return Ok(()),
+    };
+    let _g = CONFLICT_LOCK.lock();
+    let mut list = load_conflicts();
+    // 去重: 同一 (旧条目, 新条目) 组合已记录过则跳过
+    let dup = list.iter().any(|r| {
+        r.get("old_q").and_then(|v| v.as_str()) == Some(top.q.as_str())
+            && r.get("old_a").and_then(|v| v.as_str()) == Some(top.a.as_str())
+            && r.get("new_q").and_then(|v| v.as_str()) == Some(new_q)
+            && r.get("new_a").and_then(|v| v.as_str()) == Some(new_a)
+    });
+    if dup {
+        return Ok(());
+    }
+    let id = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let record = serde_json::json!({
+        "id": id,
+        "ts": now(),
+        "store_old": store_old,
+        "old_q": top.q,
+        "old_a": top.a,
+        "new_q": new_q,
+        "new_a": new_a,
+        "store_new": store,
+        "sim": (top.score * 1000.0).round() / 1000.0,
+    });
+    list.push(record);
+    save_conflicts(&list)?;
+    crate::runtime_log::warn(&format!(
+        "[kb] KB 冲突已记录: sim={:.2} old_q='{}' new_q='{}'",
+        top.score,
+        top.q.chars().take(30).collect::<String>(),
+        new_q.chars().take(30).collect::<String>()
+    ));
+    Ok(())
+}
+
+/// 冲突列表 (ts 降序)
+pub fn kb_conflict_list() -> Vec<serde_json::Value> {
+    let _g = CONFLICT_LOCK.lock();
+    let mut list = load_conflicts();
+    list.sort_by(|a, b| {
+        let ta = a.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
+        let tb = b.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
+        tb.cmp(&ta)
+    });
+    list
+}
+
+/// 冲突解决: keep_new=删旧条目 / keep_old=删本次新增 / keep_both=仅删冲突记录
+/// 返回剩余冲突数
+pub fn kb_conflict_resolve(id: &str, action: &str) -> Result<usize, String> {
+    let _g = CONFLICT_LOCK.lock();
+    let mut list = load_conflicts();
+    let pos = list
+        .iter()
+        .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(id))
+        .ok_or(format!("冲突记录不存在: {}", id))?;
+    let rec = list.remove(pos);
+    match action {
+        "keep_new" => {
+            // 删旧条目: 从 store_old 按 q 匹配移除
+            let old_q = rec.get("old_q").and_then(|v| v.as_str()).unwrap_or("");
+            let store_old = rec.get("store_old").and_then(|v| v.as_str()).unwrap_or("");
+            remove_entry_by_q(store_old, old_q)?;
+        }
+        "keep_old" => {
+            // 删本次新增: 按 new_q+new_a 从对应 store 移除
+            let new_q = rec.get("new_q").and_then(|v| v.as_str()).unwrap_or("");
+            let new_a = rec.get("new_a").and_then(|v| v.as_str()).unwrap_or("");
+            let store_new = rec.get("store_new").and_then(|v| v.as_str()).unwrap_or("auto");
+            remove_entry_by_qa(store_new, new_q, new_a)?;
+        }
+        "keep_both" => {}
+        _ => return Err(format!("未知 action: {} (可选 keep_new/keep_old/keep_both)", action)),
+    }
+    save_conflicts(&list)?;
+    Ok(list.len())
+}
+
+/// 按 q 从指定 store 移除条目并落盘 (resolve keep_new 用)
+fn remove_entry_by_q(store: &str, q: &str) -> Result<(), String> {
+    if q.is_empty() {
+        return Ok(());
+    }
+    if store == "general" {
+        kb_general_remove(q)?;
+    } else {
+        let mut k = KB_AUTO.write();
+        k.entries.retain(|e| e.q != q);
+        k.last_updated = now();
+        drop(k);
+        let auto_path = crate::screenshot::data_path("kb_auto.json");
+        kb_auto_save(&auto_path.to_string_lossy())?;
+    }
+    Ok(())
+}
+
+/// 按 q+a 从指定 store 移除条目并落盘 (resolve keep_old 用)
+fn remove_entry_by_qa(store: &str, q: &str, a: &str) -> Result<(), String> {
+    if q.is_empty() {
+        return Ok(());
+    }
+    if store == "general" {
+        let mut k = KB_GENERAL.write();
+        k.entries.retain(|e| !(e.q == q && e.a == a));
+        drop(k);
+        kb_general_save()?;
+    } else {
+        let mut k = KB_AUTO.write();
+        k.entries.retain(|e| !(e.q == q && e.a == a));
+        k.last_updated = now();
+        drop(k);
+        let auto_path = crate::screenshot::data_path("kb_auto.json");
+        kb_auto_save(&auto_path.to_string_lossy())?;
+    }
+    Ok(())
 }
 
 // ====== 统一检索 (Phase A 新) ======
@@ -354,6 +658,7 @@ mod tests {
             priority: 5,
             source: src.into(),
             created_at: 0,
+            checked_at: 0,
             source_ref: "".into(),
         }
     }

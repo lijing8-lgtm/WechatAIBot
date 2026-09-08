@@ -28,6 +28,10 @@ const MAX_REPLY_CHARS: usize = 300;
 /// dead-loop 窗口 (对标 alpha9 L33)
 const DEAD_LOOP_WINDOW: usize = 10;
 
+// 表情包拟人回复 (老板 9/8 拍板): 预算制 — 进程内计数取模, 每 10 条回复最多 1 条带表情包
+const STICKER_INTERVAL: u32 = 10;
+static STICKER_BUDGET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 // ============================================================================
 // A45 (老板 9/5 反馈"卡在AI正在思考回复"): 卡死诊断 + 看门狗
 //   现场实锤 2026-09-05 07:34:23: [pipeline] 步骤1 KB 命中 WARN 之后零日志,
@@ -89,6 +93,25 @@ fn strip_need_boss(text: &str) -> (String, bool) {
     }
     let clean = text.replace("[NEED_BOSS]", "").trim_end().to_string();
     (clean, true)
+}
+
+/// 表情包拟人回复 (老板 9/8 拍板): 剥离 AI 回复中的独立 [表情]文件名 行 (防标记穿帮给客户);
+/// 取第一个标记的文件名, 其余标记行一并剥掉。返回 (干净文本, Option<文件名>)
+fn strip_sticker_marker(text: &str) -> (String, Option<String>) {
+    let mut name: Option<String> = None;
+    let mut clean_lines: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("[表情]") {
+            let n = rest.trim();
+            if !n.is_empty() {
+                if name.is_none() { name = Some(n.to_string()); }
+                continue;
+            }
+        }
+        clean_lines.push(line);
+    }
+    (clean_lines.join("\n").trim().to_string(), name)
 }
 
 /// 通知真人老板需要介入: 系统 Toast + 前端事件 (多端同步, 老板手机上直接回复)
@@ -317,7 +340,7 @@ impl ReplyPipeline {
             result.reason = "semantic_cache_hit: 复用 7 天内已核对答案 (0 token)".to_string();
             result.confidence = 0.9;
             result.latency_ms = sw.elapsed().as_millis() as u64;
-            let _ = self.history.save(user_text, &cached, "auto");
+            let _ = self.history.save(chat_title, user_text, &cached, "auto");
             let _ = self.history.save_last_reply(chat_title, &cached);
             // 同步上下文窗口 (正常路径由 ai.rs 写入, 缓存路径跳过 LLM 需手动补,
             //   否则后续轮次看不到这次问答)
@@ -646,6 +669,38 @@ impl ReplyPipeline {
         if need_boss {
             notify_boss_needed(chat_title, &user_text.chars().take(40).collect::<String>(), "ai_mark");
         }
+        // 5.5 表情包标记处理 (老板 9/8 拍板): 先剥离 [表情] 标记 — 历史记录/后续 dedup
+        //   一律用剥离后的干净文本; 预算+开关+库存三关都过 → 稍后把 [SEND_IMAGE] 标记
+        //   挂回 result.reply, 由既有发送链路 (watcher 步骤9.5) 在文字气泡之后补发。
+        //   A9 铁令: 文字回复永远先发、表情包后补; 任何失败只 log, 绝不 block 文字回复。
+        use std::sync::atomic::Ordering as AtomicOrdering;
+        let budget_slot = STICKER_BUDGET.fetch_add(1, AtomicOrdering::Relaxed) % STICKER_INTERVAL == 0;
+        let (reply_text, sticker_name) = strip_sticker_marker(&reply_text);
+        let mut sticker_attach: Option<String> = None;
+        if let Some(name) = sticker_name {
+            if reply_text.trim().is_empty() {
+                crate::runtime_log::warn("[pipeline] 步骤5.5: 剥离 [表情] 后正文为空, 放弃表情包 (不发)");
+            } else if !budget_slot {
+                crate::runtime_log::info(&format!(
+                    "[pipeline] 步骤5.5: 表情包 '{}' 超出预算 (每{}条回复最多1张), 只剥离不发送",
+                    name, STICKER_INTERVAL
+                ));
+            } else if !crate::media::sticker_enabled() {
+                crate::runtime_log::info("[pipeline] 步骤5.5: 表情包开关未开启, 只剥离不发送");
+            } else {
+                match crate::media::sticker_rel_path_by_name(&name) {
+                    Some(rel) => {
+                        crate::runtime_log::info(&format!("[pipeline] 步骤5.5: 本轮配发表情包 '{}'", name));
+                        sticker_attach = Some(format!("[SEND_IMAGE:{}]", rel));
+                    }
+                    None => {
+                        crate::runtime_log::warn(&format!(
+                            "[pipeline] 步骤5.5: 表情包 '{}' 不在素材库, 只剥离不发送", name
+                        ));
+                    }
+                }
+            }
+        }
         crate::runtime_log::info(&format!("[pipeline] 步骤5: 截断后 {} 字符", reply_text.chars().count()));
 
         result.reply = Some(reply_text.clone());
@@ -674,7 +729,7 @@ impl ReplyPipeline {
 
         // 7. 存 history + dedup mark + 联系人画像 touch (对标 alpha9 L250-251)
         //   v3.1 老板 8/28 拍"完整全部执行并检验": 画像接入主链路
-        if let Err(e) = self.history.save(user_text, &reply_text, "auto") {
+        if let Err(e) = self.history.save(chat_title, user_text, &reply_text, "auto") {
             crate::runtime_log::warn(&format!("[pipeline] 步骤7: history.save 失败: {}", e));
         }
         // v5.17 (老板 8/31 18:10+ 拍板 B): 存 LLM 最后回复, watcher OCR 比对剔除死循环
@@ -1118,9 +1173,25 @@ mod tests {
     }
 
     #[test]
+    fn test_strip_sticker_marker() {
+        // 末行标记 → 剥离 + 取名
+        let (clean, name) = strip_sticker_marker("哈哈 太逗了\n[表情]可爱猫猫.gif");
+        assert_eq!(clean, "哈哈 太逗了");
+        assert_eq!(name.as_deref(), Some("可爱猫猫.gif"));
+        // 无标记原样返回
+        let (clean2, none) = strip_sticker_marker("普通回复");
+        assert_eq!(clean2, "普通回复");
+        assert!(none.is_none());
+        // 多个标记行全部剥掉, 取第一个
+        let (clean3, name3) = strip_sticker_marker("a\n[表情]x.png\n[表情]y.png");
+        assert_eq!(clean3, "a");
+        assert_eq!(name3.as_deref(), Some("x.png"));
+    }
+
+    #[test]
     fn test_history_save_and_rag() {
         let h = temp_history();
-        h.save("发货时间", "3天内", "auto").unwrap();
+        h.save("测试会话", "发货时间", "3天内", "auto").unwrap();
         let items = h.search_similar("发货", 5).unwrap();
         assert!(!items.is_empty());
         assert_eq!(items[0].bot_reply, "3天内");

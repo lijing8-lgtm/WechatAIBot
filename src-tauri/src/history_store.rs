@@ -54,6 +54,29 @@ impl HistoryStore {
         let conn = self.connect()?;
         conn.execute_batch(CREATE_SCHEMA_SQL)
             .map_err(|e| format!("初始化 history 表失败: {}", e))?;
+        self.migrate_add_chat_title(&conn)
+    }
+
+    /// F1: 幂等迁移 — 旧库 history 表缺 chat_title 列时补上
+    fn migrate_add_chat_title(&self, conn: &Connection) -> Result<(), String> {
+        let mut has_col = false;
+        {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(history)")
+                .map_err(|e| format!("查询 history 表结构失败: {}", e))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("读取 history 列名失败: {}", e))?;
+            for r in rows {
+                if r.map_err(|e| format!("history 列名解析失败: {}", e))? == "chat_title" {
+                    has_col = true;
+                }
+            }
+        }
+        if !has_col {
+            conn.execute_batch("ALTER TABLE history ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
+                .map_err(|e| format!("迁移 history.chat_title 列失败: {}", e))?;
+        }
         Ok(())
     }
 
@@ -62,13 +85,14 @@ impl HistoryStore {
     }
 
     /// 保存历史 (对标 alpha9 SaveAsync L44-62)
+    /// F1: 补 chat_title 列 (会话导出 CSV 的"联系人"字段)
     /// 失败不抛错, 只记日志 (caller 自己打印 eprintln)
-    pub fn save(&self, user_msg: &str, bot_reply: &str, source: &str) -> Result<(), String> {
+    pub fn save(&self, chat_title: &str, user_msg: &str, bot_reply: &str, source: &str) -> Result<(), String> {
         let conn = self.connect()?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![user_msg, bot_reply, source, now],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![user_msg, bot_reply, source, now, chat_title],
         )
         .map_err(|e| format!("保存 history 失败: {}", e))?;
         Ok(())
@@ -88,8 +112,8 @@ impl HistoryStore {
         ).map_err(|e| format!("清理旧 OCR 快照失败: {}", e))?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![ocr_text, "", key, now],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![ocr_text, "", key, now, chat_title],
         ).map_err(|e| format!("保存 OCR 快照失败: {}", e))?;
         tx.commit().map_err(|e| format!("提交 OCR 快照事务失败: {}", e))?;
         Ok(())
@@ -126,8 +150,8 @@ impl HistoryStore {
         ).map_err(|e| format!("清理旧 LLM reply 快照失败: {}", e))?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![reply, reply, key, now],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![reply, reply, key, now, chat_title],
         ).map_err(|e| format!("保存 LLM reply 快照失败: {}", e))?;
         tx.commit().map_err(|e| format!("提交 LLM reply 快照事务失败: {}", e))?;
         Ok(())
@@ -159,8 +183,8 @@ impl HistoryStore {
         let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![bubble, bubble, key, now],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![bubble, bubble, key, now, chat_title],
         )
         .map_err(|e| format!("保存 sent bubble 失败: {}", e))?;
         // 只保留最近 8 条/会话 (拆条最多 3 条 + 余量, 8 条足够覆盖上一轮拆条的全部气泡)
@@ -206,8 +230,8 @@ impl HistoryStore {
         let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![text, text, key, now],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![text, text, key, now, chat_title],
         )
         .map_err(|e| format!("保存 sent card 失败: {}", e))?;
         tx.execute(
@@ -386,6 +410,62 @@ impl HistoryStore {
         ));
         meta
     }
+
+    /// F1: 会话导出 CSV → data/exports/history_YYYYMMDD_HHMMSS.csv
+    /// UTF-8 带 BOM (Excel 直接打开不乱码); 排除内部防线数据 (ocr_snapshot / last_reply /
+    /// sent_bubble / sent_card 哨兵行, 它们不是客户交互), 返回导出文件绝对路径
+    pub fn export_csv(&self) -> Result<String, String> {
+        let dir = crate::screenshot::data_path("exports");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建 exports 目录失败: {}", e))?;
+        let file_name = format!("history_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+        let path = dir.join(file_name);
+
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT user_msg, bot_reply, source, created_at, chat_title FROM history \
+                 WHERE source NOT LIKE 'ocr_snapshot::%' AND source NOT LIKE 'last_reply::%' \
+                   AND source NOT LIKE 'sent_bubble::%' AND source NOT LIKE 'sent_card::%' \
+                 ORDER BY id ASC",
+            )
+            .map_err(|e| format!("准备导出查询失败: {}", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|e| format!("导出查询失败: {}", e))?;
+
+        let mut out = String::from("\u{FEFF}时间,联系人,客户消息,AI回复,来源\n");
+        for r in rows {
+            let (user_msg, bot_reply, source, created_at, chat_title) =
+                r.map_err(|e| format!("导出行解析失败: {}", e))?;
+            let time_fmt = chrono::DateTime::parse_from_rfc3339(&created_at)
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or(created_at);
+            out.push_str(&format!(
+                "{},{},{},{},{}\n",
+                csv_escape(&time_fmt),
+                csv_escape(&chat_title),
+                csv_escape(&user_msg),
+                csv_escape(&bot_reply),
+                csv_escape(&source),
+            ));
+        }
+        std::fs::write(&path, out).map_err(|e| format!("写 CSV 失败: {}", e))?;
+        let abs = path.to_string_lossy().to_string();
+        crate::runtime_log::info(&format!("[history_store] 导出会话 CSV: {}", abs));
+        Ok(abs)
+    }
 }
 
 /// v5.17 (老板 8/31 18:10+ 拍板 B): 全局 HISTORY 实例 (watcher OCR 比对用)
@@ -401,6 +481,15 @@ pub struct ChatMetadata {
     pub today_count: i64,
     pub total_count: i64,
     pub last_reply_at: String,
+}
+
+/// F1: CSV 字段转义 — 含逗号/引号/换行时加引号, 内部引号翻倍
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
 }
 
 /// 关键词提取 (对标 alpha9 ExtractKeywords L113-124)
@@ -434,7 +523,7 @@ mod tests {
     fn test_create_and_save() {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("你好", "您好!", "manual").unwrap();
+        s.save("李女士", "你好", "您好!", "manual").unwrap();
         let count = s.count().unwrap();
         assert_eq!(count, 1);
         std::fs::remove_file(path).ok();
@@ -576,12 +665,75 @@ mod tests {
         let path = dir.join("history_meta.db");
         std::fs::remove_file(&path).ok();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("你好", "您好", "manual").unwrap();          // 真实交互 1 条
+        s.save("李女士", "你好", "您好", "manual").unwrap();          // 真实交互 1 条
         s.save_last_reply("李女士", "内部防线数据").unwrap();
         s.save_sent_bubble("李女士", "内部气泡").unwrap();
         let meta = s.get_metadata("李女士");
         assert_eq!(meta.total_count, 1, "内部防线数据不应计入 total_count");
         std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
+    // F1: 旧库 (无 chat_title 列) 打开时自动补列, 且旧数据 chat_title=''
+    #[test]
+    fn test_migrate_add_chat_title() {
+        let dir = std::env::temp_dir().join("waib_test_migrate");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_old.db");
+        std::fs::remove_file(&path).ok();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, user_msg TEXT NOT NULL,
+                 bot_reply TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'auto', created_at TEXT NOT NULL)",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES ('旧消息', '旧回复', 'auto', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save("新客户", "新消息", "新回复", "auto").unwrap();
+        assert_eq!(s.count().unwrap(), 2, "旧数据 + 新数据共存");
+        let csv = s.export_csv().unwrap();
+        let content = std::fs::read_to_string(&csv).unwrap();
+        assert!(content.starts_with('\u{FEFF}'), "应带 UTF-8 BOM");
+        assert!(content.contains("旧客户消息") == false && content.contains("新客户消息") == false, "列应为表头: 时间,联系人...");
+        assert!(content.contains("时间,联系人,客户消息,AI回复,来源"));
+        assert!(content.contains("新客户"), "新条目应带联系人");
+        assert!(!content.contains("旧消息"), "旧条目联系人为空但仍应导出");
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(csv).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
+    // F1: CSV 转义 — 含逗号/引号/换行的字段正确包裹
+    #[test]
+    fn test_csv_escape() {
+        assert_eq!(csv_escape("普通"), "普通");
+        assert_eq!(csv_escape("a,b"), "\"a,b\"");
+        assert_eq!(csv_escape("说\"好\""), "\"说\"\"好\"\"\"");
+        assert_eq!(csv_escape("行1\n行2"), "\"行1\n行2\"");
+    }
+
+    // F1: export_csv 排除内部防线哨兵行
+    #[test]
+    fn test_export_csv_excludes_sentinels() {
+        let dir = std::env::temp_dir().join("waib_test_export");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_export.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save("李女士", "在吗", "在的", "auto").unwrap();
+        s.save_last_reply("李女士", "在的").unwrap(); // 哨兵, 不导出
+        let csv = s.export_csv().unwrap();
+        let content = std::fs::read_to_string(&csv).unwrap();
+        let data_rows = content.lines().count() - 1; // 减表头
+        assert_eq!(data_rows, 1, "只应导出 1 条真实交互");
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(csv).ok();
         std::fs::remove_dir(dir).ok();
     }
 }

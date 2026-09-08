@@ -84,3 +84,11 @@ release-artifacts/
 tsf-ime/x64/
 tsf-ime/WechatAIBotIme/
 src-tauri/run_tests.ps1
+# 临时脚本/日志(本机调试产物)
+_*.ps1
+_measure/
+src-tauri/test*.log
+src-tauri/check*.log
+src-tauri/*_out.log
+src-tauri/*_exit.txt
+src-tauri/build_*.bat

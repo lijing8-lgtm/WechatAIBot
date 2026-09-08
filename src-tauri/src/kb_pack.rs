@@ -681,6 +681,7 @@ pub fn entry_add(industry: String, q: String, a: String, keywords: Vec<String>, 
         priority: 5,
         source: "manual".to_string(),
         created_at: now_secs(),
+        checked_at: 0,
         source_ref: format!("pack:{}", industry),
     });
     let n = pack.entries.len();

@@ -644,8 +644,18 @@ fn inject_style_rules(system: &mut String, chat_id: &str) {
          - 好=价格表发您啦 看下哈  差=您好, 价格表已发您, 请查收。\n",
     );
     system.push_str(&format!("[你的打字习惯] {}\n", style_variant(chat_id)));
+    // 老板 9/8 拍板: 多语种自动应答 — 跟随客户语言, 中文商家客户基本不触发, 零额外成本
+    system.push_str(
+        "[语言跟随] 对方用什么语言发消息, 你就用同一语言回复(简中/繁中/英/日/韩/俄等);\n\
+         - 对方中英夹杂就跟着重夹杂; 专有名词/价格/型号保持原文不翻译\n\
+         - 你的外语要像该语言母语的日常口语, 不要书面腔; 上面的打字风格规则同样适用于外语回复\n",
+    );
     // A43 (老板 9/5 拍板): 砍价让利授权 — 老板设置页配置, AI 硬约束遵守; 未开启=零让利权限
     system.push_str(&crate::rules::discount_prompt_block());
+    // 表情包拟人回复 (老板 9/8 拍板): 开关开且库非空才注入; 关/空/读失败一律静默不注入
+    if let Some(block) = crate::media::sticker_prompt_block() {
+        system.push_str(&block);
+    }
 }
 
 /// 确定性微风格变体: chat_id 字节 FNV-1a 64 位 hash 取模选 1/4。
@@ -733,6 +743,7 @@ pub fn parse_llm_kb_reply(reply: &str, fallback_text: &str) -> Result<crate::kb:
                 priority: 3,
                 source: "auto_raw".into(),
                 created_at: now_unix(),
+                checked_at: 0,
                 source_ref: "".into(),
             }
         }
@@ -901,6 +912,7 @@ mod tests {
             priority: 3,
             source: "auto_image".into(),
             created_at: 1234567890,
+            checked_at: 0,
             source_ref: "image:foo.png".into(),
         };
         let json = serde_json::to_string(&e).unwrap();

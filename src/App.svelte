@@ -134,6 +134,18 @@
   let kbAInput = $state("");
   let kbNote = $state("");
   let mediaItems = $state([]);
+  // ── 四功能新增状态 (F1 导出 / F2 KB时效 / F4 冲突 / F5 表情包) ──
+  let exportBusy = $state(false);          // F1: 会话导出进行中
+  let exportPath = $state("");             // F1: 导出文件绝对路径 (空=未导出)
+  let exportNote = $state("");             // F1: 导出失败提示
+  let kbStaleCount = $state(0);            // F2: 超 30 天未核对的 KB 条目数
+  let kbStaleBusy = $state(false);
+  let kbStaleNote = $state("");
+  let kbConflicts = $state([]);            // F4: 待裁决冲突 [{id,new_q,new_a,old_q,old_a,sim}]
+  let kbConflictBusyId = $state(null);
+  let kbConflictNote = $state("");
+  let stickerEnabled = $state(false);      // F5: 表情包回复开关 (默认关)
+  let mediaKindFilter = $state("all");     // F5: 素材分类筛选 all/image/video/file/sticker
   // A33 双库: 发送资料库 (客户索要时 AI 自动外发, 不参与学习)
   let sendItems = $state([]);
   let mediaTab = $state("learn");
@@ -1222,6 +1234,70 @@
   async function refreshKb() {
     kbGeneral = await invoke("kb_list");
     kbAuto = await invoke("kb_auto_list");
+    loadKbStaleCount();   // F2: KB 条目增删/采纳/编辑后同步时效提醒数
+  }
+
+  // ── F1 会话导出 (契约: history_export_csv → 路径字符串 | reject; open_exports_dir) ──
+  async function exportHistory() {
+    if (exportBusy) return;
+    exportBusy = true;
+    exportPath = "";
+    exportNote = "";
+    try {
+      const p = await invoke("history_export_csv");
+      exportPath = String(p || "");
+    } catch (e) {
+      exportNote = "导出失败: " + e;
+    } finally {
+      exportBusy = false;
+    }
+  }
+  async function openExportsDir() {
+    try { await invoke("open_exports_dir"); } catch (e) { console.error("[open_exports_dir] 失败:", e); }
+  }
+
+  // ── F2 KB 时效提醒 (契约: kb_stale_count → number; kb_stale_ack_all → 处理条数) ──
+  async function loadKbStaleCount() {
+    try { kbStaleCount = Number(await invoke("kb_stale_count")) || 0; }
+    catch (e) { console.log("[kb_stale] count fail:", e); kbStaleCount = 0; }
+  }
+  async function ackAllStale() {
+    if (kbStaleBusy) return;
+    kbStaleBusy = true;
+    try {
+      const n = await invoke("kb_stale_ack_all");
+      kbStaleNote = Number(n) > 0 ? `已标记 ${n} 条为已核对` : "";
+      await loadKbStaleCount();
+      await refreshKb();
+    } catch (e) {
+      kbStaleNote = "标记失败: " + e;
+    } finally {
+      kbStaleBusy = false;
+      if (kbStaleNote) setTimeout(() => { if (kbStaleNote.startsWith("已标记")) kbStaleNote = ""; }, 4000);
+    }
+  }
+
+  // ── F4 KB 冲突检测 (契约: kb_conflict_list → [{id,new_q,new_a,old_q,old_a,sim}];
+  //      kb_conflict_resolve {id, action: keep_new|keep_old|keep_both} → 剩余数) ──
+  async function loadKbConflicts() {
+    try { kbConflicts = (await invoke("kb_conflict_list")) || []; }
+    catch (e) { console.log("[kb_conflict] list fail:", e); kbConflicts = []; }
+  }
+  async function resolveConflict(c, action) {
+    if (kbConflictBusyId !== null) return;
+    kbConflictBusyId = c.id;
+    kbConflictNote = "";
+    try {
+      const remain = await invoke("kb_conflict_resolve", { id: c.id, action });
+      kbConflictNote = typeof remain === "number" ? `已处理，剩余 ${remain} 条待裁决` : "已处理";
+      await loadKbConflicts();
+      await refreshKb();
+    } catch (e) {
+      kbConflictNote = "处理失败: " + e;
+    } finally {
+      kbConflictBusyId = null;
+      if (kbConflictNote) setTimeout(() => { if (kbConflictNote.startsWith("已处理")) kbConflictNote = ""; }, 4000);
+    }
   }
 
   async function loadKb() {
@@ -1538,6 +1614,49 @@
     try { pendingCards = await invoke("fact_pending_list"); } catch (e) { console.log("[fact] pending load fail:", e); }
   }
 
+  // ── F5 表情包板块 ──
+  // kind 归一: image/video/sticker 原样, txt/pdf/未知 → file (分类 tab 纯前端过滤)
+  function mediaKindOf(m) {
+    const k = String(m?.kind || "").toLowerCase();
+    return (k === "image" || k === "video" || k === "sticker") ? k : "file";
+  }
+  function kindLabel(kf) {
+    return { all: "全部", image: "图片", video: "视频", file: "文件", sticker: "表情包" }[kf] || kf;
+  }
+  const filteredMediaItems = $derived.by(() => {
+    if (mediaKindFilter === "all") return mediaItems;
+    return mediaItems.filter(m => mediaKindOf(m) === mediaKindFilter);
+  });
+  const filteredSendItems = $derived.by(() => {
+    if (mediaKindFilter === "all") return sendItems;
+    return sendItems.filter(m => mediaKindOf(m) === mediaKindFilter);
+  });
+  // 上传表情包: 复用 media_upload, as_sticker:true (发送素材库, 不参与学习)
+  async function uploadSticker() {
+    try {
+      const sel = await open({ multiple: true });
+      if (!sel) return;
+      const files = Array.isArray(sel) ? sel : [sel];
+      uploadBusy = true;
+      uploadNote = "正在登记表情包...";
+      let ok = 0, errs = [];
+      for (const f of files) {
+        try { await invoke("media_upload", { srcPath: f, purpose: "send", desc: null, asSticker: true }); ok++; }
+        catch (e) { errs.push(e); }
+      }
+      uploadNote = ok > 0 ? `已添加 ${ok} 张表情包` + (errs.length ? `，${errs.length} 张失败` : "") : ("添加失败: " + (errs[0] || ""));
+      uploadBusy = false;
+      await refreshMedia();
+    } catch (e) { uploadBusy = false; uploadNote = "上传失败: " + e; }
+  }
+  // 表情包回复开关 (契约: get/set_sticker_config → {enabled})
+  function setStickerConfig(enabled) {
+    stickerEnabled = !!enabled;
+    invoke("set_sticker_config", { enabled: stickerEnabled })
+      .then(c => { stickerEnabled = !!c.enabled; })
+      .catch(e => console.error("[set_sticker_config] 失败:", e));
+  }
+
   // ===== A29: 事实卡核对向导 =====
   async function refreshPending() {
     try { pendingCards = await invoke("fact_pending_list"); } catch (e) { console.log("[fact] pending load fail:", e); }
@@ -1774,6 +1893,9 @@
     loadKbPacks();   // 行业套包列表 (卡片渲染依据)
     loadSuggestions();   // A13-2: AI 建议列表
     refreshMedia();
+    loadKbStaleCount();   // F2: KB 时效提醒数 (页面加载拉一次, 之后随 refreshKb 同步)
+    loadKbConflicts();    // F4: KB 待裁决冲突 (页面加载拉一次)
+    invoke("get_sticker_config").then(c => { stickerEnabled = !!c.enabled; }).catch(() => {});   // F5: 表情包回复开关
     loadWhitelist();
     loadBlacklist();
     refreshProfiles();  // v3.1: 加载联系人画像
@@ -2438,6 +2560,19 @@
         </div>
       </div>
 
+      <!-- F5: 表情包回复 (get/set_sticker_config) — 老板拍板默认关 -->
+      <div class="rule-card">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="send" size={18} /></span>
+          <span class="rule-card-title">表情包回复</span>
+          <label class="rule-switch">
+            <input type="checkbox" checked={stickerEnabled} onchange={(e) => setStickerConfig(e.currentTarget.checked)} />
+            <span class="rule-switch-slider"></span>
+          </label>
+        </div>
+        <p class="rule-card-desc">AI 判断对方开玩笑/感谢时，可在回复后自动配一张您上传的表情包（发送资料 → 表情包里上传）。默认关闭</p>
+      </div>
+
       <!-- 老板 9/8 拍板: 位置卡片自动发送 (收藏定位, 后端 fav_card) — 零成本, 全系列可用 -->
       <div class="rule-card">
         <div class="rule-card-head">
@@ -2542,6 +2677,29 @@
         <button class="btn btn-primary" onclick={() => { selectedPlan = "monthly"; page = "plans"; }}>购买 / 续费套餐</button>
         <button class="btn btn-secondary" onclick={refreshLicense}>刷新状态</button>
       </div>
+
+      <!-- F1: 会话导出 (history_export_csv → 路径; open_exports_dir → 打开目录) -->
+      <div class="rule-card" style="margin-top: 12px;">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="folder" size={18} /></span>
+          <span class="rule-card-title">导出对话记录</span>
+        </div>
+        <p class="rule-card-desc">把 AI 与客户的对话历史导出为 CSV 表格文件，方便自己留档或分析</p>
+        <div class="row" style="margin-bottom: 0;">
+          <button class="btn btn-secondary" onclick={exportHistory} disabled={exportBusy}>
+            {exportBusy ? "导出中..." : "导出对话记录"}
+          </button>
+          {#if exportPath}
+            <button class="btn btn-sm" onclick={openExportsDir}>打开文件夹</button>
+          {/if}
+        </div>
+        {#if exportPath}
+          <p class="hint" style="margin: 8px 0 0; word-break: break-all;">已导出到: {exportPath}</p>
+        {/if}
+        {#if exportNote}
+          <p class="hint" style="margin: 8px 0 0;">{exportNote}</p>
+        {/if}
+      </div>
       {#if account?.referral_code}
         <p class="hint">把推荐码分享给朋友, 朋友激活套餐后, 你和他各得 7 天时长 + 700 条周额度 (云端自动到账)</p>
       {/if}
@@ -2583,8 +2741,8 @@
       <!-- v5.6.0 (老板 9/6 拍板): 资料 = 知识库/学习资料/发送素材 三 tab 合页, 用户一眼明白 -->
       <div class="row" style="margin-bottom: 10px; gap: 6px;">
         <button class="btn btn-sm" class:btn-primary={kbTab === "library"} onclick={() => (kbTab = "library")}>知识库</button>
-        <button class="btn btn-sm" class:btn-primary={kbTab === "learn"} onclick={() => { kbTab = "learn"; refreshMedia(); }}>学习资料</button>
-        <button class="btn btn-sm" class:btn-primary={kbTab === "send"} onclick={() => { kbTab = "send"; refreshMedia(); }}>发送素材</button>
+        <button class="btn btn-sm" class:btn-primary={kbTab === "learn"} onclick={() => { kbTab = "learn"; mediaKindFilter = "all"; refreshMedia(); }}>学习资料</button>
+        <button class="btn btn-sm" class:btn-primary={kbTab === "send"} onclick={() => { kbTab = "send"; mediaKindFilter = "all"; refreshMedia(); }}>发送素材</button>
       </div>
       <!-- v5.6.1: 每 tab 顶部一句说明 (老板 9/6 ①要求重写) -->
       {#if kbTab === "library"}
@@ -2603,6 +2761,55 @@
 
       {#if kbTab === "library"}
         <!-- v5.6.1 (老板 9/7 ④⑤): 删"今日命中热力"与"词库坐标检索"调试卡 (embedding 双路检索保留在后台自动生效, 界面只留业务卡片) -->
+
+        <!-- F2: KB 时效提醒 (kb_stale_count / kb_stale_ack_all) — 超过 30 天未核对的条目 -->
+        {#if kbStaleCount > 0}
+          <div class="kb-stale-bar">
+            <span class="kb-stale-dot"></span>
+            <span class="kb-stale-text">{kbStaleCount} 条知识库条目超 30 天未核对，价格/活动类信息可能过期</span>
+            <button class="btn btn-secondary btn-sm" onclick={ackAllStale} disabled={kbStaleBusy}>
+              {kbStaleBusy ? "标记中..." : "全部标记已核对"}
+            </button>
+          </div>
+        {/if}
+        {#if kbStaleNote}
+          <p class="hint">{kbStaleNote}</p>
+        {/if}
+
+        <!-- F4: KB 待裁决 (kb_conflict_list / kb_conflict_resolve) — 新旧问答高度相似, 列表空则整卡隐藏 -->
+        {#if kbConflicts.length > 0}
+          <div class="kb-group">
+            <div class="kb-group-h">
+              <span class="kb-group-title">KB 待裁决</span>
+              <span class="kb-group-hint">新学到的问答和已有条目高度相似，留哪个由您定</span>
+            </div>
+            {#each kbConflicts as c (c.id)}
+              <div class="conflict-item">
+                <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 0;">
+                  <span class="conflict-sim">相似度 {Math.round((Number(c.sim) || 0) * 100)}%</span>
+                  <div class="row" style="gap: 6px; margin-bottom: 0;">
+                    <button class="btn btn-primary btn-sm" onclick={() => resolveConflict(c, "keep_new")} disabled={kbConflictBusyId !== null}>留新</button>
+                    <button class="btn btn-secondary btn-sm" onclick={() => resolveConflict(c, "keep_old")} disabled={kbConflictBusyId !== null}>留旧</button>
+                    <button class="btn btn-secondary btn-sm" onclick={() => resolveConflict(c, "keep_both")} disabled={kbConflictBusyId !== null}>都留</button>
+                  </div>
+                </div>
+                <div class="conflict-cols">
+                  <div class="conflict-col">
+                    <div class="conflict-col-tag">新</div>
+                    <div class="kb-q">{c.new_q}</div>
+                    <div class="kb-a">{c.new_a}</div>
+                  </div>
+                  <div class="conflict-col">
+                    <div class="conflict-col-tag">旧</div>
+                    <div class="kb-q">{c.old_q}</div>
+                    <div class="kb-a">{c.old_a}</div>
+                  </div>
+                </div>
+              </div>
+            {/each}
+            {#if kbConflictNote}<p class="hint" style="margin: 8px 0 0;">{kbConflictNote}</p>{/if}
+          </div>
+        {/if}
 
       <!-- 行业套包 (kb_pack): 三选一激活; 列表完全由 kb_pack_list_available 驱动, 未来加新行业包无需改前端 -->
       <div class="kb-group">
@@ -2722,6 +2929,12 @@
           {uploadBusy ? "学习中..." : "上传学习素材"}
         </button>
       </div>
+      <!-- F5: 分类筛选 (纯前端按 kind 过滤: 全部/图片/视频/文件/表情包) -->
+      <div class="row" style="margin-bottom: 10px; gap: 6px;">
+        {#each ["all", "image", "video", "file", "sticker"] as kf (kf)}
+          <button class="btn btn-sm" class:btn-primary={mediaKindFilter === kf} onclick={() => mediaKindFilter = kf}>{kindLabel(kf)}</button>
+        {/each}
+      </div>
       <!-- v5.6.1 (老板 9/7 ①): 学习进度面板 — 之前单份解析 10~30 秒零反馈, 商家以为软件卡死 -->
       {#if learnProgress}
         <div class="learn-progress">
@@ -2735,7 +2948,7 @@
         </div>
       {/if}
       <div class="card-grid">
-        {#each mediaItems as m}
+        {#each filteredMediaItems as m (m.source_ref)}
           <div class="card" class:card-missing={m.file_missing}>
             <div class="card-icon"><Icon name={m.file_missing ? "warn" : "folder"} size={20} /></div>
             <div class="card-title">{m.filename}</div>
@@ -2748,8 +2961,8 @@
           </div>
         {/each}
       </div>
-      {#if mediaItems.length === 0}
-        <div class="empty">暂无学习资料。点上方"上传学习素材"按钮开始</div>
+      {#if filteredMediaItems.length === 0}
+        <div class="empty">{mediaKindFilter === "all" ? "暂无学习资料。点上方\"上传学习素材\"按钮开始" : `该分类下暂无学习资料`}</div>
       {/if}
 
       <!-- A29: 事实卡核对向导 -->
@@ -2802,9 +3015,17 @@
         <button class="btn btn-primary" onclick={() => uploadMedia("send")} disabled={uploadBusy}>
           {uploadBusy ? "登记中..." : "上传发送素材"}
         </button>
+        <!-- F5: 表情包入口 (media_upload + as_sticker:true) -->
+        <button class="btn btn-secondary" onclick={uploadSticker} disabled={uploadBusy}>上传表情包</button>
+      </div>
+      <!-- F5: 分类筛选 (纯前端按 kind 过滤: 全部/图片/视频/文件/表情包) -->
+      <div class="row" style="margin-bottom: 10px; gap: 6px;">
+        {#each ["all", "image", "video", "file", "sticker"] as kf (kf)}
+          <button class="btn btn-sm" class:btn-primary={mediaKindFilter === kf} onclick={() => mediaKindFilter = kf}>{kindLabel(kf)}</button>
+        {/each}
       </div>
       <div class="card-grid">
-        {#each sendItems as m}
+        {#each filteredSendItems as m (m.source_ref)}
           <div class="card">
             <div class="card-icon"><Icon name="folder" size={20} /></div>
             <div class="card-title">{m.filename}</div>
@@ -2821,8 +3042,8 @@
           </div>
         {/each}
       </div>
-      {#if sendItems.length === 0}
-        <div class="empty">发送库还是空的。客户索要的公司介绍/彩页/公开价格表等文件传这里</div>
+      {#if filteredSendItems.length === 0}
+        <div class="empty">{mediaKindFilter === "all" ? "发送库还是空的。客户索要的公司介绍/彩页/公开价格表等文件传这里" : "该分类下暂无发送素材"}</div>
       {/if}
       {/if}
     </section>
@@ -4436,6 +4657,28 @@
     font-size: 12px; color: var(--warn); background: var(--warn-dim);
     padding: 8px 10px; border-radius: var(--radius-sm, 6px);
   }
+  /* F2: KB 时效提醒条 (黄点警示样式, 复用 --warn 变量) */
+  .kb-stale-bar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-size: 12.5px; color: var(--warn); background: var(--warn-dim);
+    border: 1px solid var(--warn);
+    padding: 8px 12px; border-radius: var(--radius-sm, 6px); margin-bottom: 12px;
+  }
+  .kb-stale-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }
+  .kb-stale-text { flex: 1; min-width: 200px; }
+  /* F4: KB 冲突裁决 (新 vs 旧 两栏对比) */
+  .conflict-item {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius-sm, 6px); padding: 10px 12px; margin-bottom: 8px;
+  }
+  .conflict-cols { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+  .conflict-col {
+    flex: 1; min-width: 220px; background: var(--surface-2, var(--bg));
+    border-radius: var(--radius-sm, 6px); padding: 8px 10px; font-size: 12px;
+  }
+  .conflict-col-tag { font-size: 11px; font-weight: 600; color: var(--text-3); margin-bottom: 4px; }
+  .conflict-col .kb-a { padding-right: 0; }
+  .conflict-sim { font-size: 11px; color: var(--text-3); }
   .flow-item {
     display: flex; align-items: center; gap: 8px; padding: 3px 0;
     font-size: 12px; color: var(--text-2);

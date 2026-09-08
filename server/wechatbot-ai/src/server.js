@@ -476,6 +476,22 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
       return res.status(400).json({ success: false, error: "phone 必须是字符串" });
     }
 
+    // 专业版门禁 (老板 9/8 拍板: 快递查询是 pro/unl 专属, std/trial 不带)。
+    // 客户端已有一道本地门禁, 这里是纵深防御 —— 防止旧包/改包绕过客户端直接打接口白嫖付费额度。
+    // 判档口径与 quota.js 保持一致: plan 含 unl 或 pro 放行, 其余一律拒绝。
+    // getUserPlanActive 带 60s 内存缓存, 常态零额外开销; auth 不可达时它兜底 'std' → 拒绝(安全侧)。
+    const _tk = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+    const _pa = await getUserPlanActive(req.user.user_id, _tk);
+    const _plan = String(_pa.plan || "std").toLowerCase();
+    if (!_plan.includes("unl") && !_plan.includes("pro")) {
+      console.warn(`[EXPRESS] plan_gated user=${req.user.user_id} plan=${_plan} num=${maskedNum}`);
+      return res.status(403).json({
+        success: false,
+        error: "express_plan_required",
+        message: "物流查询为专业版功能",
+      });
+    }
+
     const key = process.env.KUAIDI100_KEY;
     const customer = process.env.KUAIDI100_CUSTOMER;
     if (!key || !customer) {

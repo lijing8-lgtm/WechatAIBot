@@ -342,6 +342,14 @@ pub fn media_send_suggest_desc(source_ref: &str) -> Result<String, String> {
 /// A33 发送末闸: watcher 步骤9.5 发送前强制校验 — 相对路径必须是发送库在册素材。
 /// 学习库 data/media/ 的任何路径在这里都过不去 (物理隔绝的最后一道)。
 pub fn is_sendable_ref(rel: &str) -> bool {
+    // 表情包放行 (老板 9/8 拍板): 仅放行 stickers/ 子目录下在册的 kind=sticker 条目;
+    // A33 双库铁律不变 — 其它一切学习库路径 (资料/图片) 仍然一律拦截
+    if rel.starts_with("data/media/stickers/") && !rel.contains("..") {
+        let idx = MEDIA_INDEX.read();
+        return idx.items.iter().any(|i| {
+            i.kind == "sticker" && i.source_ref.splitn(2, ':').nth(1) == Some(rel)
+        });
+    }
     if !rel.starts_with(SEND_ROOT) {
         return false;
     }
@@ -359,7 +367,8 @@ pub fn media_get(source_ref: &str) -> Option<MediaItem> {
 }
 
 /// 上传素材: 复制 + OCR/extract + LLM 总结 → auto KB
-pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
+/// as_sticker (老板 9/8 拍板): 图片扩展 + true → kind=sticker, 只登记一句使用场景, 不学习
+pub fn media_upload(src_path: &str, as_sticker: bool) -> Result<MediaItem, String> {
     let src = Path::new(src_path);
     if !src.exists() { return Err(format!("file not found: {}", src_path)); }
 
@@ -370,7 +379,9 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
 
     let ext = src.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     // v3.1 老板 8/28 拍"完整全部执行并检验": 扩 docx/xlsx/pptx/mp4 等文件类型
+    // 表情包 (老板 9/8 拍板): 图片扩展 + as_sticker=true → kind=sticker, 独立子目录/前缀
     let (kind, subdir, src_prefix) = match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif" if as_sticker => ("sticker", "stickers", "sticker"),
         "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif" => ("image", "images", "image"),
         "txt" | "md" => ("txt", "files", "doc"),
         "pdf" => ("pdf", "files", "doc"),
@@ -396,6 +407,47 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
     std::fs::copy(src, &target_path).map_err(|e| format!("copy: {}", e))?;
     let rel_path = format!("data/media/{}/{}", subdir, filename);
     let source_ref = format!("{}:{}", src_prefix, rel_path);
+
+    // 表情包 (老板 9/8 拍板): 只登记 + 一句使用场景存 kb_q, 不学习/不抽卡/不占学习额度
+    if kind == "sticker" {
+        let fallback = Path::new(&filename).file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| filename.clone());
+        let scene = match image_to_text(&target_path) {
+            Ok(t) => {
+                let one: String = t.lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(30)
+                    .collect();
+                if one.is_empty() { fallback } else { one }
+            }
+            Err(e) => {
+                // A9 铁令精神: 场景识别失败静默降级, 文件名兜底, 不挡上传
+                crate::runtime_log::warn(&format!("[media] sticker 场景识别失败, 文件名兜底: {}", e));
+                fallback
+            }
+        };
+        let item = MediaItem {
+            source_ref: source_ref.clone(),
+            kind: kind.into(),
+            filename,
+            hash,
+            kb_q: scene.clone(),
+            kb_a: String::new(),
+            kb_keywords: vec![],
+            uploaded_at: now_unix(),
+            size,
+            file_missing: false,
+        };
+        MEDIA_INDEX.write().items.push(item.clone());
+        media_save()?;
+        crate::runtime_log::info(&format!("[media] sticker 上传 OK: {} (场景: {})", item.filename, scene));
+        return Ok(item);
+    }
 
     // OCR/extract 文本
     let text = match kind {
@@ -430,6 +482,7 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
         priority: 0,
         source: source_kind.to_string(),
         created_at: now_unix(),
+        checked_at: 0,
         source_ref: source_ref.clone(),
     };
 
@@ -494,6 +547,87 @@ pub fn media_delete(source_ref: &str) -> Result<(), String> {
     let _ = crate::semantic_cache::purge_by_source_ref(source_ref);
 
     Ok(())
+}
+
+// ====== 表情包拟人回复 (老板 9/8 拍板) ======
+// kind=sticker 条目存学习库 stickers/ 子目录, 只登记不学习;
+// 上传时 image_to_text 生成一句使用场景存 kb_q, 供 AI 挑选配发。
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StickerInfo {
+    pub name: String,
+    pub scene: String,
+    pub source_ref: String,
+}
+
+/// 全部表情包条目 (name=文件名, scene=使用场景)
+pub fn media_list_stickers() -> Vec<StickerInfo> {
+    MEDIA_INDEX.read().items.iter()
+        .filter(|i| i.kind == "sticker")
+        .map(|i| StickerInfo {
+            name: i.filename.clone(),
+            scene: i.kb_q.clone(),
+            source_ref: i.source_ref.clone(),
+        })
+        .collect()
+}
+
+/// 表情包开关 (config.json sticker_enabled, 默认 false); 读失败 = 关
+pub fn sticker_enabled() -> bool {
+    let path = crate::screenshot::data_path("config.json");
+    let s = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    serde_json::from_str::<serde_json::Value>(&s).ok()
+        .and_then(|v| v.get("sticker_enabled").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
+/// 写开关 (拿 config_write_lock 读-改-写, 同 fav_card 模式, 防 resize debounce 覆盖)
+pub fn set_sticker_enabled(enabled: bool) -> Result<(), String> {
+    let _guard = crate::auth::config_write_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
+    let mut v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
+    v["sticker_enabled"] = serde_json::Value::Bool(enabled);
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
+        .map_err(|e| format!("write config: {}", e))?;
+    crate::runtime_log::info(&format!("[media] 表情包开关已保存: enabled={}", enabled));
+    Ok(())
+}
+
+/// 按文件名 (或去扩展名) 找表情包的相对路径; 找不到 = None
+pub fn sticker_rel_path_by_name(name: &str) -> Option<String> {
+    let n = name.trim();
+    if n.is_empty() { return None; }
+    let idx = MEDIA_INDEX.read();
+    let found = idx.items.iter().find(|i| i.kind == "sticker" && i.filename == n)
+        .or_else(|| idx.items.iter().find(|i| {
+            i.kind == "sticker"
+                && Path::new(&i.filename).file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .as_deref() == Some(n)
+        }))?;
+    found.source_ref.splitn(2, ':').nth(1).map(|s| s.to_string())
+}
+
+/// AI prompt 注入块: 开关关 / 库为空 / 读失败 → None (完全不注入, 静默降级)
+pub fn sticker_prompt_block() -> Option<String> {
+    if !sticker_enabled() { return None; }
+    let stickers = media_list_stickers();
+    if stickers.is_empty() { return None; }
+    let list = stickers.iter()
+        .map(|s| format!("{}: {}", s.name, if s.scene.is_empty() { "(无说明)" } else { s.scene.as_str() }))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(format!(
+        "\n\n[表情包] 你有这些表情包可用(名称: 使用场景): {}\n\
+         若想配一张表情包, 在回复最后一行单独输出 [表情]文件名。最多一张; 多数回复不发; 对方明确开玩笑/感谢/夸你时可发。\n",
+        list
+    ))
 }
 
 // ====== 工具 ======
