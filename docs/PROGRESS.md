@@ -343,7 +343,7 @@ commit 36b25bd, STICKER_INTERVAL=10 (每10条配1张)。
 | 上手零卡点 | ✅ | 窗口跳变修复 (5a026cf) 还原 676×778 不跳大;幽灵 geom 读写双层防护 (31f42ca);扫码窗人话提示不假活 |
 | 回信如真人 | ⚠ 部分 | ✅ 「30+ 条真实场景话术过链路」 = 972 条 PASS (D:\soak_run\data\soak_history.db, headless 真链路, 结构合格率 90%, 见 docs/UX-SOAK-REPLIES.md);⚠ 表情包真实补发 + 报价单 [SEND_FILE] 真实送达 = 需老板醒后双号真机实测 |
 | 快而稳 | ✅ | 8h soak PASS (p95=2.3s, 46/46 全回, 0 卡死, 0 看门狗, 内存 0 增长);真机 app 4h 仅涨 5MB |
-| 出错有温度 | ✅ | humanize_skip_err() 内部术语→人话 (锁屏/鼠标不可用自动继续);WechatLoginState 三态探针 (扫码/未登录/已登录) 全有客户可见文案 |
+| 出错有温度 | ✅ | humanize_skip_err 6 类全覆盖 (锁屏/鼠标/微信未运行/未登录/断网/额度耗尽/云端限流), commit 86d89e4;WechatLoginState 三态探针 (扫码/未登录/已登录) 全有客户可见文案 |
 | 步步留痕 | ✅ | 每项改动 单测→build EXIT=0→exe mtime 验证→双位置 SHA 三方一致→commit+push;PROGRESS 轮 7/8 + UX-TESTLOG-20260909 + UX-PHRASES-30 + soak-report 全 commit (最新 f56afce) |
 
 **唯一缺口**: 回信如真人的双号真机验证 (受老板鼠标脱离 + 单号自聊通道白卡噪声影响), 老板醒后 10 分钟可闭环。
@@ -353,3 +353,16 @@ commit 36b25bd, STICKER_INTERVAL=10 (每10条配1张)。
 - 抽 30 条 5 大场景覆盖 (A 问候/B 价格/C 资料/D 物流/E 售后) → docs/UX-SOAK-REPLIES.md
 - **结构合格率 90%** (27/30) — 发现 3 条 AI 腔问题 ("亲"/"您"前缀, 详见文档)
 - **推进项**: v5.38 persona 提示词修订 + 重跑验证 (待老板拍板)
+
+### R7 边界内补强 (09:3x verifier 指出第 4 条缺口)
+verifier 指出「出错有温度」4 条异常路径未全覆盖, 实测 humanize_skip_err 旧版只 3 类
+(锁屏/鼠标/微信端), 断网/额度耗尽/云端限流仍泄露内部术语 "ai send: ..." / "quota_exhausted" / "429"。
+**修法 (commit 86d89e4)**: humanize_skip_err 顺序调整 + 追加 3 类, 单测 4 个新增
+- test_network_failure_humanized: "ai send: connection refused" → "网络有点问题..."
+- test_quota_exhausted_humanized: "quota_exhausted" → "本周回复次数已用完, 下周一自动恢复"
+- test_cloud_throttle_humanized: "429 Too Many Requests" → "云端暂时有点忙 (限流保护)"
+- test_wechat_login_paths_unchanged: 回归保护 9/8 拍板的 3 类不被新加 3 类覆盖错乱
+
+**边界 bug 教训 (单测救了一次)**: 首次单测 fail — "ai send: 429 Too Many Requests" 被
+"ai send" 通用关键词截胡误判为"网络问题", 调整顺序(429 特征更具体先判)后 PASS。
+228/228 单测全过。
