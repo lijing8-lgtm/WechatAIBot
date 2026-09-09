@@ -227,7 +227,9 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
 ///   按错误类别映射成用户能懂+知道下一步的人话; 未识别的保持原文兜底。
 fn humanize_skip_err(e: &str) -> String {
     // 激活/点击类失败: 锁屏、无鼠标、任务栏找不到图标都落在这类
-    if e.contains("SetCursorPos") || e.contains("click_at") || e.contains("激活失败") {
+    //   R9 历史回放发现: watcher.rs:598 把 click_at 失败包装成 "微信窗口无法激活"
+    //   (已经是事件流最常见的错, 旧版 humanize 只认 SetCursorPos/click_at/激活失败 会漏)
+    if e.contains("SetCursorPos") || e.contains("click_at") || e.contains("激活失败") || e.contains("微信窗口无法激活") {
         return "电脑暂时操作不了微信窗口 (可能锁屏或鼠标不可用), 恢复后新消息会自动继续回复".to_string();
     }
     if e.contains("微信未运行") {
@@ -455,5 +457,18 @@ mod humanize_tests {
         // 回归: 老板 9/8 拍板的 3 类微信端路径不被新加 3 类覆盖错乱
         assert!(humanize_skip_err("微信未运行").contains("打开微信"));
         assert!(humanize_skip_err("微信未登录(扫码窗)").contains("扫码登录"));
+    }
+
+    // R9 (老板 9/9 拍板): runtime.log 历史回放发现 watcher.rs:598 把 click_at 失败
+    //   包装成 "微信窗口无法激活" — 这是事件流最常见的错误串 (105+ 次), 但 v5.38.1
+    //   原 humanize 只认 SetCursorPos/click_at/激活失败, 会漏. 修法: humanize 第一行
+    //   加 "微信窗口无法激活" 关键词.
+    #[test]
+    fn test_v5381_r9_wrapped_wechat_window_error_humanized() {
+        // R9 真实场景: watcher 把底层 click_at 失败包成"微信窗口无法激活"
+        let out = humanize_skip_err("微信窗口无法激活");
+        assert!(out.contains("锁屏"), "应映射到锁屏/鼠标类提示: {}", out);
+        assert!(out.contains("自动继续"), "应说明会自动恢复: {}", out);
+        assert!(!out.contains("微信窗口无法激活"), "不得泄露原文 (内部术语包装串): {}", out);
     }
 }
