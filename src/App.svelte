@@ -125,33 +125,38 @@
     !running ? "已停止 — 点「开始运行」让 AI 上岗"
     : !wechatOk ? "运行中 · 微信离线 — 请打开微信并登录"
     : bossNeededCount > 0 ? `运行中 · 有 ${bossNeededCount} 条消息需人工处理`
-    : "运行中 · 微信在线, 正在监听新消息"
+    : "运行中 · 微信在线, 等待新消息"
   );
   const bannerKind = $derived(!running ? "idle" : (!wechatOk || bossNeededCount > 0) ? "warn" : "success");
   // 待办: 群聊昵称没配 → 群消息被跳过 (可操作: 直达群聊@设置)
+  // 老板 9/10: 点"跳过" = 本次运行不再提示 (重启复位; 只是不想现在配, 不代表永远不配)
+  let groupNicknameSkipped = $state(false);
   const needGroupNickname = $derived(running && !String(myNickname || "").trim());
   // 老板 9/10 定稿: 统一待办区 — 只列"需要老板动手的事", 红(立刻)在上黄(注意)在下; 没有事整块消失
   //   触发源: 需人工计数 / 微信离线 / 账号到期≤3天 / 额度将尽(≤10% 或云端 warn)·已用完 / 群昵称未配
   //   正常收发/跳过等日常事件永不进待办 (只进下方处理记录)
   const todoList = $derived.by(() => {
     const list = [];
-    if (bossNeededCount > 0) list.push({ level: "red", text: `需人工 ${bossNeededCount} 条 — AI 拿不准, 等你接手`, btn: "", act: "" });
-    if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btn: "", act: "" });
+    if (bossNeededCount > 0) list.push({ level: "red", text: `需人工 ${bossNeededCount} 条 — AI 拿不准, 等你接手`, btns: [] });
+    if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btns: [] });
     if (licenseActive && account && typeof account.days_left === "number" && account.days_left <= 3) {
       list.push({
         level: "yellow",
         text: account.days_left === 0 ? "账号今日到期, 到期后回退体验版" : `账号 ${account.days_left} 天后到期, 到期后回退体验版`,
-        btn: "续费", act: "plans",
+        btns: [{ label: "续费", act: "plans", primary: true }],
       });
     }
     if (quota) {
       if (quota.state === "blocked") {
-        list.push({ level: "yellow", text: "本周额度已用完, 已临时转知识库直答 (客户提问照常回答)", btn: "升级", act: "plans" });
+        list.push({ level: "yellow", text: "本周额度已用完, 已临时转知识库直答 (客户提问照常回答)", btns: [{ label: "升级", act: "plans", primary: true }] });
       } else if (quota.state === "warn" || (quota.week_cap && quota.week_left / quota.week_cap <= 0.1)) {
-        list.push({ level: "yellow", text: `本周额度仅剩 ${quota.week_left} 条 (共 ${quota.week_cap})`, btn: "升级", act: "plans" });
+        list.push({ level: "yellow", text: `本周额度仅剩 ${quota.week_left} 条 (共 ${quota.week_cap})`, btns: [{ label: "升级", act: "plans", primary: true }] });
       }
     }
-    if (needGroupNickname) list.push({ level: "yellow", text: "群聊未配置我的昵称, 群消息会被跳过", btn: "去设置", act: "group" });
+    if (needGroupNickname && !groupNicknameSkipped) list.push({
+      level: "yellow", text: "群聊未配置我的昵称, 群消息会被跳过",
+      btns: [{ label: "去设置", act: "group", primary: true }, { label: "跳过", act: "skip_nick", primary: false }],
+    });
     return list;
   });
   // 统计卡"平均速度": ms ≥1000 换算成秒 (老板 9/10: 通俗, 商家看"1.8秒"不看"1800ms")
@@ -160,6 +165,7 @@
   function todoAction(act) {
     if (act === "plans") page = "plans";
     else if (act === "group") { page = "whitelist"; listsTab = "group"; }
+    else if (act === "skip_nick") groupNicknameSkipped = true;
   }
   let personas = $state([]);
   // v5.6.0 (9/6 老板反馈): 通用接待人设的对话示例 (从 personas 派生, 默认无示例时为空)
@@ -2278,9 +2284,9 @@
           {#each todoList as t}
             <div class="todo-banner" class:red={t.level === "red"}>
               <span>{t.text}</span>
-              {#if t.btn}
-                <button class="btn btn-sm" class:btn-primary={t.level !== "red"} onclick={() => todoAction(t.act)}>{t.btn}</button>
-              {/if}
+              {#each (t.btns || []) as b}
+                <button class="btn btn-sm" class:btn-primary={b.primary} onclick={() => todoAction(b.act)}>{b.label}</button>
+              {/each}
             </div>
           {/each}
         </div>
