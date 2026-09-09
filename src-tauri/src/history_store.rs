@@ -660,9 +660,10 @@ mod tests {
         // 5 分钟窗内: 刚发的命中 → 是复读
         let recent = s.load_recent_sent_bubbles_since("李女士", 300).unwrap();
         assert!(HistoryStore::is_echo(&recent, "在的 有啥事说哈"), "窗内应命中复读");
-        // 1 秒窗: 刚发的超出 1s 窗 → 不算 (时间过滤生效)
+        // 1 秒窗: 等条目龄 >1s 后再查 → 时间过滤把它排除 (真实验证 created_at 过滤生效)
+        std::thread::sleep(std::time::Duration::from_millis(1200));
         let recent_1s = s.load_recent_sent_bubbles_since("李女士", 1).unwrap();
-        assert!(!HistoryStore::is_echo(&recent_1s, "在的 有啥事说哈"), "1s 窗不应命中");
+        assert!(!HistoryStore::is_echo(&recent_1s, "在的 有啥事说哈"), "条目龄超 1s 窗不应命中");
         // 别的 chat 隔离
         let other = s.load_recent_sent_bubbles_since("王先生", 300).unwrap();
         assert!(!HistoryStore::is_echo(&other, "在的 有啥事说哈"));
