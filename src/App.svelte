@@ -103,6 +103,25 @@
       default: return "";
     }
   }
+  // 老板 9/10 拍板"运行总览重新设计": 过程态折叠 — 一次消息处理只留最终结果 (回复/跳过/需人工),
+  // 中间的 等待/收到/识别/思考 刷屏全部吞掉; 若最新一条还是过程态, 保留它当"正在处理"活标记
+  const PROCESS_STAGES = ["Waiting", "MessageReceived", "ScreenReading", "AiThinking"];
+  const flowVisible = $derived.by(() => {
+    const done = flow.filter((ev) => !PROCESS_STAGES.includes(ev.stage));
+    const latest = flow[0];
+    if (latest && PROCESS_STAGES.includes(latest.stage)) return [latest, ...done];
+    return done;
+  });
+  // 状态横幅语义化: 运行/微信/需人工 三态, 不再拿流水文本当大标题 (老板 9/10: 顶部大卡显示"跳过"=噪音)
+  const bannerText = $derived(
+    !running ? "已停止 — 点「开始运行」让 AI 上岗"
+    : !wechatOk ? "运行中 · 微信离线 — 请打开微信并登录"
+    : bossNeededCount > 0 ? `运行中 · 有 ${bossNeededCount} 条消息需人工处理`
+    : "运行中 · 微信在线, 正在监听新消息"
+  );
+  const bannerKind = $derived(!running ? "idle" : (!wechatOk || bossNeededCount > 0) ? "warn" : "success");
+  // 待办: 群聊昵称没配 → 群消息被跳过 (可操作: 直达群聊@设置)
+  const needGroupNickname = $derived(running && !String(myNickname || "").trim());
   let personas = $state([]);
   // v5.6.0 (9/6 老板反馈): 通用接待人设的对话示例 (从 personas 派生, 默认无示例时为空)
   let weikeGenericExamples = $derived.by(() => {
@@ -2214,15 +2233,24 @@
         {/if}
       {/if}
 
-      <div class="status-banner" class:kind={statusKind}>
-        <span class="status-dot" class:kind={statusKind}></span>
-        <span class="status-text">{statusText}</span>
+      <!-- 老板 9/10 拍板重构: 状态横幅 = 运行 + 微信 + 额度 三合一 (原来流水文本当大标题, 额度/微信在页面 3 处重复)
+           注: 原 class:kind={x} 是 Svelte 误用 (只加 "kind" 类, kind-* CSS 从未生效), 改为真类名拼接 -->
+      <div class="status-banner" class:kind={bannerKind}>
+        <span class="status-dot kind-{bannerKind}"></span>
+        <span class="status-text">{bannerText}</span>
+        {#if quota}
+          <button class="quota-chip" onclick={openQuotaDetail} title="点开查看额度详情">
+            {quota.tier} · 剩 {quota.week_cap ? quota.week_left : "∞"} 条
+          </button>
+        {/if}
       </div>
-      {#if quota}
-        <button class="quota-btn" onclick={openQuotaDetail} title="点开查看额度详情">
-          <span class="quota-btn-dot"></span>额度 · {quota.tier}
-          <span class="quota-btn-sub">本周剩余 {quota.week_left} 条</span>
-        </button>
+
+      <!-- 待办条: 只在有"要老板处理的事"时出现, 且给出直达入口 (原群昵称提示混在事件流里, 无处可点) -->
+      {#if needGroupNickname}
+        <div class="todo-banner">
+          <span>群聊未配置我的昵称 — 群里 @ 我的消息会被跳过</span>
+          <button class="btn btn-primary btn-sm" onclick={() => { page = "whitelist"; listsTab = "group"; }}>去设置</button>
+        </div>
       {/if}
 
       {#if quotaDetailOpen}
@@ -2287,41 +2315,35 @@
         </button>
       </div>
 
-      <!-- A41 (老板 9/5 拍板): 今日累计数字面板 — 商家第一眼看到的"AI 今天帮我干了多少活" -->
+      <!-- 老板 9/10 拍板重构: 5 卡并 3 卡 (今日回复与底部条重复; "AI 智能回复/秒答"降为小字分解) -->
       <div class="today-cards">
         <div class="tcard">
           <div class="tcard-num">{stats.today.replies || 0}</div>
           <div class="tcard-label">今日回复</div>
-        </div>
-        <div class="tcard">
-          <div class="tcard-num">{stats.today.llm_replies || 0}</div>
-          <div class="tcard-label">AI 智能回复</div>
-        </div>
-        <div class="tcard">
-          <div class="tcard-num">{(stats.today.kb_hits || 0) + (stats.today.cache_hits || 0)}</div>
-          <div class="tcard-label">秒答 (知识库/缓存)</div>
+          <div class="tcard-sub">AI 智能回复 {stats.today.llm_replies || 0} · 秒答 {(stats.today.kb_hits || 0) + (stats.today.cache_hits || 0)}</div>
         </div>
         <div class="tcard">
           <div class="tcard-num">{(stats.today.hit_rate || 0).toFixed(0)}<span class="tcard-unit">%</span></div>
           <div class="tcard-label">命中率</div>
+          <div class="tcard-sub">知识库 / 缓存直答占比</div>
         </div>
         <div class="tcard">
           <div class="tcard-num">{stats.today.avg_latency_ms || 0}<span class="tcard-unit">ms</span></div>
           <div class="tcard-label">平均耗时</div>
+          <div class="tcard-sub">AI 生成一条回复用时</div>
         </div>
       </div>
 
-      <!-- 实时事件流 (主区, 占视觉中心) -->
+      <!-- 实时事件流 → 处理动态 (老板 9/10: 过程刷屏读不过来, 一次消息只留一条结果; 进行中显示活标记) -->
       <div class="flow flow-main">
-        <div class="section-title">实时事件流</div>
-        {#if flow.length === 0}
-          <div class="empty">等待消息... 收到消息后自动回复会实时显示在这里</div>
+        <div class="section-title">处理动态</div>
+        {#if flowVisible.length === 0}
+          <div class="empty">等待消息... 收到消息后, 每条的处理结果会显示在这里</div>
         {:else}
-          {#each flow as ev (ev._id)}
+          {#each flowVisible as ev (ev._id)}
             <div class="flow-item">
               <span class="flow-time">{ev.time}</span>
               <span class="flow-dot" class:kind={ev.kind}></span>
-              <!-- 老板 8/28 07:12+ 拍板: 阶段标签 + 联系人 (chat 非空时高亮) -->
               <span class="flow-stage">{stageLabel(ev.stage)}</span>
               {#if ev.chat}
                 <span class="flow-chat">[{ev.chat}]</span>
@@ -2339,14 +2361,10 @@
         </div>
       {/if}
 
-      <!-- A30-6 计量: 老板 9/3 拍板"用户用不着看" — UI 撤除, 数据仍记 stats.json 供开发侧对账 -->
-
-      <!-- v3.1 老板 8/28 拍"完整全部执行并检验": 联系人会话画像 -->
-      <div class="flow flow-profile">
-        <div class="section-title">联系人画像 <span class="profile-count">({profiles.length})</span></div>
-        {#if profiles.length === 0}
-          <div class="empty">暂无画像。开始聊天后 AI 会自动生成 (聊 5/10/20 轮触发刷新)</div>
-        {:else}
+      <!-- v3.1 联系人会话画像 — 老板 9/10: 空态别占一大块, 有数据才出卡 -->
+      {#if profiles.length > 0}
+        <div class="flow flow-profile">
+          <div class="section-title">联系人画像 <span class="profile-count">({profiles.length})</span></div>
           {#each profiles.slice(0, 8) as p (p.chat_id)}
             <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profile || ""; profileNote = ""; }}>
               <div class="profile-info">
@@ -2365,27 +2383,10 @@
               {/if}
             </div>
           {/each}
-        {/if}
-      </div>
-
-      <!-- 底部状态条 (对标 .NET 8/23 WinForms 状态栏) -->
-      <div class="status-bar">
-        {#if bossNeededCount > 0}
-          <span class="status-bar-item boss-flag">需人工 {bossNeededCount}</span>
-          <span class="status-bar-sep">|</span>
-        {/if}
-        <span class="status-bar-item"><span class="dot" class:ok={wechatOk} class:off={!wechatOk}></span>微信{wechatOk ? '在线' : '离线'}</span>
-        <span class="status-bar-sep">|</span>
-        <span class="status-bar-item">名单 {whitelist.length}</span>
-        <span class="status-bar-sep">|</span>
-        <span class="status-bar-item">黑名单 {blacklist.length}</span>
-        <span class="status-bar-sep">|</span>
-        <span class="status-bar-item">今日触发 {stats.today.fires || 0}</span>
-        <span class="status-bar-sep">|</span>
-        <span class="status-bar-item">今日回复 {stats.today.replies || 0}</span>
-        <span class="status-bar-sep">|</span>
-        <span class="status-bar-item">命中 {(stats.today.hit_rate || 0).toFixed(0)}%</span>
-      </div>
+        </div>
+      {:else}
+        <div class="home-hintline">联系人画像会在聊天后自动生成 (每 5/10/20 轮刷新), 到时显示在这里</div>
+      {/if}
     </section>
 
   {:else if page === "contacts"}
@@ -4788,6 +4789,27 @@
   .tcard-num { font-size: 20px; font-weight: 700; color: var(--text); line-height: 1.2; }
   .tcard-unit { font-size: 11px; font-weight: 500; color: var(--text-3); margin-left: 1px; }
   .tcard-label { font-size: 10px; color: var(--text-3); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 老板 9/10 重构: 卡内小字分解 (原独立卡片降级), 减卡片数不减信息 */
+  .tcard-sub { font-size: 10px; color: var(--text-3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* 老板 9/10 重构: 状态横幅右侧额度芯片 (替代原独立 quota-btn 大按钮) */
+  .quota-chip {
+    margin-left: auto; flex-shrink: 0;
+    border: 1px solid var(--border); background: var(--hover-bg); color: var(--text-2);
+    border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+  }
+  .quota-chip:hover { border-color: var(--primary); color: var(--primary); }
+
+  /* 老板 9/10 重构: 待办条 — 有事要老板处理时才出现, 带直达入口 */
+  .todo-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin: 8px 0 0; padding: 9px 14px;
+    background: var(--warn-dim, rgba(255,170,0,.08)); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+    border-radius: var(--radius-sm); font-size: 13px; color: var(--warn);
+  }
+
+  /* 老板 9/10 重构: 首页一行小注 (画像空态等), 替代整块 empty 卡 */
+  .home-hintline { font-size: 12px; color: var(--text-3); text-align: center; padding: 10px 0; }
 
   /* A41: KB 命中热力图 */
   .heat-list { display: flex; flex-direction: column; gap: 5px; }
