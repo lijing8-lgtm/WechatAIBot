@@ -184,9 +184,16 @@ axios.post = async (url, body) => {
   if (url.includes("do.html")) {
     const p = Object.fromEntries(new URLSearchParams(body));
     capturedFees.push({ tradeNo: p.trade_order_id, fee: p.total_fee });
-    return { data: { errcode: 0, url_qrcode: "mock://qr", url: "mock://pay", oderid: "MOCK" } };
+    return { data: { errcode: 0, url_qrcode: "https://api.xunhupay.com/payments/wechat/qrcode_v3?id=TEST", url: "mock://pay", oderid: "MOCK" } };
   }
   return { data: { errcode: 1, errmsg: "unexpected url " + url } };
+};
+// M3b: 二维码内联 — mock 图片下载 (302 跟随后 image/png)
+axios.get = async (url) => {
+  if (/qrcode_v3\?id=TEST/.test(url)) {
+    return { headers: { "content-type": "image/png" }, data: Buffer.from("fake-png-bytes") };
+  }
+  throw new Error("unexpected axios.get " + url);
 };
 
 // ---------- 起服务 ----------
@@ -262,6 +269,7 @@ setTimeout(async () => {
     const j = JSON.parse((await req("POST", "/api/payment/create-order", { plan: "pro_yearly" }, TOKEN)).text);
     assert.strictEqual(j.code, 0);
     tradeNo = j.data.trade_no;
+    assert.ok(j.data.url_qrcode.startsWith("data:image/png;base64,"), "M3b 二维码必须内联为 data URL (CSP img-src 白名单无虎皮椒域名, 外链图 webview 必裂): " + String(j.data.url_qrcode).slice(0, 60));
     assert.strictEqual(j.data.quote.action, "upgrade");
     const order = DB.Orders.find((o) => o.HupijiaoTradeNo === tradeNo);
     assert.ok(order.Amount > 1020 && order.Amount < 1038, `Orders.Amount=${order.Amount} 应为抵扣价`);

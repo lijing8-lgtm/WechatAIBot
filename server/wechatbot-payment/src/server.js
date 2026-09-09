@@ -140,8 +140,24 @@ async function hupijiaoCreateOrder(plan, tradeNo) {
   return r.data;
 }
 
-async function hupijiaoQuery(tradeNo) {
-  const params = {
+// M3b (9/10 二维码不显示根治): rc56 收紧 CSP 后 img-src 白名单无 api.xunhupay.com →
+// webview 拒载二维码图 → onerror 恒裂。服务端把二维码图拉下来转 data URL 回传
+// (data: 本就在 img-src 白名单), 客户端零改动; 拉图失败回退原链接 (不比现状差)。
+async function inlineQrDataUrl(url) {
+  try {
+    if (!url || !/^https:\/\//.test(url)) return url;
+    const r = await axios.get(url, { responseType: "arraybuffer", timeout: 8000, maxRedirects: 5 });
+    const ct = String((r.headers && r.headers["content-type"]) || "");
+    if (!/^image\//.test(ct)) return url;
+    const b64 = Buffer.from(r.data).toString("base64");
+    return `data:${ct.split(";")[0]};base64,${b64}`;
+  } catch (e) {
+    console.warn("[CREATE-ORDER] 二维码内联失败, 回退原链接:", e.message);
+    return url;
+  }
+}
+
+async function hupijiaoQuery(tradeNo) {  const params = {
     appid: HUPIJIAO_APP_ID,
     trade_order_id: tradeNo,
     time: Math.floor(Date.now() / 1000).toString(),
@@ -399,7 +415,8 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
     res.json(ok({
       trade_no: tradeNo,
       plan: planObj,
-      url_qrcode: result.url_qrcode,
+      // M3b: 二维码转 data URL 直出 (CSP img-src 白名单无虎皮椒域名, 外链图 webview 必裂)
+      url_qrcode: await inlineQrDataUrl(result.url_qrcode),
       url: result.url,
       oderid: result.oderid,
       // M3: 报价随单返回, 客户端支付弹窗显示"抵扣¥X, 实付¥Y"
