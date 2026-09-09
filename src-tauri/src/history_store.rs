@@ -216,6 +216,38 @@ impl HistoryStore {
         Ok(out)
     }
 
+    /// v5.38.6 (老板 9/10 目标① 防复读): 该 chat 最近 max_age_secs 内已发送气泡 (新→旧)。
+    ///   created_at 是 chrono rfc3339 (UTC 带毫秒+T), SQLite 字符串时区比较不可靠 → Rust 侧解析过滤。
+    pub fn load_recent_sent_bubbles_since(&self, chat_title: &str, max_age_secs: i64) -> Result<Vec<String>, String> {
+        let conn = self.connect()?;
+        let key = format!("sent_bubble::{}", chat_title);
+        let mut stmt = conn
+            .prepare("SELECT user_msg, created_at FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 8")
+            .map_err(|e| format!("prepare 失败: {}", e))?;
+        let rows = stmt
+            .query_map(params![key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| format!("读 sent bubble 失败: {}", e))?;
+        let cutoff = chrono::Utc::now() - chrono::Duration::seconds(max_age_secs);
+        let mut out = Vec::new();
+        for r in rows {
+            let (msg, at) = r.map_err(|e| format!("row 解析失败: {}", e))?;
+            let fresh = chrono::DateTime::parse_from_rfc3339(&at)
+                .map(|t| t.with_timezone(&chrono::Utc) >= cutoff)
+                .unwrap_or(false);
+            if fresh {
+                out.push(msg);
+            }
+        }
+        Ok(out)
+    }
+
+    /// v5.38.6 回声闸判据 (纯函数可单测): 拟发气泡与窗口内已发任一条完全相同 → 复读
+    pub fn is_echo(recent: &[String], bubble: &str) -> bool {
+        recent.iter().any(|s| s == bubble)
+    }
+
     /// 老板 9/8 拍板 (收藏定位卡片 OCR 污染防线): 登记已发出的定位卡片
     ///   定位卡片发出后, 地址文本会留在聊天区 → 下轮 OCR 抓到 → AI 自己回自己
     ///   **独立 key sent_card::{chat}**, 不复用 sent_bubble (那个只留最近 8 条,
@@ -616,10 +648,33 @@ mod tests {
         std::fs::remove_dir(dir).ok();
     }
 
+    // v5.38.6 (老板 9/10 目标① 防复读): 时间窗回声闸 — 刚发的在窗内, 旧的/失败查询放行
+    #[test]
+    fn test_echo_gate_time_window() {
+        let dir = std::env::temp_dir().join("waib_test_echo");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_echo.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save_sent_bubble("李女士", "在的 有啥事说哈").unwrap();
+        // 5 分钟窗内: 刚发的命中 → 是复读
+        let recent = s.load_recent_sent_bubbles_since("李女士", 300).unwrap();
+        assert!(HistoryStore::is_echo(&recent, "在的 有啥事说哈"), "窗内应命中复读");
+        // 1 秒窗: 刚发的超出 1s 窗 → 不算 (时间过滤生效)
+        let recent_1s = s.load_recent_sent_bubbles_since("李女士", 1).unwrap();
+        assert!(!HistoryStore::is_echo(&recent_1s, "在的 有啥事说哈"), "1s 窗不应命中");
+        // 别的 chat 隔离
+        let other = s.load_recent_sent_bubbles_since("王先生", 300).unwrap();
+        assert!(!HistoryStore::is_echo(&other, "在的 有啥事说哈"));
+        // 纯函数: 空列表(查询失败兜底路径) 放行
+        assert!(!HistoryStore::is_echo(&[], "任意"));
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
     // A27: 逐气泡登记 — 两条气泡都存进去, OCR 比对能逐条取回
     #[test]
-    fn test_sent_bubbles_roundtrip() {
-        let dir = std::env::temp_dir().join("waib_test_bubble");
+    fn test_sent_bubbles_roundtrip() {        let dir = std::env::temp_dir().join("waib_test_bubble");
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("history_bubble.db");
         std::fs::remove_file(&path).ok();
