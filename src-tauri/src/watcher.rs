@@ -1478,6 +1478,16 @@ fn process_one_round(
         crate::runtime_log::warn("[watcher] 步骤9 FAIL: 回复内容为空");
         return Err("回复内容为空".to_string());
     }
+    // v5.38.4 (老板 9/9 拍板): release 版 info 是 no-op, 素材链路必须留 WARN 级可观测日志,
+    //   否则老板真机复测时无法判断"标记有没有被解析出来" (这次发字符串的排查就卡在这)
+    crate::runtime_log::warn(&format!(
+        "[watcher] 步骤9: 文字 {} 字, 素材 {} 个",
+        send_text.chars().count(),
+        media_refs.len()
+    ));
+    if media_refs.is_empty() && reply_text.contains("[SEND_") {
+        crate::runtime_log::warn("[watcher] 步骤9: 回复含素材标记但未解析出路径 (格式异常, 标记会随正文发出)");
+    }
     let bubbles = crate::reply_pace::split_bubbles(&send_text);
     // 首条延迟 = max(pace 打字延迟, 秒回禁令剩余额度 2000ms - 本轮已耗时)
     let elapsed_ms = round_start.elapsed().as_millis() as u64;
@@ -1589,7 +1599,12 @@ fn process_one_round(
         };
         match send_result {
             Ok(_) => {
-                crate::runtime_log::info(&format!("[watcher] 步骤9.5 OK: 已发素材 {} (走 {})", abs_path.display(), if is_image { "CF_BITMAP" } else { "CF_HDROP" }));
+                // v5.38.4 (老板 9/9 拍板): WARN 级 + 去掉内部机制名 (release 版 info 是 no-op)
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤9.5 OK: 已发送{} {}",
+                    if is_image { "图片" } else { "文件" },
+                    file_name
+                ));
                 if is_image {
                     STATUS.publish(
                         BotStage::ImageSent,
@@ -1744,10 +1759,22 @@ fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
         return String::new();
     }
 
-    // 合并 title 文字 (从左到右)
+    // 合并 title 文字 (从左到右) — 只并入与前一标题块紧邻的块
+    // 老板 9/9 拍板 (1): 右侧图标群 (免打扰铃铛 w-167 / 最小化 w-125 / 通话图标 w-137 / 箭头 w-115)
+    //   离标题尾巴 ~450px, 间距阈值 60px 天然把它们挡在外面。旧实现无条件拼接所有通过
+    //   X 过滤的块, OCR 把图标读成「目」「、」拼在标题尾部 (runtime.log 实锤 '李女士目、…')。
+    //   阈值 60px 远小于图标间距, 又远大于标题内字间距, 对窗口缩放/DPI 变化都稳。
+    const TITLE_BLOCK_MAX_GAP: i32 = 60;
     let mut sb = String::new();
+    let mut prev_right: Option<i32> = None;
     for b in &title_blocks {
+        if let Some(pr) = prev_right {
+            if b.x - pr > TITLE_BLOCK_MAX_GAP {
+                break; // 大间距 = 标题已结束, 后面是图标/其他区域, 不并入
+            }
+        }
         sb.push_str(&b.text);
+        prev_right = Some(b.x + b.w);
     }
     sb.trim().to_string()
 }
@@ -2220,6 +2247,48 @@ mod tests {
         let title = extract_chat_title(&nav_blocks, 15, w);
         assert_eq!(title, "家电生态圈10群(465)",
             "右侧窗口按钮 OCR 误识别的 '目'、'、' 必须被 X 过滤掉, 不应混入 chat_title");
+    }
+
+    /// 老板 9/9 拍板 (1): 块间距合并 — 右侧图标群即使通过了 X 过滤, 也因间距过大被丢弃
+    ///   实测 (微信 1073x849): 标题尾巴 x≈460, 右侧图标 906(铃铛)/936(通话)/948(最小化)/958(箭头)
+    ///   本测试用 w=1200 让图标全部通过 X 过滤 (x_right=1010), 单独验证间距规则
+    #[test]
+    fn test_extract_chat_title_gap_drops_right_icons() {
+        let w = 1200_i32;
+        let nav_blocks = vec![
+            line("李女士", 300, 30, 60, 20),  // 标题, 右边缘 360
+            line("目", 906, 30, 16, 20),      // 免打扰铃铛 OCR 误识别, 间距 546 > 60
+            line("、", 936, 30, 16, 20),      // 通话气泡图标, 同样超距
+            line("…", 958, 30, 16, 20),       // 下拉箭头
+        ];
+        let title = extract_chat_title(&nav_blocks, 15, w);
+        assert_eq!(title, "李女士", "右侧图标距标题 546px, 必须被间距规则丢弃");
+    }
+
+    /// 标题被 OCR 拆成多块 (字间距小) → 仍要完整合并, 不能误截断
+    #[test]
+    fn test_extract_chat_title_merges_tight_blocks() {
+        let w = 1200_i32;
+        let nav_blocks = vec![
+            line("金山闲置转让", 300, 30, 90, 20),  // 右边缘 390
+            line("便民群", 395, 30, 45, 20),        // 间距 5 ≤ 60 → 并入
+            line("(385)", 442, 30, 45, 20),         // 间距 2 → 并入
+        ];
+        let title = extract_chat_title(&nav_blocks, 15, w);
+        assert_eq!(title, "金山闲置转让便民群(385)");
+    }
+
+    /// 老板 9/9 实测的右侧图标位置必须落在 X 过滤之外 (常量回归护栏)
+    ///   微信 1073x849: 最左的右侧图标是免打扰铃铛 x=906
+    #[test]
+    fn test_chat_title_right_offset_covers_measured_icons() {
+        use crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET;
+        let w = 1073_i32;
+        assert!(
+            w - CHAT_TITLE_X_RIGHT_OFFSET <= 906,
+            "x_right={} 必须 ≤ 实测最左右侧图标 906, 否则 OCR 会把图标读成「目」「、」拼进标题",
+            w - CHAT_TITLE_X_RIGHT_OFFSET
+        );
     }
 
     // v5.33 (老板 9/1 10:34+ 拍 C): pipeline_reason_zh 单元测试

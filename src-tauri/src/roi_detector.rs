@@ -50,7 +50,10 @@ pub const NAV_BAR_TEXT_BOTTOM: i32 = 70;
 pub const CHAT_TITLE_Y_TOP: i32 = 15;
 pub const CHAT_TITLE_Y_BOTTOM: i32 = 60;
 pub const CHAT_TITLE_X_LEFT: i32 = 285;       // CHAT_LIST_WIDTH (280) + 5 padding, 跟窗口宽度无关
-pub const CHAT_TITLE_X_RIGHT_OFFSET: i32 = 110; // v5.40+ (老板 9/3 17:42+): 旧=2 → 110, 避开右侧 [×][□][─] 三图标 (实测约 90~110px), 否则 OCR 会把窗口按钮识别为字 (log 实锤 "群名(64)" 末尾多了 "目" 字)
+pub const CHAT_TITLE_X_RIGHT_OFFSET: i32 = 190; // v5.40+ (老板 9/3 17:42+): 旧=2 → 110 避右侧 [×][□][─]; v5.41 (老板 9/9 实测): 110 仍不够 → 190
+                                                // 9/9 截图量像素 (微信 1073x849): 免打扰铃铛 w-167 / 通话气泡图标 w-137 / 最小化 w-125 / 下拉箭头 w-115 全在 110 容差内
+                                                //   → OCR 读成「目」「、」拼在标题尾 (log 实锤 '李女士目、…'), 会话校验据此误判"会话切走"拦截发送
+                                                // 190 覆盖当前全部右侧图标; 与 extract_chat_title 的 60px 块间距合并双保险 (DPI/微信改版仍稳)
 
 /// ROI 检测最小窗口尺寸 (老板 8/27 02:11+ 拍板 P2: 800x600)
 /// 微信窗口小于这个尺寸 → 直接报错, 提示用户把窗口拉大到 ≥800x600

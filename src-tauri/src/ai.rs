@@ -43,28 +43,41 @@ pub struct AiReply {
 /// 解析 AI 回复中的 [SEND_FILE:path] / [SEND_IMAGE:path] 标记, 从文本剥离
 /// 返回 (干净文本, media_refs)
 /// 老板 8/27 17:14+ P0: watcher 发送链路调用 (素材发送之前无人执行, 素材功能瘫痪根因)
+/// 老板 9/9 拍板: 标记可与正文同行。实测 LLM 输出 "发张自拍哈 [SEND_IMAGE:...]" 这种内联形态,
+///   旧版只认独立成行的标记 → 标记没剥离、原样发给客户, 素材一个也没发出去
+///   (老板原话: "你发的图片, 文件, 全部就是这样一串, 根本没有真正发过去")
 pub fn extract_media_refs(reply: &str) -> (String, Vec<String>) {
     let mut refs = Vec::new();
-    let mut clean_lines = Vec::new();
-    for line in reply.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("[SEND_FILE:") {
-            let path = rest.trim_end_matches(']').trim();
-            if !path.is_empty() {
-                refs.push(path.to_string());
-                continue;
+    let mut clean = String::with_capacity(reply.len());
+    let mut rest = reply;
+    while let Some(start) = rest.find('[') {
+        let tail = &rest[start..];
+        let after = tail
+            .strip_prefix("[SEND_FILE:")
+            .or_else(|| tail.strip_prefix("[SEND_IMAGE:"));
+        match after.and_then(|a| a.find(']').map(|end| (&a[..end], &a[end + 1..]))) {
+            Some((path, remain)) if !path.trim().is_empty() => {
+                refs.push(path.trim().to_string());
+                clean.push_str(&rest[..start]);
+                rest = remain;
+            }
+            // 空路径 / 无闭合括号 → 不是标记, 原样保留, 不吞正文
+            _ => {
+                let ch = rest[start..].chars().next().unwrap_or('[');
+                clean.push_str(&rest[..start + ch.len_utf8()]);
+                rest = &rest[start + ch.len_utf8()..];
             }
         }
-        if let Some(rest) = trimmed.strip_prefix("[SEND_IMAGE:") {
-            let path = rest.trim_end_matches(']').trim();
-            if !path.is_empty() {
-                refs.push(path.to_string());
-                continue;
-            }
-        }
-        clean_lines.push(line.to_string());
     }
-    (clean_lines.join("\n").trim().to_string(), refs)
+    clean.push_str(rest);
+    // 标记独占一行时剥离后会留下空行/行尾空格, 收干净
+    let text = clean
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (text.trim().to_string(), refs)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -511,6 +524,7 @@ impl AiClient {
                 hint.push_str(&format!("- {}: {} → [{}:{}]\n", m.filename, m.kb_q, tag, rel));
             }
             hint.push_str("[发送规则]: 客户明确索要且上面有匹配 → 在回复最末尾原样追加对应方括号标记, 一行一个, 不要写在正文里。\n\
+                           标记必须单独占一行 (先换行再写标记), 绝对不能和正文挤在同一行。\n\
                            判断有没有只看上面的文件名: 客户要的资料名与任一文件名相同或明显指同一份 (如\"产品报价单\"=产品报价单.txt) → 必须发, 不要被别的知识库内容带偏、也不要反问。\n\
                            上面没有的资料一律不发, 回复: 目前没有这份资料, 我让老板补上。不追加标记。绝不编造路径。\n\
                            学习类资料(不在上表)任何时候都不发送。");
@@ -955,6 +969,37 @@ mod tests {
         let (text, refs) = extract_media_refs("[SEND_FILE:data/a.txt]\n正文继续");
         assert_eq!(text, "正文继续");
         assert_eq!(refs, vec!["data/a.txt"]);
+    }
+
+    #[test]
+    fn extract_media_refs_strips_inline_marker_same_line() {
+        // 老板 9/9 实测原句: 标记与正文同行 → 旧版整串发给客户
+        let (text, refs) = extract_media_refs("发张自拍哈 [SEND_IMAGE:data/media_send/images/自拍照.jpeg]");
+        assert_eq!(text, "发张自拍哈");
+        assert_eq!(refs, vec!["data/media_send/images/自拍照.jpeg"]);
+    }
+
+    #[test]
+    fn extract_media_refs_inline_mixed_with_standalone() {
+        let reply = "先看这个 [SEND_IMAGE:data/media_send/images/a.png]\n再看这份资料\n[SEND_FILE:data/media_send/files/b.pdf]";
+        let (text, refs) = extract_media_refs(reply);
+        assert_eq!(text, "先看这个\n再看这份资料");
+        assert_eq!(refs, vec!["data/media_send/images/a.png", "data/media_send/files/b.pdf"]);
+    }
+
+    #[test]
+    fn extract_media_refs_keeps_malformed_marker_as_text() {
+        // 无闭合括号 / 空路径 → 不当标记处理, 正文不丢
+        let (text, refs) = extract_media_refs("在的 [SEND_IMAGE:] 稍等 [SEND_FILE:data/x.txt");
+        assert_eq!(text, "在的 [SEND_IMAGE:] 稍等 [SEND_FILE:data/x.txt");
+        assert!(refs.is_empty());
+    }
+
+    #[test]
+    fn extract_media_refs_keeps_plain_bracket_text() {
+        let (text, refs) = extract_media_refs("价格[含税]是 100 元");
+        assert_eq!(text, "价格[含税]是 100 元");
+        assert!(refs.is_empty());
     }
 }
 
