@@ -133,8 +133,34 @@ pub fn since_bot_last_inject_ms() -> u32 {
     unsafe { GetTickCount() }.wrapping_sub(last)
 }
 
+// ===== v5.38.6 (老板 9/10 三报): 注入原语级前台闸 =====
+// 血证: 文字回复 TSF 失败 fallback 剪贴板 Ctrl+V + Enter 是全局注入, 中间数百 ms 窗口里
+// 老板 Alt+Tab 切到 ZCode → 位图/文字灌进 ZCode 输入框 + Enter 替提交 → ZCode 卡死 (二次实锤)。
+// 修法单一咽喉: prepare_wechat_foreground (所有发送/切换流程的必经门卫) 成功路径登记期望 hwnd;
+// send_paste/send_enter 原语执行前比对前台, 不符 → Err 宁可不发。把竞争窗口从数百 ms 压到微秒级。
+static EXPECTED_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 门卫成功后调用: 登记"接下来只允许往这个 hwnd 注入" (0 = 清除, 无闸)
+pub fn set_expected_foreground(hwnd: HWND) {
+    EXPECTED_HWND.store(hwnd.0 as usize, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn guard_expected_foreground() -> Result<(), String> {
+    let want = EXPECTED_HWND.load(std::sync::atomic::Ordering::Relaxed);
+    if want == 0 {
+        return Ok(()); // 未登记 (独立工具/旧调用) 不闸
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_invalid() && fg.0 as usize == want {
+        Ok(())
+    } else {
+        Err("前台窗口已切走, 宁可不发 (防止把消息/图片灌进其他程序)".to_string())
+    }
+}
+
 // 2) 真实键盘 Ctrl+V 粘贴 (SendInput)
 pub fn send_paste() -> Result<u32, String> {
+    guard_expected_foreground()?; // v5.38.6: 原语级前台闸 (老板切窗瞬间拒发, 根治灌 ZCode)
     unsafe {
         let mut inputs: [INPUT; 4] = std::mem::zeroed();
         // Ctrl down
@@ -175,6 +201,7 @@ pub fn send_paste() -> Result<u32, String> {
 
 // 3) 真实键盘 Enter
 pub fn send_enter() -> Result<u32, String> {
+    guard_expected_foreground()?; // v5.38.6: Enter 是全局最危险注入, 同闸
     unsafe {
         let mut inputs: [INPUT; 2] = std::mem::zeroed();
         inputs[0].r#type = INPUT_KEYBOARD;

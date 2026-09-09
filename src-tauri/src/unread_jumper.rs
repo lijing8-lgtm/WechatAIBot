@@ -131,16 +131,27 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     std::thread::sleep(std::time::Duration::from_millis(100));
 
     // 3) 角标检查 (恢复原状: 老板 8/25 拍板的 check_no_badge + 双模板路径)
-    //    我之前擅自去掉 check_no_badge 是错的 (铁律 1 违反, 老板已纠正)
-    //    当前 maxVal=0.9769 永远 > 0.95 → 永远判"无角标" → 永远不点 row1 (老板原话)
-    //    真因待查: 老板要求先测 (有角标 maxVal=? 无角标 maxVal=? 稳定性? 算法有无bug?)
+    //    v5.38.6 (老板 9/10 三报①): "绿圆无角标仍点 row1 → 当前联系人最新消息被跳过"。
+    //    一次截图判定易被瞬态污染 (红点渐隐动画 / hover 高亮 / 截图与双击竞态), 且 release
+    //    日志 info 级被静默无证据。修法: 判"有角标"后等 350ms 重截图重判, **两次都判有角标
+    //    才点 row1**; 灰区分数 (0.70~0.95) 走 WARN 留证据 (release 可见)。
     let cap = crate::capture::capture_window(hwnd)?;
     if check_no_badge(&cap) {
         crate::runtime_log::info("[jumper] 角标消失 (无未读), 等 500ms 让 caller 直接 OCR");
         std::thread::sleep(std::time::Duration::from_millis(500));
         return Ok(SwitchResult::NoBadge);
     }
-    crate::runtime_log::info("[jumper] 角标仍在 (有未读), 走硬编码点 row1");
+    // 第一次判"有角标" → 二次确认 (瞬态污染在这里被过滤)
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    let cap2 = crate::capture::capture_window(hwnd)?;
+    if check_no_badge(&cap2) {
+        crate::runtime_log::warn(
+            "[jumper] 二次确认翻案: 首判有角标, 350ms 后复查无角标 → 按无未读处理 (不点 row1)",
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        return Ok(SwitchResult::NoBadge);
+    }
+    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读), 走硬编码点 row1");
 
     // 4) 点 row1 (硬编码坐标)
     crate::runtime_log::info(&format!("[jumper] 硬编码点 row1 屏幕 ({},{})", row_x, row_y));
@@ -162,10 +173,14 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
     let w = cap.width as i32;
     let h = cap.height as i32;
 
-    // 老板 8/28 01:28+ "你检查": 每次检查存整张灰度图 (覆盖写), 定位红点真实坐标用
+    // 老板 8/28 01:28+ "你检查": 每次检查存整张灰度图, 定位红点真实坐标用
+    // v5.38.6: 交替写 _0/_1 两张 (单张覆盖 = 误判现场被下一次检查冲掉, 证据没了)
     {
+        static DBG_FLIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        let slot = DBG_FLIP.fetch_xor(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(full) = GrayImage::from_raw(w as u32, h as u32, cap.gray.to_vec()) {
-            let _ = full.save(crate::screenshot::data_path("debug_badge_full.png"));
+            let p = crate::screenshot::data_path(if slot == 0 { "debug_badge_full_0.png" } else { "debug_badge_full_1.png" });
+            let _ = full.save(p);
         }
     }
 
@@ -210,6 +225,15 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
     let score_no = score(no_badge_path.to_str().unwrap_or(""));
 
     let no_badge = score_no >= BADGE_MATCH_THRESHOLD;
+    // v5.38.6: 灰区证据日志 (release 只见 WARN; 低于阈值+0.05 = 判定不稳, 留分数供老板对图)
+    if score_no < BADGE_MATCH_THRESHOLD + 0.05 {
+        crate::runtime_log::warn(&format!(
+            "[jumper] 角标灰区: score={:.4} (阈值 {:.3}) → 判{}",
+            score_no,
+            BADGE_MATCH_THRESHOLD,
+            if no_badge { "无角标" } else { "有角标" }
+        ));
+    }
     crate::runtime_log::info(&format!(
         "[jumper] 角标检查 (绿圆模板): maxVal={:.4} (阈值 {:.3}) → {}",
         score_no, BADGE_MATCH_THRESHOLD,

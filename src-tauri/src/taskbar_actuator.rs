@@ -677,6 +677,9 @@ pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
 
 /// v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一状态门卫
 pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
+    // v5.38.6: 原语级前台闸登记 (send_paste/send_enter 执行前比对前台==此 hwnd)
+    //   放函数头一次覆盖所有成功路径 (已就绪快捷返回/缓存点击/局部重扫/原地重试/全扫兜底)
+    crate::input::set_expected_foreground(hwnd);
     if is_wechat_ready(hwnd) {
         runtime_log::info("[taskbar] 门卫: 微信已就绪, 跳过激活");
         return Ok(());

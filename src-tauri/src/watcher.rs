@@ -1923,20 +1923,31 @@ fn human_idle_ms() -> u32 {
     crate::input::system_idle_ms()
 }
 
+/// v5.38.6 (老板 9/10 三报②): 键鼠闸判据纯函数 (可单测)。
+///   bot 自己的 SendInput 会刷新系统"最后输入时间"(GetLastInputInfo 是系统级, 不分谁打的),
+///   旧判据 `since_self > 500ms` 在一轮处理的 OCR/LLM 等待期 (两次注入间隔 0.5~12s) 必然误判
+///   "老板在用电脑" → 每轮白挂 12s+, 老板"我没动鼠标它老说检测到"的实锤。
+///   新判据: 有最近输入 且 **那次输入不是 bot 注入的** —— bot 注入后 t 时刻查询时
+///   idle≈t 且 since_self≈t (两者同源), 只给 300ms 归零误差; 真人输入会落在 bot 上次注入
+///   之后 → idle < since_self, 差距立判。老板拍板优先级: AI 回复微信优先, 人工会给 AI 让路,
+///   交错瞬间 (老板刚动、bot 也刚注入) 按-bot-处理放行, 宁可少暂停不误停。
+fn is_human_recent(idle_ms: u32, since_self_ms: u32) -> bool {
+    const HUMAN_ACTIVE_WINDOW_MS: u32 = 12_000;
+    idle_ms < HUMAN_ACTIVE_WINDOW_MS && since_self_ms > idle_ms.saturating_add(300)
+}
+
 /// v5.38.5 (老板 9/9 拍板 P1-3): 键鼠活动闸门。
 ///   判据: 距"老板真操作"不足 12s → 挂起轮询 (2s 一次), 最长 180s;
 ///   超上限仍有人在用 → Err 交上层重触发 (消息不丢, 队列还在)。
-///   静默放行窗口: 距 bot 自己最后一次注入 ≤0.5s 的最后输入按"自己打的"处理, 不算老板。
+///   v5.38.6: 判据改 is_human_recent (排 bot 自注入污染, 见函数注释)。
 ///   自注入时间戳由 input.rs 最底层输入原语 (click_at/send_paste/send_enter) 统一刷新, 单一咽喉点。
 fn hold_for_human_activity(round_start: std::time::Instant) -> Result<(), String> {
-    const HUMAN_ACTIVE_WINDOW_MS: u32 = 12_000; // <12s 内有真人输入 → 挂起
-    const SELF_INJECT_MS: u32 = 500;            // bot 自己注入的宽限窗
-    const MAX_HOLD_MS: u64 = 180_000;           // 单轮最长等待 3 分钟
+    const MAX_HOLD_MS: u64 = 180_000; // 单轮最长等待 3 分钟
     let mut announced = false;
     loop {
         let idle = human_idle_ms();
         let since_self = crate::input::since_bot_last_inject_ms();
-        let human_recent = idle < HUMAN_ACTIVE_WINDOW_MS && since_self > SELF_INJECT_MS;
+        let human_recent = is_human_recent(idle, since_self);
         if !human_recent {
             if announced {
                 crate::runtime_log::warn("[watcher] 键鼠闸: 解除 (本轮已等待后放行, 继续发送)");
@@ -2252,6 +2263,31 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_is_human_recent_excludes_bot_injection() {
+        // 老板 9/10 实锤误判: bot 注入后 t 时刻查询, idle≈since_self≈t (同源) → 不是人
+        assert!(!is_human_recent(2_000, 2_000), "bot 注入后 2s 查询, 不算人工");
+        assert!(!is_human_recent(500, 500), "bot 注入后 0.5s 查询, 不算人工");
+        // 交错瞬间: 老板动了但 bot 注入更晚 → 按 bot 处理 (AI 优先, 老板让路拍板)
+        assert!(!is_human_recent(300, 300), "bot 刚注入刷新了系统时间, 放行");
+    }
+
+    #[test]
+    fn test_is_human_recent_detects_real_human() {
+        // 老板 5s 前动了鼠标, bot 上次注入是 120s 前 → 真人工, 暂停
+        assert!(is_human_recent(5_000, 120_000));
+        // 老板 1s 前动, bot 上次注入 30s 前 → 人工
+        assert!(is_human_recent(1_000, 30_000));
+    }
+
+    #[test]
+    fn test_is_human_recent_idle_window_and_overflow() {
+        // 空闲超 12s 窗口 → 放行 (不管 since_self)
+        assert!(!is_human_recent(20_000, 120_000));
+        // 查询失败 idle=u32::MAX → saturating_add 防溢出, 放行 (每条必回优先)
+        assert!(!is_human_recent(u32::MAX, 60_000));
+    }
 
     fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> OcrLine {
         OcrLine { text: text.to_string(), confidence: 0.9, x, y, w, h }
