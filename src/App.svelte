@@ -763,9 +763,12 @@
       planQuote = null;  // 报价失败 = 静默回退普通购买流程, 不拦老板
     }
   }
-  // 进套餐页 / 换选中套餐 / 登录态变化 → 重算报价 (服务端口径, 客户端不复制规则)
+  // 进套餐页: 套餐没拉到(启动时瞬态失败会永远卡"加载中") → 自动补拉; 同时刷新报价
   $effect(() => {
-    if (page === "plans" && authed && selectedPlan) refreshQuote();
+    if (page === "plans") {
+      if (plans.length === 0) loadPlans();
+      if (authed && selectedPlan) refreshQuote();
+    }
   });
   let orderResult = $state(null);           // {trade_no, url_qrcode, url}
   let showQrDialog = $state(false);
@@ -1062,19 +1065,21 @@
               }
             }
           } catch (_) {}
-          // 3) 查 license (双保险)
+          // 3) 查 license (双保险, 仅对新用户首单有意义 — 已有订阅者 lic+active 恒真,
+          //    老板 9/10 实证: 没付款 5 秒后被这条假报"支付成功"关弹窗。同 path 1 的到账判据)
           try {
             const rl = await invoke("pay_get_license");
             const lic = rl?.data?.license ?? rl?.license;
-            if (lic) {
+            if (lic && (changed || !baselineActive)) {
               try {
                 await invoke("license_refresh");
                 await refreshAccount();
-                if (account?.active) {
+                if (account?.active && (account?.plan !== baselinePlan || (account?.expires_at || "") !== baselineExpires)) {
                   payOrderStatus = "ACTIVATED";
                   clearInterval(qrTimer);
                   showQrDialog = false;
-                  authNote = "支付成功! 套餐已激活";
+                  authNote = baselineActive ? "支付成功! 套餐已续费/升级" : "支付成功! 套餐已激活";
+                  refreshQuote();
                   return;
                 }
               } catch (_) {}
@@ -3114,7 +3119,10 @@
         套餐按 <b>7 天循环</b> 自动释放周额度, 从你激活时刻起算 (不管周几)。额度只是 AI 智能回复的计数 — 知识库直接命中、话术兜底、寒暄短路由一律不扣条数。微信扫码支付, 完成后 1 分钟内到账, 无须重启。
       </p>
       {#if plans.length === 0}
-        <div class="empty">套餐加载中...</div>
+        <div class="empty">
+          套餐列表没拉到 (网络波动或启动期瞬态失败)
+          <button class="btn btn-sm" style="margin-left: 12px;" onclick={loadPlans}>重新加载</button>
+        </div>
       {:else}
         {@const byId = Object.fromEntries(plans.map(p => [p.id, p]))}
         {#if quota && quota.tier !== "无限版"}
