@@ -644,6 +644,17 @@ fn inject_style_rules(system: &mut String, chat_id: &str) {
            不要重复你上一条消息用的收尾方式; 多数回复直接以内容结尾, 不加语气词\n\
          - 好=价格表发您啦 看下哈  差=您好, 价格表已发您, 请查收。\n",
     );
+    // v5.38 (老板 9/9 拍板): soak R6 结构评分发现 3 条 AI 腔样本 (\"亲\" / \"您\" / \"您好\" 前缀)
+    //   27/30 通过率 90% → 目标 100%; LLM 默认中文客服腔自带这些前缀,
+    //   persona 文本里没有 → 必须在 system 注入层加硬约束才能堵住
+    //   实测样本: \"亲,这个可以有,回头我给您留一个~\" / \"您好,在的,您说的这个情况没问题~\"
+    system.push_str(
+        "\n[称谓硬约束] 客户称谓统一用「咱」「咱们」或直接无称谓, 严禁用:\n\
+         - 「亲」 / 「亲爱的」 / 「家人们」 (客服腔)\n\
+         - 「您」 / 「您好」 / 「请问您」 (敬称过度)\n\
+         - 「老板」/「老板在吗」自指\n\
+         例: 好=咱看下哈 / 收到啦  差=亲,您看下哈 / 您好,这边帮您看。\n",
+    );
     system.push_str(&format!("[你的打字习惯] {}\n", style_variant(chat_id)));
     // 老板 9/8 拍板: 多语种自动应答 — 跟随客户语言, 中文商家客户基本不触发, 零额外成本
     system.push_str(
@@ -1170,5 +1181,37 @@ mod phase2_tests {
         let kb_ctx = KbContext::empty();
         assert_eq!(kb_ctx.mode, KbMode::None);
         assert!(!kb_ctx.has_prompt_context());
+    }
+
+    // v5.38 (老板 9/9 拍板): 称谓硬约束 — system 注入必须禁"亲"/"您"/"您好"前缀
+    //   soak R6 30 条样本里 3 条违反, 全是 LLM 默认中文客服腔
+    //   修法: inject_style_rules 内追加 4 行硬约束 (禁亲/亲爱的/家人们/您/您好/请问您/老板自指)
+    //   单测 = 把 inject_style_rules 拼到 system 后, 断言禁词全在系统段中
+    #[test]
+    fn test_v538_inject_style_rules_bans_ai_honorifics() {
+        let mut s = String::new();
+        super::inject_style_rules(&mut s, "test_chat_id");
+        // 禁词必须出现在 system 段 (LLM 看到的硬约束)
+        assert!(s.contains("亲"), "禁词段必须存在 '亲' (注入层)");
+        assert!(s.contains("您"), "禁词段必须存在 '您' (注入层)");
+        assert!(s.contains("您好"), "禁词段必须存在 '您好' (注入层)");
+        // 反例必须明确给出 (LLM 看得到好/差对比)
+        assert!(s.contains("咱"), "好例必须含 '咱' (正向引导)");
+        assert!(s.contains("差="), "差例必须存在");
+    }
+
+    #[test]
+    fn test_v538_banned_honorifics_completeness() {
+        // 防止后续 PR 漏禁某个变体
+        let mut s = String::new();
+        super::inject_style_rules(&mut s, "test_chat_id");
+        let banned = ["亲", "亲爱的", "家人们", "您", "您好", "请问您"];
+        for word in banned {
+            assert!(
+                s.contains(word),
+                "v5.38 称谓硬约束漏禁: '{}' 不在 system 注入中",
+                word
+            );
+        }
     }
 }
