@@ -13,8 +13,19 @@ use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_RETURN, VK_V, VIRTUAL_KEY,
 };
+// v5.38.5 (老板 9/9 拍板 P1-3 键鼠闸门): GetLastInputInfo = 系统距最后一次真实键鼠输入的毫秒数
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+// GetTickCount 在 windows 0.58 属 Win32_System_SystemInformation (需另开 feature);
+//   为不动 Cargo.toml (避免整 crate 重编), 直接最小 FFI 声明 (kernel32 每个 exe 必链接)。
+extern "system" {
+    fn GetTickCount() -> u32;
+}
 // 批 D4 v2: SetCursorPos 在 WindowsAndMessaging (不是 KeyboardAndMouse), 跟 user32 SetCursorPos 一致
 use windows::Win32::UI::WindowsAndMessaging::{SetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+// v5.38.5 (老板 9/9 拍板 P0-1): 素材发送前台闸 — paste 前核验微信仍在前台;
+//   旧缺口: 文字气泡与素材间隔数十秒, 期间老板 Alt+Tab 回 ZCode, Ctrl+V 把几 MB CF_BITMAP
+//   灌进当时的前台窗口 (实测 ZCode 卡死根因), 后随 Enter 还替老板提交消息
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::Win32::System::DataExchange::{OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 // v5.38.3 (老板 9/9 12:30+ 拍板: 图片走 CF_BITMAP + 文件走 CF_HDROP + OpenClipboard 用真实 hwnd): GDI 图像构造
@@ -85,6 +96,43 @@ pub fn set_clipboard_text(text: &str, hwnd: HWND) -> Result<(), String> {
     }
 }
 
+// v5.38.5 (老板 9/9 拍板 P1-3): bot 自注入时间戳 (GetTickCount 域, wrapping 算术) — 单一咽喉点
+static BOT_LAST_INJECT_TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// v5.38.5: 真实输入原语 (click_at/send_paste/send_enter) 调用, 记录"这是 bot 自己打的键鼠"。
+///   键鼠闸门 (watcher::hold_for_human_activity) 据此把 bot 自己的注入排除, 不误判成老板活动,
+///   否则连发场景闸口会把自己卡死 (违反"零冷却每条必回"铁律)。
+fn mark_bot_input_activity() {
+    unsafe {
+        BOT_LAST_INJECT_TICKS.store(GetTickCount(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// v5.38.5: 系统距最后一次真实键鼠输入的毫秒数 (真人与 bot 注入都算)。
+///   查询失败 → u32::MAX (当作久未活动, 不阻塞每条必回)。
+pub fn system_idle_ms() -> u32 {
+    unsafe {
+        let mut lii = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if GetLastInputInfo(&mut lii).as_bool() {
+            GetTickCount().wrapping_sub(lii.dwTime)
+        } else {
+            u32::MAX
+        }
+    }
+}
+
+/// v5.38.5: 距 bot 自己最后一次真实注入多少毫秒 (>500ms 说明这段输入不是 bot 打的)。
+pub fn since_bot_last_inject_ms() -> u32 {
+    let last = BOT_LAST_INJECT_TICKS.load(std::sync::atomic::Ordering::Relaxed);
+    if last == 0 {
+        return u32::MAX; // 从未注入过
+    }
+    unsafe { GetTickCount() }.wrapping_sub(last)
+}
+
 // 2) 真实键盘 Ctrl+V 粘贴 (SendInput)
 pub fn send_paste() -> Result<u32, String> {
     unsafe {
@@ -118,6 +166,9 @@ pub fn send_paste() -> Result<u32, String> {
             ..Default::default()
         };
         let sent = SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
+        if sent > 0 {
+            mark_bot_input_activity(); // v5.38.5: 真实注入 → 自刷时间戳 (键鼠闸据此排除自己)
+        }
         Ok(sent)
     }
 }
@@ -138,7 +189,11 @@ pub fn send_enter() -> Result<u32, String> {
             dwFlags: KEYEVENTF_KEYUP,
             ..Default::default()
         };
-        Ok(SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32))
+        let sent = SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
+        if sent > 0 {
+            mark_bot_input_activity(); // v5.38.5
+        }
+        Ok(sent)
     }
 }
 
@@ -291,13 +346,40 @@ pub fn set_clipboard_bitmap(path: &str, hwnd: HWND) -> Result<(), String> {
     }
 }
 
+/// v5.38.5 (老板 9/9 拍板 P0-1): 素材发送前台闸 — 与文字路径 [send]步骤3 同款"宁可不发, 不灌错窗口"
+///   根因: 文字气泡与素材发送之间隔着 LLM 调用 + 拆条间隔 (数十秒), 期间老板 Alt+Tab 回 ZCode/其他窗口,
+///   此函数若返回 Err, send_image/send_file 绝不 paste → Ctrl+V/Enter 不会灌进当时前台的窗口
+///   (实测: 几 MB CF_BITMAP 被灌进 ZCode 输入框, Electron 同步处理大图粘贴 → 编程工具卡死)
+///   优先 SetForegroundWindow (不点坐标, 零乱点风险); 失败再交给上层; 校验不过一律 Err。
+fn ensure_wechat_foreground(hwnd: HWND) -> Result<(), String> {
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            return Ok(());
+        }
+        // 尝试把微信拉回前台 (同进程 ShowWindow+SetForegroundWindow, 不依赖任务栏坐标)
+        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+        // 轮询最多 600ms 等前台切换落地
+        for _ in 0..6 {
+            if GetForegroundWindow() == hwnd {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Err("素材发送前台闸: 微信不在前台 (宁可不发, 不把图片/文件灌进当前前台窗口)".to_string())
+    }
+}
+
 /// 发图片 (单张, 本地路径)
 ///   v5.38.3 (老板 9/9 12:30+ P0 拍板): 走 CF_BITMAP (Windows 通用位图剪贴板) —
 ///   跟你手动复制一张图片 Ctrl+V 进微信完全一样, 任何版本微信都支持, 不会被其他 app 抢
 ///   hwnd 必须传真实微信 main_window 句柄, 防剪贴板竞态
+///   v5.38.5 (老板 9/9 拍板 P0-1): paste 前双闸 (进函数一次 + clipboard 写好后一次, 覆盖窗口切换竞态窗口)
 pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
+    ensure_wechat_foreground(hwnd)?; // 闸1: 微信不在前台就不碰剪贴板 (避免污染老板剪贴板)
     set_clipboard_bitmap(path, hwnd)?;
     std::thread::sleep(std::time::Duration::from_millis(80));
+    ensure_wechat_foreground(hwnd)?; // 闸2: clipboard 解码耗时数十ms, 期间老板可能 Alt+Tab, paste 前再核一次
     send_paste()?;
     std::thread::sleep(std::time::Duration::from_millis(150));
     send_enter()?;
@@ -306,10 +388,13 @@ pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
 
 /// 发文件 (单/多, 本地路径) — 走 CF_HDROP (DROPFILES + Ctrl+V)
 ///   v5.38.3: 加 hwnd 参数, OpenClipboard 用真实 hwnd
+///   v5.38.5 (老板 9/9 拍板 P0-1): 同 send_image 双前台闸
 pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
     if paths.is_empty() { return Err("no file paths".into()); }
+    ensure_wechat_foreground(hwnd)?;
     set_clipboard_files(paths, hwnd)?;
     std::thread::sleep(std::time::Duration::from_millis(80));
+    ensure_wechat_foreground(hwnd)?;
     send_paste()?;
     std::thread::sleep(std::time::Duration::from_millis(150));
     send_enter()?;
@@ -355,6 +440,7 @@ pub fn right_click_at(x: i32, y: i32) -> Result<(), String> {
         mouse_event(MOUSE_EVENT_FLAGS(MOUSEEVENTF_RIGHTDOWN), 0, 0, 0, 0);
         std::thread::sleep(std::time::Duration::from_millis(40));
         mouse_event(MOUSE_EVENT_FLAGS(MOUSEEVENTF_RIGHTUP), 0, 0, 0, 0);
+        mark_bot_input_activity(); // v5.38.5
         Ok(())
     }
 }
@@ -393,6 +479,7 @@ pub fn click_at(x: i32, y: i32) -> Result<(), String> {
             0, 0, 0, 0,
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
+        mark_bot_input_activity(); // v5.38.5: 真实鼠标 → 自刷时间戳
         crate::runtime_log::info("[input] click_at OK");
         Ok(())
     }

@@ -588,6 +588,14 @@ fn process_one_round(
     let round_start = std::time::Instant::now();
     // v5.6.0 (老板 9/6 拍板): 连发消息合并窗口的触发计数基线 (步骤6.5 用)
     let fires_at_round_start = trigger_fires_total();
+    // 1.5) v5.38.5 (老板 9/9 拍板 P1-3, objective 原文"检测到你键鼠活动立即暂停自动化"):
+    //   真人刚用过键鼠 (<阈值) → bot 挂起等待, 绝不在老板干活时抢焦点/灌全局键鼠。
+    //   测试机与老板同机操作 = 之前每次发图 ZCode 卡死的放大器; 等待有上限, 超时放行
+    //   (消息已在队列, 宁可晚回不可丢)。只在等待期完全零副作用: 不激活不点不写剪贴板。
+    if let Err(e) = hold_for_human_activity(round_start) {
+        STATUS.publish(BotStage::Skipped, String::new(), e.clone());
+        return Err(e);
+    }
     // 2) v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一状态门卫 prepare_wechat_foreground
     //    激活不成功 → 中止本轮 (旧版"跳过激活继续"是乱点根源: 后续窗口内点击落到用户正在用的窗口上)
     crate::runtime_log::info("[watcher] 步骤2: prepare_wechat_foreground (统一门卫, 失败即中止)");
@@ -1468,9 +1476,28 @@ fn process_one_round(
     //      睡眠前后对触发器 fire 计数做差, 观测等待期间的排队消息
     //      (架构串行: mpsc 队列 + PROCESS_LOCK, 睡眠不吞消息, 只是延迟处理)
     let reply_text = result.reply.clone().unwrap_or_default();
-    let (clean_text, media_refs) = crate::ai::extract_media_refs(&reply_text);
+    let (clean_text, mut media_refs) = crate::ai::extract_media_refs(&reply_text);
+    // v5.38.5 (老板 9/9 拍板 P0-2 意图优先闸): LLM 被 KB InPrompt 带偏时不吐 [SEND_IMAGE:] 标记
+    //   (9/9 铁证: 李女士"发张自拍" → KB 命中 score=1.00 '客户发图片不说话' → LLM 只回 5 字文本,
+    //    素材 0 个 → "AI 说发了实际没发")。索要素材 + 发送库有名字级匹配 → 代码直接补发,
+    //   不重调 LLM (零延迟零费用)。发送库物理隔离铁律不破: 只查 media_list_send (A33 双库)。
+    let mut gate_injected = false; // 仅意图闸补发时为 true (LLM 自己吐标记的路径不垫话, 保"回信如真人")
+    if media_refs.is_empty() && !reply_text.contains("[SEND_") {
+        if let Some(rel) = asset_gate_fallback(&peer_latest) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤9 意图闸: LLM 未出标记但客户索要素材 → 代码补发 {}", rel
+            ));
+            media_refs.push(rel);
+            gate_injected = true;
+        }
+    }
     let send_text: String = if clean_text.is_empty() && !media_refs.is_empty() {
         "(给您发了一份资料, 请查收~)".to_string() // 纯素材无文字时给一句垫场话
+    } else if gate_injected && !clean_text.contains("资料") && !clean_text.contains("图")
+        && !clean_text.contains("发") && !clean_text.contains("给") {
+        // 意图闸补发 + LLM 原话完全没提"要发东西" → 补一句人话, 免得客户看到文件却不知为何
+        //   (LLM 正常吐标记的路径 gate_injected=false, 走不到这里, 不污染真人感)
+        format!("{}\n好的，这就给您发过去~", clean_text)
     } else {
         clean_text
     };
@@ -1890,6 +1917,141 @@ fn is_mentioned(blocks: &[OcrLine], my_nick: &str) -> bool {
     false
 }
 
+/// v5.38.5: 系统级距最后一次真实键鼠输入的毫秒数 (委托 input.rs 的 GetLastInputInfo 单点)
+///   查询失败返回 u32::MAX = 当作久未活动 (不阻塞回复, 每条必回优先级更高)
+fn human_idle_ms() -> u32 {
+    crate::input::system_idle_ms()
+}
+
+/// v5.38.5 (老板 9/9 拍板 P1-3): 键鼠活动闸门。
+///   判据: 距"老板真操作"不足 12s → 挂起轮询 (2s 一次), 最长 180s;
+///   超上限仍有人在用 → Err 交上层重触发 (消息不丢, 队列还在)。
+///   静默放行窗口: 距 bot 自己最后一次注入 ≤0.5s 的最后输入按"自己打的"处理, 不算老板。
+///   自注入时间戳由 input.rs 最底层输入原语 (click_at/send_paste/send_enter) 统一刷新, 单一咽喉点。
+fn hold_for_human_activity(round_start: std::time::Instant) -> Result<(), String> {
+    const HUMAN_ACTIVE_WINDOW_MS: u32 = 12_000; // <12s 内有真人输入 → 挂起
+    const SELF_INJECT_MS: u32 = 500;            // bot 自己注入的宽限窗
+    const MAX_HOLD_MS: u64 = 180_000;           // 单轮最长等待 3 分钟
+    let mut announced = false;
+    loop {
+        let idle = human_idle_ms();
+        let since_self = crate::input::since_bot_last_inject_ms();
+        let human_recent = idle < HUMAN_ACTIVE_WINDOW_MS && since_self > SELF_INJECT_MS;
+        if !human_recent {
+            if announced {
+                crate::runtime_log::warn("[watcher] 键鼠闸: 解除 (本轮已等待后放行, 继续发送)");
+            }
+            return Ok(());
+        }
+        if !announced {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 键鼠闸: 检测到键鼠活动 ({}s 前) → 自动化暂停 (老板拍板铁律)",
+                idle / 1000
+            ));
+            STATUS.publish(
+                BotStage::Waiting,
+                String::new(),
+                "检测到您在使用电脑, AI 暂停操作 (空闲 12 秒后自动继续)".to_string(),
+            );
+            announced = true;
+        }
+        if round_start.elapsed().as_millis() as u64 > MAX_HOLD_MS {
+            return Err("您正在使用电脑, 本轮已等待 3 分钟仍无空闲, 消息保留队列稍后重试".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+    }
+}
+
+/// v5.38.5 (老板 9/9 拍板 P0-2): CJK 资产名归一 — 剥扩展名/空白/常见后缀助词
+///   "自拍照.jpeg" → "自拍照"; "产品报价单.txt" → "产品报价单"
+fn norm_asset_name(name: &str) -> String {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    stem.trim().to_string()
+}
+
+/// v5.38.5: 索要素材意图判据 (纯函数可单测)。
+///   双条件降误触: 句中出现"发送/索取动词" + "素材名词" 才算索要 (客户在要东西)。
+///   只命中动词 (在忙) 或只命中名词 (资料我看了) → 不算。
+///   方向排除: "我把照片发给你/已发/刚才发" 是客户发给 bot, 不是问 bot 要 → 不算索要。
+fn is_material_request(user_text: &str) -> bool {
+    const VERBS: [&str; 6] = ["发", "给", "来", "求", "分享", "要"];
+    const NOUNS: [&str; 12] = [
+        "图", "照片", "自拍", "表情", "包", "资料", "文件", "报价", "单", "清单", "手册", "说明书",
+    ];
+    // 客户自述"我发给/已发给你"类 → 方向是 inbound, 排除
+    const INBOUND: [&str; 6] = ["我发", "发给你", "发给您", "已发", "刚才发", "我这边发"];
+    if INBOUND.iter().any(|p| user_text.contains(p)) {
+        return false;
+    }
+    let has_verb = VERBS.iter().any(|v| user_text.contains(v));
+    let has_noun = NOUNS.iter().any(|n| user_text.contains(n));
+    has_verb && has_noun
+}
+
+/// v5.38.5: 双向包含打分 (纯函数可单测)。CJK 短名"自拍照" vs 用户"发张自拍哈"
+///   → 用户串整体不在"自拍照"里 (方向 B 不成立), 故对两侧各做 2 字滑窗, 取命中窗口数加权。
+///   返回 (命中窗口数, 最长命中窗口长度); 无命中返回 (0, 0)。
+fn overlap_score(user: &str, asset: &str) -> (usize, usize) {
+    let (u, a): (Vec<char>, Vec<char>) = (user.chars().collect(), asset.chars().collect());
+    let mut hits = 0usize;
+    let mut longest = 0usize;
+    // 滑窗长度从长到短 (4..=2), 命中长窗就优先, 但继续数短窗以体现"重合密度"
+    for len in (2..=4usize).rev() {
+        if a.len() < len {
+            continue;
+        }
+        let windows: Vec<String> = a.windows(len).map(|w| w.iter().collect::<String>()).collect();
+        let mut this_len = 0usize;
+        for win in &windows {
+            if u.windows(len).any(|uw| uw.iter().collect::<String>() == *win) {
+                hits += 1;
+                this_len = len;
+            }
+        }
+        if this_len > longest {
+            longest = this_len;
+        }
+    }
+    (hits, longest)
+}
+
+/// v5.38.5: 发送库最佳匹配 (纯函数可单测, 注入 items 避免依赖全局索引)。
+///   门槛: 与用户串存在 2 字滑窗重合 (CJK "自拍"⊂"自拍照" 即可, 不必整名出现);
+///   多个候选取最长重合 → 更长名。返回 source_ref 冒号后的相对路径。
+fn best_send_asset(items: &[crate::media::MediaItem], user_text: &str) -> Option<String> {
+    let mut best: Option<(usize, usize, usize, String)> = None; // (hits, longest, name_len, rel)
+    for it in items {
+        let name = norm_asset_name(&it.filename);
+        if name.is_empty() {
+            continue;
+        }
+        let (hits, longest) = overlap_score(user_text, &name);
+        // 门槛: 至少 2 字重合 (longest>=2), 且命中密度>=1; CJK 名 ≥3 字重合才算强匹配
+        if longest < 2 || hits < 1 {
+            continue;
+        }
+        let name_len = name.chars().count();
+        let stronger = match &best {
+            None => true,
+            Some((_, bl, bn, _)) => longest > *bl || (longest == *bl && name_len > *bn),
+        };
+        if stronger {
+            let rel = it.source_ref.splitn(2, ':').nth(1)?.to_string();
+            best = Some((hits, longest, name_len, rel));
+        }
+    }
+    best.map(|(_, _, _, rel)| rel)
+}
+
+/// v5.38.5 (老板 9/9 拍板 P0-2): 意图闸总入口 — 索要素材 + 发送库名字匹配 → 补发相对路径。
+///   查发送库 (media_list_send, A33 双库物理隔离), 学习库永不外发。
+fn asset_gate_fallback(user_text: &str) -> Option<String> {
+    if user_text.trim().is_empty() || !is_material_request(user_text) {
+        return None;
+    }
+    best_send_asset(&crate::media::media_list_send(), user_text)
+}
+
 /// v5.6.1 P0-1 (老板目标模式 9/7): 会话切换判定 (纯函数, 可单测)
 ///   锚点与当前标题都可识别 (非空非 '?') 且不相等 → 前端会话已被切走。
 ///   锚点不可识别 (''/ '?') → 无法证明切走, 放行 (每条必回优先级更高);
@@ -2289,6 +2451,64 @@ mod tests {
             "x_right={} 必须 ≤ 实测最左右侧图标 906, 否则 OCR 会把图标读成「目」「、」拼进标题",
             w - CHAT_TITLE_X_RIGHT_OFFSET
         );
+    }
+
+    // ── v5.38.5 (老板 9/9 拍板 P0-2) 意图闸纯函数 ──
+
+    #[test]
+    fn test_is_material_request_needs_verb_and_noun() {
+        // 老板实测句: 必须判索要
+        assert!(is_material_request("发张自拍哈"));
+        assert!(is_material_request("把报价单发我一份"));
+        assert!(is_material_request("来个资料"));
+        // 误触防线: 只有名词 (客户在陈述, 不在要) / 只有动词 → 不算
+        assert!(!is_material_request("资料我收到了, 谢谢"));
+        assert!(!is_material_request("在忙吗"));
+        assert!(!is_material_request("这个产品多少钱"));
+        // 方向排除: 客户"发给"bot 是 inbound, 不是索要
+        assert!(!is_material_request("我把照片发给你"));
+        assert!(!is_material_request("刚才发你资料了"));
+        assert!(!is_material_request("已经发给你了"));
+    }
+
+    #[test]
+    fn test_norm_asset_name_strips_extension() {
+        assert_eq!(norm_asset_name("自拍照.jpeg"), "自拍照");
+        assert_eq!(norm_asset_name("产品报价单.txt"), "产品报价单");
+        assert_eq!(norm_asset_name("无扩展名"), "无扩展名");
+    }
+
+    #[test]
+    fn test_overlap_score_cjk_partial() {
+        // "自拍" (2字窗) 命中 "发张自拍哈" — 老板实测场景
+        let (hits, longest) = overlap_score("发张自拍哈", "自拍照");
+        assert!(longest >= 2 && hits >= 1, "自拍⊂自拍照 必须重合, got {:?}", (hits, longest));
+        // 完全无关
+        let (h0, l0) = overlap_score("在吗", "产品报价单");
+        assert_eq!((h0, l0), (0, 0));
+    }
+
+    #[test]
+    fn test_best_send_asset_picks_longest_overlap() {
+        let mk = |filename: &str, rel: &str| crate::media::MediaItem {
+            source_ref: format!("image:{}", rel),
+            kind: "image".into(),
+            filename: filename.into(),
+            hash: String::new(),
+            kb_q: String::new(),
+            kb_a: String::new(),
+            kb_keywords: vec![],
+            uploaded_at: 0,
+            size: 0,
+            file_missing: false,
+        };
+        let items = vec![mk("自拍.png", "data/media_send/images/自拍.png"), mk("生活照.jpg", "data/media_send/images/生活照.jpg")];
+        assert_eq!(
+            best_send_asset(&items, "发张自拍哈").as_deref(),
+            Some("data/media_send/images/自拍.png")
+        );
+        // 库里没有的素材不硬凑
+        assert_eq!(best_send_asset(&items, "把报价单发我"), None);
     }
 
     // v5.33 (老板 9/1 10:34+ 拍 C): pipeline_reason_zh 单元测试
