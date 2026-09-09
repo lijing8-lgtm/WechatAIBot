@@ -1067,11 +1067,20 @@ fn try_match_and_send_asset(chat_title: &str, user_text: &str) -> Option<String>
     let full_path = crate::screenshot::data_path(rel_path);
     let path_str = full_path.to_string_lossy().to_string();
 
+    // v5.38.3 (老板 9/9 拍板): send_image/send_file 加 hwnd 参数, OpenClipboard 用真实 hwnd
+    //   本函数签名是 Option<String> (老接口), 找不到窗口就跳过本轮素材匹配
+    let hwnd = match crate::watcher::find_wechat_main_window() {
+        Some(h) => h,
+        None => {
+            crate::runtime_log::warn("[pipeline] 找不到微信主窗口, 本轮素材匹配跳过");
+            return None;
+        }
+    };
     let send_result = match item.kind.as_str() {
-        "image" => crate::input::send_image(&path_str),
+        "image" => crate::input::send_image(&path_str, hwnd),
         _ => {
             let p = vec![path_str.as_str()];
-            crate::input::send_file(&p)
+            crate::input::send_file(&p, hwnd)
         }
     };
 

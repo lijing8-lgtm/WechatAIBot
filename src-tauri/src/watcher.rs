@@ -1547,35 +1547,49 @@ fn process_one_round(
             STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截素材发送 (防止回复错人)".to_string());
             return Err("会话已切走, 已拦截素材发送".to_string());
         }
-        // A33 双库末闸 (老板 9/4 拍板: 物理隔绝"学习素材误发客户", 绝对不允许发生):
-        // 只放行发送库 (data/media_send/) 在册素材, 学习库/编造路径一律拦截
-        if !crate::media::is_sendable_ref(mref) {
-            crate::runtime_log::warn(&format!("[watcher] 步骤9.5 末闸拦截非发送库素材: {}", mref));
-            continue;
-        }
         let abs_path = crate::screenshot::data_path(mref);
-        if !abs_path.exists() {
-            crate::runtime_log::warn(&format!("[watcher] 步骤9.5: 素材不存在 {}, skip", abs_path.display()));
-            continue;
-        }
         let abs_str = abs_path.to_string_lossy().to_string();
         let file_name = abs_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| abs_str.clone());
+        // A33 双库末闸 (老板 9/4 拍板: 物理隔绝"学习素材误发客户", 绝对不允许发生):
+        // 只放行发送库 (data/media_send/) 在册素材, 学习库/编造路径一律拦截
+        if !crate::media::is_sendable_ref(mref) {
+            crate::runtime_log::warn(&format!("[watcher] 步骤9.5 末闸拦截非发送库素材: {}", mref));
+            STATUS.publish(
+                BotStage::Skipped,
+                chat_title.clone(),
+                format!("素材 {} 未在发送库 (老板拍板双库物理隔绝, 学习库不进客户窗口)", file_name),
+            );
+            continue;
+        }
+        if !abs_path.exists() {
+            crate::runtime_log::warn(&format!("[watcher] 步骤9.5: 素材不存在 {}, skip", abs_path.display()));
+            STATUS.publish(
+                BotStage::Skipped,
+                chat_title.clone(),
+                format!("素材 {} 不存在, 已跳过", file_name),
+            );
+            continue;
+        }
+        // v5.38.3 (老板 9/9 拍板): 扩展名判据加 bmp/gif/webp, 涵盖所有位图格式
+        let lower_ext = abs_str.rsplit('.').next().map(str::to_ascii_lowercase);
         let is_image = mref.contains(":image")
-            || abs_str.ends_with(".png")
-            || abs_str.ends_with(".jpg")
-            || abs_str.ends_with(".jpeg");
+            || matches!(
+                lower_ext.as_deref(),
+                Some("png") | Some("jpg") | Some("jpeg") | Some("bmp") | Some("gif") | Some("webp")
+            );
         let send_result = if is_image {
-            crate::input::send_image(&abs_str)
+            // 图片走 CF_BITMAP (老板 9/9 拍板: 跟你手动复制图片 Ctrl+V 完全一样)
+            crate::input::send_image(&abs_str, hwnd)
         } else {
-            crate::input::send_file(&[&abs_str])
+            // 文件走 CF_HDROP (老板 9/9 拍板: 跟你手动拖文件进微信一样)
+            crate::input::send_file(&[&abs_str], hwnd)
         };
         match send_result {
             Ok(_) => {
-                crate::runtime_log::info(&format!("[watcher] 步骤9.5 OK: 已发素材 {}", abs_path.display()));
-                // 老板 8/28 07:12+ E5/E6: 素材发送成功后发布 (chat_title 在外层 scope)
+                crate::runtime_log::info(&format!("[watcher] 步骤9.5 OK: 已发素材 {} (走 {})", abs_path.display(), if is_image { "CF_BITMAP" } else { "CF_HDROP" }));
                 if is_image {
                     STATUS.publish(
                         BotStage::ImageSent,
@@ -1591,7 +1605,18 @@ fn process_one_round(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(400));
             }
-            Err(e) => crate::runtime_log::warn(&format!("[watcher] 步骤9.5 FAIL: 素材 {} 发送失败: {}", abs_path.display(), e)),
+            Err(e) => {
+                // v5.38.3 (老板 9/9 拍板): 步骤 9.5 失败必须 publish + 改 return Err,
+                //   阻断 main_loop.rs 的 STATUS.publish(Replied), 让前端只看到 Skipped,
+                //   不再像旧版一样 "看起来回复了但啥都没发" (老板原话: "你发的图片, 文件, 全部就是这样一串, 根本没有真正发过去")
+                crate::runtime_log::err(&format!("[watcher] 步骤9.5 FAIL: 素材 {} 发送失败: {}", abs_path.display(), e));
+                STATUS.publish(
+                    BotStage::Skipped,
+                    chat_title.clone(),
+                    format!("素材 {} 发送失败: {}", file_name, e),
+                );
+                return Err(format!("素材 {} 发送失败: {}", file_name, e));
+            }
         }
     }
 
@@ -2015,7 +2040,8 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
         }
     }
     if !injected {
-        crate::input::set_clipboard_text(content)?;
+        // v5.38.3 (老板 9/9 拍板): set_clipboard_text 加 hwnd 参数, OpenClipboard 用真实 hwnd
+        crate::input::set_clipboard_text(content, hwnd)?;
         crate::runtime_log::info(&format!(
             "[send] 步骤4: set_clipboard_text OK ({} 字符, 剪贴板主路径)",
             content.chars().count()

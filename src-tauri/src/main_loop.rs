@@ -206,7 +206,13 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
     let result = crate::watcher::handle_new_message(&mut pipeline, max_rounds);
     match &result {
         Ok((chat, reply)) => {
-            // 老板 8/28 07:12+ 拍板: 已回复格式 [联系人] "回复内容" — 显示更直观
+            // v5.38.3 (老板 9/9 拍板): Replied 守护 — watcher 返回 Ok 即代表
+            //   步骤 9 文字气泡 OK + 步骤 9.5 素材 OK (或 media_refs 为空/末闸拦截,
+            //   这些不算失败) + 步骤 9.6 定位卡片 (失败静默降级不算失败)
+            //   步骤 9.5 真实发送失败已在 watcher 内 return Err, 不会到这里
+            // 老板 9/9 P0 反馈根因: 旧版只看 process_one_round Ok 就 publish Replied,
+            //   实际素材 (CF_HDROP/CF_BITMAP) 在步骤 9.5 静默吞掉 → 用户看到 Replied 但啥都没发
+            //   现在 watcher 步骤 9.5 send fail 必须 return Err, 这里看到的 Ok 就是真发完了
             STATUS.publish(BotStage::Replied, chat.clone(), format!("\"{}\"", reply));
             crate::runtime_log::info(&format!("[loop] 已回复 chat={} reply={}", chat, reply));
         }

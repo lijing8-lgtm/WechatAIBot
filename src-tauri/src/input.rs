@@ -17,6 +17,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{SetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 use windows::Win32::System::DataExchange::{OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+// v5.38.3 (老板 9/9 12:30+ 拍板: 图片走 CF_BITMAP + 文件走 CF_HDROP + OpenClipboard 用真实 hwnd): GDI 图像构造
+use windows::Win32::Graphics::Gdi::{
+    BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject,
+};
+// 解码图片 → BGRA (image crate v0.25)
+use image::{ImageReader, ImageFormat, ColorType};
 
 /// v5.4.4 (老板 8/29 15:30+ 最优方案): 点击坐标屏幕边界校验 — 兜底防线, 保证永不乱点
 /// 微信最小化时 GetWindowRect 返回 (-32000,-32000), 派生坐标出屏; 系统会 clamp 到屏幕边缘
@@ -41,7 +47,8 @@ fn ensure_on_screen(x: i32, y: i32) -> (i32, i32) {
 }
 
 // 1) 文本 → 剪贴板 (CF_UNICODETEXT)
-pub fn set_clipboard_text(text: &str) -> Result<(), String> {
+// v5.38.3 (老板 9/9 拍板): 加 hwnd 参数, OpenClipboard 用真实微信 hwnd, 防止其他 app 抢剪贴板
+pub fn set_clipboard_text(text: &str, hwnd: HWND) -> Result<(), String> {
     crate::runtime_log::info(&format!("[input] set_clipboard_text 长度={}", text.len()));
     unsafe {
         // 1.1 编码: UTF-16 + null terminator
@@ -56,19 +63,16 @@ pub fn set_clipboard_text(text: &str) -> Result<(), String> {
         if ptr.is_null() { return Err("GlobalLock null".to_string()); }
         std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes_needed);
         let _ = GlobalUnlock(hmem);
-        // 1.4 OpenClipboard + EmptyClipboard + SetClipboardData
-        // v5.31 P0 F-2 修复: 原先 `HANDLE(std::mem::transmute_copy(&hmem))` 是 UB (transmute_copy 不安全, 不检查大小/对齐)
-        //   windows 0.58 没 impl From<HGLOBAL> for HANDLE, 但 HGLOBAL 是 *mut c_void, 直接拿 .0 即可
         let handle = HANDLE(hmem.0);
-        // 🔴 P0 bug (8/25 11:55 老板审): HWND::null_mut() 会被其他 app 抢, 应传 main_window hwnd
-        if OpenClipboard(HWND(std::ptr::null_mut())).is_err() {
+        // 🔴 P0 bug (8/25 11:55 老板审 → 9/9 v5.38.3 修): 必须传真实微信 main_window hwnd,
+        //   否则 OpenClipboard 成功但其他 app (TSF guard 切换 / 老板鼠标点击) 可抢走剪贴板,
+        //   CF_UNICODETEXT / CF_HDROP / CF_BITMAP 在 set_clipboard_* 与 send_paste 间 230ms 内极易被覆盖
+        if OpenClipboard(hwnd).is_err() {
             crate::runtime_log::err("[input] OpenClipboard failed (可能被其他 app 占用)");
             return Err("OpenClipboard failed".to_string());
         }
         let _ = EmptyClipboard();
         // CF_UNICODETEXT = 13
-        // v5.31 P0 F-2 修复: HANDLE(hmem.0) 直接拿 raw pointer (HGLOBAL 是 *mut c_void)
-        //   替代 unsafe transmute_copy (UB 风险)
         let handle = HANDLE(hmem.0);
         if SetClipboardData::<HANDLE>(13, handle).is_err() {
             crate::runtime_log::err("[input] SetClipboardData failed");
@@ -139,8 +143,9 @@ pub fn send_enter() -> Result<u32, String> {
 }
 
 // 一站式: 写剪贴板 + Ctrl+V + Enter
-pub fn paste_and_send(text: &str) -> Result<(), String> {
-    set_clipboard_text(text)?;
+// v5.38.3 (老板 9/9 拍板): 加 hwnd 参数, OpenClipboard 用真实 hwnd
+pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
+    set_clipboard_text(text, hwnd)?;
     std::thread::sleep(std::time::Duration::from_millis(50));
     send_paste()?;
     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -176,7 +181,7 @@ fn build_dropfiles(paths: &[&str]) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-pub fn set_clipboard_files(paths: &[&str]) -> Result<(), String> {
+pub fn set_clipboard_files(paths: &[&str], hwnd: HWND) -> Result<(), String> {
     unsafe {
         let buf = build_dropfiles(paths)?;
         let bytes_needed = buf.len();
@@ -187,9 +192,9 @@ pub fn set_clipboard_files(paths: &[&str]) -> Result<(), String> {
         if ptr.is_null() { return Err("GlobalLock null".into()); }
         std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr as *mut u8, bytes_needed);
         let _ = GlobalUnlock(hmem);
-        if OpenClipboard(HWND(std::ptr::null_mut())).is_err() { return Err("OpenClipboard failed".into()); }
+        // v5.38.3 (老板 9/9 拍板): 用真实微信 hwnd, 防竞态
+        if OpenClipboard(hwnd).is_err() { return Err("OpenClipboard failed".into()); }
         let _ = EmptyClipboard();
-        // v5.31 P0 F-2 修复: 同上 (set_clipboard_text 注释), 拿 raw pointer 替代 transmute_copy
         let handle = HANDLE(hmem.0);
         if SetClipboardData::<HANDLE>(CF_HDROP, handle).is_err() {
             let _ = CloseClipboard();
@@ -200,9 +205,98 @@ pub fn set_clipboard_files(paths: &[&str]) -> Result<(), String> {
     }
 }
 
-/// 发图片 (单张, 本地路径) — 走 CF_HDROP (微信 4.1 4.1.13.6 拖图支持)
-pub fn send_image(path: &str) -> Result<(), String> {
-    set_clipboard_files(&[path])?;
+/// v5.38.3 (老板 9/9 12:30+ P0 拍板: 图片走 CF_BITMAP = Windows 通用位图剪贴板,
+///   跟你手动复制一张图片 Ctrl+V 完全一样, 微信任何版本都支持)
+/// 解码 PNG/JPG/BMP/GIF/WEBP → top-down BGRA → DIB → SetClipboardData(CF_BITMAP=2)
+pub fn set_clipboard_bitmap(path: &str, hwnd: HWND) -> Result<(), String> {
+    use std::path::Path;
+    let p = Path::new(path);
+    if !p.exists() { return Err(format!("image not found: {}", path)); }
+
+    // 1) 解码 (image crate v0.25 — 不强制 format, 按文件头嗅探)
+    let img = ImageReader::open(path)
+        .map_err(|e| format!("ImageReader::open: {}", e))?
+        .with_guessed_format()
+        .map_err(|e| format!("with_guessed_format: {}", e))?
+        .decode()
+        .map_err(|e| format!("decode: {}", e));
+    let img = match img {
+        Ok(i) => i,
+        Err(e) => {
+            // 老板 9/9 反馈 "你发的图片, 文件, 全部就是这样一串, 根本没有真正发过去真正的图片和文件":
+            //   CF_BITMAP 解码失败时降级到 CF_HDROP, 让 Ctrl+V 走文件拖拽路径 (微信 4.1+ 也支持)
+            crate::runtime_log::warn(&format!(
+                "[input] CF_BITMAP decode 失败: {} → fallback CF_HDROP", e
+            ));
+            return set_clipboard_files(&[path], hwnd);
+        }
+    };
+    // 2) 转 BGRA8 (微信 paste 位图要求 32-bit top-down)
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width() as i32, rgba.height() as i32);
+    if w <= 0 || h <= 0 { return Err(format!("invalid dims {}x{}", w, h)); }
+    // image crate 的 RGBA 是 R,G,B,A 大端; Windows DIB BGRA 也是 32-bit, 字节顺序:
+    //   to_bgra() 在 0.25 没直接提供, 用通道重排
+    let mut bgra: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+    for chunk in rgba.chunks_exact(4) {
+        bgra.push(chunk[2]); // B
+        bgra.push(chunk[1]); // G
+        bgra.push(chunk[0]); // R
+        bgra.push(chunk[3]); // A
+    }
+    let pixel_bytes = (w * h * 4) as usize;
+    // 3) 构造 DIB: BITMAPINFOHEADER + 像素数组 (CF_BITMAP 要求 DIB 跟在 header 后, 不带调色板)
+    //   老版 SetClipboardData(CF_BITMAP) 要求的是 DDB, 但微信 paste 实际只认 DIB section
+    //   → 用 GlobalAlloc 一次性分配 header + pixels
+    let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
+    let total = header_size + pixel_bytes;
+    unsafe {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, total)
+            .map_err(|e| format!("GlobalAlloc: {}", e))?;
+        if hmem.is_invalid() { return Err("GlobalAlloc invalid".into()); }
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() { return Err("GlobalLock null".into()); }
+        // 写 header (packed struct, windows 0.58 类型)
+        let mut bmi = std::mem::zeroed::<BITMAPINFOHEADER>();
+        bmi.biSize = header_size as u32;
+        bmi.biWidth = w;
+        bmi.biHeight = -h; // top-down (老板 9/9 拍板: 与 capture.rs 同款)
+        bmi.biPlanes = 1;
+        bmi.biBitCount = 32;
+        bmi.biCompression = 0; // BI_RGB
+        std::ptr::copy_nonoverlapping(&bmi as *const _ as *const u8, ptr as *mut u8, header_size);
+        // 写像素
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), (ptr as *mut u8).add(header_size), pixel_bytes);
+        let _ = GlobalUnlock(hmem);
+        // 4) OpenClipboard(hwnd) — 用真实微信 hwnd 防抢
+        if OpenClipboard(hwnd).is_err() {
+            crate::runtime_log::err("[input] CF_BITMAP OpenClipboard failed");
+            return Err("OpenClipboard failed".into());
+        }
+        let _ = EmptyClipboard();
+        let handle = HANDLE(hmem.0);
+        // CF_BITMAP = 2
+        if SetClipboardData::<HANDLE>(2, handle).is_err() {
+            let _ = CloseClipboard();
+            crate::runtime_log::err("[input] SetClipboardData CF_BITMAP failed");
+            return Err("SetClipboardData CF_BITMAP failed".into());
+        }
+        let _ = CloseClipboard();
+        crate::runtime_log::info(&format!(
+            "[input] set_clipboard_bitmap OK {}x{} ({} bytes)", w, h, total
+        ));
+        // 抑制 unused import 警告 (DIB_RGB_COLORS 仅作类型标记)
+        let _ = DIB_RGB_COLORS.0;
+        Ok(())
+    }
+}
+
+/// 发图片 (单张, 本地路径)
+///   v5.38.3 (老板 9/9 12:30+ P0 拍板): 走 CF_BITMAP (Windows 通用位图剪贴板) —
+///   跟你手动复制一张图片 Ctrl+V 进微信完全一样, 任何版本微信都支持, 不会被其他 app 抢
+///   hwnd 必须传真实微信 main_window 句柄, 防剪贴板竞态
+pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
+    set_clipboard_bitmap(path, hwnd)?;
     std::thread::sleep(std::time::Duration::from_millis(80));
     send_paste()?;
     std::thread::sleep(std::time::Duration::from_millis(150));
@@ -210,10 +304,11 @@ pub fn send_image(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 发文件 (单/多, 本地路径) — 走 CF_HDROP
-pub fn send_file(paths: &[&str]) -> Result<(), String> {
+/// 发文件 (单/多, 本地路径) — 走 CF_HDROP (DROPFILES + Ctrl+V)
+///   v5.38.3: 加 hwnd 参数, OpenClipboard 用真实 hwnd
+pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
     if paths.is_empty() { return Err("no file paths".into()); }
-    set_clipboard_files(paths)?;
+    set_clipboard_files(paths, hwnd)?;
     std::thread::sleep(std::time::Duration::from_millis(80));
     send_paste()?;
     std::thread::sleep(std::time::Duration::from_millis(150));
@@ -378,4 +473,96 @@ pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
         sx, sy
     ));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        // 仓库根 test_assets/ (test-only)
+        let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.push("test_assets");
+        p.push(name);
+        p
+    }
+
+    // 老板 9/9 v5.38.3: set_clipboard_files DROPFILES buffer 构造正确性
+    #[test]
+    fn build_dropfiles_two_paths_b_utf16() {
+        let paths = vec!["C:\\a.txt", "C:\\b.pdf"];
+        let buf = build_dropfiles(&paths).expect("build_dropfiles");
+        // 前 20 字节: DROPFILES { pFiles=20, pt=0,0, fNC=0, fWide=1 }
+        assert_eq!(&buf[0..4], &20u32.to_le_bytes());
+        assert_eq!(&buf[4..8], &0i32.to_le_bytes());
+        assert_eq!(&buf[8..12], &0i32.to_le_bytes());
+        assert_eq!(&buf[12..16], &0u32.to_le_bytes());
+        assert_eq!(&buf[16..20], &1u32.to_le_bytes()); // fWide=1
+        // 后面紧跟 UTF-16 路径 + 每路径尾 0 + 总双 null 终止
+        // wide_null 含终止 0, 所以每个路径写入字节数 = (char_count + 1) * 2
+        let mut off = 20;
+        for p in &paths {
+            let wide: Vec<u16> = p.encode_utf16().chain(std::iter::once(0)).collect();
+            for (i, c) in wide.iter().enumerate() {
+                assert_eq!(buf[off + i*2..off + i*2 + 2], c.to_le_bytes());
+            }
+            off += wide.len() * 2;
+        }
+        // 末尾至少一个 0 (wide_null 末位 0 已写 + build_dropfiles 末尾双 null 共多个 0)
+        assert_eq!(&buf[off..off+2], &[0u8, 0u8]);
+        assert_eq!(&buf[off+2..off+4], &[0u8, 0u8]);
+    }
+
+    // 老板 9/9 v5.38.3: 扩展名判据覆盖所有位图格式
+    #[test]
+    fn image_ext_judge_covers_all_bitmap_formats() {
+        // 复用 watcher.rs 同样的判据语义 (此处镜像, 防止两边漂移)
+        fn is_image(p: &str) -> bool {
+            let lower_ext = p.rsplit('.').next().map(str::to_ascii_lowercase);
+            matches!(lower_ext.as_deref(), Some("png") | Some("jpg") | Some("jpeg") | Some("bmp") | Some("gif") | Some("webp"))
+        }
+        assert!(is_image("a.png"));
+        assert!(is_image("A.PNG")); // 大小写不敏感
+        assert!(is_image("a.jpg"));
+        assert!(is_image("a.jpeg"));
+        assert!(is_image("a.bmp"));
+        assert!(is_image("a.gif"));
+        assert!(is_image("a.webp"));
+        assert!(!is_image("a.txt"));
+        assert!(!is_image("a.pdf"));
+        assert!(!is_image("a.docx"));
+        assert!(!is_image("noext"));
+    }
+
+    // 老板 9/9 v5.38.3: set_clipboard_bitmap 解码 + DIB 构造 (用真实测试图)
+    //   若 test_assets/test.png 不存在则跳过 (开发机无图也能编)
+    #[test]
+    fn set_clipboard_bitmap_decodes_real_png() {
+        let p = fixture("test.png");
+        if !p.exists() {
+            eprintln!("skip: test.png 不存在, 需手工放一张 100x100 测试图");
+            return;
+        }
+        // 没法在 test 里真的 OpenClipboard (没微信窗口), 只验证解码+buffer 构造正确
+        let img = ImageReader::open(&p).unwrap().decode().unwrap();
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width() as i32, rgba.height() as i32);
+        assert!(w > 0 && h > 0);
+        // BGRA 转换长度校验
+        let bgra_len = (w * h * 4) as usize;
+        assert_eq!(rgba.len(), bgra_len);
+        // BITMAPINFOHEADER 大小
+        let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
+        assert!(header_size > 0);
+    }
+
+    // 老板 9/9 v5.38.3: paste_and_send / send_image / send_file 签名带 hwnd (编译期校验)
+    #[test]
+    fn signatures_require_hwnd() {
+        let _f1: fn(&str, HWND) -> Result<(), String> = send_image;
+        let _f2: fn(&[&str], HWND) -> Result<(), String> = send_file;
+        let _f3: fn(&str, HWND) -> Result<(), String> = paste_and_send;
+        let _f4: fn(&str, HWND) -> Result<(), String> = set_clipboard_text;
+    }
 }

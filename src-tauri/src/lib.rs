@@ -523,7 +523,10 @@ fn gate_sendable_path(path: &str) -> Result<std::path::PathBuf, String> {
 #[tauri::command]
 fn send_image(path: String) -> Result<String, String> {
     let abs = gate_sendable_path(&path)?;
-    crate::input::send_image(&abs.to_string_lossy())?;
+    // v5.38.3 (老板 9/9 拍板): send_image 加 hwnd 参数, 找当前前台微信窗口
+    let hwnd = crate::watcher::find_wechat_main_window()
+        .ok_or_else(|| "找不到微信主窗口".to_string())?;
+    crate::input::send_image(&abs.to_string_lossy(), hwnd)?;
     Ok(format!("image sent: {}", path))
 }
 
@@ -536,7 +539,10 @@ fn send_file(paths: Vec<String>) -> Result<String, String> {
         abs_all.push(abs.to_string_lossy().to_string());
     }
     let p: Vec<&str> = abs_all.iter().map(|s| s.as_str()).collect();
-    crate::input::send_file(&p)?;
+    // v5.38.3 (老板 9/9 拍板): send_file 加 hwnd 参数
+    let hwnd = crate::watcher::find_wechat_main_window()
+        .ok_or_else(|| "找不到微信主窗口".to_string())?;
+    crate::input::send_file(&p, hwnd)?;
     Ok(format!("{} file(s) sent", p.len()))
 }
 
