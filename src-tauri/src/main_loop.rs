@@ -236,6 +236,18 @@ fn humanize_skip_err(e: &str) -> String {
     if e.contains("微信未登录") {
         return "微信还没登录: 用手机扫码登录后就会自动开始回复".to_string();
     }
+    // v5.38.1 (老板 9/9 拍板): 四条异常路径全覆盖 — 断网 / 额度耗尽 / 云端限流
+    //   顺序: 必须先判特征最具体的 (429 / quota_exhausted), 否则会被前面"ai send"等
+    //   通用关键词误判为"网络问题"。这是单测 test_cloud_throttle_humanized 实测发现。
+    if e.contains("quota_exhausted") || e.contains("额度") && (e.contains("耗尽") || e.contains("用尽") || e.contains("上限")) {
+        return "本周回复次数已用完, 下周一自动恢复 (老客户不受影响)".to_string();
+    }
+    if e.contains("429") || e.contains("限流") || e.contains("throttle") || e.contains("rate limit") {
+        return "云端暂时有点忙 (限流保护), 等几秒会自己恢复".to_string();
+    }
+    if e.contains("ai send") || e.contains("ai read") || e.contains("connect") || e.contains("timeout") {
+        return "网络有点问题 (可能断网/慢), 这条没回出去, 网络恢复后下一条会自动重试".to_string();
+    }
     format!("跳过: {}", e)
 }
 
@@ -385,5 +397,63 @@ mod humanize_tests {
     #[test]
     fn test_unknown_err_keeps_original() {
         assert_eq!(humanize_skip_err("某个未知错误"), "跳过: 某个未知错误");
+    }
+
+    // v5.38.1 (老板 9/9 拍板): 四条异常路径全覆盖 — 断网/额度耗尽/云端限流
+    //   错误码来源: ai.rs send_once() 返 "ai send: ..." / "ai read: ..." (断网/超时)
+    //              limits.rs 返 "quota_exhausted" / "周额度上限 ..." (额度耗尽)
+    //              ECS 429 / dashscope 限流 返 "429 ..." (云端限流)
+    //   验证: humanize 必须把人话提示返出来 + 不泄露原始 error code
+
+    #[test]
+    fn test_network_failure_humanized() {
+        // 断网/超时 路径
+        for raw in [
+            "ai send: error sending request: connection refused",
+            "ai send: 操作超时 connect timeout",
+            "ai read: 连接已重置",
+        ] {
+            let out = humanize_skip_err(raw);
+            assert!(out.contains("网络"), "应提示网络问题: {} -> {}", raw, out);
+            assert!(out.contains("自动重试") || out.contains("自动继续"), "应说明会恢复: {}", out);
+            assert!(!out.contains("ai send"), "不得泄露内部术语: {}", out);
+            assert!(!out.contains("connect"), "不得泄露 connect: {}", out);
+        }
+    }
+
+    #[test]
+    fn test_quota_exhausted_humanized() {
+        // 额度耗尽 路径 (云端 quota_exhausted 错误码)
+        for raw in [
+            "quota_exhausted",
+            "周额度上限 0, 无法生成回复",
+            "本周额度已用尽",
+        ] {
+            let out = humanize_skip_err(raw);
+            assert!(out.contains("下周"), "应说明下周自动恢复: {} -> {}", raw, out);
+            assert!(!out.contains("quota_exhausted"), "不得泄露内部术语: {}", out);
+        }
+    }
+
+    #[test]
+    fn test_cloud_throttle_humanized() {
+        // 云端限流 路径
+        for raw in [
+            "ai send: 429 Too Many Requests",
+            "dashscope 返回限流 (rate limit)",
+            "云端 API 临时 throttle",
+        ] {
+            let out = humanize_skip_err(raw);
+            assert!(out.contains("云端") || out.contains("限流"), "应提示云端忙: {} -> {}", raw, out);
+            assert!(out.contains("恢复") || out.contains("等几秒"), "应说明会自动恢复: {}", out);
+            assert!(!out.contains("429"), "不得泄露 HTTP 状态码: {}", out);
+        }
+    }
+
+    #[test]
+    fn test_wechat_login_paths_unchanged() {
+        // 回归: 老板 9/8 拍板的 3 类微信端路径不被新加 3 类覆盖错乱
+        assert!(humanize_skip_err("微信未运行").contains("打开微信"));
+        assert!(humanize_skip_err("微信未登录(扫码窗)").contains("扫码登录"));
     }
 }
