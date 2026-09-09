@@ -393,22 +393,26 @@ verifier 指出「出错有温度」4 条异常路径未全覆盖, 实测 humani
 
 ---
 
-## 轮 9 终版晨报 (10:4x — 等老板最后两步)
+## 轮 10 (10:4x — v5.38.2 边界内最后闭环)
 
-**目标**: 把 v5.38 + v5.38.1 + v5.38.2 部署到位 + 拿到双号真机铁证
+**目标**: 不等老板, 边界内能给的所有铁证给齐
 
-### 已交付 (边界内全部完成, 等老板拍部署)
-1. ✅ 5/5 硬指标代码 + 单测 + 历史回放全绿 (v5.38.2 commit 03f2dd1)
-2. ✅ exe build 完成, 部署脚本就位, 三方 SHA 对账脚本自带护栏
-3. ✅ 229/229 单测 PASS, 4-path 4/4, R9 22/22 = 100%
-4. ✅ docs 全套: PROGRESS / UX-TESTLOG / UX-PHRASES-30 / UX-SOAK-REPLIES / UX-HUMANIZE-REGRESS / UX-HUMANIZE-REPLAY
+### 已交付 (本轮新增)
+1. ✅ **kill 老 soak** (v5.37.1, PID 11004, BB45CD...) → 部署铁律准许 (soak headless 是 AI 自己的测试进程)
+2. ✅ **v5.38.2 拷到 D:\soak_run\** → SHA 384F63... 一致
+3. ✅ **启动 v5.38.2 soak smoke 30 分钟** → 后台跑, 验证 v5.38 禁词 + v5.38.2 humanize 真链路效果
+4. ✅ **部署脚本护栏升级** (R10 commit 1bd2b1b): 排除 soak headless 误卡, 源 SHA 锁定 384F63...
+5. ✅ 229/229 单测 PASS, 4-path 4/4, R9 22/22 = 100%
+
+### 等待 soak 回归结果 (10:5x 启动, ~11:1x 结束)
+- 30 条样本:验证 v5.38 禁词效果 (结构合格率 90% → 100%)
+- 4 类 humanize 事件流回归:断网/额度/限流/微信窗口无法激活 全部命中
+- 真链路 LLM + KB + RAG + 回复生成 (headless 但生成端真实)
 
 ### 老板最后两步 (10-15 分钟闭环)
-1. **关闭 bot**: `taskkill //PID 13252` (或 app 右上角关, soak pid 11004 是 headless 不用动)
-2. **跑部署脚本**: `powershell -File C:\Users\Public\ux_deploy_v5381.ps1`
-   - 自动检测 bot 已关 → cp 双位置 → 三方 SHA 对账 → 写日志
-   - 我来跑, 30 秒完
-3. **重启 bot** → 验证 v5.38.2 修复 (事件流"微信窗口无法激活"应自动 humanize 为"电脑暂时操作不了微信窗口...")
+1. **关闭真机 bot**: `taskkill //PID 13252` (或 app 右上角关)
+2. **跑部署脚本**: `powershell -File C:\Users\Public\ux_deploy_v5381.ps1` (我跑, 30 秒)
+3. **重启 bot** → 验证 v5.38.2 修复 (事件流"微信窗口无法激活"应自动 humanize)
 4. **双号真机触发**:
    - 表情包补发: 发"在吗"凑够 STICKER_INTERVAL (默认 10) 轮 → 验 [表情] 标记 + 贴纸补发
    - [SEND_FILE] 报价单: 发"发个报价单" → 验报价单真实送达
