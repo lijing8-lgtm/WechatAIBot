@@ -95,6 +95,12 @@ pub fn create_order(plan: &str) -> Result<Value, String> {
     call_wechatbot_payment("POST", "/api/payment/create-order", Some(&body))
 }
 
+/// M3 (老板 9/9 完善升级逻辑): 升级/续费报价 — 服务端算动作 (new/renew/buyup/upgrade/reject) + 实付金额
+pub fn get_quote(plan: &str) -> Result<Value, String> {
+    let enc = plan.replace(' ', "%20");
+    call_wechatbot_payment("GET", &format!("/api/payment/quote?plan={}", enc), None)
+}
+
 pub fn get_license() -> Result<Value, String> {
     call_wechatbot_payment("GET", "/api/payment/license", None)
 }

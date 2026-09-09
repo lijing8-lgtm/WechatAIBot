@@ -413,6 +413,12 @@ fn pay_create_order(plan: String) -> Result<serde_json::Value, String> {
     payment::create_order(&plan)
 }
 
+/// M3: 升级/续费报价 (套餐页显示抵扣/顺延金额)
+#[tauri::command]
+fn pay_get_quote(plan: String) -> Result<serde_json::Value, String> {
+    payment::get_quote(&plan)
+}
+
 #[tauri::command]
 fn pay_get_license() -> Result<serde_json::Value, String> {
     payment::get_license()
@@ -1881,6 +1887,7 @@ pub fn run() {
             auth_logout_full,
             pay_get_plans,
             pay_create_order,
+            pay_get_quote,
             pay_get_license,
             pay_get_orders,
             persona_list,

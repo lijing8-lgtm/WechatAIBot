@@ -4,7 +4,8 @@
 // 数据库: weikeai_license (复用 Licenses/Orders 表)
 // 端点:
 //   GET  /api/payment/plans              → 三档套餐
-//   POST /api/payment/create-order       → (JWT) {plan} → 虎皮椒下单, 返回 url_qrcode
+//   GET  /api/payment/quote?plan=xxx     → (JWT) M3 升级报价 (新购原价/续费顺延/补差/抵扣换购/拒绝)
+//   POST /api/payment/create-order       → (JWT) {plan} → 虎皮椒下单, 返回 url_qrcode (+quote)
 //   POST /api/payment/notify             → 虎皮椒回调, 验签 + 激活套餐
 //   GET  /api/payment/orders             → (JWT) 当前用户订单列表
 //   GET  /api/payment/license            → (JWT) 当前用户 LicenseKey (给 wechat-ai-jwt 用)
@@ -46,6 +47,12 @@ const PLANS = {
   unl_yearly:    { id: "unl_yearly",    tier: "无限版", price: 2980, days: 365, quota: "不限量",       label: "无限版 · ¥2,980/年 (只付半年钱)" },
   pack700:       { id: "pack700",       tier: "加油包", price: 19.8, days: 30,  quota: "+700 条",      label: "加油包 · ¥19.8/700条 (当月有效, 标准版一周用量)" },
 };
+
+// ========================================================================
+// M3 升级换购 (老板 9/9 拍板"完善所有升级逻辑"): 档位序/剩余价值抵扣/顺延/拒绝 — 纯逻辑在 upgrade.js (可单测)
+// ========================================================================
+const UPGRADE = require("./upgrade");
+const Q = require("./quote");
 
 // ========================================================================
 // MySQL 池
@@ -150,7 +157,8 @@ async function hupijiaoQuery(tradeNo) {
 }
 
 // ========================================================================
-// 激活套餐: 写 Licenses 表 + 更新 Orders.PaidAt + Status=PAID
+// 激活套餐 (M3: 升级换购/续费顺延, 结构决定在事务内自算, 与 create-order 同一批纯函数 → 口径一致)
+// 幂等: 只有把订单从 PENDING→PAID 的 affectedRows=1 那次才真正插入, 双回调只生效一次
 // ========================================================================
 async function activateLicense(userId, planId, tradeNo) {
   const plan = PLANS[planId];
@@ -160,32 +168,104 @@ async function activateLicense(userId, planId, tradeNo) {
   try {
     await conn.beginTransaction();
 
-    // 1) 更新订单状态
-    await conn.query(
+    // 1) 条件更新订单 (PENDING → PAID), affectedRows=0 表示已被另一路回调处理 → 幂等返回
+    const [upd] = await conn.query(
       "UPDATE Orders SET Status = 'PAID', PaidAt = NOW(6) WHERE HupijiaoTradeNo = ? AND Status = 'PENDING'",
       [tradeNo]
     );
+    if (upd.affectedRows === 0) {
+      await conn.commit();
+      console.log(`[ACTIVATE] 幂等跳过 (订单非 PENDING) tradeNo=${tradeNo}`);
+      return { skipped: true };
+    }
 
-    // 2) 撤销旧 License (Revoked = 1)
+    // 2) 读当前未过期订阅 (auth getActiveSubscription 同口径: Revoked=0, 取 ExpiresAt 最大, 且未过期)
+    const current = await getCurrentLicenseInfo(conn, userId);
+
+    // 3) 纯函数算动作
+    const q = computeUpgradeQuote(current, plan);
+    if (q.rejected) {
+      // 理论上 create-order 已拦截; 走到这 = 报价后又买了别的 → 退回, 旧 License 原样不动 (钱已收未换档, 日志留痕)
+      await conn.commit();
+      console.warn(`[ACTIVATE] 降级/缩周期兜底退回 userId=${userId} plan=${planId} tradeNo=${tradeNo} (已收款, 未换档)`);
+      return { rejected: true, days: 0 };
+    }
+
+    const nowMs = Date.now();
+
+    // 3a) M3 核心: renew = **同一条 License 顺延** (不换 Key / 不撤销 / 订单链整体迁移到原 LicenseId)
+    //     — 换 Key 会打爆 wechat-ai-jwt (key 已烘进 JWT, 轮换即 401 静默断服)
+    //     — 链迁移保证已付本金 = SUM(Orders.LicenseId=该License), 多续几次再 buyup 抵扣才不丢本金
+    //     锚点 = 旧 ExpiresAt 与 NOW 的较大者 (防到期后来续把过去天数续回去)
+    if (q.action === "renew" && current) {
+      const anchorMs = Math.max(nowMs, current.expiresAtMs);
+      const expiresAt = new Date(anchorMs + plan.days * 86400000);
+      await conn.query("UPDATE Licenses SET Plan = ?, ExpiresAt = ? WHERE Id = ?", [planId, expiresAt, current.id]);
+      await conn.query("UPDATE Orders SET LicenseId = ? WHERE HupijiaoTradeNo = ?", [current.id, tradeNo]);
+      await conn.commit();
+      console.log(`[ACTIVATE] userId=${userId} plan=${planId} tradeNo=${tradeNo} action=renew license#${current.id} 顺延至 ${expiresAt.toISOString()}`);
+      return { licenseKey: current.licenseKey, licenseId: current.id, action: "renew", expiresAt: expiresAt.toISOString() };
+    }
+
+    // 3b) new / upgrade / buyup: 撤销旧 License + 插新 (buyup 从当前到期日顺延, 其余立即生效)
+    const expiresAt = new Date(Q.activationExpiryMs(q, plan, nowMs));
     await conn.query("UPDATE Licenses SET Revoked = 1 WHERE UserId = ?", [userId]);
-
-    // 3) 写新 License (LicenseKey 用 UUID, ExpiresAt = NOW + plan.days)
     const licenseKey = uuidv4();
     const [result] = await conn.query(
       `INSERT INTO Licenses (LicenseKey, UserId, Plan, ActivatedAt, ExpiresAt, Hwid, Revoked)
-       VALUES (?, ?, ?, NOW(6), DATE_ADD(NOW(6), INTERVAL ? DAY), NULL, 0)`,
-      [licenseKey, userId, planId, plan.days]
+       VALUES (?, ?, ?, NOW(6), ?, NULL, 0)`,
+      [licenseKey, userId, planId, expiresAt]
     );
+    await conn.query("UPDATE Orders SET LicenseId = ? WHERE HupijiaoTradeNo = ?", [result.insertId, tradeNo]);
 
     await conn.commit();
-    console.log(`[ACTIVATE] userId=${userId} plan=${planId} tradeNo=${tradeNo} licenseKey=${licenseKey} days=${plan.days}`);
-    return { licenseKey, licenseId: result.insertId, days: plan.days };
+    console.log(`[ACTIVATE] userId=${userId} plan=${planId} tradeNo=${tradeNo} action=${q.action} expiresAt=${expiresAt.toISOString()}`);
+    return { licenseKey, licenseId: result.insertId, action: q.action, expiresAt: expiresAt.toISOString() };
   } catch (e) {
     await conn.rollback();
     throw e;
   } finally {
     conn.release();
   }
+}
+
+// ========================================================================
+// M3 升级/续费报价 + 有效期: 纯函数在 quote.js (与单测同一事实源), 此处只做 PLANS 注入
+// ========================================================================
+function computeUpgradeQuote(current, targetPlan) {
+  return Q.computeUpgradeQuote(current, targetPlan, PLANS);
+}
+
+// 读用户当前未过期最高 License (含已付本金回溯); 无有效订阅 → null
+async function getCurrentLicenseInfo(conn, userId) {
+  const [rows] = await conn.query(
+    "SELECT Id, LicenseKey, Plan, ExpiresAt FROM Licenses WHERE UserId = ? AND Revoked = 0 AND ExpiresAt > NOW(6) ORDER BY ExpiresAt DESC LIMIT 1",
+    [userId]
+  );
+  if (!rows || rows.length === 0) return null;
+  const lic = rows[0];
+  // 已付本金: 回溯该 License 激活订单 Amount (renew/buyup 链累加, 取本 License 及其顺延来源链的最早一笔本金)
+  let pricePaid = null;
+  try {
+    const [ors] = await conn.query(
+      "SELECT COALESCE(SUM(Amount), 0) AS amt FROM Orders WHERE LicenseId = ? AND Status = 'PAID'",
+      [lic.Id]
+    );
+    if (ors && ors.length > 0) pricePaid = parseFloat(ors[0].amt) || null;
+  } catch (e) {
+    console.warn("[getCurrentLicenseInfo] 回溯已付本金失败 (按 0 处理, 顺延不受影响):", e.message);
+  }
+  // 无 LicenseId 回溯 (老数据): 按 plan id 查最近一笔 PAID
+  if (pricePaid == null) {
+    try {
+      const [ors] = await conn.query(
+        "SELECT Amount FROM Orders WHERE Plan = ? AND Status = 'PAID' ORDER BY Id DESC LIMIT 1",
+        [lic.Plan]
+      );
+      if (ors && ors.length > 0) pricePaid = parseFloat(ors[0].Amount) || null;
+    } catch (_) {}
+  }
+  return { id: lic.Id, plan: lic.Plan, pricePaid, expiresAtMs: new Date(lic.ExpiresAt).getTime(), licenseKey: lic.LicenseKey };
 }
 
 // ========================================================================
@@ -218,16 +298,74 @@ app.get("/api/payment/plans", (req, res) => {
 });
 
 // ===========================================================================
+// M3 升级报价 (需要 JWT): GET /api/payment/quote?plan=xxx
+//   返回 { action, pay, credit, extendDays, message } — 客户端套餐页据此显示
+//   "立即续费/补差价升级/抵扣换购", rejected 时 pay=0 + reason
+// ===========================================================================
+app.get("/api/payment/quote", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    let plan = String(req.query.plan || "");
+    // 遗留 id 兼容 (v5.4.x 客户端缓存里存的是裸 monthly)
+    if (["monthly", "quarterly", "yearly"].includes(plan)) plan = "std_" + plan;
+    const planObj = PLANS[plan];
+    if (!planObj) {
+      return res.status(400).json(err(400, `未知套餐: ${req.query.plan || "(空)"} (可选: ${Object.keys(PLANS).join(" / ")})`));
+    }
+    const conn = await pool.getConnection();
+    let current;
+    try {
+      current = await getCurrentLicenseInfo(conn, userId);
+    } finally {
+      conn.release();
+    }
+    const q = computeUpgradeQuote(current, planObj);
+    res.json(ok({
+      quote: q.rejected
+        ? { action: "reject", pay: 0, credit: 0, message: q.message }
+        : { action: q.action, pay: q.pay, credit: q.credit, extendDays: q.extendDays, message: q.message },
+      target: { id: plan, list_price: planObj.price },
+      current: current ? { plan: current.plan, expires_at: new Date(current.expiresAtMs).toISOString(), price_paid: current.pricePaid } : null,
+    }));
+  } catch (e) {
+    console.error("[QUOTE] ERROR", e);
+    res.status(500).json(err(500, "报价失败: " + e.message));
+  }
+});
+
+// ===========================================================================
 // 创建订单 (需要 JWT)
+// M3: 下单前先报价 — 金额=报价实付 (renew/buyup/upgrade 各按规则), 降级/缩周期直接拒单
 // ===========================================================================
 app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
-    const { plan } = req.body || {};
+    let { plan } = req.body || {};
+    plan = String(plan || "");
+    // 遗留 id 兼容 (v5.4.x 客户端存的裸 monthly)
+    if (["monthly", "quarterly", "yearly"].includes(plan)) plan = "std_" + plan;
     if (!plan || !PLANS[plan]) {
-      return res.status(400).json(err(400, "plan 必须是 monthly / quarterly / yearly"));
+      return res.status(400).json(err(400, `plan 必须是套餐 id (如 std_monthly / std_yearly / pro_yearly / unl_monthly / pack700), 收到: ${plan || "(空)"}`));
     }
     const planObj = PLANS[plan];
+
+    // M3: 报价 (加油包不动订阅, 原价直购)
+    let quote = null;
+    let finalAmount = planObj.price;
+    if (plan !== "pack700") {
+      const conn0 = await pool.getConnection();
+      let current = null;
+      try {
+        current = await getCurrentLicenseInfo(conn0, userId);
+      } finally {
+        conn0.release();
+      }
+      quote = computeUpgradeQuote(current, planObj);
+      if (quote.rejected) {
+        return res.status(400).json(err(400, quote.message));
+      }
+      finalAmount = quote.pay;
+    }
 
     // 1) 生成本地订单号 (WAI-YYYYMMDDHHMMSS-6位随机)
     const now = new Date();
@@ -235,16 +373,16 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
     const ts = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
     const tradeNo = `WAI-${ts}-${crypto.randomBytes(3).toString("hex")}`;
 
-    // 2) 写 Orders 表 (PENDING) - Hwid 字段存 "uid:NNN" 用于 notify 反查
+    // 2) 写 Orders 表 (PENDING) - Hwid 字段存 "uid:NNN" 用于 notify 反查; Amount=实付 (M3: 可能已抵扣)
     await pool.query(
       "INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, LicenseId, Plan, Amount, Status, CreatedAt, Hwid) VALUES (?, ?, NULL, ?, ?, 'PENDING', NOW(6), ?)",
-      [tradeNo, tradeNo, plan, planObj.price, `uid:${userId}`]
+      [tradeNo, tradeNo, plan, finalAmount, `uid:${userId}`]
     );
 
-    // 3) 调虎皮椒下单
+    // 3) 调虎皮椒下单 (M3: 金额用实付, 构造浅拷贝不动 PLANS)
     let result;
     try {
-      result = await hupijiaoCreateOrder(planObj, tradeNo);
+      result = await hupijiaoCreateOrder({ ...planObj, price: finalAmount }, tradeNo);
     } catch (e) {
       console.error("[CREATE-ORDER] 虎皮椒请求失败", e.message);
       await pool.query("UPDATE Orders SET Status = 'FAILED' WHERE HupijiaoTradeNo = ?", [tradeNo]);
@@ -257,13 +395,15 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
       return res.status(400).json(err(400, `下单失败: ${result.errmsg} (${result.errcode})`));
     }
 
-    console.log(`[CREATE-ORDER] userId=${userId} plan=${plan} tradeNo=${tradeNo} qr=${result.url_qrcode || result.url}`);
+    console.log(`[CREATE-ORDER] userId=${userId} plan=${plan} tradeNo=${tradeNo} list=¥${planObj.price} pay=¥${finalAmount}${quote ? " action=" + quote.action : ""} qr=${result.url_qrcode || result.url}`);
     res.json(ok({
       trade_no: tradeNo,
       plan: planObj,
       url_qrcode: result.url_qrcode,
       url: result.url,
       oderid: result.oderid,
+      // M3: 报价随单返回, 客户端支付弹窗显示"抵扣¥X, 实付¥Y"
+      quote: quote ? { action: quote.action, pay: quote.pay, credit: quote.credit, extendDays: quote.extendDays, message: quote.message } : null,
     }));
   } catch (e) {
     console.error("[CREATE-ORDER] ERROR", e);

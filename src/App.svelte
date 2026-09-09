@@ -743,6 +743,30 @@
   // 套餐
   let plans = $state([]);
   let selectedPlan = $state("pro_yearly");
+  // M3 (老板 9/9 完善升级逻辑): 升级/续费报价 — 服务端算抵扣/顺延, 客户端只展示 + 按报价下单
+  let planQuote = $state(null);              // {action, pay, credit, extendDays, message}
+  const buyLabel = $derived.by(() => {
+    const q = planQuote;
+    if (q && q.action !== "new" && q.action !== "reject" && q.pay != null) {
+      const name = q.action === "renew" ? "立即续费" : q.action === "buyup" ? "补差升级" : "抵扣换购";
+      return `${name} ¥${q.pay}`;
+    }
+    if (q && q.action === "reject") return "暂不可购 (看下方说明)";
+    return `立即购买 ${plans.find((p) => p.id === selectedPlan)?.label || ""}`;
+  });
+  async function refreshQuote() {
+    if (!authed) { planQuote = null; return; }
+    try {
+      const r = await invoke("pay_get_quote", { plan: selectedPlan });
+      planQuote = r?.data?.quote ?? null;
+    } catch (_) {
+      planQuote = null;  // 报价失败 = 静默回退普通购买流程, 不拦老板
+    }
+  }
+  // 进套餐页 / 换选中套餐 / 登录态变化 → 重算报价 (服务端口径, 客户端不复制规则)
+  $effect(() => {
+    if (page === "plans" && authed && selectedPlan) refreshQuote();
+  });
   let orderResult = $state(null);           // {trade_no, url_qrcode, url}
   let showQrDialog = $state(false);
   let payBusy = $state(false);
@@ -968,6 +992,11 @@
       if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
       const r = await invoke("pay_create_order", { plan: planId });
       orderResult = r?.data ?? r;
+      // M3 基线快照: 续费/升级老板付款前后 active 恒为 true, 不能再拿 active 当到账信号
+      //   (旧逻辑"看到 active 就报到账" → 续费用户一点购买就误报成功)。到账判据 = plan 或到期时间变了
+      const baselineActive = account?.active === true;
+      const baselinePlan = account?.plan || "";
+      const baselineExpires = account?.expires_at || "";
       qrStale = false;  // 审计建议: 下单成功才清过期标记 (失败时旧二维码保持过期态, 不假装新鲜)
       showQrDialog = true;
       payOrderStatus = "PENDING";  // 初始显示, 等待轮询更新
@@ -997,13 +1026,17 @@
             }
             return;
           }
-          // 1) 查 verify (auth.active 信号)
+          // 1) 查 verify (auth 信号): 到账 = 未激活→激活, 或 plan/到期日相对基线发生变化 (M3)
           await refreshAccount();
-          if (account?.active) {
+          const changed = account?.plan !== baselinePlan || (account?.expires_at || "") !== baselineExpires;
+          if (account?.active && (changed || !baselineActive)) {
             payOrderStatus = "ACTIVATED";
             clearInterval(qrTimer);
             showQrDialog = false;
-            authNote = "支付成功! 套餐已激活";
+            authNote = baselineActive
+              ? "支付成功! 套餐已续费/升级, 额度与有效期已刷新"
+              : "支付成功! 套餐已激活";
+            refreshQuote();  // M3: 刷新报价区, 立即显示新档位
             return;
           }
           // 2) 查 orders: 订单级 Status (绕开 webhook 故障)
@@ -1051,7 +1084,11 @@
         } catch (e) { /* ignore */ }
       }, 5000);
     } catch (e) {
-      authErr = "下单失败: " + e;
+      // M3: 拒单原因是服务端 message (降级/缩周期/抵扣防亏) — 提取人话, 不把 JSON 甩老板脸上
+      const es = String(e);
+      const mm = es.match(/"message"\s*:\s*"([^"]+)"/);
+      authErr = mm ? "无法下单: " + mm[1] : "下单失败: " + es;
+      refreshQuote();  // 若因订阅状态变化被拒, 重拉报价刷新按钮态
     } finally {
       payBusy = false;
     }
@@ -2038,7 +2075,12 @@
       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
         <h2>扫码支付</h2>
         <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.label || plans.find(p => p.id === selectedPlan)?.name}</p>
-        <p class="qr-price">金额: ¥{plans.find(p => p.id === selectedPlan)?.price}</p>
+        <!-- M3: 实付金额 = 订单报价 (抵扣/补差后); 无报价回退牌价 -->
+        {#if orderResult?.quote && orderResult.quote.credit > 0}
+          <p class="qr-price">金额: ¥{orderResult.quote.pay} <s class="qr-list-strike">¥{plans.find(p => p.id === selectedPlan)?.price}</s> ({orderResult.quote.action === "buyup" ? "已付抵本金" : "剩余价值抵扣"} ¥{orderResult.quote.credit})</p>
+        {:else}
+          <p class="qr-price">金额: ¥{orderResult?.quote?.pay ?? plans.find(p => p.id === selectedPlan)?.price}</p>
+        {/if}
         {#if orderResult.url_qrcode && !qrStale}
           <img class="qr-img" src={orderResult.url_qrcode} alt="支付二维码" onerror={() => (qrStale = true)} />
         {:else if qrStale}
@@ -2605,7 +2647,7 @@
         <div class="account-row"><span class="account-label">推荐奖励时长</span><span>{account?.referral_bonus_days ?? 0} 天</span></div>
       </div>
       <div class="row">
-        <button class="btn btn-primary" onclick={() => { selectedPlan = "monthly"; page = "plans"; }}>购买 / 续费套餐</button>
+        <button class="btn btn-primary" onclick={() => { const cur = String(account?.plan || ""); selectedPlan = ["std_monthly","std_quarterly","std_yearly","pro_monthly","pro_quarterly","pro_yearly","unl_monthly","unl_quarterly","unl_yearly"].includes(cur) ? cur : "pro_yearly"; page = "plans"; }}>购买 / 续费套餐</button>
         <button class="btn btn-secondary" onclick={refreshLicense}>刷新状态</button>
       </div>
 
@@ -3114,8 +3156,15 @@
           </tbody>
         </table>
         {#if authErr}<div class="auth-err">{authErr}</div>{/if}
-        <button class="auth-btn primary buy-btn" disabled={payBusy} onclick={() => buyPlan(selectedPlan)}>
-          {payBusy ? "创建订单中..." : `立即购买 ${plans.find(p => p.id === selectedPlan)?.label || ""}`}
+        <!-- M3: 报价行 — 服务端算好的动作+金额 (续费顺延/补差升级/抵扣换购/降级拒绝) -->
+        {#if planQuote && planQuote.action !== "new"}
+          <div class="quote-line" class:quote-reject={planQuote.action === "reject"}>
+            <b>{planQuote.action === "renew" ? "续费顺延" : planQuote.action === "buyup" ? "升档补差" : planQuote.action === "upgrade" ? "抵扣换购" : "不可购买"}</b>
+            <span>{planQuote.message || (planQuote.action === "upgrade" ? `抵扣¥${planQuote.credit}, 实付¥${planQuote.pay}` : "")}</span>
+          </div>
+        {/if}
+        <button class="auth-btn primary buy-btn" disabled={payBusy || (planQuote && planQuote.action === "reject")} onclick={() => buyPlan(selectedPlan)}>
+          {payBusy ? "创建订单中..." : buyLabel}
         </button>
         <details class="plan-faq">
           <summary>额度规则说明</summary>
@@ -4307,6 +4356,11 @@
 }
 .qr-card h2 { margin: 0 0 8px; font-size: 18px; color: var(--text-primary, #111); }
 .qr-plan, .qr-price { font-size: 14px; color: var(--text-secondary, #666); margin: 4px 0; }
+/* M3 升级报价 */
+.quote-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin: 10px 0 6px; padding: 8px 12px; border: 1px solid var(--border, rgba(128,128,128,.25)); border-radius: 10px; font-size: 13px; color: var(--text-secondary, #666); background: rgba(128,128,128,.06); }
+.quote-line b { color: var(--text-primary, inherit); }
+.quote-line.quote-reject { border-color: var(--warn); color: var(--warn); background: var(--warn-dim, rgba(255,170,0,.08)); }
+.qr-list-strike { opacity: .55; margin: 0 2px; }
 .qr-img {
   width: 220px; height: 220px; margin: 16px auto;
   display: block; border: 1px solid var(--border-color, #e5e7eb);

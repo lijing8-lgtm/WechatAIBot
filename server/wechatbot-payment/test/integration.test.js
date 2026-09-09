@@ -1,0 +1,336 @@
+// test/integration.test.js — M3 端到端: fake-pool 注入 → require server.js → HTTP 全链路
+//   覆盖: 老板场景 (std_yearly 剩 355 天 → pro_yearly 抵扣换购) + renew 不换 Key + 幂等双回调 + 降级拒单
+//   跑法: node test/integration.test.js (MySQL/虎皮椒全 mock, 零外呼零生产接触)
+const assert = require("assert");
+const crypto = require("crypto");
+const http = require("http");
+const path = require("path");
+
+process.env.JWT_SECRET = "itest";
+process.env.MYSQL_PASSWORD = "x";
+process.env.PORT = "4475";
+process.env.HUPIJIAO_APP_KEY = "testkey";
+process.env.NOTIFY_URL = "http://127.0.0.1:4475/api/payment/notify";
+
+// ---------- mock mysql2 (server.js 顶层 createPool 即拿这份) ----------
+const NOW = Date.now();
+const DAY = 86400000;
+const DB = {
+  Users: [{ Id: 1, PhoneOrEmail: "13800000000" }],
+  Licenses: [
+    // 老板场景: std_yearly 刚付款 (剩 355 天), 激活订单 68... 不, 年卡单 408, LicenseId=1 已回填
+    { Id: 1, LicenseKey: "KEY-STD-YEAR", UserId: 1, Plan: "std_yearly", ActivatedAt: NOW - 10 * DAY, ExpiresAt: NOW + 355 * DAY, Hwid: null, Revoked: 0 },
+  ],
+  Orders: [
+    { Id: 1, HupijiaoTradeNo: "WAI-FIRST", LocalTradeNo: "WAI-FIRST", LicenseId: 1, Plan: "std_yearly", Amount: 408, Status: "PAID", CreatedAt: NOW - 10 * DAY, PaidAt: NOW - 10 * DAY, Hwid: "uid:1" },
+  ],
+};
+let AUTOID = 100;
+
+function runQuery(sql, params) {
+  params = (params || []).slice();
+  const s = sql.replace(/\s+/g, " ").trim();
+  let m;
+  // SELECT ... FROM T [WHERE ...] [ORDER BY ...] [LIMIT n]
+  if ((m = s.match(/^SELECT (.+) FROM (\w+)(?: WHERE (.*?))?(?: ORDER BY .*?)?(?: LIMIT (\d+))?$/i))) {
+    const [, cols, table, where, limit] = m;
+    // 每行用独立参数索引 (filter 会逐行跑 every, 不能 shift 消费外层 params)
+    const rows = (DB[table] || []).filter((r) => {
+      if (!where) return true;
+      let pi = 0;
+      return where.split(/\s+AND\s+/i).every((p) => {
+        const mm = p.trim().match(/^(\w+)\s*(=|>|<)\s*(.+)$/);
+        const [, col, op, raw] = mm;
+        let val = raw.trim();
+        if (val === "?") val = params[pi++];
+        else if (val === "NOW(6)") val = Date.now();
+        else if (/^'.*'$/.test(val)) val = val.slice(1, -1);
+        const a = r[col];
+        if (op === "=") return a == val;
+        if (op === ">") return Number(a) > Number(val);
+        return Number(a) < Number(val);
+      });
+    });
+    let out = rows;
+    if (/ORDER BY ExpiresAt DESC/i.test(s) && out.length) out = out.slice().sort((a, b) => b.ExpiresAt - a.ExpiresAt);
+    if (/ORDER BY Id DESC/i.test(s) && out.length) out = out.slice().sort((a, b) => b.Id - a.Id);
+    if (limit) out = out.slice(0, Number(limit));
+    if (/SUM\(Amount\)/i.test(s)) return [[{ amt: out.reduce((x, r) => x + (r.Amount || 0), 0) }]];
+    if (/\bHwid\b/.test(cols) && /FROM Orders/i.test(s)) return [out.map((r) => ({ Hwid: r.Hwid }))];
+    if (/Id, Plan, Status FROM Orders/i.test(s)) return [out.map((r) => ({ Id: r.Id, Plan: r.Plan, Status: r.Status }))];
+    return [out];
+  }
+  // INSERT INTO T (...) VALUES (...[, NOW(6)])
+  if ((m = s.match(/^INSERT INTO (\w+) \(([^)]+)\) VALUES \((.+)\)$/i))) {
+    const [, table, colsRaw, valsRaw] = m;
+    const cols = colsRaw.split(",").map((x) => x.trim());
+    // INSERT 拆值: 顶层逗号 = depth 0 且不在引号内 (NOW(6) 的括号深度本就为 0)
+    const vals = [];
+    let depth = 0, cur = "", inStr = false;
+    for (const ch of valsRaw) {
+      if (ch === "'" && !inStr) { inStr = true; cur += ch; continue; }
+      if (ch === "'" && inStr) { inStr = false; cur += ch; continue; }
+      if (!inStr && ch === "(") depth++;
+      if (!inStr && ch === ")") depth--;
+      if (!inStr && depth === 0 && ch === ",") { vals.push(cur); cur = ""; }
+      else cur += ch;
+    }
+    vals.push(cur);
+    const row = {};
+    cols.forEach((c, i) => {
+      let v = vals[i].trim();
+      if (v === "NOW(6)") v = Date.now();
+      else if (v === "?") v = params.shift();
+      else if (v === "NULL") v = null;
+      else if (/^'.*'$/.test(v)) v = v.slice(1, -1);
+      else if (/^-?\d+(\.\d+)?$/.test(v)) v = Number(v); // 裸数字 (Revoked 0 / 字面量额度)
+      row[c] = v;
+    });
+    row.Id = ++AUTOID;
+    if (!DB[table]) DB[table] = [];
+    DB[table].push(row);
+    return [{ affectedRows: 1, insertId: row.Id }];
+  }
+  // UPDATE T SET a = ?, b = ? [WHERE ...]
+  if ((m = s.match(/^UPDATE (\w+) SET (.+?)(?: WHERE (.*))?$/i))) {
+    const [, table, setRaw, where] = m;
+    const target = (DB[table] || []).filter((r) => {
+      if (!where) return true;
+      let consumed = false;
+      return where.split(/\s+AND\s+/i).every((p) => {
+        const mm = p.trim().match(/^(\w+)\s*=\s*(.+)$/);
+        const [, col, raw] = mm;
+        let val = raw.trim();
+        if (val === "?") { val = params.shift(); consumed = true; }
+        else if (val === "NOW(6)") val = Date.now();
+        else if (/^'.*'$/.test(val)) val = val.slice(1, -1);
+        return r[col] == val;
+      });
+    });
+    // SET 部分同样按 ? 顺序消费 (仅当 WHERE 没用完参数时才轮到 SET — 语义与 MySQL 一致: 先 SET 后 WHERE? 实际 MySQL 绑定顺序=SQL 书写顺序, SET 在前)
+    // 上面 WHERE 解析先消费了参数 → 为简化: 本测试里 UPDATE 的参数全部书写为 SET 在前 (activateLicense 均如此), 重新按书写顺序消费:
+    return null; // 占位, 真正实现见下
+  }
+  throw new Error("mock 不支持的 SQL: " + s.slice(0, 80));
+}
+
+// 重新按 MySQL 绑定顺序 (书写顺序: SET 先, WHERE 后) 实现 UPDATE
+function runUpdate(s, params) {
+  const m = s.match(/^UPDATE (\w+) SET (.+?)(?: WHERE (.*))?$/i);
+  const [, table, setRaw, where] = m;
+  const p2 = params.slice();
+  const sets = [];
+  // SET 拆分: 顶层逗号 (depth 0 + 引号外) — "Status = 'PAID', PaidAt = NOW(6)" 必须拆成两段
+  const pieces = [];
+  let depth = 0, cur = "", inStr = false;
+  for (const ch of setRaw) {
+    if (ch === "'") inStr = !inStr;
+    if (!inStr && (ch === "(" || ch === "[")) depth++;
+    if (!inStr && (ch === ")" || ch === "]")) depth--;
+    if (!inStr && depth === 0 && ch === ",") { pieces.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  pieces.push(cur);
+  pieces.forEach((piece) => {
+    const mm = piece.trim().match(/^(\w+)\s*=\s*(.+)$/);
+    let v = mm[2].trim();
+    if (v === "?") v = p2.shift();
+    else if (v === "NOW(6)") v = Date.now();
+    else if (/^'.*'$/.test(v)) v = v.slice(1, -1);
+    else if (/^-?\d+(\.\d+)?$/.test(v)) v = Number(v); // SET 裸数字 (Revoked = 1)
+    sets.push([mm[1], v]);
+  });
+  // SET 部分已 shift 消费, p2 剩余即 WHERE 参数 (每行重置索引 pi)
+  let n = 0;
+  (DB[table] || []).forEach((r) => {
+    if (!where) { n++; sets.forEach(([k, v]) => (r[k] = v)); return; }
+    let hit = true;
+    let pi = 0;
+    where.split(/\s+AND\s+/i).forEach((p) => {
+      const mm = p.trim().match(/^(\w+)\s*=\s*(.+)$/);
+      let v = mm[2].trim();
+      if (v === "?") v = p2[pi++];
+      else if (v === "NOW(6)") v = Date.now();
+      else if (/^'.*'$/.test(v)) v = v.slice(1, -1);
+      if (r[mm[1]] != v) hit = false;
+    });
+    if (hit) { n++; sets.forEach(([k, v]) => (r[k] = v)); }
+  });
+  return [{ affectedRows: n }];
+}
+
+function query(sql, params) {
+  const s = sql.replace(/\s+/g, " ").trim();
+  if (process.env.MOCK_DEBUG) console.error("[MOCK]", JSON.stringify(s.slice(0, 110)), "params:", JSON.stringify(params));
+  if (/^UPDATE/i.test(s)) return runUpdate(s, params.slice());
+  const r = runQuery(s, params.slice());
+  if (process.env.MOCK_DEBUG) console.error("[MOCK→]", JSON.stringify(r).slice(0, 200));
+  return r;
+}
+const conn = {
+  query,
+  beginTransaction: async () => {},
+  commit: async () => {},
+  rollback: async () => {},
+  release: () => {},
+};
+const mysql = require("mysql2/promise");
+mysql.createPool = () => ({ getConnection: async () => conn, query: async (sql, p) => query(sql, p) });
+
+// mock 虎皮椒 (axios) — 零真实下单
+const axios = require("axios");
+const capturedFees = [];
+axios.post = async (url, body) => {
+  if (url.includes("do.html")) {
+    const p = Object.fromEntries(new URLSearchParams(body));
+    capturedFees.push({ tradeNo: p.trade_order_id, fee: p.total_fee });
+    return { data: { errcode: 0, url_qrcode: "mock://qr", url: "mock://pay", oderid: "MOCK" } };
+  }
+  return { data: { errcode: 1, errmsg: "unexpected url " + url } };
+};
+
+// ---------- 起服务 ----------
+require(path.join(__dirname, "..", "src", "server.js"));
+const jwt = require("jsonwebtoken");
+const TOKEN = jwt.sign({ user_id: 1, sub: "1", phone: "13800000000" }, "itest");
+
+function req(method, path2, body, tok) {
+  return new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : null;
+    const r = http.request(
+      {
+        host: "127.0.0.1", port: 4475, method, path: path2,
+        headers: Object.assign(
+          { "Content-Type": "application/json" },
+          tok ? { Authorization: "Bearer " + tok } : {},
+          data ? { "Content-Length": Buffer.byteLength(data) } : {}
+        ),
+      },
+      (res) => {
+        let b = "";
+        res.on("data", (d) => (b += d));
+        res.on("end", () => resolve({ status: res.statusCode, text: b }));
+      }
+    );
+    r.on("error", reject);
+    if (data) r.write(data);
+    r.end();
+  });
+}
+function signNotify(fields) {
+  const key = "testkey";
+  const sorted = Object.keys(fields).filter((k) => k !== "hash" && fields[k] !== undefined && fields[k] !== "").sort();
+  const str = sorted.map((k) => `${k}=${fields[k]}`).join("&") + key;
+  return Object.assign({}, fields, { hash: crypto.createHash("md5").update(str).digest("hex") });
+}
+let passed = 0;
+async function t(name, fn) {
+  try { await fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { console.error(`  ✗ ${name}\n    ${e.stack ? e.stack.split("\n").slice(0, 3).join("\n    ") : e.message}`); process.exitCode = 1; }
+}
+
+setTimeout(async () => {
+  console.log("M3 集成测试 (fake pool, 端口 4475):");
+
+  // 1) 报价: std_yearly(剩355天,已付408) → pro_yearly = upgrade 抵扣换购
+  await t("报价: 老板场景 std_yearly→pro_yearly = upgrade 抵扣≈397", async () => {
+    const r = await req("GET", "/api/payment/quote?plan=pro_yearly", null, TOKEN);
+    const j = JSON.parse(r.text);
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(j.data.quote.action, "upgrade");
+    assert.ok(j.data.quote.credit > 390 && j.data.quote.credit < 408, `credit=${j.data.quote.credit}`);
+    assert.ok(j.data.quote.pay > 1020 && j.data.quote.pay < 1038, `pay=${j.data.quote.pay}`);
+  });
+
+  // 2) 报价: 同套餐续费 = renew 原价顺延
+  await t("报价: std_yearly 续费 = renew ¥408 顺延", async () => {
+    const j = JSON.parse((await req("GET", "/api/payment/quote?plan=std_yearly", null, TOKEN)).text);
+    assert.strictEqual(j.data.quote.action, "renew");
+    assert.strictEqual(j.data.quote.pay, 408);
+  });
+
+  // 3) 报价: 降级被拒
+  await t("报价: std_yearly→pro_monthly (抵扣盖过价) = reject", async () => {
+    const j = JSON.parse((await req("GET", "/api/payment/quote?plan=pro_monthly", null, TOKEN)).text);
+    assert.strictEqual(j.data.quote.action, "reject");
+    assert.ok(j.data.quote.message.includes("亏") || j.data.quote.message.includes("周期"), j.data.quote.message);
+  });
+
+  // 4) create-order 锁抵扣价
+  let tradeNo;
+  await t("create-order: 实付=抵扣价 (非年卡原价1428)", async () => {
+    const j = JSON.parse((await req("POST", "/api/payment/create-order", { plan: "pro_yearly" }, TOKEN)).text);
+    assert.strictEqual(j.code, 0);
+    tradeNo = j.data.trade_no;
+    assert.strictEqual(j.data.quote.action, "upgrade");
+    const order = DB.Orders.find((o) => o.HupijiaoTradeNo === tradeNo);
+    assert.ok(order.Amount > 1020 && order.Amount < 1038, `Orders.Amount=${order.Amount} 应为抵扣价`);
+    const fee = capturedFees[capturedFees.length - 1];
+    assert.strictEqual(fee.fee, order.Amount.toFixed(2), `虎皮椒下单金额=${fee.fee} 必须=实付`);
+  });
+
+  // 5) 降级直接拒单 (400, 不建单)
+  await t("create-order: reject 单被拒 (400)", async () => {
+    const before = DB.Orders.length;
+    const r = await req("POST", "/api/payment/create-order", { plan: "pro_monthly" }, TOKEN);
+    assert.strictEqual(r.status, 400);
+    assert.strictEqual(DB.Orders.length, before, "拒单不得写入 Orders");
+  });
+
+  // 6) notify 回调 → 升级生效 (立即 +365d, 旧卡撤销, Key 轮换)
+  await t("notify: 换购到账 → pro_yearly 立即生效整年, 旧 std License 撤销", async () => {
+    const r = await req("POST", "/api/payment/notify", signNotify({ trade_order_id: tradeNo, status: "OD" }));
+    assert.strictEqual(r.text, "success");
+    const newLic = DB.Licenses.find((l) => l.Revoked === 0);
+    assert.strictEqual(newLic.Plan, "pro_yearly");
+    assert.notStrictEqual(newLic.LicenseKey, "KEY-STD-YEAR");
+    const days = Math.round((newLic.ExpiresAt - Date.now()) / DAY);
+    assert.ok(days === 365, `新License剩 ${days} 天, 应为 365 (立即生效)`);
+    const old = DB.Licenses.find((l) => l.LicenseKey === "KEY-STD-YEAR");
+    assert.strictEqual(old.Revoked, 1, "旧 std 年卡换购后撤销 (价值已折进抵扣)");
+    assert.strictEqual(DB.Orders.find((o) => o.HupijiaoTradeNo === tradeNo).LicenseId, newLic.Id, "订单链回填 LicenseId");
+  });
+
+  // 7) 幂等: 重复回调不双插
+  await t("notify 双回调幂等 (License 数量不变)", async () => {
+    const before = DB.Licenses.filter((l) => l.Revoked === 0).length;
+    await req("POST", "/api/payment/notify", signNotify({ trade_order_id: tradeNo, status: "OD" }));
+    assert.strictEqual(DB.Licenses.filter((l) => l.Revoked === 0).length, before);
+  });
+
+  // 8) renew 顺延不换 Key: pro_yearly 续 pro_yearly
+  await t("renew: 同 Key 顺延 (LicenseKey 不轮换, AI JWT 不打爆)", async () => {
+    const licBefore = DB.Licenses.find((l) => l.Revoked === 0);
+    const beforeKey = licBefore.LicenseKey;
+    const beforeId = licBefore.Id;
+    const beforeExpiry = new Date(licBefore.ExpiresAt).getTime(); // 快照标量 (renew 原地 UPDATE, 引用会变)
+    const j = JSON.parse((await req("POST", "/api/payment/create-order", { plan: "pro_yearly" }, TOKEN)).text);
+    assert.strictEqual(j.data.quote.action, "renew");
+    const tn = j.data.trade_no;
+    const r = await req("POST", "/api/payment/notify", signNotify({ trade_order_id: tn, status: "OD" }));
+    assert.strictEqual(r.text, "success");
+    const licAfter = DB.Licenses.find((l) => l.Revoked === 0);
+    assert.strictEqual(licAfter.LicenseKey, beforeKey, "renew 不换 Key");
+    assert.strictEqual(licAfter.Id, beforeId, "renew 是同一条 License");
+    const days = Math.round((new Date(licAfter.ExpiresAt).getTime() - beforeExpiry) / DAY);
+    assert.strictEqual(days, 365, "顺延整 365 天");
+  });
+
+  // 9) 升级后报价连锁: pro_yearly(剩约730天) → unl_yearly upgrade 抵扣
+  await t("换购后再升 unl: 链本金已付 2460 → 剩~730天价值盖过 unl 年卡 2980 → 拒换购防亏", async () => {
+    const j = JSON.parse((await req("GET", "/api/payment/quote?plan=unl_yearly", null, TOKEN)).text);
+    // pro 链本金 = 1032.3 (换购) + 1428 (续) = 2460.3; 剩约 729 天 → 抵扣 ≈ 4910 > 2980 → reject
+    assert.strictEqual(j.data.quote.action, "reject", JSON.stringify(j.data.quote));
+    assert.ok(j.data.quote.message.includes("亏"), j.data.quote.message);
+  });
+
+  // 10) 遗留 id 兼容
+  await t("遗留裸 yearly 自动映射 std_yearly", async () => {
+    const r = await req("GET", "/api/payment/quote?plan=yearly", null, TOKEN);
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.text.includes("std_yearly") || r.text.includes('"plan":"std_yearly"'), r.text.slice(0, 150));
+  });
+
+  console.log(`\n${passed} 项通过${process.exitCode ? " (有失败)" : ", 全绿"}`);
+  process.exit(process.exitCode || 0);
+}, 700);
