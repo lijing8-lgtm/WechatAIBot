@@ -103,14 +103,22 @@
       default: return "";
     }
   }
-  // 老板 9/10 拍板"运行总览重新设计": 过程态折叠 — 一次消息处理只留最终结果 (回复/跳过/需人工),
-  // 中间的 等待/收到/识别/思考 刷屏全部吞掉; 若最新一条还是过程态, 保留它当"正在处理"活标记
-  const PROCESS_STAGES = ["Waiting", "MessageReceived", "ScreenReading", "AiThinking"];
-  const flowVisible = $derived.by(() => {
-    const done = flow.filter((ev) => !PROCESS_STAGES.includes(ev.stage));
-    const latest = flow[0];
-    if (latest && PROCESS_STAGES.includes(latest.stage)) return [latest, ...done];
-    return done;
+  // 老板 9/10 定稿: 处理记录 = 一次消息处理一张卡片, **完整过程保留** (不折叠), 组内时间正序,
+  //   最后一行是结果 (语义色: 绿=已回复 灰=跳过 红=需人工); 按 chat 分组, 最新卡片在最上
+  const flowGroups = $derived.by(() => {
+    const map = new Map();
+    const order = [];
+    for (const ev of flow) {              // flow 最新在前
+      const key = ev.chat || "_sys";
+      let g = map.get(key);
+      if (!g) {
+        g = { key, chat: ev.chat, latestTime: ev.time, items: [] };
+        map.set(key, g);
+        order.push(g);                    // 组间顺序 = 该组最新事件的出现位次 → 最新组在最上
+      }
+      g.items.unshift(ev);                // 组内: 最旧在前, 最新(结果)在最后
+    }
+    return order;
   });
   // 状态横幅语义化: 运行/微信/需人工 三态, 不再拿流水文本当大标题 (老板 9/10: 顶部大卡显示"跳过"=噪音)
   const bannerText = $derived(
@@ -122,6 +130,37 @@
   const bannerKind = $derived(!running ? "idle" : (!wechatOk || bossNeededCount > 0) ? "warn" : "success");
   // 待办: 群聊昵称没配 → 群消息被跳过 (可操作: 直达群聊@设置)
   const needGroupNickname = $derived(running && !String(myNickname || "").trim());
+  // 老板 9/10 定稿: 统一待办区 — 只列"需要老板动手的事", 红(立刻)在上黄(注意)在下; 没有事整块消失
+  //   触发源: 需人工计数 / 微信离线 / 账号到期≤3天 / 额度将尽(≤10% 或云端 warn)·已用完 / 群昵称未配
+  //   正常收发/跳过等日常事件永不进待办 (只进下方处理记录)
+  const todoList = $derived.by(() => {
+    const list = [];
+    if (bossNeededCount > 0) list.push({ level: "red", text: `需人工 ${bossNeededCount} 条 — AI 拿不准, 等你接手`, btn: "", act: "" });
+    if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btn: "", act: "" });
+    if (licenseActive && account && typeof account.days_left === "number" && account.days_left <= 3) {
+      list.push({
+        level: "yellow",
+        text: account.days_left === 0 ? "账号今日到期, 到期后回退体验版" : `账号 ${account.days_left} 天后到期, 到期后回退体验版`,
+        btn: "续费", act: "plans",
+      });
+    }
+    if (quota) {
+      if (quota.state === "blocked") {
+        list.push({ level: "yellow", text: "本周额度已用完, 已临时转知识库直答 (客户提问照常回答)", btn: "升级", act: "plans" });
+      } else if (quota.state === "warn" || (quota.week_cap && quota.week_left / quota.week_cap <= 0.1)) {
+        list.push({ level: "yellow", text: `本周额度仅剩 ${quota.week_left} 条 (共 ${quota.week_cap})`, btn: "升级", act: "plans" });
+      }
+    }
+    if (needGroupNickname) list.push({ level: "yellow", text: "群聊未配置我的昵称, 群消息会被跳过", btn: "去设置", act: "group" });
+    return list;
+  });
+  // 统计卡"平均速度": ms ≥1000 换算成秒 (老板 9/10: 通俗, 商家看"1.8秒"不看"1800ms")
+  const avgLatencyText = $derived((stats.today.avg_latency_ms || 0) >= 1000 ? ((stats.today.avg_latency_ms || 0) / 1000).toFixed(1) : String(Math.round(stats.today.avg_latency_ms || 0)));
+  const avgLatencyUnit = $derived((stats.today.avg_latency_ms || 0) >= 1000 ? "秒" : "ms");
+  function todoAction(act) {
+    if (act === "plans") page = "plans";
+    else if (act === "group") { page = "whitelist"; listsTab = "group"; }
+  }
   let personas = $state([]);
   // v5.6.0 (9/6 老板反馈): 通用接待人设的对话示例 (从 personas 派生, 默认无示例时为空)
   let weikeGenericExamples = $derived.by(() => {
@@ -647,7 +686,7 @@
         { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
           kind: "error", stage: "need_boss", chat: ev.chat || "", text: "需人工: " + (ev.preview || "") },
         ...flow
-      ].slice(0, 8);
+      ].slice(0, 14);
     });
     await listen("bot-status", (e) => {
       const ev = e.payload;
@@ -661,7 +700,7 @@
         { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
           kind: statusKind, stage: evStage, chat: evChat, text: statusText },
         ...flow
-      ].slice(0, 8);
+      ].slice(0, 14);
     });
 
     // 后端 X 点击 → 弹窗让用户选 (老板 8/25 12:33+ 拍板)
@@ -679,7 +718,7 @@
         { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
           kind: "success", text: "消息识别已启动" },
         ...flow
-      ].slice(0, 8);
+      ].slice(0, 14);
     });
 
     // v5.34.1 (老板 9/1 11:46+ 拍 A): 后端 KB init 完成后 emit "kb_ready"
@@ -2220,19 +2259,6 @@
   {#if page === "home"}
     <!-- v5.3.3 老板 16:46+ 拍板 A: 实时事件流为主区 (对标 .NET 8/23 WinForms 主列表) -->
     <section class="home">
-      <!-- 顶部状态 (大字) -->
-      {#if quota && quota.state !== "ok"}
-        {#if !quotaBannerClosed}
-          <div class="quota-banner" class:blocked={quota.state === "blocked"}>
-            <span>{#if quota.state === "blocked"}本周额度已用完，已切换知识库直答模式（客户提问照常回答）{#if quota.week_reset_ts}，{new Date(quota.week_reset_ts * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 自动恢复 AI 智能回复{/if}。{:else}本周额度剩余 {quota.week_left} 条（共 {quota.week_cap} 条），按激活日起每 7 天循环刷新。{/if}</span>
-            <button class="btn btn-primary btn-sm" onclick={() => { page = "plans"; }}>升级专业 · 立即到账 3,000 条</button>
-            <button class="btn btn-sm" onclick={closeQuotaBanner}>知道了</button>
-          </div>
-        {:else}
-          <div class="quota-mini">留言模式 · 额度刷新后自动恢复 <button class="btn btn-sm" onclick={() => { page = "plans"; }}>升级</button></div>
-        {/if}
-      {/if}
-
       <!-- 老板 9/10 拍板重构: 状态横幅 = 运行 + 微信 + 额度 三合一 (原来流水文本当大标题, 额度/微信在页面 3 处重复)
            注: 原 class:kind={x} 是 Svelte 误用 (只加 "kind" 类, kind-* CSS 从未生效), 改为真类名拼接 -->
       <div class="status-banner" class:kind={bannerKind}>
@@ -2245,11 +2271,18 @@
         {/if}
       </div>
 
-      <!-- 待办条: 只在有"要老板处理的事"时出现, 且给出直达入口 (原群昵称提示混在事件流里, 无处可点) -->
-      {#if needGroupNickname}
-        <div class="todo-banner">
-          <span>群聊未配置我的昵称 — 群里 @ 我的消息会被跳过</span>
-          <button class="btn btn-primary btn-sm" onclick={() => { page = "whitelist"; listsTab = "group"; }}>去设置</button>
+      <!-- 老板 9/10 定稿: 统一待办区 — 红(立刻处理)在上黄(注意)在下, 带直达按钮; 没有事整块消失
+           (原 quota-banner 额度横幅 / 群昵称单条待办 全部并入这里, 页面顶部不再多头提示) -->
+      {#if todoList.length > 0}
+        <div class="todo-list">
+          {#each todoList as t}
+            <div class="todo-banner" class:red={t.level === "red"}>
+              <span>{t.text}</span>
+              {#if t.btn}
+                <button class="btn btn-sm" class:btn-primary={t.level !== "red"} onclick={() => todoAction(t.act)}>{t.btn}</button>
+              {/if}
+            </div>
+          {/each}
         </div>
       {/if}
 
@@ -2315,7 +2348,7 @@
         </button>
       </div>
 
-      <!-- 老板 9/10 拍板重构: 5 卡并 3 卡 (今日回复与底部条重复; "AI 智能回复/秒答"降为小字分解) -->
+      <!-- 老板 9/10 定稿: 3 卡商家语言 (秒答占比/平均速度, ms 自动换算秒); 原独立"AI智能回复/秒答"卡降为小字 -->
       <div class="today-cards">
         <div class="tcard">
           <div class="tcard-num">{stats.today.replies || 0}</div>
@@ -2324,31 +2357,33 @@
         </div>
         <div class="tcard">
           <div class="tcard-num">{(stats.today.hit_rate || 0).toFixed(0)}<span class="tcard-unit">%</span></div>
-          <div class="tcard-label">命中率</div>
-          <div class="tcard-sub">知识库 / 缓存直答占比</div>
+          <div class="tcard-label">秒答占比</div>
+          <div class="tcard-sub">客户提问由知识库直接答出</div>
         </div>
         <div class="tcard">
-          <div class="tcard-num">{stats.today.avg_latency_ms || 0}<span class="tcard-unit">ms</span></div>
-          <div class="tcard-label">平均耗时</div>
+          <div class="tcard-num">{avgLatencyText}<span class="tcard-unit">{avgLatencyUnit}</span></div>
+          <div class="tcard-label">平均速度</div>
           <div class="tcard-sub">AI 生成一条回复用时</div>
         </div>
       </div>
 
-      <!-- 实时事件流 → 处理动态 (老板 9/10: 过程刷屏读不过来, 一次消息只留一条结果; 进行中显示活标记) -->
+      <!-- 消息处理记录 (老板 9/10 定稿: 完整过程, 一次消息一张卡, 步骤像聊天记录从上到下, 结果行带语义色) -->
       <div class="flow flow-main">
-        <div class="section-title">处理动态</div>
-        {#if flowVisible.length === 0}
-          <div class="empty">等待消息... 收到消息后, 每条的处理结果会显示在这里</div>
+        <div class="section-title">消息处理记录</div>
+        {#if flowGroups.length === 0}
+          <div class="empty">等待消息... 收到消息后, 每一次处理的完整过程会显示在这里</div>
         {:else}
-          {#each flowVisible as ev (ev._id)}
-            <div class="flow-item">
-              <span class="flow-time">{ev.time}</span>
-              <span class="flow-dot" class:kind={ev.kind}></span>
-              <span class="flow-stage">{stageLabel(ev.stage)}</span>
-              {#if ev.chat}
-                <span class="flow-chat">[{ev.chat}]</span>
-              {/if}
-              <span class="flow-text">{ev.text}</span>
+          {#each flowGroups as g (g.key)}
+            <div class="flow-group">
+              <div class="flow-group-head">{g.latestTime}{g.chat ? " · " + g.chat : " · 系统"}</div>
+              {#each g.items as ev, i (ev._id)}
+                <div class="flow-line" class:result={i === g.items.length - 1}>
+                  <span class="flow-line-prefix">{i === g.items.length - 1 ? "└" : "├"}</span>
+                  <span class="flow-line-dot dot-kind-{ev.kind || 'idle'}" class:pulse={ev.kind === "working"}></span>
+                  {#if stageLabel(ev.stage)}<span class="flow-stage">{stageLabel(ev.stage)}</span>{/if}
+                  <span class="flow-text">{ev.text}</span>
+                </div>
+              {/each}
             </div>
           {/each}
         {/if}
@@ -4489,11 +4524,13 @@
 
   /* v5.3 (老板 8/25 17:45+ 拍板): 大红色 CTA + 大尺寸主操作 */
   .btn-cta-primary, .btn-cta-danger {
-    flex: 1; min-height: 52px; font-size: 16px; font-weight: 600;
+    flex: 1.618; min-height: 52px; font-size: 16px; font-weight: 600;
     border-radius: var(--radius); border: none; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     transition: all .15s; box-shadow: 0 2px 8px var(--accent-glow);
   }
+  /* 老板 9/10 定稿: 主次按钮黄金比例 1.618:1 (主61.8% 次38.2%), 修正原主按钮独吃空间的失衡 */
+  .actions .btn-secondary { flex: 1; min-height: 52px; }
   .btn-cta-primary {
     background: linear-gradient(135deg, #FA5151 0%, color-mix(in srgb, var(--danger) 85%, black) 100%);
     color: #fff;
@@ -4801,12 +4838,34 @@
   .quota-chip:hover { border-color: var(--primary); color: var(--primary); }
 
   /* 老板 9/10 重构: 待办条 — 有事要老板处理时才出现, 带直达入口 */
+  .todo-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; flex-shrink: 0; }
   .todo-banner {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    margin: 8px 0 0; padding: 9px 14px;
+    padding: 9px 14px;
     background: var(--warn-dim, rgba(255,170,0,.08)); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
     border-radius: var(--radius-sm); font-size: 13px; color: var(--warn);
   }
+  .todo-banner.red {
+    background: #fdecec; border-color: #e08585; color: var(--danger); font-weight: 600;
+  }
+
+  /* 老板 9/10 定稿: 消息处理记录分组卡 — 一次消息一张卡, 完整过程步骤 + 语义色结果行 */
+  .flow-group {
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--bg-card); padding: 8px 12px 9px; margin-bottom: 8px;
+  }
+  .flow-group-head { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 5px; }
+  .flow-line { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--text-2); padding: 2.5px 0; min-width: 0; }
+  .flow-line-prefix { color: var(--text-3); flex-shrink: 0; width: 10px; text-align: center; }
+  .flow-line-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; align-self: center; background: var(--status-idle); }
+  .flow-line-dot.dot-kind-success { background: var(--status-ok); }
+  .flow-line-dot.dot-kind-working { background: var(--brand); }
+  .flow-line-dot.dot-kind-warn { background: var(--status-warn); }
+  .flow-line-dot.dot-kind-error { background: var(--status-err); }
+  .flow-line-dot.pulse { animation: pulse 1s infinite; }
+  .flow-line.result { color: var(--text); font-weight: 600; }
+  .flow-line .flow-stage { color: var(--text-3); flex-shrink: 0; }
+  .flow-line .flow-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* 老板 9/10 重构: 首页一行小注 (画像空态等), 替代整块 empty 卡 */
   .home-hintline { font-size: 12px; color: var(--text-3); text-align: center; padding: 10px 0; }
