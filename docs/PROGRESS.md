@@ -910,3 +910,164 @@ verifier 指出「出错有温度」4 条异常路径未全覆盖, 实测 humani
 2. AI 重 build + 重部署
 3. 老板重启 bot 重新触发, 真机验证图片/文件真送达
 4. 拿到真"新装机位"或本机铁证
+
+---
+
+## R25 (9/9 14:12): v5.38.3 P0 修完 + 老板授权自主测试
+
+### 拍板
+老板 9/9 14:12 "启动" → 走文件传输助手自主测试
+
+### 根因复盘 (老板 P0 反馈 "你发的图片, 文件, 全部就是这样一串, 根本没有真正发过去真正的图片和文件")
+
+#### 根因 A: OpenClipboard(HWND(null)) 竞态
+- `input.rs` L64 旧代码 `OpenClipboard(HWND(std::ptr::null_mut()))`
+- 含义: 任何其他 app 都能抢走剪贴板
+- 触发路径: set_clipboard_files (CF_HDROP) → 80ms sleep → send_paste 中间, 老板 TSF guard 切换/鼠标点击/任何 app 写剪贴板 → CF_HDROP 被覆盖成普通文本 → 微信 Ctrl+V 收到文本 → 看不到 file drop → 实际啥都没发
+- 同样影响 set_clipboard_text (CF_UNICODETEXT) 和老板手动复制图片的剪贴板
+
+#### 根因 B: VM 鼠标脱钉 + SendInput 不可靠
+- 老板 9/9 12:03+ SetCursorPos 持续失败 (VM 鼠标脱离)
+- SendInput Ctrl+V/Enter 在 VM 环境下不可靠 — 就算剪贴板是 CF_HDROP/CF_BITMAP, 键盘事件丢失, paste 也进不去
+
+#### 对标 D:\wepule微泡 (老板问 "如何学微泡")
+- 微泡回复助手 v4.6.0 (Electron) 铁证**根本不发图**:
+  - rpa_engine.node 导出: focusWechatWindow / mouseMove / mouseButton / keyboardKey / **prepareTextInput / typeText / pasteClipboard** / setInputBackend / getInputBackend
+  - **零** sendImage / sendFile / CF_HDROP / CF_BITMAP / imageBlob
+  - WePulseTextService64.dll 协议只走纯文本 (code_unit_count)
+  - input_monitor.node 只是 uiohook 键鼠监听器
+- bundle grep: pasteClipboard×1, prepareTextInput×2, typeText×1, CF_HDROP/CF_BITMAP/sendImage/sendFile 全 0 命中
+- **结论**: 微泡不是"对标对象", 我们的 CF_HDROP + 新增 CF_BITMAP 是独立实现, 老板可能记错了产品
+
+### 修复 (commit 4eab86c)
+
+| 文件 | 改动 |
+|---|---|
+| `input.rs` | 新增 `set_clipboard_bitmap` (image crate v0.25 解码 PNG/JPG/BMP/GIF/WEBP → BGRA top-down DIB → SetClipboardData(CF_BITMAP=2), 解码失败降级 CF_HDROP) |
+| `input.rs` | `set_clipboard_text`/`set_clipboard_files`/`paste_and_send` 加 hwnd 参数, OpenClipboard 用真实微信 hwnd |
+| `input.rs` | `send_image` 走 CF_BITMAP (跟老板手动复制图片 Ctrl+V 一模一样, 任何版本微信都支持) |
+| `input.rs` | `send_file` 走 CF_HDROP (跟老板手动拖文件进微信一样) |
+| `watcher.rs` 步骤 9.5 | 调用点传 hwnd, 扩展名判据加 bmp/gif/webp |
+| `watcher.rs` 步骤 9.5 | 失败 publish Skipped 带文件名 + **return Err 阻断 main_loop Replied** |
+| `watcher.rs` 步骤 9.5 | 末闸拦截 / 文件不存在也 publish Skipped |
+| `lib.rs` / `reply_pipeline.rs` Tauri command | send_image/send_file 加 hwnd, 找不到微信主窗口直接 Err/Skip |
+| `main_loop.rs` | Replied 守护注释: Ok 分支 = 步骤 9+9.5 都 OK (watcher 已保证 Err 路径) |
+
+### 验收物
+
+- **build**: cargo build --release EXIT=0, 11m43s
+- **exe mtime**: 13:12 > commit 12:38 ✓ (防 stale 包铁律)
+- **exe SHA**: `2ae12622b44a55ba580e4c9615163aa2290908db4b52ed3ae625c2408be46714`
+- **三位置 SHA MATCH**: src / C:\Users\Administrator\AppData\Local\WechatAIBot-Rust\ / C:\WechatAI-Diag\ 全部一致
+- **单测 4/4 PASS**:
+  - `build_dropfiles_two_paths_b_utf16` (DROPFILES buffer 字节级校验)
+  - `image_ext_judge_covers_all_bitmap_formats` (扩展名判据防两边漂移)
+  - `set_clipboard_bitmap_decodes_real_png` (image crate 真解码, 跳过头)
+  - `signatures_require_hwnd` (编译期保证所有发图/发文本函数带 hwnd)
+- **commit**: `4eab86c` 已 push GitHub
+
+### 14:12 启动后状态
+
+- **bot PID 17312** 已启动, 窗口句柄 0x4078C
+- **runtime.log 健康**: init / TSF guard / 5 套包 / KB embed / 每日备份 都 OK
+- **阻塞**: **老板微信未启动** (9 个 WeChatAppEx 全 0 窗口, 零 WeChat.exe 主进程) — watcher 自然不工作, 自测需老板启动微信 + 切到"文件传输助手"后 bot 自动接消息
+
+### R25 老板剩余项
+
+1. 老板启动微信 (手机扫码) → 切到"文件传输助手"聊天
+2. 触发测试消息 → bot 走 步骤 9 → 9.5 → 真机验证:
+   - 微信端**真的看到图片气泡** (CF_BITMAP 生效) — 不是 `[SEND_FILE:...]` 字符串
+   - 微信端**真的看到文件气泡** (CF_HDROP 生效)
+3. 校验 runtime.log: `[watcher] 步骤9.5 OK: 已发素材 ... (走 CF_BITMAP|CF_HDROP)` 必须出现
+4. 校验 STATUS 事件流: `BotStage::ImageSent` / `BotStage::FileSent` 必须出现, 且 main_loop `BotStage::Replied` 必须出现 (真发完才发)
+5. 若仍静默跳过: runtime.log 看 `[watcher] 步骤9.5 FAIL: ...` + main_loop `BotStage::Skipped`
+
+### 风险
+- VM 鼠标脱钉 (12:03 后 SetCursorPos 持续失败): SendInput Ctrl+V/Enter 可能仍丢事件 — 若老板真机失败, 临时降级到剪贴板图片 + 老板手动 Ctrl+V
+- SendInput 在老板电脑的"窗口焦点切换"是否真把 Ctrl+V 投到微信主窗口 — 真机必验, 不可推
+
+
+---
+
+## R26 (v5.38.4) — 2026-09-09 18:30 标题OCR右侧图标污染根治 + 素材标记内联解析
+
+### 老板 P0 两问
+
+1. 「目字又出现了？是不是错误又回归了？顶部ocr区域又搞错了？？」
+2. 「李女士发了两条消息，没有回复都被切走了。为什么？」
+
+### 根因（截图量像素实测，微信 1073x849）
+
+- **不是 ROI 错位**。标题带 OCR 的 X 右界容差 `CHAT_TITLE_X_RIGHT_OFFSET=110`（9/3 修窗口按钮时定的）
+- 实测右侧图标：免打扰铃铛 `w-167` / 通话气泡图标 `w-137` / 最小化 `w-125` / 下拉箭头 `w-115`
+  → 四个**全部落在 w-110 之内** → PaddleOCR 读成「目」「、」拼进标题尾部
+  → `李女士` → `李女士目、…`；`金山闲置转让便民群(385)` → `…(385)目、`
+- **误判"会话切走"链条**：`canonical_chat_title` 只容忍"标题比白名单名多 ≤2 字"才归一
+  → 锚点读到 2 字噪声 → 归一成干净 `李女士`；发送前重读读到 3 字噪声 → 不归一（脏）
+  → `session_switched` 判"会话已切走"→ 拦截发送 → 李女士两条消息都没回（15:29:33 / 17:51:50 / 17:52:00 三次拦截，log 铁证）
+- **素材标记**：`extract_media_refs` 旧版只认"标记独占一行"；LLM 实测输出内联
+  `发张自拍哈 [SEND_IMAGE:data/media_send/images/自拍照.jpeg]` → 标记没剥离、整串发给客户
+
+### 修法（老板拍板只要 1+2，不做容错层 — 容错会掩盖下次回归）
+
+| # | 改动 | 文件 |
+|---|---|---|
+| 1 | `extract_chat_title` 标题块按间距合并，间距 >60px 不再并入（右侧图标群离标题 ~450px 天然丢弃） | `watcher.rs` |
+| 2 | `CHAT_TITLE_X_RIGHT_OFFSET` 110 → 190（覆盖实测最左右侧图标 w-167） | `roi_detector.rs` |
+| 3 | `extract_media_refs` 支持标记与正文同行（含畸形标记不吞正文） | `ai.rs` |
+| 4 | 提示词补"标记必须单独占一行" | `ai.rs` |
+| 5 | 素材链路 WARN 级可观测日志（release 版 `info` 是 no-op，步骤9 素材数 / 步骤9.5 成功必须可见） | `watcher.rs` |
+
+### 验收
+
+- **单测 240 passed / 0 failed**（`scripts/run-tests.ps1`，新增 8 个：间距合并 / 偏移护栏 / 内联标记 / 畸形标记）
+- **commit** `fd7c4c1`；源码 mtime（17:46~17:59）全部 < exe mtime 18:09:30 ✓
+- **exe SHA** `7342feee4da20edd9fb98858a5a56689a8e9f7d57f3fe78f60918c6bb8a9b86e`，三位置 MATCH
+- **bot PID 20124**（v5.38.4）运行中
+- **真机自证（标题）**：部署后日志 `群聊 '金山闲置转让便民群(385)'` — 无「目、」（修复前 `…(385)目、`）
+- **待验（端到端发图）**：bot 只在**新消息**触发（切换会话不触发），需李女士会话打开 + 一条新消息
+  → 看 `[watcher] 步骤9: 文字 N 字, 素材 M 个` + `步骤9.5 OK: 已发送图片 <文件名>` + 微信端真图片气泡
+
+### 本次排查排除的伪问题
+
+- 任务栏门卫 18:15:56 失败（bestVal=0.6038）：10 秒后 18:16:06 自动匹配成功（ok 图为正确微信图标），是我 poke 前台时图标处于过渡态的**瞬态**，非新 bug
+- 鼠标脱离：探针实测 `SetCursorPos` 生效（100,100 / 600,400 两次读回一致）→ 非鼠标脱钉
+- `cargo test` 直接跑 0xc0000139：已知环境坑，必须走 `scripts/run-tests.ps1`（comctl32 v6 manifest）
+
+---
+
+## R27 (v5.38.5) — 2026-09-09 20:05 发图链路三道闸 (老板选择 1: 只编译部署, 不启动)
+
+### 老板 P0
+
+「一旦我在微信让 AI 发图片, AI 说发了实际没发, 也没有收到。但是 Zcode 这个编程工具马上卡死。为什么？？？」
+
+### 根因 (两条, 都有日志/进程铁证)
+
+1. **ZCode 卡死 = 发图路径零前台闸** (文字路径有, 素材路径漏了):
+   文字气泡与素材间隔数十秒 (LLM+拆条), 期间老板 Alt+Tab 回 ZCode, bot 无脑 Ctrl+V+Enter
+   → 几 MB CF_BITMAP 灌进 ZCode 输入框 (Electron 同步大图粘贴 = 卡死) + Enter 替老板提交。
+   放大器: bot 是我用 `nohup &` 起的 ZCode Bash 会话子进程 (日志双写 stderr 回灌); 18:55 二次卡死后随 ZCode 一起没, 反证进程树挂错。
+2. **"说发了实际没发" = LLM 被 KB InPrompt 带偏**: 18:47-48 五轮 `步骤9: 文字 N 字, 素材 0 个`
+   + `KB 命中 score=1.00 Q='客户发图片不说话'` → "发张自拍"被判成客户发图场景, 标记根本不吐。
+
+### 修法 (三道闸)
+
+| # | 闸 | 位置 |
+|---|---|---|
+| 1 | 素材前台闸: paste 前双次核验微信仍前台, 不过宁可 Err 放弃 (publish Skipped) | input.rs ensure_wechat_foreground |
+| 2 | 意图闸: 索要素材判据(动词+名词双条件+inbound 方向排除) + 发送库 CJK 滑窗匹配 → LLM 漏标记时代码补发, 仅补发路径垫人话 | watcher.rs asset_gate_fallback |
+| 3 | 键鼠活动闸 (objective 铁律"检测到键鼠活动立即暂停"落地): 真人 12s 内动过键鼠→整轮挂起轮询 (上限 180s, 零副作用); bot 自注入由四个输入原语单一咽喉点自刷时间戳排除, 不自锁 | watcher.rs hold_for_human_activity + input.rs mark_bot_input_activity |
+
+### 验收
+
+- cargo check 绿 (修一处: GetTickCount 在 windows 0.58 属 SystemInformation, 用最小 FFI 避开动 Cargo.toml)
+- **单测 244/244 PASS** (v5.38.5 新增 4: 索要判据/方向排除/CJK 滑窗/最长重合选择)
+- commit `e0e3437`; exe mtime 19:48:54 > 全部源码改动 ✓
+- **exe SHA `25aaae89…75` 三位置 MATCH** (src + AppData + WechatAI-Diag)
+- **bot 未启动** (老板拍板: 只编不测) — 起法改用 `scripts/start-bot-detached.ps1` (脱离会话, Start-Process 独立进程)
+
+### 等老板拍板
+
+1. **端到端发图复测**: 老板挑空闲时机跑 `start-bot-detached.ps1`, 手机让李女士发"发张自拍哈" → 看日志 `步骤9: … 素材 1 个` + `步骤9.5 OK: 已发送图片` + 微信真图片气泡; 全程不碰 ZCode 前台应零卡死 (键鼠闸会先自动让路)
+2. 任务栏模板重截 (P1, 顺带解决激活 4.6s 卡轮次) — 建议老板把微信钉任务栏最左固定位后我做
