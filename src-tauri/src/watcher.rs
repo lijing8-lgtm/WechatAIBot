@@ -2641,3 +2641,109 @@ mod login_state_tests {
         assert!(!login_size_ok(0, 0));
     }
 }
+
+// ===== v5.38.6 (老板 9/10 目标③) 真机发图全链验证 =====
+// 背景: v5.38.3~5 发图链 (CF_BITMAP/前台闸) 只做过单测, 从未真机实发 — 老板"说发了实际没发"阴影。
+// 手动跑 (需微信已登录 + 发送库已登记素材):
+//   powershell -File scripts/run-live-send-image.ps1
+// 边界: 目标会话钉死「文件传输助手」, 零真实客户打扰 (铁律)。
+#[cfg(test)]
+mod live_send_image_tests {
+    use super::*;
+
+    unsafe fn tap_key(vk: u16) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY};
+        let mut inputs: [INPUT; 2] = std::mem::zeroed();
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(vk), ..Default::default() };
+        inputs[1].r#type = INPUT_KEYBOARD;
+        inputs[1].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
+        SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+    unsafe fn chord_ctrl(vk: u16) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY};
+        let mut inputs: [INPUT; 4] = std::mem::zeroed();
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(0x11), ..Default::default() }; // VK_CONTROL
+        inputs[1].r#type = INPUT_KEYBOARD;
+        inputs[1].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(vk), ..Default::default() };
+        inputs[2].r#type = INPUT_KEYBOARD;
+        inputs[2].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
+        inputs[3].r#type = INPUT_KEYBOARD;
+        inputs[3].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(0x11), dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
+        SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+
+    #[test]
+    #[ignore] // 真机验证, 常规测试集不跑
+    fn live_send_image_to_filehelper() {
+        let hwnd = find_wechat_main_window().expect("微信主窗未找到 (请先登录微信并保持前台可见)");
+        crate::taskbar_actuator::prepare_wechat_foreground(hwnd).expect("门卫激活失败");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let save_proof = |cap: &crate::capture::WindowCapture, name: &str| {
+            let (w, h) = (cap.width as u32, cap.height as u32);
+            let mut rgba = vec![255u8; (w * h * 4) as usize];
+            for i in 0..(w * h) as usize {
+                rgba[i * 4] = cap.bgr[i * 3 + 2];
+                rgba[i * 4 + 1] = cap.bgr[i * 3 + 1];
+                rgba[i * 4 + 2] = cap.bgr[i * 3];
+            }
+            image::save_buffer(crate::screenshot::data_path(name), &rgba, w, h, image::ColorType::Rgba8)
+                .expect("存证截图失败");
+        };
+        // 标题区像素指纹 (x 300..640, y 40..80) — 切会话成功与否的判据
+        let title_fingerprint = |cap: &crate::capture::WindowCapture| -> String {
+            let w = cap.width as i32;
+            let mut buf = Vec::new();
+            for y in 40..80 {
+                for x in 300..640 {
+                    let o = ((y * w + x) as usize) * 3;
+                    buf.push(cap.bgr[o]);
+                    buf.push(cap.bgr[o + 1]);
+                    buf.push(cap.bgr[o + 2]);
+                }
+            }
+            format!("{:x}", md5::compute(&buf))
+        };
+
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }.expect("GetWindowRect 失败");
+
+        // 1) 切到文件传输助手: 点搜索框 (窗口相对 157,55 — 微信4.0 顶部搜索框实测位) → 粘贴 → Enter
+        //    v2 教训: Ctrl+F 在焦点位于会话时是"聊天记录搜索", 全局搜索必须点搜索框本体
+        crate::input::click_at(rect.left + 157, rect.top + 55).expect("点搜索框失败");
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        crate::input::set_clipboard_text("文件传输助手", hwnd).expect("写剪贴板失败");
+        crate::input::send_paste().expect("搜索词粘贴失败 (原语闸拒绝?)");
+        // v3 (step1 截图实证): 粘贴后下拉结果不即时渲染, 1.1s 时还无下拉, Enter 被吞 → 没切会话
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let cap_step1 = crate::capture::capture_window(hwnd).expect("step1 截图失败");
+        save_proof(&cap_step1, "live_step1_search.png");
+        unsafe { tap_key(0x28) }; // ↓ 选中下拉第一项
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        crate::input::send_enter().expect("选中搜索结果失败");
+        std::thread::sleep(std::time::Duration::from_millis(1400));
+        let cap_step2 = crate::capture::capture_window(hwnd).expect("step2 截图失败");
+        save_proof(&cap_step2, "live_step2_opened.png");
+
+        // 2) 切会话校验 (红线保护): 标题区无变化 = 没切走 → **立即终止, 绝不发图** (防误发真实联系人)
+        if title_fingerprint(&cap_step1) == title_fingerprint(&cap_step2) {
+            panic!("RED_LINE: 搜索未切换会话 (标题区像素未变), 终止不发图 — 防止素材发给真实联系人");
+        }
+
+        // 3) 点输入框 (窗口底部中间) → 全链发图: ensure 前台×2 → CF_BITMAP → Ctrl+V → Enter
+        let bx = (rect.left + rect.right) / 2;
+        let by = rect.bottom - 70;
+        crate::input::click_at(bx, by).expect("点击输入框失败");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let img = r"C:\Users\Administrator\AppData\Local\WechatAIBot-Rust\data\media_send\images\测试图片.png";
+        crate::input::send_image(img, hwnd).expect("send_image 全链失败");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+
+        // 4) 落图证据: 整窗截图存证 (人眼复核图是否真出现在会话里)
+        let cap = crate::capture::capture_window(hwnd).expect("截图失败");
+        save_proof(&cap, "live_send_image_proof.png");
+        println!("LIVE_SEND_IMAGE_OK — 截图: data/live_send_image_proof.png");
+    }
+}
