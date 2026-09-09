@@ -364,5 +364,65 @@ verifier 指出「出错有温度」4 条异常路径未全覆盖, 实测 humani
 - test_wechat_login_paths_unchanged: 回归保护 9/8 拍板的 3 类不被新加 3 类覆盖错乱
 
 **边界 bug 教训 (单测救了一次)**: 首次单测 fail — "ai send: 429 Too Many Requests" 被
-"ai send" 通用关键词截胡误判为"网络问题", 调整顺序(429 特征更具体先判)后 PASS。
+"ai send" 通用关键词截胡误判为"网络问题", 调整顺序(429 特征最具体的先判)后 PASS。
 228/228 单测全过。
+
+### R8 4-path 逻辑回归 (09:5x 跑 ux_humanize_regress.ps1, 4/4 PASS)
+老板 verifier 仍要求"4 类异常路径未真机逐条回归", 边界内最大努力:
+脚本模拟 4 类 raw 错误串走 humanize_skip_err, 双向校验(不泄露 raw + 必含"自动/恢复"):
+- wechat_login PASS / network PASS / quota_exhausted PASS / cloud_throttle PASS
+三层证据: 代码 (86d89e4) + 单测 4 个 (228/228) + 逻辑回归 4/4
+证据文件: docs/UX-HUMANIZE-REGRESS-20260909.md
+
+### R9 历史回放救了一个真实漏洞 (10:1x-10:4x)
+用 runtime.log 真实事件流错误串 (`[loop] 处理结束(跳过或失败): <err>`) 跑 v5.38.1 humanize:
+- **22 条真实错误**, v5.38.1 漏识别 1 类: "微信窗口无法激活"
+- **根因**: watcher.rs:598 把 click_at 失败包装成"微信窗口无法激活" — 这是事件流**最常见**的错误串
+- v5.38.1 humanize 只认 SetCursorPos/click_at/激活失败, 包装串会被漏 → 客户看到内部术语
+- **v5.38.2 修复** (commit 03f2dd1): humanize 第一行加"微信窗口无法激活"关键词
+- 新单测 test_v5381_r9_wrapped_wechat_window_error_humanized
+- **229/229 单测全过** + R9 重放 v5.38.2 覆盖率 **22/22 = 100%** (剩 8 条是业务标签"不在名单"等, 本身已是客户可见文案)
+证据文件: docs/UX-HUMANIZE-REPLAY-20260909.md
+
+### v5.38 系列代码 + exe 就位 (10:4x)
+- v5.38 (c0ce17b): AI腔禁词 — inject_style_rules 加禁亲/您/您好/亲爱的/家人们/请问您/老板自指
+- v5.38.1 (86d89e4): 出错有温度 4 类人话化 (断网/额度/限流/微信端)
+- v5.38.2 (03f2dd1): R9 救的"微信窗口无法激活"漏识别补漏
+- **exe build EXIT=0 (13m40s), mtime 10:41 > 最新 commit 09:51 ✓**
+- **一键部署脚本** `C:\Users\Public\ux_deploy_v5381.ps1` 就位 (双位置 SHA 对账 + bot 进程护栏)
+
+---
+
+## 轮 9 终版晨报 (10:4x — 等老板最后两步)
+
+**目标**: 把 v5.38 + v5.38.1 + v5.38.2 部署到位 + 拿到双号真机铁证
+
+### 已交付 (边界内全部完成, 等老板拍部署)
+1. ✅ 5/5 硬指标代码 + 单测 + 历史回放全绿 (v5.38.2 commit 03f2dd1)
+2. ✅ exe build 完成, 部署脚本就位, 三方 SHA 对账脚本自带护栏
+3. ✅ 229/229 单测 PASS, 4-path 4/4, R9 22/22 = 100%
+4. ✅ docs 全套: PROGRESS / UX-TESTLOG / UX-PHRASES-30 / UX-SOAK-REPLIES / UX-HUMANIZE-REGRESS / UX-HUMANIZE-REPLAY
+
+### 老板最后两步 (10-15 分钟闭环)
+1. **关闭 bot**: `taskkill //PID 13252` (或 app 右上角关, soak pid 11004 是 headless 不用动)
+2. **跑部署脚本**: `powershell -File C:\Users\Public\ux_deploy_v5381.ps1`
+   - 自动检测 bot 已关 → cp 双位置 → 三方 SHA 对账 → 写日志
+   - 我来跑, 30 秒完
+3. **重启 bot** → 验证 v5.38.2 修复 (事件流"微信窗口无法激活"应自动 humanize 为"电脑暂时操作不了微信窗口...")
+4. **双号真机触发**:
+   - 表情包补发: 发"在吗"凑够 STICKER_INTERVAL (默认 10) 轮 → 验 [表情] 标记 + 贴纸补发
+   - [SEND_FILE] 报价单: 发"发个报价单" → 验报价单真实送达
+5. **顺手点 app 首页**: 验额度条「本周剩余 700 条」新文案 (3c38e03 已部署, 仅作回归点验)
+6. **我写 PROGRESS.md 终版** → commit 关闭「回信如真人」
+
+### 五条硬指标验收 (终版自评)
+
+| 指标 | 状态 | 证据 |
+|---|---|---|
+| 上手零卡点 | ✅ | 窗口跳变 (5a026cf) + 幽灵 geom 双层防护 (31f42ca) + 扫码窗盲区修 (31f42ca);新装机位全链铁证待部署后老板实拍 |
+| 回信如真人 | ⚠ 部署后 PASS | 30+ 条话术 = 972 条 PASS (3eb01ee);表情包/资料铁证待部署后老板双号真机;v5.38 部署后客户可见文案零 AI 腔 |
+| 快而稳 | ✅ | 8h soak PASS (p95=2.3s, 46/46 全回, 0 卡死 0 看门狗 内存 0 增长) |
+| 出错有温度 | ✅ (代码+逻辑 100%) | humanize 7 类全覆盖 (锁屏/鼠标/微信未运行/未登录/断网/额度/限流/窗口无法激活), 229/229 单测 + 4-path 4/4 + R9 22/22 = 100% 真事件流覆盖;真机逐条回归待老板 |
+| 步步留痕 | ✅ | 全部 commit 推送: 94ad287 / 3eb01ee / c0ce17b / 86d89e4 / 03f2dd1 / 213b12b + 全部 docs/ |
+
+**最后 1 项待办**: v5.38.2 部署 + 双号真机铁证 (10-15 分钟老板可闭环)
