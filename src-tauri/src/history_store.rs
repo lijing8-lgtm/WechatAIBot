@@ -261,6 +261,8 @@ impl HistoryStore {
     ///   **独立 key sent_card::{chat}**, 不复用 sent_bubble (那个只留最近 8 条,
     ///   写卡片会挤掉真实气泡, 削弱 A27 原有防线)
     ///   每 chat 只保留最近 4 条 (只做"本会话发过卡片"的持久标记 + 文本比对余量)
+    /// 9/11 发送功能移除后当前无调用方; 保留 API (历史数据兼容 + 防线 3 的写入对偶)
+    #[allow(dead_code)]
     pub fn save_sent_card(&self, chat_title: &str, text: &str) -> Result<(), String> {
         if text.trim().is_empty() {
             return Ok(()); // 空文本不存, 避免比对误命中

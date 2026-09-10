@@ -59,7 +59,6 @@ mod ime;
 pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
-mod fav_card;     // 老板 9/8 拍板: 客户问地址 → 点开微信「收藏」面板 → 发第 N 条定位卡片 (坐标内置, 商家零配置)
 #[cfg(test)]
 mod regression_tests; // v5.6.1 P0-2 (目标模式): mock 回归链路, scripts/run-tests.ps1 闸门
 mod soak; // v5.6.1 P0-3 (老板目标模式): 测试挂机模式 (WEIKEAI_SOAK=1 门, 生产零影响)
@@ -1529,23 +1528,6 @@ fn read_close_behavior() -> Option<String> {
     v.get("close_behavior").and_then(|x| x.as_str()).map(|s| s.to_string())
 }
 
-// ====== 收藏定位卡片配置 (老板 9/8 拍板: 只有 2 项, 开关 + 发第几条) ======
-
-/// 读收藏定位卡片配置 → { enabled, index }
-#[tauri::command]
-fn get_fav_card_config() -> serde_json::Value {
-    let (enabled, index) = crate::fav_card::read_fav_card_cfg();
-    serde_json::json!({ "enabled": enabled, "index": index })
-}
-
-/// 写收藏定位卡片配置到 config.json (拿 config_write_lock, 防 resize debounce 覆盖)
-#[tauri::command]
-fn set_fav_card_config(enabled: bool, index: i32) -> Result<serde_json::Value, String> {
-    crate::fav_card::set_fav_card_cfg(enabled, index)?;
-    let (e, i) = crate::fav_card::read_fav_card_cfg();
-    Ok(serde_json::json!({ "enabled": e, "index": i }))
-}
-
 // ────────────────────────────────────────────────────────────────────
 // v5.6 (老板 8/31 02:14+ 拍板 A): 紧凑面板 + 顶置 + 位置记忆
 // ────────────────────────────────────────────────────────────────────
@@ -1884,8 +1866,6 @@ pub fn run() {
             fact_discard,
             fact_discard_doc,
             cache_stats,
-            get_fav_card_config,
-            set_fav_card_config,
             cache_clear,
             ai_call,
             ai_login,

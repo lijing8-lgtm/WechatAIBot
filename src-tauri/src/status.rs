@@ -41,8 +41,7 @@ pub enum BotStage {
     FileSent,
     /// 发送语音 (未来支持)
     VoiceSent,
-    /// 发送名片/收藏
-    CardSent,
+
     /// 微信窗口太小 (老板 8/27 02:21+ 拍板: 必须提示用户把窗口拉大到 ≥800x600)
     /// kind=Error, 不暴露校准/OCR/内部机制术语
     WindowTooSmall,
@@ -64,7 +63,6 @@ impl BotStage {
             BotStage::ImageSent => BotStatusKind::Success,
             BotStage::FileSent => BotStatusKind::Success,
             BotStage::VoiceSent => BotStatusKind::Success,
-            BotStage::CardSent => BotStatusKind::Success,
             BotStage::WindowTooSmall => BotStatusKind::Error,
             BotStage::VoiceConverting => BotStatusKind::Working,
         }

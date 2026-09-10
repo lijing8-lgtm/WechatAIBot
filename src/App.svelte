@@ -98,7 +98,6 @@
       case "FileSent": return "文件";
       case "VoiceSent": return "语音";
       case "VoiceConverting": return "语音转";
-      case "CardSent": return "名片";
       case "WindowTooSmall": return "错误";
       default: return "";
     }
@@ -564,23 +563,8 @@
       .then(np => { replyPace = np; })
       .catch(e => console.error("[set_reply_pace] 失败:", e));
   }
-  // 老板 9/8 拍板: 位置卡片自动发送 (开关 + 发第几条位置收藏, 后端 fav_card)
-  let favCardEnabled = $state(false);
-  let favCardIndex = $state(1);
-  $effect(() => {
-    if (!rulesLoaded) return;
-    invoke("get_fav_card_config")
-      .then(c => { favCardEnabled = !!c.enabled; favCardIndex = c.index || 1; })
-      .catch(() => {});
-  });
-  function setFavCard(enabled, index) {
-    if (typeof enabled === "boolean") favCardEnabled = enabled;
-    if (typeof index === "number") favCardIndex = index;
-    invoke("set_fav_card_config", { enabled: favCardEnabled, index: favCardIndex })
-      .then(c => { favCardEnabled = !!c.enabled; favCardIndex = c.index || 1; })
-      .catch(e => console.error("[set_fav_card_config] 失败:", e));
-  }
-  // 老板 9/8 拍板: 快递查询 + 位置卡片 = 专业版/无限版专属; 标准版/体验版点击 → 提示升级
+
+  // 老板 9/8 拍板: 快递查询 = 专业版/无限版专属; 标准版/体验版点击 → 提示升级
   // 档位口径与后端 limits.rs tier_name 一致 (quota.tier 来自 limits_status)
   function planAllowsProFeature() {
     const t = quota?.tier;
@@ -2590,33 +2574,7 @@
 
       <!-- 表情包回复卡片: 老板 9/10 拍板删除该功能 (上传的是 1x1 占位图 + 落在学习库禁发) → UI 一并撤掉 -->
 
-      <!-- 老板 9/8 拍板: 位置卡片自动发送 (收藏定位, 后端 fav_card) — 零成本, 全系列可用 -->
-      <div class="rule-card">
-        <div class="rule-card-head">
-          <span class="rule-card-icon"><Icon name="send" size={18} /></span>
-          <span class="rule-card-title">位置卡片自动发送</span>
-          <label class="rule-switch">
-            <input type="checkbox" checked={favCardEnabled} onchange={(e) => setFavCard(e.currentTarget.checked)} />
-            <span class="rule-switch-slider"></span>
-          </label>
-        </div>
-        <p class="rule-card-desc">客户问"店在哪 / 怎么走 / 发个定位"时，自动把微信收藏里的位置(定位卡片)发给客户。全部版本可用</p>
-        {#if favCardEnabled}
-          <div class="rule-time-row">
-            <span class="rule-time-label">发送收藏里的第</span>
-            <select class="rule-input" style="width:auto" value={favCardIndex}
-                    onchange={(e) => setFavCard(undefined, parseInt(e.currentTarget.value))}>
-              <option value={1}>1</option>
-              <option value={2}>2</option>
-              <option value={3}>3</option>
-              <option value={4}>4</option>
-              <option value={5}>5</option>
-            </select>
-            <span class="rule-time-label">条位置</span>
-          </div>
-        {/if}
-        <p class="rule-card-desc" style="font-size:11px; opacity:0.75;">设置方法: 手机微信 → 我 → 收藏 → 右上角 + 新建 → 点键盘上方的"位置" → 选你的店铺地址保存，电脑微信会自动同步。保存后在这里勾选开启。</p>
-      </div>
+      <!-- 位置卡片自动发送(收藏定位): 9/11 老板拍板整功能移除 (坐标点击类, 增加出错概率) -->
 
       <!-- 老板 9/8 拍板: 快递查询自动回复 — 专业版/无限版专属 (后端 express_query 门禁已内置) -->
       <div class="rule-card">

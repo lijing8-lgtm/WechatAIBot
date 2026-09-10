@@ -768,7 +768,7 @@ pub fn sticker_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// 写开关 (拿 config_write_lock 读-改-写, 同 fav_card 模式, 防 resize debounce 覆盖)
+/// 写开关 (拿 config_write_lock 读-改-写, 防 resize debounce 覆盖)
 pub fn set_sticker_enabled(enabled: bool) -> Result<(), String> {
     let _guard = crate::auth::config_write_lock()
         .lock()
