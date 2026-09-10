@@ -1262,6 +1262,12 @@ fn media_send_set_desc(source_ref: String, desc: String) -> Result<(), String> {
     crate::media::media_send_set_desc(&source_ref, &desc)
 }
 
+/// v5.38.8 (老板 9/10 拍板 A): 设置泛化索要的兜底素材 (客户只说"发个图片看看"没点名时发它)
+#[tauri::command]
+fn media_set_default(source_ref: String) -> Result<(), String> {
+    crate::media::media_set_default(&source_ref)
+}
+
 /// v5.6.1 (老板 9/7 ②): AI 总结发送素材的场景说明 (前端弹窗预填, 用户核实修改)
 #[tauri::command]
 fn media_send_suggest_desc(source_ref: String) -> Result<String, String> {
@@ -1966,6 +1972,7 @@ pub fn run() {
             cloud_quota_fetch,
             limits_ack,
             media_delete,
+            media_set_default,
             profiles_list,
             profile_get,
             profile_set_user,
@@ -2246,6 +2253,12 @@ pub fn run() {
                 }
 
                 // 4) 素材索引 (OCR+PDF+LLM 总结 后可发图发文件)
+                //    v5.38.8 (老板 9/10 拍板 A): 先迁移旧的双层 data/data 素材目录, 再加载 —
+                //    顺序不能反, 否则 bot 读到的还是空库 (发图发不出去的直接成因之一)
+                for line in crate::media::media_migrate_layout() {
+                    eprintln!("{}", line);
+                    crate::runtime_log::warn(&line);
+                }
                 match crate::media::media_load() {
                     Ok(n) => {
                         eprintln!("[init] 素材 loaded: {} items", n);
@@ -2265,6 +2278,13 @@ pub fn run() {
                     Err(e) => {
                         crate::runtime_log::err(&format!("[init] 发送库 FAIL: {}", e));
                     }
+                }
+
+                // 4.7) v5.38.8: 素材库对账 (名字/默认标记/文件在位/绝对路径) — WARN 级, release 可观测:
+                //   老板真机上一眼看出"库里有几张图、叫什么、文件是不是真在", 不再出现
+                //   "UI 看着有、bot 那边没有"的扯皮
+                for line in crate::media::media_reconcile_report() {
+                    crate::runtime_log::warn(&line);
                 }
 
                 // 4.6) M2 分层限额: 额度状态加载 (周周期/月池/加油包/学习计数)

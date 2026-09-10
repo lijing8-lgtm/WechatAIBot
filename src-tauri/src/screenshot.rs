@@ -4,12 +4,24 @@
 use std::path::PathBuf;
 use xcap::Monitor;
 
+/// EXE 所在目录 (所有运行期数据都以它为根)
+pub fn exe_dir() -> PathBuf {
+    let exe = std::env::current_exe().ok();
+    exe.and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// data/{name} 路径 (跟 EXE 同目录的 data/)
 pub fn data_path(name: &str) -> PathBuf {
-    let exe = std::env::current_exe().ok();
-    let dir = exe.and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
-    dir.join("data").join(name)
+    exe_dir().join("data").join(name)
+}
+
+/// 已经把 "data/" 前缀含在里面的相对路径 (素材库) → 绝对路径。
+/// v5.38.8: 素材库必须走这个函数, 不能走 data_path — 后者会再拼一层 "data"
+/// (SEND_ROOT 本身就是 "data/media_send"), 结果是素材被写进 data/data/... 而人和脚本
+/// 放在 data/... 的素材 bot 永远看不见 (9/10 老板"发不出图"取证铁证)。
+pub fn rel_path(rel: &str) -> PathBuf {
+    exe_dir().join(rel)
 }
 
 pub struct ScreenCapture {

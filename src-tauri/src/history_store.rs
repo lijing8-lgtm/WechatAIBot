@@ -74,8 +74,16 @@ impl HistoryStore {
             }
         }
         if !has_col {
-            conn.execute_batch("ALTER TABLE history ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
-                .map_err(|e| format!("迁移 history.chat_title 列失败: {}", e))?;
+            // v5.38.8: 容忍并发建列 — 上面是"先查后改", 两个线程/进程同时迁移同一个 db 时,
+            //   后到的 ALTER 会撞 duplicate column name (9/10 全量单测实测炸过一次, 单跑却过)。
+            //   目标状态已达到即算成功, 不再当致命错误抛。
+            if let Err(e) = conn
+                .execute_batch("ALTER TABLE history ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
+            {
+                if !e.to_string().to_lowercase().contains("duplicate column name") {
+                    return Err(format!("迁移 history.chat_title 列失败: {}", e));
+                }
+            }
         }
         Ok(())
     }

@@ -1477,18 +1477,40 @@ fn process_one_round(
     //      (架构串行: mpsc 队列 + PROCESS_LOCK, 睡眠不吞消息, 只是延迟处理)
     let reply_text = result.reply.clone().unwrap_or_default();
     let (clean_text, mut media_refs) = crate::ai::extract_media_refs(&reply_text);
-    // v5.38.5 (老板 9/9 拍板 P0-2 意图优先闸): LLM 被 KB InPrompt 带偏时不吐 [SEND_IMAGE:] 标记
-    //   (9/9 铁证: 李女士"发张自拍" → KB 命中 score=1.00 '客户发图片不说话' → LLM 只回 5 字文本,
-    //    素材 0 个 → "AI 说发了实际没发")。索要素材 + 发送库有名字级匹配 → 代码直接补发,
-    //   不重调 LLM (零延迟零费用)。发送库物理隔离铁律不破: 只查 media_list_send (A33 双库)。
+    // v5.38.8 (老板 9/10 拍板 A) 正文净化闸: LLM 把素材名当正文回时, 剥名 + 真发。
+    //   真机铁证 (9/10 16:06:45): 问"发个图片看看" → 正文 "1.png" (文字 5 字, 素材 0 个) →
+    //   客户收到字符串, 图一张没发。净化后: 正文不再出现内部文件名, 素材进 media_refs 真发。
+    let send_lib = crate::media::media_list_send();
+    let (clean_text, leaked_refs) = sanitize_reply_media_leak(&clean_text, &send_lib);
+    for r in leaked_refs {
+        if !media_refs.contains(&r) {
+            media_refs.push(r);
+        }
+    }
+    // v5.38.5 (老板 9/9 拍板 P0-2 意图优先闸) → v5.38.8 分级化: LLM 被 KB InPrompt 带偏时不吐标记
+    //   (9/9 铁证: "发张自拍" → KB 命中 score=1.00 '客户发图片不说话' → LLM 只回 5 字文本, 素材 0 个
+    //    → "AI 说发了实际没发")。v5.38.8 铁证 (9/10 16:06-16:08): "发个图片看看" 命中不了文件名、
+    //   只说"你发"缺名词 → 旧闸全放空。现改为分级: 具体索要(名字重合) / 泛化索要(唯一或默认素材) /
+    //   省略句(承接上一轮)。不重调 LLM (零延迟零费用)。双库铁律不破: 只查 media_list_send。
     let mut gate_injected = false; // 仅意图闸补发时为 true (LLM 自己吐标记的路径不垫话, 保"回信如真人")
     if media_refs.is_empty() && !reply_text.contains("[SEND_") {
-        if let Some(rel) = asset_gate_fallback(&peer_latest) {
-            crate::runtime_log::warn(&format!(
-                "[watcher] 步骤9 意图闸: LLM 未出标记但客户索要素材 → 代码补发 {}", rel
-            ));
-            media_refs.push(rel);
-            gate_injected = true;
+        let prev_texts = recent_peer_texts(&chat_title, &peer_latest);
+        match resolve_media_gate(&peer_latest, &prev_texts, &send_lib) {
+            MediaGate::Send(rel, reason) => {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤9 意图闸({}): LLM 未出标记但客户索要素材 → 代码补发 {}",
+                    reason, rel
+                ));
+                media_refs.push(rel);
+                gate_injected = true;
+            }
+            MediaGate::NoCandidate(detail) => {
+                // 客户要了但我们发不出 → 必须让老板在前台看到 (他的铁律: 失败原因要可见),
+                //   静默跳过正是"AI 说发了实际没发"的温床
+                crate::runtime_log::warn(&format!("[watcher] 步骤9 意图闸: {}", detail));
+                STATUS.publish(BotStage::Skipped, chat_title.clone(), detail);
+            }
+            MediaGate::NotAnAsk => {}
         }
     }
     let send_text: String = if clean_text.is_empty() && !media_refs.is_empty() {
@@ -1613,7 +1635,7 @@ fn process_one_round(
             STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截素材发送 (防止回复错人)".to_string());
             return Err("会话已切走, 已拦截素材发送".to_string());
         }
-        let abs_path = crate::screenshot::data_path(mref);
+        let abs_path = crate::media::media_abs(mref);
         let abs_str = abs_path.to_string_lossy().to_string();
         let file_name = abs_path
             .file_name()
@@ -2019,13 +2041,35 @@ fn is_material_request(user_text: &str) -> bool {
         "图", "照片", "自拍", "表情", "包", "资料", "文件", "报价", "单", "清单", "手册", "说明书",
     ];
     // 客户自述"我发给/已发给你"类 → 方向是 inbound, 排除
-    const INBOUND: [&str; 6] = ["我发", "发给你", "发给您", "已发", "刚才发", "我这边发"];
-    if INBOUND.iter().any(|p| user_text.contains(p)) {
+    if is_inbound(user_text) {
         return false;
     }
     let has_verb = VERBS.iter().any(|v| user_text.contains(v));
     let has_noun = NOUNS.iter().any(|n| user_text.contains(n));
     has_verb && has_noun
+}
+
+/// 客户自述"我发给/已发给你/刚才发"类 → 方向是 inbound (客户发给 bot), 不是问 bot 要
+const INBOUND_PATTERNS: [&str; 6] = ["我发", "发给你", "发给您", "已发", "刚才发", "我这边发"];
+
+fn is_inbound(text: &str) -> bool {
+    INBOUND_PATTERNS.iter().any(|p| text.contains(p))
+}
+
+/// v5.38.8 (老板 9/10 拍板 A): 省略式索要 — "你发" / "发吧" / "再发一次"。
+///   真机铁证 (9/10 16:07:58): 客户上一条"发个图片看看", 这条只说"你发" → 缺名词被旧闸拒掉,
+///   AI 空口承诺"发张自拍哈"却一个标记没吐 → 图没发出去, 客户追问"没收到"。
+///   方向排除同 is_material_request; 命中后还要靠"上一轮确为索要"承接 (双闸, 见 resolve_media_gate)。
+fn is_elliptical_ask(user_text: &str) -> bool {
+    const PATTERNS: [&str; 11] = [
+        "你发", "您发", "发吧", "发过来", "发一下", "发个吧", "发我", "发来", "再发", "重新发",
+        "发一个",
+    ];
+    let t = user_text.trim();
+    if t.is_empty() || is_inbound(t) {
+        return false;
+    }
+    !is_material_request(t) && PATTERNS.iter().any(|p| t.contains(p))
 }
 
 /// v5.38.5: 双向包含打分 (纯函数可单测)。CJK 短名"自拍照" vs 用户"发张自拍哈"
@@ -2083,13 +2127,152 @@ fn best_send_asset(items: &[crate::media::MediaItem], user_text: &str) -> Option
     best.map(|(_, _, _, rel)| rel)
 }
 
-/// v5.38.5 (老板 9/9 拍板 P0-2): 意图闸总入口 — 索要素材 + 发送库名字匹配 → 补发相对路径。
-///   查发送库 (media_list_send, A33 双库物理隔离), 学习库永不外发。
-fn asset_gate_fallback(user_text: &str) -> Option<String> {
-    if user_text.trim().is_empty() || !is_material_request(user_text) {
-        return None;
+/// v5.38.8 (老板 9/10 拍板 A): 意图闸决策结果 (纯函数可单测)
+#[derive(Debug, PartialEq, Eq)]
+pub enum MediaGate {
+    /// 可以发: (相对路径, 判定理由 — 进日志)
+    Send(String, &'static str),
+    /// 客户明确要了, 但发送库没有可用素材 → 前端提示老板, 不再"AI 说发了实际没发"
+    NoCandidate(String),
+    /// 本句不是索要
+    NotAnAsk,
+}
+
+fn is_image_like(it: &crate::media::MediaItem) -> bool {
+    if it.kind == "image" || it.kind == "sticker" {
+        return true;
     }
-    best_send_asset(&crate::media::media_list_send(), user_text)
+    matches!(
+        it.filename.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(),
+        Some("png") | Some("jpg") | Some("jpeg") | Some("bmp") | Some("gif") | Some("webp")
+    )
+}
+
+fn item_rel(it: &crate::media::MediaItem) -> Option<String> {
+    let rel = it.source_ref.splitn(2, ':').nth(1).unwrap_or("");
+    if rel.is_empty() {
+        None
+    } else {
+        Some(rel.to_string())
+    }
+}
+
+/// 泛化索要兜底 ("发个图片看看"/"来份资料", 没点名哪一张):
+///   同类型只有 1 个 → 发它; 多个 → 发老板在 UI 标的默认素材; 都没有 → 不发 (交人工)。
+///   绝不在多张里瞎猜 — 把老板自拍当产品图发给客户, 比暂时不发更糟。
+fn pick_generic_asset(items: &[crate::media::MediaItem], user_text: &str) -> Option<String> {
+    let want_image = ["图", "照片", "自拍", "表情", "包", "封面"]
+        .iter()
+        .any(|n| user_text.contains(n));
+    let cands: Vec<&crate::media::MediaItem> = items
+        .iter()
+        .filter(|it| is_image_like(it) == want_image)
+        .collect();
+    if cands.len() == 1 {
+        return item_rel(cands[0]);
+    }
+    cands.iter().find(|it| it.is_default).and_then(|it| item_rel(it))
+}
+
+/// v5.38.8 (老板 9/10 拍板 A): 意图闸总入口 — 分级判定"客户到底要什么"。
+///   ① 具体索要 (发张自拍) → 文件名重合 (v5.38.5 原逻辑)
+///   ② 泛化索要 (发个图片看看) → 唯一素材 / 默认素材
+///   ③ 省略句 (你发) → 承接上一轮索要 (只回看 2 条, 且上一条本身必须是索要)
+///   查发送库 (media_list_send, A33 双库物理隔离), 学习库永不外发。
+fn resolve_media_gate(cur: &str, prev: &[String], items: &[crate::media::MediaItem]) -> MediaGate {
+    if cur.trim().is_empty() {
+        return MediaGate::NotAnAsk;
+    }
+    if is_material_request(cur) {
+        if let Some(rel) = best_send_asset(items, cur) {
+            return MediaGate::Send(rel, "名字命中");
+        }
+        if let Some(rel) = pick_generic_asset(items, cur) {
+            return MediaGate::Send(rel, "泛化索要");
+        }
+        return MediaGate::NoCandidate(format!(
+            "客户要素材但发送库没匹配上 (库里 {} 个素材), 可在素材库补传或设默认素材",
+            items.len()
+        ));
+    }
+    if is_elliptical_ask(cur) {
+        for p in prev {
+            if !is_material_request(p) {
+                continue;
+            }
+            if let Some(rel) = best_send_asset(items, p).or_else(|| pick_generic_asset(items, p)) {
+                return MediaGate::Send(rel, "承接上一轮");
+            }
+        }
+    }
+    MediaGate::NotAnAsk
+}
+
+/// v5.38.8: 本会话客户最近的消息 (最新在前, 跳过与本轮相同的一条; 最多 2 条)。
+///   只取本会话 (context 按 wechat:{title} 分组), 绝不跨会话承接。
+fn recent_peer_texts(chat_title: &str, current: &str) -> Vec<String> {
+    let key = format!("wechat:{}", chat_title);
+    let cur = current.trim();
+    let mut out: Vec<String> = Vec::new();
+    for m in crate::context::CONTEXT.get(&key).iter().rev() {
+        if m.role != "user" {
+            continue;
+        }
+        let t = m.content.trim();
+        if t.is_empty() || t == cur {
+            continue;
+        }
+        out.push(t.to_string());
+        if out.len() >= 2 {
+            break;
+        }
+    }
+    out
+}
+
+/// v5.38.8 (老板 9/10 拍板 A): 正文净化闸 — 回复正文里出现发送库素材名时两种处置:
+///   a) 出现全名 (带扩展名, 如 "1.png") → 从正文剥离 + 转成发送标记。
+///      真机铁证 (9/10 16:06:45): 老板问"发个图片看看", LLM 正文就写 "1.png"
+///      (当日志"文字 5 字, 素材 0 个") → 客户收到一串文件名, 图一张没发。
+///   b) 只出现主名 (如 "自拍照") 且句中有发送动词 → 正文不动, 只补发。
+///      铁证 (9/10 16:03): AI 说"自拍照发您啦"却什么都没发 → 说了就得真发。
+///   只认发送库 (A33 双库铁律: 学习库素材永不外发)。
+fn sanitize_reply_media_leak(
+    text: &str,
+    send_lib: &[crate::media::MediaItem],
+) -> (String, Vec<String>) {
+    let mut cleaned = text.to_string();
+    let mut refs: Vec<String> = Vec::new();
+    let has_send_verb = ["发", "给"].iter().any(|v| text.contains(v));
+    for it in send_lib {
+        let rel = match item_rel(it) {
+            Some(r) => r,
+            None => continue,
+        };
+        let full = it.filename.trim();
+        if full.is_empty() {
+            continue;
+        }
+        if cleaned.contains(full) {
+            cleaned = cleaned.replace(full, " ");
+            if !refs.contains(&rel) {
+                refs.push(rel);
+            }
+            continue;
+        }
+        let stem = full.rsplit_once('.').map(|(s, _)| s).unwrap_or(full).trim();
+        if stem.chars().count() >= 2 && has_send_verb && text.contains(stem) && !refs.contains(&rel) {
+            refs.push(rel);
+        }
+    }
+    // 剥离后清掉空行/纯标点行 (纯文件名回复会变空串 → 上层自动补一句垫场话)
+    let tidied: String = cleaned
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| l.chars().any(|c| !" \t，,。.、!！?？~～-—:：;；".contains(c)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (tidied, refs)
 }
 
 /// v5.6.1 P0-1 (老板目标模式 9/7): 会话切换判定 (纯函数, 可单测)
@@ -2563,6 +2746,26 @@ mod tests {
         assert_eq!((h0, l0), (0, 0));
     }
 
+    // v5.38.8 测试素材工厂: kind 默认 image, is_default 默认 false
+    fn mk_asset(filename: &str, rel: &str) -> crate::media::MediaItem {
+        mk_asset_full(filename, rel, "image", false)
+    }
+    fn mk_asset_full(filename: &str, rel: &str, kind: &str, is_default: bool) -> crate::media::MediaItem {
+        crate::media::MediaItem {
+            source_ref: format!("{}:{}", kind, rel),
+            kind: kind.into(),
+            filename: filename.into(),
+            hash: String::new(),
+            kb_q: String::new(),
+            kb_a: String::new(),
+            kb_keywords: vec![],
+            is_default,
+            uploaded_at: 0,
+            size: 0,
+            file_missing: false,
+        }
+    }
+
     #[test]
     fn test_best_send_asset_picks_longest_overlap() {
         let mk = |filename: &str, rel: &str| crate::media::MediaItem {
@@ -2573,6 +2776,7 @@ mod tests {
             kb_q: String::new(),
             kb_a: String::new(),
             kb_keywords: vec![],
+            is_default: false,
             uploaded_at: 0,
             size: 0,
             file_missing: false,
@@ -2584,6 +2788,104 @@ mod tests {
         );
         // 库里没有的素材不硬凑
         assert_eq!(best_send_asset(&items, "把报价单发我"), None);
+    }
+
+    // v5.38.8 (老板 9/10 拍板 A) 真机回归: 9/10 老板问"发个图片看看" 什么都没发出去。
+    //   库里三个素材 (自拍照/1.png/产品报价单) 与他那句话零名字重合, 旧闸全放空。
+    #[test]
+    fn test_resolve_gate_generic_single_picks_it() {
+        // 名字有重合 → 走名字路 (CJK 2 字滑窗: "图片"⊂"测试图片")
+        let named = vec![mk_asset("测试图片.png", "data/media_send/images/测试图片.png")];
+        assert_eq!(
+            resolve_media_gate("发个图片看看", &[], &named),
+            MediaGate::Send("data/media_send/images/测试图片.png".into(), "名字命中")
+        );
+        // 名字零重合 + 该类只有 1 个 → 泛化兜底发它 (9/10 真机场景: 库里只有一张图)
+        let lib = vec![mk_asset("风景照.jpeg", "data/media_send/images/风景照.jpeg")];
+        assert_eq!(
+            resolve_media_gate("发个图片看看", &[], &lib),
+            MediaGate::Send("data/media_send/images/风景照.jpeg".into(), "泛化索要")
+        );
+        // 只索要文件类时, 唯一的图片不该被误发
+        assert!(matches!(
+            resolve_media_gate("发份资料给我", &[], &named),
+            MediaGate::NoCandidate(_)
+        ));
+    }
+
+    #[test]
+    fn test_resolve_gate_generic_multi_needs_default() {
+        let mut lib = vec![
+            mk_asset("自拍照.jpeg", "data/media_send/images/自拍照.jpeg"),
+            mk_asset("1.png", "data/media_send/images/1.png"),
+        ];
+        // 多张且没设默认 → 不瞎猜, 交人工
+        assert!(matches!(
+            resolve_media_gate("发个图片看看", &[], &lib),
+            MediaGate::NoCandidate(_)
+        ));
+        lib[1].is_default = true;
+        assert_eq!(
+            resolve_media_gate("发个图片看看", &[], &lib),
+            MediaGate::Send("data/media_send/images/1.png".into(), "泛化索要")
+        );
+        // 点了名的优先按名字走, 不走默认
+        assert_eq!(
+            resolve_media_gate("发张自拍哈", &[], &lib),
+            MediaGate::Send("data/media_send/images/自拍照.jpeg".into(), "名字命中")
+        );
+    }
+
+    #[test]
+    fn test_resolve_gate_elliptical_inherits_previous_ask() {
+        let lib = vec![mk_asset("测试图片.png", "data/media_send/images/测试图片.png")];
+        // 铁证场景: 上一条"发个图片看看", 这条"你发"
+        assert_eq!(
+            resolve_media_gate("你发", &["发个图片看看".into()], &lib),
+            MediaGate::Send("data/media_send/images/测试图片.png".into(), "承接上一轮")
+        );
+        // 上一轮不是索要 → 不承接
+        assert_eq!(resolve_media_gate("你发", &["在忙吗".into()], &lib), MediaGate::NotAnAsk);
+        // 没有上一轮 → 不承接
+        assert_eq!(resolve_media_gate("你发", &[], &lib), MediaGate::NotAnAsk);
+        // 客户自己说"我已经发给你了" → inbound, 不承接
+        assert_eq!(
+            resolve_media_gate("我已经发给你了", &["发个图片看看".into()], &lib),
+            MediaGate::NotAnAsk
+        );
+    }
+
+    #[test]
+    fn test_sanitize_reply_leak_strips_filename_and_yields_ref() {
+        let lib = vec![
+            mk_asset("测试图片.png", "data/media_send/images/测试图片.png"),
+            mk_asset_full("产品报价单.txt", "data/media_send/产品报价单.txt", "txt", false),
+        ];
+        // 铁证: 正文只有一个文件名 → 剥成空串 + 转标记 (上层会补垫场话)
+        let (t, refs) = sanitize_reply_media_leak("1.png", &[mk_asset("1.png", "data/media_send/images/1.png")]);
+        assert_eq!(t, "");
+        assert_eq!(refs, vec!["data/media_send/images/1.png".to_string()]);
+        // 正常句子里的文件名同样剥掉, 但正文其余部分保留
+        let (t2, refs2) = sanitize_reply_media_leak("发您 产品报价单.txt 请查收", &lib);
+        assert!(!t2.contains("产品报价单.txt"), "内部文件名不得外泄: {}", t2);
+        assert!(t2.contains("请查收"));
+        assert_eq!(refs2, vec!["data/media_send/产品报价单.txt".to_string()]);
+        // 普通正文不受影响
+        let (t3, refs3) = sanitize_reply_media_leak("好的 有问题随时找我", &lib);
+        assert_eq!(t3, "好的 有问题随时找我");
+        assert!(refs3.is_empty());
+    }
+
+    #[test]
+    fn test_sanitize_reply_promise_sends_without_mangling_text() {
+        let lib = vec![mk_asset("自拍照.jpeg", "data/media_send/images/自拍照.jpeg")];
+        // 铁证 (9/10 16:03): AI 说"自拍照发您啦"却什么都没发 → 说了就得真发, 但正文不能改烂
+        let (t, refs) = sanitize_reply_media_leak("自拍照发您啦", &lib);
+        assert_eq!(t, "自拍照发您啦");
+        assert_eq!(refs, vec!["data/media_send/images/自拍照.jpeg".to_string()]);
+        // 句中没有发送动词的提及 → 不触发 (避免把"自拍照拍得不错"变成误发)
+        let (_, refs2) = sanitize_reply_media_leak("这张自拍照拍得不错", &lib);
+        assert!(refs2.is_empty());
     }
 
     // v5.33 (老板 9/1 10:34+ 拍 C): pipeline_reason_zh 单元测试

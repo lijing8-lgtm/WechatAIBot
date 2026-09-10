@@ -1064,7 +1064,7 @@ fn try_match_and_send_asset(chat_title: &str, user_text: &str) -> Option<String>
 
     // 解析 source_ref: "image:relative/path" -> 取相对路径
     let rel_path = item.source_ref.splitn(2, ':').nth(1)?;
-    let full_path = crate::screenshot::data_path(rel_path);
+    let full_path = crate::media::media_abs(rel_path);
     let path_str = full_path.to_string_lossy().to_string();
 
     // v5.38.3 (老板 9/9 拍板): send_image/send_file 加 hwnd 参数, OpenClipboard 用真实 hwnd

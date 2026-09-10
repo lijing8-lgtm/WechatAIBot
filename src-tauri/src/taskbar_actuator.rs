@@ -700,12 +700,19 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
         //   校验失败 → 局部重扫 (find_wechat_taskbar_icon_in_range 已有, ~0.7s, 比全扫 4.6s 快)
         //   局部重扫也失败 → 保留原重试逻辑 (1 次原地重试 + 全扫兜底)
         let verified = verify_logo_at_cached_position(x, y);
+        // v5.38.8 (老板 9/10 拍板 A): 校验 + 局部重扫都找不到 logo = 缓存坐标真的漂了。
+        //   铁证 (9/10 17:04): 缓存 (917,1054) 处已是别的应用的蓝色图标, 校验正确拒绝了点击,
+        //   但旧代码仍"原地重试"点了两次旧坐标 → 误点别的应用 + 白等 2 秒 + 微信仍没激活。
+        //   漂移后绝不盲点旧坐标: 直接全扫; 全扫也没有 = 微信在托盘 → 前端明示让老板还原。
+        let mut drifted = false;
+        let mut retry_pt = (x, y); // 点击未生效时的原地重试坐标 (用最近被模板确认过是 logo 的那个)
         match verified {
             Some((vx, vy, vs)) => {
                 runtime_log::info(&format!(
                     "[taskbar] 门卫: 校验通过 ✓ 用实测坐标 ({},{}) score={:.4} 点击 (旧缓存 ({},{}))",
                     vx, vy, vs, x, y
                 ));
+                retry_pt = (vx, vy);
                 if try_click_and_verify(hwnd, vx, vy, FOREGROUND_VERIFY_MS, "校验后点击") {
                     runtime_log::info(&format!(
                         "[taskbar] 门卫: 校验后点击成功 ✓ ({})",
@@ -731,6 +738,7 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
                             "[taskbar] 门卫: 局部重扫发现新位置 ({},{}) score={:.4}",
                             nx, ny, ns
                         ));
+                        retry_pt = (nx, ny);
                         if try_click_and_verify(hwnd, nx, ny, FOREGROUND_VERIFY_MS, "局部重扫后") {
                             // 局部重扫命中 → 更新缓存为新坐标 (避免下次又漂移)
                             if let Ok(mut c) = ICON_CACHE.lock() {
@@ -742,39 +750,51 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
                         runtime_log::warn("[taskbar] 门卫: 局部重扫命中但点击未生效, 走原地重试");
                     }
                     Ok(None) => {
-                        runtime_log::warn("[taskbar] 门卫: 局部重扫未发现 logo, 走原重试逻辑");
+                        drifted = true;
+                        runtime_log::warn("[taskbar] 门卫: 局部重扫未发现 logo, 走全扫 (不盲点旧坐标)");
                     }
                     Err(e) => {
-                        runtime_log::warn(&format!("[taskbar] 门卫: 局部重扫失败 ({}), 走原重试逻辑", e));
+                        drifted = true;
+                        runtime_log::warn(&format!("[taskbar] 门卫: 局部重扫失败 ({}), 走全扫 (不盲点旧坐标)", e));
                     }
                 }
             }
         }
 
-        // P6 (老板 8/30 12:29 拍板修"问题 A"): 失败先原地重试, 不急着清缓存
-        //   实测: 同样坐标第一次 800ms 超时, 第二次 447ms 就成功 → 坐标有效, 是还原慢。
-        //   旧逻辑一次失败就清缓存全扫 (白花 650ms CPU), 现在先重试一次。
-        if try_click_and_verify(hwnd, x, y, FOREGROUND_VERIFY_MS, "首次") {
-            runtime_log::info(&format!(
-                "[taskbar] 门卫: 缓存坐标命中 ✓ ({}), 微信已就绪前台", x_ylabel(x, y)
-            ));
-            return Ok(());
+        if drifted {
+            // v5.38.8: 坐标已被模板判定为"不是微信 logo" → 再点就是点别的应用, 直接放弃这条路径
+            runtime_log::warn(
+                "[taskbar] 门卫: 校验+局部重扫均未发现 logo (缓存坐标已漂移) → 不盲点旧坐标, 直接全扫",
+            );
+        } else {
+            // P6 (老板 8/30 12:29 拍板修"问题 A"): 失败先原地重试, 不急着清缓存
+            //   实测: 同样坐标第一次 800ms 超时, 第二次 447ms 就成功 → 坐标有效, 是还原慢。
+            //   旧逻辑一次失败就清缓存全扫 (白花 650ms CPU), 现在先重试一次。
+            //   v5.38.8: 重试坐标改成 retry_pt —— 用最近被模板确认过是 logo 的那个 (可能来自局部重扫),
+            //   不再无条件打旧缓存坐标。
+            if try_click_and_verify(hwnd, retry_pt.0, retry_pt.1, FOREGROUND_VERIFY_MS, "首次") {
+                runtime_log::info(&format!(
+                    "[taskbar] 门卫: 缓存坐标命中 ✓ ({}), 微信已就绪前台",
+                    x_ylabel(retry_pt.0, retry_pt.1)
+                ));
+                return Ok(());
+            }
+
+            runtime_log::warn(
+                "[taskbar] 门卫: 首次验证失败, 原地重试一次 (坐标多半有效, 只是微信还原慢)"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+            if try_click_and_verify(hwnd, retry_pt.0, retry_pt.1, FOREGROUND_VERIFY_MS, "重试") {
+                runtime_log::info(&format!(
+                    "[taskbar] 门卫: 重试成功 ✓ ({}) — 坐标有效, 之前是窗口还原慢 (已避免一次全扫)",
+                    x_ylabel(retry_pt.0, retry_pt.1)
+                ));
+                return Ok(());
+            }
         }
 
-        runtime_log::warn(
-            "[taskbar] 门卫: 首次验证失败, 原地重试一次 (坐标多半有效, 只是微信还原慢)"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-        if try_click_and_verify(hwnd, x, y, FOREGROUND_VERIFY_MS, "重试") {
-            runtime_log::info(&format!(
-                "[taskbar] 门卫: 重试成功 ✓ ({}) — 坐标有效, 之前是窗口还原慢 (已避免一次全扫)",
-                x_ylabel(x, y)
-            ));
-            return Ok(());
-        }
-
-        // 两次都失败 → 确实失效 (图标位置变了 / 收进托盘) → 清缓存走全扫
-        runtime_log::warn("[taskbar] 门卫: 缓存坐标两次均失败, 清缓存并重新全扫");
+        // 确实失效 (图标位置变了 / 收进托盘) → 清缓存走全扫
+        runtime_log::warn("[taskbar] 门卫: 缓存坐标确认失效, 清缓存并重新全扫");
         if let Ok(mut c) = ICON_CACHE.lock() {
             *c = None;
         }
@@ -794,7 +814,10 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
             ));
         }
         None => {
-            let msg = "任务栏未找到微信图标 (可能收进托盘), 无法激活".to_string();
+            // v5.38.8 (老板 9/10 拍板 A): 全扫也找不到 → 明说怎么办, 别让老板猜
+            //   (老板铁律: 失败原因必须在软件前台看得见)
+            let msg = "任务栏找不到微信图标 (微信可能被最小化到托盘了): 请把微信还原成窗口后重试"
+                .to_string();
             runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
             return Err(msg);
         }

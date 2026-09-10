@@ -1891,6 +1891,14 @@
     } catch (e) { console.log(e); }
   }
 
+  // v5.38.8 (老板 9/10 拍板 A): 泛化索要兜底素材 — 客户只说"发个图片看看"没点名时发它
+  async function setSendDefault(ref) {
+    try {
+      await invoke("media_set_default", { sourceRef: ref });
+      await refreshMedia();
+    } catch (e) { console.log(e); }
+  }
+
   async function deleteMedia(ref) {
     try { await invoke("media_delete", { sourceRef: ref }); } catch (e) { console.log(e); }
     await refreshMedia();
@@ -3055,8 +3063,16 @@
                 <button class="btn btn-primary btn-sm" onclick={() => saveSendDesc(m.source_ref)}>保存</button>
               </div>
             {:else}
+              {#if m.is_default}
+                <div class="card-desc" style="color: var(--ok, #16a34a); font-weight: 600;">★ 默认素材（客户只说"发个图片/发份资料"没点名时发它）</div>
+              {/if}
               <div class="card-desc">{m.kb_q}</div>
-              <button class="btn btn-sm" onclick={() => { editingSendRef = m.source_ref; sendDescDraft = m.kb_q; }}>改场景说明</button>
+              <div class="row" style="gap: 6px;">
+                <button class="btn btn-sm" onclick={() => { editingSendRef = m.source_ref; sendDescDraft = m.kb_q; }}>改场景说明</button>
+                <button class="btn btn-sm" class:btn-primary={m.is_default} onclick={() => setSendDefault(m.is_default ? "" : m.source_ref)}>
+                  {m.is_default ? "取消默认" : "设为默认"}
+                </button>
+              </div>
             {/if}
             <button class="btn btn-danger btn-sm" onclick={() => deleteMedia(m.source_ref)}>删除</button>
           </div>

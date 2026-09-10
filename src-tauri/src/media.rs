@@ -20,6 +20,15 @@ use std::path::{Path, PathBuf};
 const MEDIA_ROOT: &str = "data/media";
 const MEDIA_INDEX_PATH: &str = "data/media/index.json";
 
+/// 素材库相对路径 ("data/media_send/images/x.png") → 绝对路径 = <exe>/<rel>。
+///   v5.38.8 (老板 9/10 拍板 A): 素材只有一个根, 绝不能再拼第二层 "data"。
+///   旧版对素材用 data_path(SEND_ROOT), 而 SEND_ROOT 本身已含 "data/" → 实际写进
+///   <exe>/data/data/media_send/..., 人在 <exe>/data/media_send/ 放的素材 bot 永远看不见
+///   (9/10 "还是不能发图片"取证: 测试图片.png 就在那一层, 发送库对它一无所知)。
+pub fn media_abs(rel: &str) -> PathBuf {
+    crate::screenshot::rel_path(rel)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MediaItem {
     /// "image:data/media/images/foo.png" / "doc:data/media/files/bar.pdf"
@@ -36,6 +45,9 @@ pub struct MediaItem {
     pub kb_a: String,
     #[serde(default)]
     pub kb_keywords: Vec<String>,
+    /// v5.38.8 (老板 9/10 拍板 A): 泛化索要 ("发个图片看看") 时的兜底素材 — 每类只允许一个默认
+    #[serde(default)]
+    pub is_default: bool,
     pub uploaded_at: i64,
     pub size: u64,
     /// v5.14: 源文件是否还在 (从 kb_auto 推导时, 源文件被删 → true)
@@ -53,7 +65,7 @@ static MEDIA_INDEX: once_cell::sync::Lazy<RwLock<MediaIndex>> =
 
 /// 加载素材索引 (启动时调)
 pub fn media_load() -> Result<usize, String> {
-    let path = crate::screenshot::data_path(MEDIA_INDEX_PATH);
+    let path = media_abs(MEDIA_INDEX_PATH);
     match std::fs::read_to_string(&path) {
         Ok(s) => {
             let parsed: MediaIndex = serde_json::from_str(&s)
@@ -73,7 +85,7 @@ pub fn media_save() -> Result<(), String> {
     let idx = MEDIA_INDEX.read();
     let json = serde_json::to_string_pretty(&*idx)
         .map_err(|e| format!("serialize: {}", e))?;
-    let path = crate::screenshot::data_path(MEDIA_INDEX_PATH);
+    let path = media_abs(MEDIA_INDEX_PATH);
     std::fs::write(&path, json)
         .map_err(|e| format!("write media index: {}", e))?;
     Ok(())
@@ -101,7 +113,7 @@ pub fn media_list() -> Vec<MediaItem> {
 
                     // 推导 MediaItem 字段
                     let rel_path = source_ref.splitn(2, ':').nth(1).unwrap_or("");
-                    let abs_path = crate::screenshot::data_path(rel_path);
+                    let abs_path = media_abs(rel_path);
                     let file_missing = !Path::new(&abs_path).exists();
                     let filename = Path::new(rel_path).file_name()
                         .map(|n| n.to_string_lossy().to_string())
@@ -126,6 +138,7 @@ pub fn media_list() -> Vec<MediaItem> {
                         kb_q,
                         kb_a,
                         kb_keywords,
+                        is_default: false,
                         uploaded_at,
                         size,
                         file_missing,
@@ -150,7 +163,7 @@ static SEND_INDEX: once_cell::sync::Lazy<RwLock<MediaIndex>> =
     once_cell::sync::Lazy::new(|| RwLock::new(MediaIndex::default()));
 
 pub fn media_send_load() -> Result<usize, String> {
-    let path = crate::screenshot::data_path(SEND_INDEX_PATH);
+    let path = media_abs(SEND_INDEX_PATH);
     match std::fs::read_to_string(&path) {
         Ok(s) => {
             let parsed: MediaIndex =
@@ -169,7 +182,7 @@ pub fn media_send_load() -> Result<usize, String> {
 fn media_send_save() -> Result<(), String> {
     let idx = SEND_INDEX.read();
     let json = serde_json::to_string_pretty(&*idx).map_err(|e| format!("serialize: {}", e))?;
-    let path = crate::screenshot::data_path(SEND_INDEX_PATH);
+    let path = media_abs(SEND_INDEX_PATH);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -223,7 +236,7 @@ pub fn media_upload_send(src_path: &str, desc: &str) -> Result<MediaItem, String
             return Err(format!("发送素材库已满 (最多 {} 个文件), 请删除一些再上传", SEND_MAX_FILES));
         }
     }
-    let target_dir = crate::screenshot::data_path(&format!("{}/{}", SEND_ROOT, subdir));
+    let target_dir = media_abs(&format!("{}/{}", SEND_ROOT, subdir));
     std::fs::create_dir_all(&target_dir).map_err(|e| format!("create dir: {}", e))?;
     let target_path = target_dir.join(&filename);
     std::fs::copy(src, &target_path).map_err(|e| format!("copy: {}", e))?;
@@ -242,6 +255,7 @@ pub fn media_upload_send(src_path: &str, desc: &str) -> Result<MediaItem, String
         },
         kb_a: "(发送库素材, 不参与学习)".into(),
         kb_keywords: vec![],
+        is_default: false,
         uploaded_at: now_unix(),
         size,
         file_missing: false,
@@ -270,6 +284,175 @@ pub fn media_send_set_desc(source_ref: &str, desc: &str) -> Result<(), String> {
     media_send_save()
 }
 
+/// v5.38.8 (老板 9/10 拍板 A): 设置"泛化索要兜底素材" — 客户只说"发个图片看看"没点名时,
+///   同类型素材只有 1 个就直接发; 多个则发这里标了默认的那个 (每类只保留一个)。
+///   source_ref 空串 = 清除全部默认。
+pub fn media_set_default(source_ref: &str) -> Result<(), String> {
+    {
+        let mut idx = SEND_INDEX.write();
+        if !source_ref.is_empty() && !idx.items.iter().any(|i| i.source_ref == source_ref) {
+            return Err(format!("not found: {}", source_ref));
+        }
+        for it in idx.items.iter_mut() {
+            it.is_default = !source_ref.is_empty() && it.source_ref == source_ref;
+        }
+    }
+    media_send_save()
+}
+
+/// v5.38.8 (老板 9/10 拍板 A): 素材库对账 — 每个素材的名字 + 绝对路径 + 文件在不在。
+///   老板一眼能看出"库里有几张图、叫什么、文件是不是真在", 杜绝"UI 看着有、bot 那边没有"。
+pub fn media_reconcile_report() -> Vec<String> {
+    let mut out = Vec::new();
+    for (lib, items) in [
+        ("发送库", media_list_send()),
+        ("学习库", media_list()),
+    ] {
+        out.push(format!(
+            "[media] {} 共 {} 个素材 (UI 与 bot 同一目录: {})",
+            lib,
+            items.len(),
+            media_abs("data/media_send").display()
+        ));
+        for it in items {
+            let rel = it.source_ref.splitn(2, ':').nth(1).unwrap_or("");
+            let abs = media_abs(rel);
+            let exists = abs.exists();
+            out.push(format!(
+                "[media]   - {} ({}) 默认={} 文件{}: {}",
+                it.filename,
+                it.kind,
+                if it.is_default { "是" } else { "否" },
+                if exists { "在位" } else { "缺失" },
+                abs.display()
+            ));
+        }
+    }
+    out
+}
+
+/// v5.38.8 (老板 9/10 拍板 A): 素材库路径单一真源迁移 (幂等)。
+///   历史包袱: 素材常量 SEND_ROOT/MEDIA_ROOT 自带 "data/" 前缀, 又被 data_path 拼了一层,
+///   于是素材实际落在 <exe>/data/data/media{,_send}/, 而人/脚本/历史验收物把素材放在
+///   <exe>/data/media{,_send}/ → bot 永远看不见 (9/10 老板"还是不能发图片"的直接成因之一)。
+///   迁移: 双层目录里的文件搬到单层 (同名同 hash 去重), 索引按 hash 合并, 旧目录整体
+///   挪到 data/backup/legacy-<ts>/ 而不是删除 (可回滚)。
+pub fn media_migrate_layout() -> Vec<String> {
+    match migrate_layout_at(&crate::screenshot::exe_dir()) {
+        Ok(lines) => lines,
+        Err(e) => vec![format!("[media] 路径迁移失败 (不影响启动): {}", e)],
+    }
+}
+
+fn migrate_layout_at(base: &Path) -> Result<Vec<String>, String> {
+    let mut log = Vec::new();
+    for logical in ["media", "media_send"] {
+        let old = base.join("data").join("data").join(logical);
+        let new = base.join("data").join(logical);
+        if !old.exists() {
+            continue;
+        }
+        std::fs::create_dir_all(&new).map_err(|e| format!("create {}: {}", new.display(), e))?;
+        // 顺序铁律: 先合并索引再搬文件。copy_tree_merge 会把旧目录里的 index.json 也一起搬走,
+        //   先搬后合并 → 读不到旧索引, 合并静默变成"只用新索引" (单测踩过)。
+        let old_idx = old.join("index.json");
+        let new_idx = new.join("index.json");
+        if old_idx.exists() {
+            let merged = merge_index_files(&new_idx, &old_idx)?;
+            if let Some(dir) = new_idx.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            std::fs::write(&new_idx, merged).map_err(|e| format!("write merged index: {}", e))?;
+        }
+        let mut moved = 0usize;
+        let mut skipped = 0usize;
+        copy_tree_merge(&old, &new, &mut moved, &mut skipped)?;
+        // 旧目录整体归档 (不删, 可回滚)
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let arch = base.join("data").join("backup").join(format!("legacy-data-{}", ts)).join(logical);
+        if let Some(p) = arch.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        let archived = std::fs::rename(&old, &arch).is_ok();
+        log.push(format!(
+            "[media] 路径迁移 {}: 搬入 {} 个, 同 hash 跳过 {} 个, 旧目录{}",
+            logical,
+            moved,
+            skipped,
+            if archived { format!("已归档到 {}", arch.display()) } else { "归档失败(文件已合并, 可手工删)".to_string() }
+        ));
+    }
+    Ok(log)
+}
+
+fn copy_tree_merge(src: &Path, dst: &Path, moved: &mut usize, skipped: &mut usize) -> Result<(), String> {
+    let rd = std::fs::read_dir(src).map_err(|e| format!("read {}: {}", src.display(), e))?;
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let name = ent.file_name();
+        let target = dst.join(&name);
+        // 索引由 merge_index_files 单独合并 (它比"同名文件"更懂去重), 这里不碰
+        if name.to_string_lossy().eq_ignore_ascii_case("index.json") {
+            continue;
+        }
+        if p.is_dir() {
+            std::fs::create_dir_all(&target).ok();
+            copy_tree_merge(&p, &target, moved, skipped)?;
+        } else if target.exists() {
+            // 同名已存在: 内容一致就跳过, 不一致则保留新目录那份, 旧份改名留存
+            let same = match (std::fs::read(&p), std::fs::read(&target)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+            if same {
+                *skipped += 1;
+            } else {
+                let alt = target.with_extension(format!(
+                    "{}old",
+                    target.extension().and_then(|e| e.to_str()).map(|e| format!("{}.", e)).unwrap_or_default()
+                ));
+                let _ = std::fs::rename(&p, &alt);
+                *moved += 1;
+            }
+        } else if std::fs::rename(&p, &target).is_err() {
+            std::fs::copy(&p, &target).map_err(|e| format!("copy {}: {}", p.display(), e))?;
+            let _ = std::fs::remove_file(&p);
+            *moved += 1;
+        } else {
+            *moved += 1;
+        }
+    }
+    Ok(())
+}
+
+/// 合并两个索引文件 (按 hash 去重): primary 优先, secondary 里 hash 不重复的追加。
+/// 任一侧缺失/损坏 → 返回另一侧原样内容。
+fn merge_index_files(primary: &Path, secondary: &Path) -> Result<String, String> {
+    let load = |p: &Path| -> MediaIndex {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<MediaIndex>(&s).ok())
+            .unwrap_or_default()
+    };
+    let mut merged = load(primary);
+    let sec = load(secondary);
+    let mut seen: std::collections::HashSet<String> = merged
+        .items
+        .iter()
+        .map(|i| if i.hash.is_empty() { i.source_ref.clone() } else { i.hash.clone() })
+        .collect();
+    for it in sec.items {
+        let key = if it.hash.is_empty() { it.source_ref.clone() } else { it.hash.clone() };
+        if seen.insert(key) {
+            merged.items.push(it);
+        }
+    }
+    serde_json::to_string_pretty(&merged).map_err(|e| format!("serialize merged index: {}", e))
+}
+
 /// v5.6.1 (老板 9/7 ② "上传的发送素材, 能否让 AI 总结是什么素材, 什么场景发送, 给用户弹窗核实修改确认"):
 ///   读素材内容 → LLM 一句话总结场景说明 → 前端弹窗预填, 用户核实/修改后经 media_send_set_desc 落盘。
 ///   用户自己一般不知道怎么填, AI 代笔 + 人把关。
@@ -286,7 +469,7 @@ pub fn media_send_suggest_desc(source_ref: &str) -> Result<String, String> {
     if rel.is_empty() {
         return Err("素材路径为空".into());
     }
-    let abs = crate::screenshot::data_path(rel);
+    let abs = media_abs(rel);
     if !abs.exists() {
         return Err("素材文件已丢失, 请重新上传".into());
     }
@@ -401,7 +584,7 @@ pub fn media_upload(src_path: &str, as_sticker: bool) -> Result<MediaItem, Strin
     }
 
     // 复制到 data/media/{subdir}/
-    let target_dir = crate::screenshot::data_path(&format!("{}/{}", MEDIA_ROOT, subdir));
+    let target_dir = media_abs(&format!("{}/{}", MEDIA_ROOT, subdir));
     std::fs::create_dir_all(&target_dir).map_err(|e| format!("create dir: {}", e))?;
     let target_path = target_dir.join(&filename);
     std::fs::copy(src, &target_path).map_err(|e| format!("copy: {}", e))?;
@@ -439,6 +622,7 @@ pub fn media_upload(src_path: &str, as_sticker: bool) -> Result<MediaItem, Strin
             kb_q: scene.clone(),
             kb_a: String::new(),
             kb_keywords: vec![],
+            is_default: false,
             uploaded_at: now_unix(),
             size,
             file_missing: false,
@@ -494,6 +678,7 @@ pub fn media_upload(src_path: &str, as_sticker: bool) -> Result<MediaItem, Strin
         kb_q: entry.q.clone(),
         kb_a: entry.a.clone(),
         kb_keywords: entry.keywords.clone(),
+        is_default: false,
         uploaded_at: now_unix(),
         size,
         file_missing: false,
@@ -512,7 +697,7 @@ pub fn media_delete(source_ref: &str) -> Result<(), String> {
         SEND_INDEX.write().items.retain(|i| i.source_ref != source_ref);
         media_send_save()?;
         if !rel.is_empty() {
-            let abs = crate::screenshot::data_path(&rel);
+            let abs = media_abs(&rel);
             if abs.exists() {
                 let _ = std::fs::remove_file(abs);
             }
@@ -531,7 +716,7 @@ pub fn media_delete(source_ref: &str) -> Result<(), String> {
 
     // 删文件 (有就删, 没有就跳过 — 不报错)
     if let Some(rel) = source_ref.splitn(2, ':').nth(1) {
-        let path = crate::screenshot::data_path(rel);
+        let path = media_abs(rel);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -775,6 +960,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_media_abs_never_doubles_data_dir() {
+        let p = media_abs("data/media_send/images/x.png")
+            .to_string_lossy()
+            .replace('/', "\\");
+        assert!(p.ends_with("data\\media_send\\images\\x.png"), "{}", p);
+        assert!(!p.contains("data\\data\\"), "素材路径不能再出现双层 data: {}", p);
+    }
+
+    #[test]
+    fn test_migrate_layout_merges_double_data_tree() {
+        let base = std::env::temp_dir().join(format!("wk_mig_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // 旧(双层 data)树: bot 历史写入的素材 + 索引
+        let old_img = base.join("data/data/media_send/images");
+        std::fs::create_dir_all(&old_img).unwrap();
+        std::fs::write(old_img.join("自拍照.jpeg"), b"AAA").unwrap();
+        std::fs::write(
+            base.join("data/data/media_send/index.json"),
+            r#"{"items":[{"source_ref":"image:data/media_send/images/自拍照.jpeg","kind":"image","filename":"自拍照.jpeg","hash":"h1","uploaded_at":1,"size":3}]}"#,
+        )
+        .unwrap();
+        // 新(单层 data)树: 人在正确目录放的素材 + 索引
+        let new_img = base.join("data/media_send/images");
+        std::fs::create_dir_all(&new_img).unwrap();
+        std::fs::write(new_img.join("测试图片.png"), b"BBB").unwrap();
+        std::fs::write(
+            base.join("data/media_send/index.json"),
+            r#"{"items":[{"source_ref":"image:data/media_send/images/测试图片.png","kind":"image","filename":"测试图片.png","hash":"h2","uploaded_at":2,"size":3}]}"#,
+        )
+        .unwrap();
+
+        let log = migrate_layout_at(&base).unwrap();
+        assert!(!log.is_empty(), "迁移必须留日志");
+        assert!(base.join("data/media_send/images/自拍照.jpeg").exists());
+        assert!(base.join("data/media_send/images/测试图片.png").exists());
+        let merged: MediaIndex = serde_json::from_str(
+            &std::fs::read_to_string(base.join("data/media_send/index.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(merged.items.len(), 2, "索引按 hash 合并, 一个都不能丢");
+        assert!(!base.join("data/data/media_send").exists(), "旧双层目录必须让位");
+
+        // 幂等: 再跑一次无迁移动作, 索引不变
+        assert!(migrate_layout_at(&base).unwrap().is_empty());
+        let again: MediaIndex = serde_json::from_str(
+            &std::fs::read_to_string(base.join("data/media_send/index.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(again.items.len(), 2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn sha1_known() {
         assert_eq!(sha1_hash(b"hello"), "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d");
     }
@@ -802,6 +1040,7 @@ mod tests {
             kb_q: "q".into(),
             kb_a: "a".into(),
             kb_keywords: vec!["k1".into()],
+            is_default: false,
             uploaded_at: 1234567890,
             size: 1024,
             file_missing: false,
