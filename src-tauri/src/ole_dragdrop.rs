@@ -392,3 +392,97 @@ mod tests {
         let _ = std::fs::remove_file(tmp);
     }
 }
+
+// ============ test_api: 暴露给集成测试 (tests/ole_dragdrop_e2e.rs) ============
+//   模拟 IDropTarget 接收 DragSource GetData 的字节流, 验证格式正确性
+pub mod test_api {
+    use super::*;
+    use windows::Win32::System::Com::{IDataObject, STGMEDIUM};
+
+    pub fn drag_source_new_files(paths: Vec<String>) -> Box<DragSource> {
+        Box::new(DragSource::new_files(paths))
+    }
+    pub fn drag_source_new_image(path: &str) -> Result<Box<DragSource>, String> {
+        DragSource::new_image(path).map(Box::new)
+    }
+    pub fn drag_source_new_dual(image_path: &str, files: Vec<String>) -> Result<Box<DragSource>, String> {
+        let bytes = png_or_jpg_to_dib_bytes(image_path)?;
+        Ok(Box::new(DragSource {
+            files,
+            dib: Some(DibBytes { bytes }),
+            refcount: AtomicU32::new(1),
+        }))
+    }
+    pub fn drag_source_into_idataobject(ds: Box<DragSource>) -> IDataObject {
+        ds.into_idataobject()
+    }
+
+    /// 模拟 IDropTarget::GetData: 给 cf + tymed, 返回 STGMEDIUM
+    ///   调用 vtable 的 GetData entry point (需要把 IDataObject raw ptr 还原)
+    pub fn call_get_data(data: &IDataObject, cf: u16, tymed: u32) -> Option<STGMEDIUM> {
+        let mut fmt = FORMATETC::default();
+        fmt.cfFormat = cf;
+        fmt.tymed = tymed;
+        fmt.dwAspect = DVASPECT_CONTENT.0;
+        fmt.lindex = -1;
+        fmt.ptd = std::ptr::null_mut();
+        let mut stg = STGMEDIUM::default();
+        unsafe {
+            // 直接调 vtable entry, 用 windows_core 提供的 QueryGetData + GetData 路径
+            // 这里用 unsafe 强转 IDataObject 指针, 再调用 vtable.GetData
+            let hr = data.GetData(&fmt);
+            if hr.is_err() { return None; }
+            // GetData 返 STGMEDIUM by value, windows crate 把它包成 HRESULT + out param
+            // 实际签名: fn GetData(&self, pformatetcin: *const FORMATETC) -> Result<STGMEDIUM>
+            let res = data.GetData(&fmt);
+            match res {
+                Ok(s) => { stg = s; Some(stg) }
+                Err(_) => None,
+            }
+        }
+    }
+
+    pub fn call_query_get_data(data: &IDataObject, cf: u16, tymed: u32) -> i32 {
+        let mut fmt = FORMATETC::default();
+        fmt.cfFormat = cf;
+        fmt.tymed = tymed;
+        fmt.dwAspect = DVASPECT_CONTENT.0;
+        fmt.lindex = -1;
+        fmt.ptd = std::ptr::null_mut();
+        unsafe { data.QueryGetData(&fmt).0 }
+    }
+
+    pub fn call_enum_format_etc(data: &IDataObject) -> Vec<FORMATETC> {
+        unsafe {
+            let en = data.EnumFormatEtc(0).expect("EnumFormatEtc DATADIR_GET 应成功");
+            let mut out = Vec::new();
+            loop {
+                let mut buf = [FORMATETC::default(); 8];
+                let mut fetched: u32 = 0;
+                let hr = en.Next(&mut buf, Some(&mut fetched));
+                for i in 0..fetched as usize {
+                    out.push(buf[i].clone());
+                }
+                if hr.0 != 0 || fetched < buf.len() as u32 { break; }
+            }
+            out
+        }
+    }
+
+    /// 从 STGMEDIUM 提取 hGlobal 的字节内容 (复制到 Vec<u8>)
+    pub unsafe fn extract_hglobal_bytes(stg: &STGMEDIUM) -> Vec<u8> {
+        use windows::Win32::System::Memory::GlobalSize;
+        // STGMEDIUM_0 是 union { hGlobal, hBitmap, ... }, union 第一个字段是 hGlobal: HGLOBAL
+        // 但 windows crate 用 ManuallyDrop + Option<IUnknown> 包了第二字段, 内存布局稳定
+        // 安全做法: 复制整个 union 到栈上, 拿首字段 hGlobal
+        let u_copy: windows::Win32::System::Com::STGMEDIUM_0 = std::ptr::read(&stg.u);
+        let h: HGLOBAL = std::mem::transmute_copy(&u_copy);
+        if h.is_invalid() { return Vec::new(); }
+        let ptr = GlobalLock(h);
+        if ptr.is_null() { return Vec::new(); }
+        let size = GlobalSize(h);
+        let bytes = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
+        let _ = GlobalUnlock(h);
+        bytes
+    }
+}
