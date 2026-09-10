@@ -643,6 +643,33 @@ mod tests {
         assert_eq!(&bytes[0..2], b"BM");
         let _ = std::fs::remove_file(tmp);
     }
+
+    /// v5.38.8 (剪贴板路成为生产默认通道): 校验**真正送进剪贴板**的那份字节是否符合 CF_DIB 规范。
+    ///   CF_DIB = BITMAPINFOHEADER + 像素, **不含** 14 字节 "BM" 文件头 (v5.38.3 就是栽在格式上)。
+    ///   这条不过 → 微信粘不出图片, 老板看到的还是"发图失败"。
+    #[test]
+    fn test_clipboard_dib_is_spec_conformant() {
+        use image::{ImageBuffer, Rgba};
+        // 3x2: 非正方形 + 宽度非 4 的倍数 (顺带看有没有被错误地按行对齐)
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_fn(3, 2, |x, y| Rgba([(x * 40) as u8, (y * 80) as u8, 200, 255]));
+        let tmp = std::env::temp_dir().join("wk_cf_dib_test.png");
+        img.save(&tmp).unwrap();
+        let bytes = dib_clipboard_bytes(tmp.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(tmp);
+
+        assert_ne!(&bytes[0..2], b"BM", "CF_DIB 不得带 14 字节 BM 文件头");
+        let u32at = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        let i32at = |o: usize| i32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        assert_eq!(u32at(0), 40, "biSize 必须是 40");
+        assert_eq!(i32at(4), 3, "biWidth");
+        assert_eq!(i32at(8), -2, "biHeight 必须为负 (自上而下 DIB)");
+        assert_eq!(u16::from_le_bytes([bytes[12], bytes[13]]), 1, "biPlanes 必须是 1");
+        assert_eq!(u16::from_le_bytes([bytes[14], bytes[15]]), 32, "biBitCount 必须是 32");
+        assert_eq!(u32at(16), 0, "biCompression 必须是 BI_RGB(0)");
+        assert_eq!(bytes.len(), 40 + 3 * 2 * 4, "像素字节数 = w*h*4");
+        assert_eq!(&bytes[40..44], &[200, 0, 0, 255], "首像素必须按 BGRA 排布");
+    }
 }
 
 // ============ test_api: 暴露给集成测试 (tests/ole_dragdrop_e2e.rs) ============
