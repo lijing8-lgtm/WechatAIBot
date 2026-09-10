@@ -66,13 +66,19 @@ pub enum TsfResult {
 /// 向 TSF 管道发送文本并等待响应
 /// A45: 外层隔离线程 + 硬超时 — 内部任何 Win32 调用 (CreateFileW/ReadFile) 阻塞
 /// 都不会拖死调用方 (发送主链路), 超时返回 TransportError → watcher fallback 剪贴板
-pub fn submit_text_via_tsf(text: &str) -> TsfResult {
+///
+/// α″ 支柱② (老板 9/10 拍板): wechat_pid 必传 — 管道**只允许**匹配微信进程的实例。
+///   旧缺口 (9/10 复盘根因#2): 按"前台进程"选管道, 而我们的 IME DLL 在 Chromium/Electron
+///   (如 ZCode) 里同样会加载并起管道 → 前台切走瞬间文本会插进别的软件。
+///   现在结构上不可能: 非微信 PID 的管道前缀根本不进候选集。
+///   DLL 端 ITfInsertAtSelection 作用于**微信进程内**的焦点文档组件, 与全局前台无关。
+pub fn submit_text_via_tsf(text: &str, wechat_pid: u32) -> TsfResult {
     let text_owned = text.to_string();
     let (tx, rx) = std::sync::mpsc::channel::<TsfResult>();
     let spawned = std::thread::Builder::new()
         .name("tsf-submit".into())
         .spawn(move || {
-            let _ = tx.send(submit_text_via_tsf_inner(&text_owned));
+            let _ = tx.send(submit_text_via_tsf_inner(&text_owned, wechat_pid));
         });
     match spawned {
         Ok(_) => match rx.recv_timeout(Duration::from_millis(SUBMIT_HARD_TIMEOUT_MS)) {
@@ -86,19 +92,21 @@ pub fn submit_text_via_tsf(text: &str) -> TsfResult {
     }
 }
 
-/// 前台窗口 → (pid, tid) — WeChat 输入框聚焦后, 它的进程就是注入目标
-fn foreground_pid_tid() -> Result<(u32, u32), String> {
+/// 前台窗口的 (pid, tid) — α″ 起**只作提示与诊断**, 不再决定注入目标:
+///   - tid 命中微信时用于优先选"前台线程的激活实例" (绝大多数情况激活线程=前台线程)
+///   - 前台 pid != 微信 pid 时打 WARN 日志 (老板切窗的可观测证据), 但注入目标仍钉死微信
+fn foreground_hint() -> Option<(u32, u32)> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
-            return Err("无前台窗口".into());
+            return None;
         }
         let mut pid = 0u32;
         let tid = GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == 0 || tid == 0 {
-            return Err("取前台窗口进程失败".into());
+            return None;
         }
-        Ok((pid, tid))
+        Some((pid, tid))
     }
 }
 
@@ -109,28 +117,49 @@ fn pick_pipe_for_pid(names: &[String], pid: u32) -> Option<String> {
     names.iter().find(|n| n.starts_with(&prefix)).cloned()
 }
 
-/// 按前台进程解析注入管道全名 (轮询等待 DLL 加载):
-///   1) 精确 WechatAIBotImeSubmit-<pid>-<tid> (激活线程 = 前台窗口线程, 绝大多数)
-///   2) 同进程其他线程的实例 (枚举 \\.\pipe\, 激活线程偶有不同)
-/// 永不连其他进程的实例 — 文本会插进别的应用。
-/// 轮询 1.2s: ImeGuard 激活 → 目标进程 TSF 加载 DLL → Activate() 起管道 是异步链,
+/// α″ 支柱②: 解析**微信进程**的注入管道全名 (轮询等待 DLL 加载):
+///   候选集 = 前缀 WechatAIBotImeSubmit-<wechat_pid>- 的实例, 仅此一家。
+///   1) 优先精确 <pid>-<fg_tid> (前台线程=激活线程的常见情形)
+///   2) 否则同进程其他线程的实例
+/// 其他进程 (ZCode/浏览器/资源管理器) 的管道在结构上不可能被选中 —
+/// 这正是 9/10 复盘"文本灌进 ZCode"根因#2 的根治。
+/// 轮询 1.2s: ImeGuard 激活 → 微信进程 TSF 加载 DLL → Activate() 起管道 是异步链,
 /// 老版本解析一次就放弃, 管道还没起来就报 "未加载" (真机 41ms 秒败的根因之一)。
-fn resolve_pipe_name() -> Result<String, String> {
-    let (pid, tid) = foreground_pid_tid()?;
+fn resolve_pipe_name(wechat_pid: u32) -> Result<String, String> {
+    if wechat_pid == 0 {
+        return Err("wechat_pid=0 非法 (调用方必须传微信主窗口的真实 PID)".into());
+    }
+    let hint = foreground_hint();
+    if let Some((fg_pid, _)) = hint {
+        if fg_pid != wechat_pid {
+            crate::runtime_log::warn(&format!(
+                "[tsf] 前台进程 pid={fg_pid} 不是微信 pid={wechat_pid} — 仍只向微信管道注入 (α″ 钉死)"
+            ));
+        }
+    }
+    let prefix = format!("{PIPE_PREFIX}-{wechat_pid}-");
+    let want_exact = hint
+        .filter(|(fg_pid, _)| *fg_pid == wechat_pid)
+        .map(|(_, tid)| format!("{prefix}{tid}"));
     let deadline = Instant::now() + Duration::from_millis(1200);
     loop {
-        let prefix = format!("{PIPE_PREFIX}-{pid}-");
-        let want_exact = format!("{prefix}{tid}");
         if let Ok(entries) = std::fs::read_dir(r"\\.\pipe\") {
+            let mut fallback: Option<String> = None;
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue };
-                if name == want_exact {
+                if !name.starts_with(&prefix) {
+                    continue; // 非微信进程实例: 直接跳过, 永不候选
+                }
+                if want_exact.as_deref() == Some(name) {
                     return Ok(format!(r"\\.\pipe\{name}"));
                 }
-                if name.starts_with(&prefix) {
-                    return Ok(format!(r"\\.\pipe\{name}"));
+                if fallback.is_none() {
+                    fallback = Some(name.to_string());
                 }
+            }
+            if let Some(n) = fallback {
+                return Ok(format!(r"\\.\pipe\{n}"));
             }
         }
         if Instant::now() >= deadline {
@@ -139,18 +168,18 @@ fn resolve_pipe_name() -> Result<String, String> {
         std::thread::sleep(Duration::from_millis(120));
     }
     Err(format!(
-        "目标进程(pid={pid}) 未加载微客输入法管道 (DLL 未注册 / 输入法未激活)"
+        "微信进程(pid={wechat_pid}) 未加载微客输入法管道 (DLL 未注册 / 输入法未激活)"
     ))
 }
 
 /// 实际管道通信 (只应从 submit_text_via_tsf 的隔离线程调用)
-fn submit_text_via_tsf_inner(text: &str) -> TsfResult {
+fn submit_text_via_tsf_inner(text: &str, wechat_pid: u32) -> TsfResult {
     let session_id = Uuid::new_v4().to_string();
     let request = build_request(&session_id, text);
     let request_bytes = request.into_bytes();
 
-    // v5.5.5: 先按前台进程定位管道 (DLL 端管道带 -PID-TID 后缀且激活态才存在)
-    let pipe_name = match resolve_pipe_name() {
+    // α″ 支柱②: 管道定位钉死微信 PID (DLL 端管道带 -PID-TID 后缀且激活态才存在)
+    let pipe_name = match resolve_pipe_name(wechat_pid) {
         Ok(n) => n,
         Err(e) => return TsfResult::TransportError(e),
     };

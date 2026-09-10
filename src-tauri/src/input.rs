@@ -145,7 +145,40 @@ pub fn set_expected_foreground(hwnd: HWND) {
     EXPECTED_HWND.store(hwnd.0 as usize, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// α″ 支柱②: 任务栏图标点击专用原语 — 自带前台闸豁免。
+///   点任务栏微信图标的语义 = "把微信从后台切到前台", 此刻前台**必然还不是**微信,
+///   若走带闸的 click_at 会被误杀 → 门卫自锁。故任务栏点击必须显式豁免。
+///   豁免仅在 click_at 执行窗口内 (同线程 RAII), click 完立即撤销, 不波及其他注入原语。
+pub fn click_taskbar_icon(x: i32, y: i32) -> Result<(), String> {
+    let _bypass = TaskbarClickGuard::enter();
+    click_at(x, y)
+}
+
+// α″ 支柱②: 任务栏点击豁免 — prepare_wechat_foreground 点任务栏图标的那一刻,
+//   微信**本来就不在前台** (点击正是为了把它切到前台), 前台闸必须放行这次点击,
+//   否则门卫自锁。豁免是线程局部 RAII, 仅限 taskbar_actuator 的显式进出, 不波及其他线程。
+thread_local! {
+    static TASKBAR_CLICK_BYPASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 进入任务栏点击窗口 (RAII): Drop 时自动撤销豁免
+pub struct TaskbarClickGuard;
+impl TaskbarClickGuard {
+    pub fn enter() -> TaskbarClickGuard {
+        TASKBAR_CLICK_BYPASS.with(|c| c.set(true));
+        TaskbarClickGuard
+    }
+}
+impl Drop for TaskbarClickGuard {
+    fn drop(&mut self) {
+        TASKBAR_CLICK_BYPASS.with(|c| c.set(false));
+    }
+}
+
 fn guard_expected_foreground() -> Result<(), String> {
+    if TASKBAR_CLICK_BYPASS.with(|c| c.get()) {
+        return Ok(()); // 任务栏点击豁免窗口内 (α″)
+    }
     let want = EXPECTED_HWND.load(std::sync::atomic::Ordering::Relaxed);
     if want == 0 {
         return Ok(()); // 未登记 (独立工具/旧调用) 不闸
@@ -384,6 +417,7 @@ pub fn set_cursor_pos(x: i32, y: i32) -> Result<(), String> {
 /// A36(9/4): clamp 防止越界
 pub fn right_click_at(x: i32, y: i32) -> Result<(), String> {
     let (cx, cy) = ensure_on_screen(x, y);
+    guard_expected_foreground()?; // α″: 右键菜单点击也在微信窗口内, 同左键加前台闸
     unsafe {
         if SetCursorPos(cx, cy).is_err() {
             return Err(format!("SetCursorPos failed: ({},{})", cx, cy));
@@ -411,6 +445,11 @@ const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 /// 新方法: SetCursorPos 真实坐标(逻辑像素, 跟 GetWindowRect 同空间) → mouse_event 只发 DOWN/UP (dx/dy=0)
 pub fn click_at(x: i32, y: i32) -> Result<(), String> {
     let (cx, cy) = ensure_on_screen(x, y);
+    // α″ 支柱② (老板 9/10 拍板): 左键真实点击加原语级前台闸 — 与 send_paste/send_enter 同款。
+    //   旧缺口: click 系列只有 ensure_on_screen (坐标 clamp), 无前台核验; 若门卫登记期望 hwnd 后
+    //   老板 Alt+Tab 切走, 微信内坐标点击 (切会话/点输入框) 会落到当时前台的 ZCode/其他窗口。
+    //   未登记 EXPECTED_HWND (独立工具/校准/任务栏自身点击路径) 时 guard 直接放行, 零回归。
+    guard_expected_foreground()?;
     crate::runtime_log::info(&format!("[input] click_at ({},{})", cx, cy));
     unsafe {
         // 1) SetCursorPos 真实坐标 (不走 ABSOLUTE 归一化, 对齐 .NET v10 修法)
@@ -443,6 +482,7 @@ pub fn click_at(x: i32, y: i32) -> Result<(), String> {
 /// 双击 = 4 个事件: DOWN, UP, DOWN, UP
 pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
     let (cx, cy) = ensure_on_screen(x, y);
+    guard_expected_foreground()?; // α″: 双击 (切会话/绿圆) 也落微信窗内, 同闸
     crate::runtime_log::info(&format!("[input] double_click_at ({},{})", cx, cy));
     unsafe {
         // 1) SetCursorPos 真实坐标 (对齐 .NET L411)

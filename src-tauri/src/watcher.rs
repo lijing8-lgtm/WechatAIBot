@@ -554,20 +554,20 @@ pub fn handle_new_message(pipeline: &mut ReplyPipeline, max_rounds: usize) -> Re
     final_result
 }
 
-/// A27: 单条气泡发送 + 失败重试 1 次 (v5.31 P1-4 原逻辑抽函数, 拆条后每条气泡都要走)
-///   第一次失败 → 短暂等 500ms + 重新激活窗口 (防窗口被最小化) + 重试 send
-///   第二次失败 → 返回 Err 中止本轮 (不再继续, 避免重复 send)
-fn send_with_retry(hwnd: HWND, text: &str) -> Result<(), String> {
-    if let Err(e) = send_reply_to_wechat(hwnd, text) {
-        crate::runtime_log::warn(&format!("[watcher] 步骤9 第1次 send 失败: {}, 重试中...", e));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if let Err(e2) = crate::taskbar_actuator::prepare_wechat_foreground(hwnd) {
-            return Err(format!("步骤9 重试前激活失败: {}", e2));
-        }
-        send_reply_to_wechat(hwnd, text)?;
-        crate::runtime_log::warn("[watcher] 步骤9 第2次 send 成功 (重试生效)");
-    }
-    Ok(())
+/// A27→α″ (老板 9/10 拍板): 单条气泡发送 **不再自动重试**。
+///   旧版失败 → 重新激活 + 重试, 重试成功前若第一次其实已送达 (TSF Committed 但回执丢失类
+///   场景), 客户会收到两条重复消息; 且"重试前的重新激活"会再点任务栏 = 二次抢焦点。
+///   现在: 失败一次立即中止本轮, 错误串经 main_loop Err 分支 → STATUS 红条人话化展示失败原因,
+///   由老板/用户决定下一步 (宁可少发, 不可重发/乱发)。
+fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str) -> Result<(), String> {
+    send_reply_to_wechat(hwnd, text).map_err(|e| {
+        let msg = format!("发送未成功: {e}");
+        crate::runtime_log::warn(&format!("[watcher] 步骤9 send 失败, 不重试 (α″): {e}"));
+        // 老板 9/10 拍板: 拦截/失败必须在前台提示原因 → 立即 publish (不等 main_loop 兜底,
+        // 兜底那条没有 chat 上下文)
+        STATUS.publish(BotStage::Skipped, chat_title.to_string(), msg.clone());
+        msg
+    })
 }
 
 /// A27: 当前触发器 fire 总数 (事件源 + 备用触发器之和)
@@ -1588,8 +1588,8 @@ fn process_one_round(
                 }
             }
         }
-        // v5.31 P1-4 重试逻辑抽成 send_with_retry (A27 拆条后每条气泡都要走一遍)
-        send_with_retry(hwnd, &bubble)?;
+        // α″: 每条气泡严格单次发送, 失败即中止+前台提示原因, 不再自动重试
+        send_bubble_strict(hwnd, &bubble, &chat_title)?;
         // A27: 逐气泡登记 (回环加固 — OCR 下轮读到任一条都能被防线 2 剔除)
         if let Err(e) = crate::history_store::HISTORY.save_sent_bubble(&chat_title, &bubble) {
             crate::runtime_log::warn(&format!("[watcher] 步骤9: save_sent_bubble 失败 (不影响发送): {}", e));
@@ -2218,8 +2218,18 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     //          → ITfInsertAtSelection → 当前焦点窗口
     //    失败自动 fallback 到剪贴板 + Ctrl+V (原方案)
     let mut injected = false;
+    // α″ 支柱② (老板 9/10 拍板): TSF 管道钉死微信 PID — 候选集只含微信进程的激活实例,
+    //   前台哪怕切到 ZCode/浏览器, 结构上也不可能把文本插进别的软件 (9/10 根因#2 根治)。
+    let wechat_pid: u32 = unsafe {
+        let mut p = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut p));
+        p
+    };
+    if wechat_pid == 0 {
+        return Err("取微信进程 PID 失败, 中止发送 (TSF 无处可注)".to_string());
+    }
     let t0 = std::time::Instant::now();
-    let tsf_outcome = crate::tsf_client::submit_text_via_tsf(content);
+    let tsf_outcome = crate::tsf_client::submit_text_via_tsf(content, wechat_pid);
     let tsf_cost_ms = t0.elapsed().as_millis() as u64;
     match &tsf_outcome {
         crate::tsf_client::TsfResult::Committed => {
@@ -2242,7 +2252,7 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
             let mut healed = false;
             if crate::ime_register::selfheal_after_transport_error(err) {
                 let t1 = std::time::Instant::now();
-                match crate::tsf_client::submit_text_via_tsf(content) {
+                match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
                     crate::tsf_client::TsfResult::Committed => {
                         crate::runtime_log::warn(&format!(
                             "[send] 步骤4-5: TSF DLL 注入 OK (自愈重试, {} 字符, 耗时 {}ms, 抗指纹)",

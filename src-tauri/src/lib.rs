@@ -68,8 +68,14 @@ pub fn ime_register_ensure() -> Result<crate::ime_register::RegOutcome, String> 
 }
 pub fn tsf_send_with_guard(text: &str) -> String {
     // 与 watcher 发送同款流程: ImeGuard 切「微客 AI 输入」→ TSF 管道注入 → Drop 恢复
+    // α″ 支柱②: 管道钉死微信主窗口进程的 PID (探针路径同样走钉死版, 保持与生产一致)
+    let pids = crate::active_wechat_pid();
+    let wechat_pid = match pids.first() {
+        Some(p) => *p as u32,
+        None => return "TransportError(找不到微信主窗口进程, TSF 通道拒绝注入)".into(),
+    };
     let _guard = crate::ime_switcher::ImeGuard::enter();
-    match crate::tsf_client::submit_text_via_tsf(text) {
+    match crate::tsf_client::submit_text_via_tsf(text, wechat_pid) {
         crate::tsf_client::TsfResult::Committed => "Committed".into(),
         crate::tsf_client::TsfResult::Rejected(c) => format!("Rejected({c})"),
         crate::tsf_client::TsfResult::TransportError(e) => format!("TransportError({e})"),

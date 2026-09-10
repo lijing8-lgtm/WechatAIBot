@@ -40,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 // GetDpiForSystem 在 windows 0.58 是 gated feature "Win32_UI_HiDpi"
 // 通过 GetDC + GetDeviceCaps(LOGPIXELSX) 拿 DPI 不需要这个 feature, 兼容 0.58
 use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
-use crate::input::click_at;
+// α″: 任务栏点击改用 input::click_taskbar_icon (自带前台闸豁免), 不再直用带闸的 click_at
 use crate::runtime_log;
 
 /// 模板匹配阈值 (v5.4.4 P1 拍板: 0.92 → 0.9 跟 .NET 版完全对齐)
@@ -663,7 +663,8 @@ pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
     }
     match find_wechat_taskbar_icon()? {
         Some((x, y, score)) => {
-            click_at(x, y).map_err(|e| format!("click_at 失败: {}", e))?;
+            // α″: 任务栏点击走豁免原语 (此刻前台必然非微信, 不能走带闸 click_at)
+            crate::input::click_taskbar_icon(x, y).map_err(|e| format!("click 失败: {}", e))?;
             std::thread::sleep(std::time::Duration::from_millis(CLICK_DELAY_MS));
             runtime_log::info(&format!(
                 "[taskbar] ✓ 已点击任务栏微信图标 ({}, {}), score={:.4}, 等待 {}ms",
@@ -781,7 +782,8 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 
     match find_wechat_taskbar_icon()? {
         Some((x, y, score)) => {
-            click_at(x, y).map_err(|e| format!("click_at 失败: {}", e))?;
+            // α″: 任务栏点击走豁免原语 (全扫兜底路径, 同 click_wechat_taskbar_icon 语义)
+            crate::input::click_taskbar_icon(x, y).map_err(|e| format!("click 失败: {}", e))?;
             // 全扫成功 → 写入缓存 (下次直接命中)
             if let Ok(mut c) = ICON_CACHE.lock() {
                 *c = Some((x, y));
@@ -803,8 +805,9 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 /// P6 helper: 点一下 + 验证前台, 成功返回 true
 /// 把"点击成功但验证超时"和"点击本身失败"都收敛成 bool, 便于上层做重试决策
 fn try_click_and_verify(hwnd: HWND, x: i32, y: i32, timeout_ms: u64, tag: &str) -> bool {
-    if let Err(e) = click_at(x, y) {
-        runtime_log::warn(&format!("[taskbar] 门卫: {} click_at ({},{}) 失败: {}", tag, x, y, e));
+    // α″: 门卫激活路径点击任务栏图标 (校验后/局部重扫/原地重试), 点击时前台必然非微信 → 走豁免原语
+    if let Err(e) = crate::input::click_taskbar_icon(x, y) {
+        runtime_log::warn(&format!("[taskbar] 门卫: {} click ({},{}) 失败: {}", tag, x, y, e));
         return false;
     }
     match verify_ready(hwnd, timeout_ms) {

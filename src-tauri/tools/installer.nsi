@@ -5,6 +5,7 @@
 Unicode True
 !include "MUI.nsh"
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
@@ -155,7 +156,23 @@ Section "${APP_NAME} (必须)" SecMain
   ;   老板 9/6 反馈"装完就不见了"根因: 没装完启动逻辑, 桌面 lnk 路径还可能指空
   ; v5.7.0 (9/7 老板拍板): 带 --update 标志启动, 让新进程检测到"刚被升级过", 清掉 pending_update.json
   ;   区分普通启动 vs 升级回调: 普通 = 用户双击图标, 升级 = NSIS 装完后自动拉起
+  ;   ⚠ ExecShell 起的进程是本安装器子进程, 安装器退出后仍在 (session 级), 但为 α″ 支柱① 一致性,
+  ;   改为直接登记 Run 键 + 由计划任务/Run 负责登录自启, 装完这一次仍显式启动一次:
   ExecShell "" "$INSTDIR\${APP_EXE}" "--update"
+
+  ; === α″ 支柱① (9/10 老板拍板): 登录自启登记 ===
+  ;   bot 绝不能是任何终端的子进程 (ZCode 重启杀 bot 根因)。
+  ;   HKCU Run: 用户态零提权, 覆盖"登录自启"主诉求;
+  ;   计划任务 WeikeAI-Bot (AtLogOn + RestartCount=3 崩溃重启): 提权安装时升级此轨,
+  ;   非提升环境 schtasks 被拒则静默保留 Run 键 (双轨由 install-autostart.ps1 同逻辑维护)。
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WeikeAI-Bot" "$\"$INSTDIR\${APP_EXE}$\""
+  ;   计划任务轨: NSIS RequestExecutionLevel=user 时可能拒绝, 静默失败不影响 Run 键兜底
+  nsExec::ExecToLog 'schtasks /Create /TN WeikeAI-Bot /TR "\"$INSTDIR\${APP_EXE}\"" /SC ONLOGON /RL LIMITED /F'
+  Pop $0
+  ${If} $0 == 0
+    ; 计划任务成功 → 删 Run 键, 避免登录双轨同起 (single-instance 兜底之外再消冗余)
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WeikeAI-Bot"
+  ${EndIf}
 
   ; === v5.6.0 (9/6): 老 v5.6.0 路径自动清理 (HKLM HKCU 双清) ===
   ;   老板机器上可能残留 C:\Program Files\WechatAIBot-Rust (UAC 静默拒绝时建到一半)
@@ -192,6 +209,9 @@ Section "Uninstall"
   ; v5.6.0 之前可能有 HKLM HKCU 双注册表键残留 (admin 提权装过又 user 装过), 都清
   DeleteRegKey HKLM "Software\微客AI助手"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\微客AI助手"
+  ; α″ 支柱①: 清登录自启双轨 (Run 键 + 计划任务)
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WeikeAI-Bot"
+  nsExec::ExecToLog 'schtasks /Delete /TN WeikeAI-Bot /F'
   ; 删快捷方式
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$DESKTOP\WechatAIBot-Rust.lnk"
