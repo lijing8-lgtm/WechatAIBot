@@ -304,15 +304,15 @@ pub fn media_set_default(source_ref: &str) -> Result<(), String> {
 ///   老板一眼能看出"库里有几张图、叫什么、文件是不是真在", 杜绝"UI 看着有、bot 那边没有"。
 pub fn media_reconcile_report() -> Vec<String> {
     let mut out = Vec::new();
-    for (lib, items) in [
-        ("发送库", media_list_send()),
-        ("学习库", media_list()),
+    for (lib, root, items) in [
+        ("发送库", SEND_ROOT, media_list_send()),
+        ("学习库", MEDIA_ROOT, media_list()),
     ] {
         out.push(format!(
             "[media] {} 共 {} 个素材 (UI 与 bot 同一目录: {})",
             lib,
             items.len(),
-            media_abs("data/media_send").display()
+            media_abs(root).display()
         ));
         for it in items {
             let rel = it.source_ref.splitn(2, ':').nth(1).unwrap_or("");
