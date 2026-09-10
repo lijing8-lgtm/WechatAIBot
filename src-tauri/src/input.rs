@@ -355,12 +355,21 @@ fn ensure_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 }
 
 // ===== α″ 支柱③: 媒体发送链路重建 (9/10 老板拍板) =====
-//   探针 O (默认) = OLE 完整鼠标手势拖拽 (drag_drop_with_gesture, 修根因#3 裸调必取消)
-//   探针 V (对照) = CF_DIB/CF_HDROP 剪贴板 + 带闸 Ctrl+V (行业通用, v5.38.3 败在格式错非方案错)
+//   探针 O = OLE 完整鼠标手势拖拽 (drag_drop_with_gesture, 修根因#3 裸调必取消)
+//   探针 V (默认) = CF_DIB/CF_HDROP 剪贴板 + 带闸 Ctrl+V (行业通用, v5.38.3 败在格式错非方案错)
 //   提交 = UIA 点「发送」按钮 (零按键); UIA 不可用 → 降级带原语闸的 Enter (EXPECTED 不符即拒)
-//   真机探针二选一: 环境变量 WEIKEAI_MEDIA_MODE=paste|ole (默认 ole), 探针都过优先 ole
+//   真机探针二选一: 环境变量 WEIKEAI_MEDIA_MODE=paste|ole (默认 paste)
+//
+//   ⚠ v5.38.8 (9/10 22:17 真机 P0) 为什么把默认从 ole 改回 paste:
+//     老板发图 → 进程 0xc0000005 崩溃 (崩溃模块=本程序) + 左键卡在按下态 → 他看到的
+//     "微客AI助手自动消失 + ZCode 卡死"就是这一件事。根因 = 手写 COM 对象没把 vtable
+//     放首字段 (已修 + 加了单测守着)。但即使修好, OLE 拖拽在本机也从未真正成交过
+//     (裸调被取消 / 手势路径此前根本走不到 DoDragDrop), 而它天然要"按下真实左键 + 进入
+//     OLE 模态循环" —— 一旦异常, 代价是系统鼠标卡死。生产默认必须是零按键、零鼠标捕获、
+//     零手写 COM 的那条路: 图片走 CF_DIB (规范 DIB), 文件走 CF_HDROP, 再 Ctrl+V + 点发送。
+//     要复验 OLE: 设 WEIKEAI_MEDIA_MODE=ole 单独跑 (布局已修 + 单测: test_com_object_vtable_is_first_field)。
 fn media_mode() -> String {
-    std::env::var("WEIKEAI_MEDIA_MODE").unwrap_or_else(|_| "ole".to_string())
+    std::env::var("WEIKEAI_MEDIA_MODE").unwrap_or_else(|_| "paste".to_string())
 }
 
 /// α″ 支柱④ 纯逻辑 (可测): 输入框采样区是否仍挂着素材预览。

@@ -44,7 +44,14 @@ pub struct DibBytes {
 const CF_HDROP_VAL: u16 = 15;
 const CF_DIB_VAL: u16 = 8;
 
+/// COM 对象 (IDataObject)。**首字段必须是 vtable 指针** — `IDataObject::from_raw` 之后
+///   所有方法调用都从对象头取 vtable。v5.38.8 (9/10 22:17) 真机崩溃根因: 旧版首字段是
+///   `files: Vec<String>`, 它的堆指针被当成 vtable → 调用跳到垃圾地址 → 0xc0000005;
+///   而崩点在"左键按下"之后、"松开"之前 → 系统鼠标停在按下态 → 老板看到 ZCode 卡死。
+///   这也是"OLE 拖拽从来没有成功过"的真正原因。
+#[repr(C)]
 pub struct DragSource {
+    vtbl: *const IDataObject_Vtbl,
     pub files: Vec<String>,
     pub dib: Option<DibBytes>,
     pub refcount: AtomicU32,
@@ -53,7 +60,7 @@ pub struct DragSource {
 impl DragSource {
     pub fn new_files(paths: Vec<String>) -> Self {
         ensure_ole_initialized();
-        Self { files: paths, dib: None, refcount: AtomicU32::new(1) }
+        Self { vtbl: &DS_VTBL, files: paths, dib: None, refcount: AtomicU32::new(1) }
     }
     /// α″ 双格式: 图片同时给 CF_HDROP (文件路径, 微信按"拖文件"处理 = 发原图,
     ///   与老板手动拖图行为 1:1) + CF_DIB (无文件场景兜底)。
@@ -67,6 +74,7 @@ impl DragSource {
             Vec::new()
         };
         Ok(Self {
+            vtbl: &DS_VTBL,
             files,
             dib: Some(DibBytes { bytes }),
             refcount: AtomicU32::new(1),
@@ -181,7 +189,12 @@ unsafe extern "system" fn ds_enum_format_etc(this: *mut core::ffi::c_void, dwdir
         unsafe { *ppenumformatetc = core::ptr::null_mut(); }
         return HRESULT(1);
     }
-    let efe = EnumFormatEtc { formats, index: AtomicU32::new(0) };
+    let efe = EnumFormatEtc {
+        vtbl: &EFE_VTBL,
+        formats,
+        index: AtomicU32::new(0),
+        refcount: AtomicU32::new(1),
+    };
     let raw = Box::into_raw(Box::new(efe)) as *mut core::ffi::c_void;
     unsafe { *ppenumformatetc = raw; }
     HRESULT(0)
@@ -222,15 +235,36 @@ impl DragSource {
 
 // ============ EnumFormatEtc: IEnumFORMATETC ============
 
+/// IEnumFORMATETC 对象。同样**首字段必须是 vtable 指针** (v5.38.8 崩溃根因的第二处:
+///   旧版首字段是 `formats: Vec<FORMATETC>`, 且 AddRef/Release 复用了 DragSource 的实现
+///   → 对枚举对象做 IUnknown 操作会按 DragSource 的偏移读写, 甚至用错误尺寸 Box::from_raw 释放)。
+#[repr(C)]
 struct EnumFormatEtc {
+    vtbl: *const IEnumFORMATETC_Vtbl,
     formats: Vec<FORMATETC>,
     index: AtomicU32,
+    refcount: AtomicU32,
+}
+
+unsafe extern "system" fn efe_add_ref(this: *mut core::ffi::c_void) -> u32 {
+    let p = unsafe { &*(this as *const EnumFormatEtc) };
+    p.refcount.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+unsafe extern "system" fn efe_release(this: *mut core::ffi::c_void) -> u32 {
+    let p = unsafe { &*(this as *const EnumFormatEtc) };
+    let prev = p.refcount.fetch_sub(1, Ordering::Relaxed);
+    if prev == 1 {
+        unsafe { drop(Box::from_raw(this as *mut EnumFormatEtc)); }
+    }
+    prev - 1
 }
 
 unsafe extern "system" fn efe_query_interface(this: *mut core::ffi::c_void, iid: *const windows::core::GUID, ppv: *mut *mut core::ffi::c_void) -> HRESULT {
     let iid = unsafe { &*iid };
     if *iid == <IUnknown as Interface>::IID || *iid == <IEnumFORMATETC as Interface>::IID {
-        unsafe { *ppv = this; ds_add_ref(this); }
+        unsafe { *ppv = this; }
+        efe_add_ref(this);
         HRESULT(0)
     } else {
         unsafe { *ppv = core::ptr::null_mut(); }
@@ -271,8 +305,8 @@ unsafe extern "system" fn efe_clone(_this: *mut core::ffi::c_void, _ppenum: *mut
 static EFE_VTBL: IEnumFORMATETC_Vtbl = IEnumFORMATETC_Vtbl {
     base__: IUnknown_Vtbl {
         QueryInterface: efe_query_interface,
-        AddRef: ds_add_ref, // 复用 (同 IUnknown 计数语义)
-        Release: ds_release,
+        AddRef: efe_add_ref,
+        Release: efe_release,
     },
     Next: efe_next,
     Skip: efe_skip,
@@ -432,17 +466,11 @@ pub fn drag_drop_with_gesture(target_hwnd: HWND, data: &IDataObject) -> Result<(
         start.x, start.y, drop_pt.x, drop_pt.y, thresh
     ));
 
-    // 2) 真实左键按下 (DoDragDrop 状态机入场券)
-    unsafe {
-        if SetCursorPos(start.x, start.y).is_err() {
-            return Err(format!("SetCursorPos 起点失败 ({},{})", start.x, start.y));
-        }
-    }
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    unsafe { mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0) };
-    std::thread::sleep(std::time::Duration::from_millis(40));
-
-    // 3) DoDragDrop 在隔离线程阻塞 (它需要消息循环跟踪拖拽); 主线程负责移动+释放
+    // 2) 先把拖拽线程和 COM 引用备好 —— **必须在按下左键之前**。
+    //    v5.38.8 (9/10 真机): 旧版先 LEFTDOWN 再 AddRef/建线程, 一旦这段里出任何问题,
+    //    左键已经按下却没人松 → 系统鼠标停在按下态 (用户看到别的软件"卡死")。
+    //    现改为握手式: 线程先起来等信号; 主线程按下左键后才放行 DoDragDrop。
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let (tx, rx) = std::sync::mpsc::channel::<(i32, i32)>(); // (hr.0, effect.0)
     // COM 指针非 Send: 以裸指针 isize 过线程边界, 先 AddRef 一份引用,
     // 线程内 IDataObject::from_raw 接管并在 drop 时 Release (引用计数守恒)
@@ -460,6 +488,14 @@ pub fn drag_drop_with_gesture(target_hwnd: HWND, data: &IDataObject) -> Result<(
             // STA: DoDragDrop 要求 OLE 初始化; 本线程自行 CoInitializeEx
             let hr_init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             let owned_com = hr_init.is_ok();
+            // 等主线程"左键已按下"的信号; 主线程放弃 (断开通道) → 不进场直接退出
+            if go_rx.recv().is_err() {
+                if owned_com {
+                    unsafe { CoUninitialize() };
+                }
+                let _ = tx.send((0x80004004u32 as i32, 0)); // E_ABORT
+                return;
+            }
             let mut effect = DROPEFFECT_NONE;
             let hr = unsafe { DoDragDrop(&data2, None, DROPEFFECT_COPY, &mut effect) };
             if owned_com {
@@ -467,11 +503,23 @@ pub fn drag_drop_with_gesture(target_hwnd: HWND, data: &IDataObject) -> Result<(
             }
             let _ = tx.send((hr.0, effect.0 as i32));
         });
-    if drag_thread.is_err() {
-        unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
-        return Err("拖拽线程创建失败".into());
+    let _drag_thread = match drag_thread {
+        Ok(t) => t,
+        // 线程都没起来 → 左键还没按下, 直接失败即可 (无需松键)
+        Err(_) => return Err("拖拽线程创建失败".into()),
+    };
+
+    // 3) 真实左键按下 (DoDragDrop 状态机入场券) → 立刻放行拖拽线程
+    unsafe {
+        if SetCursorPos(start.x, start.y).is_err() {
+            drop(go_tx); // 断开握手 → 线程不进场, 自行收尾
+            return Err(format!("SetCursorPos 起点失败 ({},{})", start.x, start.y));
+        }
     }
-    let drag_thread = drag_thread.unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    unsafe { mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0) };
+    let _ = go_tx.send(());
+    std::thread::sleep(std::time::Duration::from_millis(40));
 
     let gesture = (|| -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(80)); // 等 DoDragDrop 进模态循环
@@ -496,12 +544,13 @@ pub fn drag_drop_with_gesture(target_hwnd: HWND, data: &IDataObject) -> Result<(
     std::thread::sleep(std::time::Duration::from_millis(150)); // 落点停顿, GiveFeedback/Drop 落地
     unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
     if let Err(e) = gesture {
-        let _ = drag_thread.join();
+        // 不 join (左键已松开): 拖拽线程若仍停在 DoDragDrop 里, 让它自己收尾 —
+        //   阻塞等待会把本轮 handler 拖死 (老板红线: 宁可这一轮失败, 不能卡住)
         return Err(e);
     }
 
     // 5) 等结果 (拖拽循环应在 LEFTUP 后立即返回; 2s 保护)
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5000);
     let (hr0, effect0) = loop {
         match rx.recv_timeout(std::time::Duration::from_millis(100)) {
             Ok(v) => break v,
@@ -510,7 +559,10 @@ pub fn drag_drop_with_gesture(target_hwnd: HWND, data: &IDataObject) -> Result<(
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if std::time::Instant::now() >= deadline {
-                    return Err("DoDragDrop 未在 LEFTUP 后 2s 内返回 (疑似微信未接拖拽)".into());
+                    crate::runtime_log::warn(
+                        "[ole] DoDragDrop 在 LEFTUP 后 5s 仍未返回 — 放弃等待 (左键已松开, 不阻塞本轮)",
+                    );
+                    return Err("DoDragDrop 未在 LEFTUP 后 5s 内返回 (疑似微信未接拖拽)".into());
                 }
             }
         }
@@ -533,6 +585,42 @@ pub fn drag_drop_with_gesture(target_hwnd: HWND, data: &IDataObject) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v5.38.8 (9/10 真机 0xc0000005 崩溃) 回归闸: COM 对象首字段必须是 vtable 指针。
+    ///   旧版首字段是 Vec, `IDataObject::from_raw` 后把 Vec 的堆指针当 vtable 调用 → 跳垃圾地址。
+    #[test]
+    fn test_com_object_vtable_is_first_field() {
+        let ds = Box::new(DragSource::new_files(vec!["C:\\x.txt".to_string()]));
+        let first = unsafe { *(ds.as_ref() as *const DragSource as *const *const IDataObject_Vtbl) };
+        assert_eq!(
+            first,
+            &DS_VTBL as *const IDataObject_Vtbl,
+            "DragSource 首字段必须是 IDataObject vtable 指针 (否则 IDataObject 调用会跳垃圾地址)"
+        );
+        let efe = Box::new(EnumFormatEtc {
+            vtbl: &EFE_VTBL,
+            formats: vec![make_formatetc(CF_DIB_VAL)],
+            index: AtomicU32::new(0),
+            refcount: AtomicU32::new(1),
+        });
+        let efe_first = unsafe { *(efe.as_ref() as *const EnumFormatEtc as *const *const IEnumFORMATETC_Vtbl) };
+        assert_eq!(efe_first, &EFE_VTBL as *const IEnumFORMATETC_Vtbl);
+    }
+
+    /// 通过 IUnknown vtable 真调一次 AddRef/Release: 布局错了这里就会 0xc0000005 (崩测试进程),
+    ///   布局对了则引用计数一加一减, 且不释放对象。
+    #[test]
+    fn test_idataobject_vtable_dispatch_addref_release() {
+        let obj = Box::new(DragSource::new_files(vec!["C:\\x.txt".to_string()])).into_idataobject();
+        unsafe {
+            let vt = <IDataObject as Interface>::vtable(&obj);
+            let raw = <IDataObject as Interface>::as_raw(&obj);
+            let before = (vt.base__.AddRef)(raw);
+            let after = (vt.base__.Release)(raw);
+            assert_eq!(after, before - 1, "AddRef/Release 必须成对且计数守恒");
+        }
+        // obj 在这里 drop → 最后一次 Release → 释放堆内存 (不泄漏/不重复释放)
+    }
 
     #[test]
     fn test_build_dropfiles_single() {
@@ -572,6 +660,7 @@ pub mod test_api {
     pub fn drag_source_new_dual(image_path: &str, files: Vec<String>) -> Result<Box<DragSource>, String> {
         let bytes = png_or_jpg_to_dib_bytes(image_path)?;
         Ok(Box::new(DragSource {
+            vtbl: &DS_VTBL,
             files,
             dib: Some(DibBytes { bytes }),
             refcount: AtomicU32::new(1),
