@@ -197,7 +197,7 @@
   let kbAInput = $state("");
   let kbNote = $state("");
   let mediaItems = $state([]);
-  // ── 四功能新增状态 (F1 导出 / F2 KB时效 / F4 冲突 / F5 表情包) ──
+  // ── 四功能新增状态 (F1 导出 / F2 KB时效 / F4 冲突) ──
   let exportBusy = $state(false);          // F1: 会话导出进行中
   let exportPath = $state("");             // F1: 导出文件绝对路径 (空=未导出)
   let exportNote = $state("");             // F1: 导出失败提示
@@ -207,8 +207,7 @@
   let kbConflicts = $state([]);            // F4: 待裁决冲突 [{id,new_q,new_a,old_q,old_a,sim}]
   let kbConflictBusyId = $state(null);
   let kbConflictNote = $state("");
-  let stickerEnabled = $state(false);      // F5: 表情包回复开关 (默认关)
-  let mediaKindFilter = $state("all");     // F5: 素材分类筛选 all/image/video/file/sticker
+  let mediaKindFilter = $state("all");     // 素材分类筛选 all/image/video/file
   // A33 双库: 发送资料库 (客户索要时 AI 自动外发, 不参与学习)
   let sendItems = $state([]);
   let mediaTab = $state("learn");
@@ -1684,14 +1683,14 @@
     try { pendingCards = await invoke("fact_pending_list"); } catch (e) { console.log("[fact] pending load fail:", e); }
   }
 
-  // ── F5 表情包板块 ──
-  // kind 归一: image/video/sticker 原样, txt/pdf/未知 → file (分类 tab 纯前端过滤)
+  // ── 素材分类筛选 ──
+  // kind 归一: image/video 原样, txt/pdf/未知 → file (分类 tab 纯前端过滤)
   function mediaKindOf(m) {
     const k = String(m?.kind || "").toLowerCase();
-    return (k === "image" || k === "video" || k === "sticker") ? k : "file";
+    return (k === "image" || k === "video") ? k : "file";
   }
   function kindLabel(kf) {
-    return { all: "全部", image: "图片", video: "视频", file: "文件", sticker: "表情包" }[kf] || kf;
+    return { all: "全部", image: "图片", video: "视频", file: "文件" }[kf] || kf;
   }
   const filteredMediaItems = $derived.by(() => {
     if (mediaKindFilter === "all") return mediaItems;
@@ -1701,32 +1700,6 @@
     if (mediaKindFilter === "all") return sendItems;
     return sendItems.filter(m => mediaKindOf(m) === mediaKindFilter);
   });
-  // 上传表情包: 复用 media_upload, as_sticker:true (发送素材库, 不参与学习)
-  async function uploadSticker() {
-    try {
-      const sel = await open({ multiple: true });
-      if (!sel) return;
-      const files = Array.isArray(sel) ? sel : [sel];
-      uploadBusy = true;
-      uploadNote = "正在登记表情包...";
-      let ok = 0, errs = [];
-      for (const f of files) {
-        try { await invoke("media_upload", { srcPath: f, purpose: "send", desc: null, asSticker: true }); ok++; }
-        catch (e) { errs.push(e); }
-      }
-      uploadNote = ok > 0 ? `已添加 ${ok} 张表情包` + (errs.length ? `，${errs.length} 张失败` : "") : ("添加失败: " + (errs[0] || ""));
-      uploadBusy = false;
-      await refreshMedia();
-    } catch (e) { uploadBusy = false; uploadNote = "上传失败: " + e; }
-  }
-  // 表情包回复开关 (契约: get/set_sticker_config → {enabled})
-  function setStickerConfig(enabled) {
-    stickerEnabled = !!enabled;
-    invoke("set_sticker_config", { enabled: stickerEnabled })
-      .then(c => { stickerEnabled = !!c.enabled; })
-      .catch(e => console.error("[set_sticker_config] 失败:", e));
-  }
-
   // ===== A29: 事实卡核对向导 =====
   async function refreshPending() {
     try { pendingCards = await invoke("fact_pending_list"); } catch (e) { console.log("[fact] pending load fail:", e); }
@@ -1968,7 +1941,6 @@
     refreshMedia();
     loadKbStaleCount();   // F2: KB 时效提醒数 (页面加载拉一次, 之后随 refreshKb 同步)
     loadKbConflicts();    // F4: KB 待裁决冲突 (页面加载拉一次)
-    invoke("get_sticker_config").then(c => { stickerEnabled = !!c.enabled; }).catch(() => {});   // F5: 表情包回复开关
     loadWhitelist();
     loadBlacklist();
     refreshProfiles();  // v3.1: 加载联系人画像

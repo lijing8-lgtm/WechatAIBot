@@ -1242,18 +1242,16 @@ fn media_list(purpose: String) -> Vec<crate::media::MediaItem> {
 }
 
 /// 上传素材 (A33 双库: learn = 抽卡学习; send = 只登记不学习, 供自动外发)
-/// as_sticker (老板 9/8 拍板): learn + 图片扩展时传 true → 登记为表情包 (只存场景, 不学习);
-/// Option 参数, 前端旧调用不传该字段时 = None → false, 行为不变
+/// 表情包上传已随功能整体移除 (9/11 老板拍板)
 #[tauri::command]
 fn media_upload(
     src_path: String,
     purpose: String,
     desc: Option<String>,
-    as_sticker: Option<bool>,
 ) -> Result<crate::media::MediaItem, String> {
     match purpose.as_str() {
         "send" => crate::media::media_upload_send(&src_path, desc.as_deref().unwrap_or("")),
-        _ => crate::media::media_upload(&src_path, as_sticker.unwrap_or(false)),
+        _ => crate::media::media_upload(&src_path),
     }
 }
 
@@ -1301,25 +1299,6 @@ async fn cloud_quota_fetch() -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn media_delete(source_ref: String) -> Result<(), String> {
     crate::media::media_delete(&source_ref)
-}
-
-/// 列出表情包 (老板 9/8 拍板: name=文件名, scene=使用场景, source_ref)
-#[tauri::command]
-fn media_list_stickers() -> Vec<crate::media::StickerInfo> {
-    crate::media::media_list_stickers()
-}
-
-/// 表情包开关读 (config.json sticker_enabled, 默认 false)
-#[tauri::command]
-fn get_sticker_config() -> serde_json::Value {
-    serde_json::json!({ "enabled": crate::media::sticker_enabled() })
-}
-
-/// 表情包开关写 (拿 config_write_lock, 防 resize debounce 覆盖)
-#[tauri::command]
-fn set_sticker_config(enabled: bool) -> Result<serde_json::Value, String> {
-    crate::media::set_sticker_enabled(enabled)?;
-    Ok(serde_json::json!({ "enabled": crate::media::sticker_enabled() }))
 }
 
 // ====== Phase E: CRM 会话画像 ======
@@ -1945,9 +1924,6 @@ pub fn run() {
             media_load,
             media_list,
             media_upload,
-            media_list_stickers,
-            get_sticker_config,
-            set_sticker_config,
             media_send_set_desc,
             media_send_suggest_desc,
             limits_status,

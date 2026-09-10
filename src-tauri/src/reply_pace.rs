@@ -1,8 +1,8 @@
 // A27 (老板 9/3 拍板 D8 + D6): 发送节奏 + 长回复拆条 + 逐气泡回环匹配
 //
 // D8 reply_pace 两挡 (config.json 顶层 "reply_pace" 字段):
-//   natural (默认): 打字延迟 base 2000ms + 150ms/字 + 0~40% 抖动
-//   fast:           base 1000ms +  80ms/字 + 0~40% 抖动
+//   fast (默认, 老板 9/11 拍板):   base 1000ms +  80ms/字 + 0~40% 抖动
+//   natural:        打字延迟 base 2000ms + 150ms/字 + 0~40% 抖动
 //   秒回禁令由 watcher 发送链保证: 首条气泡从对方消息可见起 ≥2s (取 max(pace, 2000-elapsed))
 //
 // D6 长回复拆条: 25~90 字的回复拆成 2~3 条气泡依次发送, 间隔 1.5~3s 随机
@@ -20,14 +20,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // ============ 节奏挡位 ============
 
 static PACE: once_cell::sync::Lazy<std::sync::Mutex<String>> = once_cell::sync::Lazy::new(|| {
-    // 启动时从 config.json 读 (缺省 natural), set_reply_pace 命令写入后同步持久化
+    // 启动时从 config.json 读 (缺省 fast, 老板 9/11 拍板), set_reply_pace 命令写入后同步持久化
     let path = crate::screenshot::data_path("config.json");
     let s = std::fs::read_to_string(&path).unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(&s).unwrap_or(serde_json::json!({}));
     let p = v
         .get("reply_pace")
         .and_then(|x| x.as_str())
-        .unwrap_or("natural")
+        .unwrap_or("fast")
         .to_string();
     std::sync::Mutex::new(if p == "fast" { "fast".to_string() } else { "natural".to_string() })
 });
