@@ -61,8 +61,33 @@ Section "${APP_NAME} (必须)" SecMain
   ; v5.5.2 (9/5): 输入辅助 DLL 加回 — 老板指令"防检测风险", clipboard 兜底改键盘通道; 用户看不见的零文档零菜单
   File "${STAGING_DIR}\${APP_EXE}"
   File "${STAGING_DIR}\WebView2Loader.dll"
-  File "${STAGING_DIR}\WechatAIBot.IME.dll"
+  ; === v5.38.8 (老板 9/10 装机实测): IME DLL 被 TSF 加载进一堆进程, 装包必被占用 ===
+  ;   实测占用者: explorer / chrome / msedgewebview2(ZCode 的 WebView) / QQBrowser / Weixin
+  ;   / WeChatAppEx / Widgets —— 只要机器在用, 这个 DLL 就锁着, NSIS 默认会弹
+  ;   "无法打开要写入的文件" 拦停安装 (老板真机撞到, 只能点"忽略"才继续)。
+  ;   处置: 先试探写权 (Append 模式打开); 打不开 = 被占用 → SetOverwrite off 静默跳过。
+  ;   ⚠ 跳过等于保留旧 DLL: IME DLL 内容未变时零损失 (实测装机位与包内同为 FFDFF62955C5);
+  ;     真改了 IME DLL 时必须重启机器后再装一次, 否则新旧不匹配。
+  ClearErrors
+  FileOpen $1 "$INSTDIR\WechatAIBotIme64.dll" a
+  ${If} ${Errors}
+    DetailPrint "[install] WechatAIBotIme64.dll 被其他进程占用 (TSF 已加载) → 静默跳过该文件"
+    SetOverwrite off
+  ${Else}
+    FileClose $1
+  ${EndIf}
   File "${STAGING_DIR}\WechatAIBotIme64.dll"
+  SetOverwrite on
+  ClearErrors
+  FileOpen $2 "$INSTDIR\WechatAIBot.IME.dll" a
+  ${If} ${Errors}
+    DetailPrint "[install] WechatAIBot.IME.dll 被其他进程占用 (TSF 已加载) → 静默跳过该文件"
+    SetOverwrite off
+  ${Else}
+    FileClose $2
+  ${EndIf}
+  File "${STAGING_DIR}\WechatAIBot.IME.dll"
+  SetOverwrite on
   ; v5.6.0 (9/6): 不在安装期间 regsvr32 注册 TSF — 老板机装 OPENLESS 语言输入法, 注册瞬间被 OPENLESS
   ;   检测到新 TSF 组件, 触发其语音输入自动开启 (弹录音), 影响体验. 改为 exe 首次启动后由 ime_register::boot_register
   ;   后台线程静默注册 (不影响功能, 客户首次需要打字时已生效)
