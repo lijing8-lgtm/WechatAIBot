@@ -1,11 +1,13 @@
-; installer.nsi - WechatAIBot-Rust custom installer
+﻿; installer.nsi - WechatAIBot-Rust custom installer
 ; 老板 8/24 20:12+ P0 拍 B: 手写 NSIS, 强制打包 data\ 整树
 ; 不走 Tauri 默认 NSIS (资源路径坑), 走 Tauri 自带 makensis.exe
 
 Unicode True
-!include "MUI.nsh"
+; 注意: 只 include MUI2, 不要再 include 老版 "MUI.nsh" (v1)。
+;   两者同存时 MUI_PAGE_FINISH 展开即报 "_If requires 4 parameter(s), passed 2"
+;   (9/10 打包实测, 最小复现: 双 include 必炸, 只留 MUI2 正常)。
+;   LogicLib 由 MUI2.nsh 第 27 行自带, 也不需要手写 !include —— ${If} 直接用即可。
 !include "MUI2.nsh"
-!include "LogicLib.nsh"
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
