@@ -7,7 +7,10 @@ $ErrorActionPreference = "Stop"
 $exe = "C:\Users\Administrator\AppData\Local\WechatAIBot-Rust\wechat-ai-bot.exe"
 $log = Join-Path (Split-Path $exe) "data\bot-stdout.log"
 if (-not (Test-Path $exe)) { Write-Host "EXE_NOT_FOUND $exe"; exit 1 }
-$running = Get-Process wechat-ai-bot -ErrorAction SilentlyContinue
+# v5.38.6b: 只认安装位实例 — soak 副本 (D:\soak_run) 同名进程会误判 ALREADY_RUNNING
+$running = Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -like "C:\Users\Administrator\AppData\Local\WechatAIBot-Rust*"
+} | Select-Object -First 1
 if ($running) { Write-Host "ALREADY_RUNNING PID=$($running.Id) (如要重启先 Stop-Process -Id $($running.Id) -Force)"; exit 0 }
 $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
