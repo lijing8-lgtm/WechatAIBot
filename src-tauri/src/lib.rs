@@ -22,6 +22,7 @@ mod dedup;            // v5.2 Phase 1
 mod foreground;       // v5.2.4 (老板 8/25 17:04+ 拍板: SwitchToThisWindow + BringWindowToTop 激活到前台, 不走任务栏 click)
 mod history_store;    // v5.2 Phase 2 (老板 8/25 08:58 批准)
 mod input;
+mod ole_dragdrop;     // 9/10 P0 (老板拍 B 方案): OLE 拖拽发图/发文件 (替换 CF_BITMAP 偏色 + 剪贴板竞争)
 mod kb;
 mod kb_pack;        // A13(老板 9/2 拍板 A): 行业 KB 套包加载器
 mod kb_suggest;     // A13-2(老板 9/3 拍板): 未命中→AI候选→一键采纳 成长闭环

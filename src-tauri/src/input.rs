@@ -290,87 +290,11 @@ pub fn set_clipboard_files(paths: &[&str], hwnd: HWND) -> Result<(), String> {
 /// v5.38.3 (老板 9/9 12:30+ P0 拍板: 图片走 CF_BITMAP = Windows 通用位图剪贴板,
 ///   跟你手动复制一张图片 Ctrl+V 完全一样, 微信任何版本都支持)
 /// 解码 PNG/JPG/BMP/GIF/WEBP → top-down BGRA → DIB → SetClipboardData(CF_BITMAP=2)
-pub fn set_clipboard_bitmap(path: &str, hwnd: HWND) -> Result<(), String> {
-    use std::path::Path;
-    let p = Path::new(path);
-    if !p.exists() { return Err(format!("image not found: {}", path)); }
-
-    // 1) 解码 (image crate v0.25 — 不强制 format, 按文件头嗅探)
-    let img = ImageReader::open(path)
-        .map_err(|e| format!("ImageReader::open: {}", e))?
-        .with_guessed_format()
-        .map_err(|e| format!("with_guessed_format: {}", e))?
-        .decode()
-        .map_err(|e| format!("decode: {}", e));
-    let img = match img {
-        Ok(i) => i,
-        Err(e) => {
-            // 老板 9/9 反馈 "你发的图片, 文件, 全部就是这样一串, 根本没有真正发过去真正的图片和文件":
-            //   CF_BITMAP 解码失败时降级到 CF_HDROP, 让 Ctrl+V 走文件拖拽路径 (微信 4.1+ 也支持)
-            crate::runtime_log::warn(&format!(
-                "[input] CF_BITMAP decode 失败: {} → fallback CF_HDROP", e
-            ));
-            return set_clipboard_files(&[path], hwnd);
-        }
-    };
-    // 2) 转 BGRA8 (微信 paste 位图要求 32-bit top-down)
-    let rgba = img.to_rgba8();
-    let (w, h) = (rgba.width() as i32, rgba.height() as i32);
-    if w <= 0 || h <= 0 { return Err(format!("invalid dims {}x{}", w, h)); }
-    // image crate 的 RGBA 是 R,G,B,A 大端; Windows DIB BGRA 也是 32-bit, 字节顺序:
-    //   to_bgra() 在 0.25 没直接提供, 用通道重排
-    let mut bgra: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
-    for chunk in rgba.chunks_exact(4) {
-        bgra.push(chunk[2]); // B
-        bgra.push(chunk[1]); // G
-        bgra.push(chunk[0]); // R
-        bgra.push(chunk[3]); // A
-    }
-    let pixel_bytes = (w * h * 4) as usize;
-    // 3) 构造 DIB: BITMAPINFOHEADER + 像素数组 (CF_BITMAP 要求 DIB 跟在 header 后, 不带调色板)
-    //   老版 SetClipboardData(CF_BITMAP) 要求的是 DDB, 但微信 paste 实际只认 DIB section
-    //   → 用 GlobalAlloc 一次性分配 header + pixels
-    let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
-    let total = header_size + pixel_bytes;
-    unsafe {
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, total)
-            .map_err(|e| format!("GlobalAlloc: {}", e))?;
-        if hmem.is_invalid() { return Err("GlobalAlloc invalid".into()); }
-        let ptr = GlobalLock(hmem);
-        if ptr.is_null() { return Err("GlobalLock null".into()); }
-        // 写 header (packed struct, windows 0.58 类型)
-        let mut bmi = std::mem::zeroed::<BITMAPINFOHEADER>();
-        bmi.biSize = header_size as u32;
-        bmi.biWidth = w;
-        bmi.biHeight = -h; // top-down (老板 9/9 拍板: 与 capture.rs 同款)
-        bmi.biPlanes = 1;
-        bmi.biBitCount = 32;
-        bmi.biCompression = 0; // BI_RGB
-        std::ptr::copy_nonoverlapping(&bmi as *const _ as *const u8, ptr as *mut u8, header_size);
-        // 写像素
-        std::ptr::copy_nonoverlapping(bgra.as_ptr(), (ptr as *mut u8).add(header_size), pixel_bytes);
-        let _ = GlobalUnlock(hmem);
-        // 4) OpenClipboard(hwnd) — 用真实微信 hwnd 防抢
-        if OpenClipboard(hwnd).is_err() {
-            crate::runtime_log::err("[input] CF_BITMAP OpenClipboard failed");
-            return Err("OpenClipboard failed".into());
-        }
-        let _ = EmptyClipboard();
-        let handle = HANDLE(hmem.0);
-        // CF_BITMAP = 2
-        if SetClipboardData::<HANDLE>(2, handle).is_err() {
-            let _ = CloseClipboard();
-            crate::runtime_log::err("[input] SetClipboardData CF_BITMAP failed");
-            return Err("SetClipboardData CF_BITMAP failed".into());
-        }
-        let _ = CloseClipboard();
-        crate::runtime_log::info(&format!(
-            "[input] set_clipboard_bitmap OK {}x{} ({} bytes)", w, h, total
-        ));
-        // 抑制 unused import 警告 (DIB_RGB_COLORS 仅作类型标记)
-        let _ = DIB_RGB_COLORS.0;
-        Ok(())
-    }
+/// v5.38.7 (老板 9/10 拍 B 方案): **删除** — CF_BITMAP 是设备相关位图, 跨进程粘贴偏色/被微信拒。
+///   改走 OLE 拖拽 (ole_dragdrop::DragSource::new_image 直接给 CF_DIB, DoDragDrop 不抢剪贴板锁)
+#[deprecated(note = "v5.38.7 改走 OLE 拖拽; 调用方用 ole_dragdrop::DragSource::new_image + drag_drop_to_wechat")]
+pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
+    Err("v5.38.7 已废弃: 图片发送改走 OLE 拖拽 (CF_DIB + DoDragDrop)".into())
 }
 
 /// v5.38.5 (老板 9/9 拍板 P0-1): 素材发送前台闸 — 与文字路径 [send]步骤3 同款"宁可不发, 不灌错窗口"
@@ -399,31 +323,32 @@ fn ensure_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 
 /// 发图片 (单张, 本地路径)
 ///   v5.38.3 (老板 9/9 12:30+ P0 拍板): 走 CF_BITMAP (Windows 通用位图剪贴板) —
-///   跟你手动复制一张图片 Ctrl+V 进微信完全一样, 任何版本微信都支持, 不会被其他 app 抢
-///   hwnd 必须传真实微信 main_window 句柄, 防剪贴板竞态
-///   v5.38.5 (老板 9/9 拍板 P0-1): paste 前双闸 (进函数一次 + clipboard 写好后一次, 覆盖窗口切换竞态窗口)
+///   v5.38.7 (老板 9/10 拍 B 方案): **改走 OLE 拖拽** — 微信 IDropTarget::Drop 接 CF_DIB
+///   完全绕开 OpenClipboard 剪贴板锁竞争; 微信 4.x 兼容性更好
+///   DoDragDrop 不发键鼠事件, 不抢焦点, 不污染剪贴板
 pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
-    ensure_wechat_foreground(hwnd)?; // 闸1: 微信不在前台就不碰剪贴板 (避免污染老板剪贴板)
-    set_clipboard_bitmap(path, hwnd)?;
-    std::thread::sleep(std::time::Duration::from_millis(80));
-    ensure_wechat_foreground(hwnd)?; // 闸2: clipboard 解码耗时数十ms, 期间老板可能 Alt+Tab, paste 前再核一次
-    send_paste()?;
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    send_enter()?;
+    use crate::ole_dragdrop::{DragSource, drag_drop_to_wechat};
+    ensure_wechat_foreground(hwnd)?;
+    let ds = DragSource::new_image(path)?;
+    // 手写 vtable, 必须 Box 出来才能让 IDataObject 接管堆内存
+    let obj = Box::new(ds).into_idataobject();
+    drag_drop_to_wechat(hwnd, &obj)?;
+    std::thread::sleep(std::time::Duration::from_millis(800)); // 微信上传预览耗时
+    send_enter()?; // 触发实际发送 (Drop 只完成"附加", 不发)
     Ok(())
 }
 
-/// 发文件 (单/多, 本地路径) — 走 CF_HDROP (DROPFILES + Ctrl+V)
-///   v5.38.3: 加 hwnd 参数, OpenClipboard 用真实 hwnd
-///   v5.38.5 (老板 9/9 拍板 P0-1): 同 send_image 双前台闸
+/// 发文件 (单/多, 本地路径) — 走 OLE 拖拽 (CF_HDROP + DoDragDrop)
+///   v5.38.7 (老板 9/10 拍 B 方案): 替换 v5.38.3 的 CF_HDROP + Ctrl+V 路径
 pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
+    use crate::ole_dragdrop::{DragSource, drag_drop_to_wechat};
     if paths.is_empty() { return Err("no file paths".into()); }
+    let owned: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
     ensure_wechat_foreground(hwnd)?;
-    set_clipboard_files(paths, hwnd)?;
-    std::thread::sleep(std::time::Duration::from_millis(80));
-    ensure_wechat_foreground(hwnd)?;
-    send_paste()?;
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    let ds = DragSource::new_files(owned);
+    let obj = Box::new(ds).into_idataobject();
+    drag_drop_to_wechat(hwnd, &obj)?;
+    std::thread::sleep(std::time::Duration::from_millis(800));
     send_enter()?;
     Ok(())
 }

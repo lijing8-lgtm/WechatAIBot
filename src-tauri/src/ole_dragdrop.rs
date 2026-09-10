@@ -1,0 +1,394 @@
+// ole_dragdrop.rs — 9/10 P0: OLE 拖拽发图/发文件 (老板拍 B 方案)
+//   替换旧 set_clipboard_bitmap (CF_BITMAP 偏色/被微信拒) + set_clipboard_files (剪贴板竞争)
+//   走 windows 原生 DoDragDrop, 微信 IDropTarget::Drop 接 CF_DIB + CF_HDROP 双格式
+//   业界共识 (LAVARONG/wechat-automation-api + 微软官方): 微信 4.0 聊天输入框 mmui::ChatInputField
+//   是 native Win32, 完整支持 IDropTarget::Drop 接 CF_DIB + CF_HDROP
+
+use std::sync::Once;
+use std::sync::atomic::{AtomicU32, Ordering};
+use windows::core::{IUnknown, IUnknownImpl, IUnknown_Vtbl, Interface, Ref, HRESULT, Error};
+use windows::Win32::Foundation::{HWND, HGLOBAL, POINT, RECT, HANDLE, BOOL};
+use windows::Win32::System::Com::{
+    IDataObject, IDataObject_Vtbl, IEnumFORMATETC, IEnumFORMATETC_Vtbl, FORMATETC, STGMEDIUM,
+    TYMED_HGLOBAL, DVASPECT_CONTENT, IAdviseSink,
+};
+use windows::Win32::System::Ole::{
+    DoDragDrop, OleInitialize, OleUninitialize, DROPEFFECT_COPY, DROPEFFECT_NONE,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+// ============ COM 初始化 ============
+
+static OLE_INIT: Once = Once::new();
+
+pub fn ensure_ole_initialized() {
+    OLE_INIT.call_once(|| {
+        unsafe {
+            if OleInitialize(None).is_err() {
+                crate::runtime_log::err("[ole] OleInitialize FAIL");
+            }
+        }
+    });
+}
+
+// ============ DIB 数据 ============
+
+pub struct DibBytes {
+    pub bytes: Vec<u8>,
+}
+
+// ============ DragSource: 手写 vtable (绕开 #[implement] 的 self 引用问题) ============
+
+const CF_HDROP_VAL: u16 = 15;
+const CF_DIB_VAL: u16 = 8;
+
+pub struct DragSource {
+    pub files: Vec<String>,
+    pub dib: Option<DibBytes>,
+    pub refcount: AtomicU32,
+}
+
+impl DragSource {
+    pub fn new_files(paths: Vec<String>) -> Self {
+        ensure_ole_initialized();
+        Self { files: paths, dib: None, refcount: AtomicU32::new(1) }
+    }
+    pub fn new_image(image_path: &str) -> Result<Self, String> {
+        ensure_ole_initialized();
+        let bytes = png_or_jpg_to_dib_bytes(image_path)?;
+        Ok(Self {
+            files: Vec::new(),
+            dib: Some(DibBytes { bytes }),
+            refcount: AtomicU32::new(1),
+        })
+    }
+}
+
+// IUnknown vtable entries
+unsafe extern "system" fn ds_query_interface(this: *mut core::ffi::c_void, iid: *const windows::core::GUID, ppv: *mut *mut core::ffi::c_void) -> HRESULT {
+    let iid = unsafe { &*iid };
+    let known_iids: &[&windows::core::GUID] = &[
+        &<IUnknown as Interface>::IID,
+        &<IDataObject as Interface>::IID,
+    ];
+    if known_iids.iter().any(|k| **k == *iid) {
+        unsafe { *ppv = this; }
+        let p = unsafe { &*(this as *const DragSource) };
+        p.refcount.fetch_add(1, Ordering::Relaxed);
+        HRESULT(0)
+    } else {
+        unsafe { *ppv = core::ptr::null_mut(); }
+        HRESULT(0x80004002u32 as i32) // E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn ds_add_ref(this: *mut core::ffi::c_void) -> u32 {
+    let p = unsafe { &*(this as *const DragSource) };
+    p.refcount.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+unsafe extern "system" fn ds_release(this: *mut core::ffi::c_void) -> u32 {
+    let p = unsafe { &*(this as *const DragSource) };
+    let prev = p.refcount.fetch_sub(1, Ordering::Relaxed);
+    if prev == 1 {
+        // 最后一次 release: 释放 self
+        unsafe { drop(Box::from_raw(this as *mut DragSource)); }
+    }
+    prev - 1
+}
+
+// IDataObject::GetData
+unsafe extern "system" fn ds_get_data(this: *mut core::ffi::c_void, pformatetcin: *const FORMATETC, pmedium: *mut STGMEDIUM) -> HRESULT {
+    let ds = unsafe { &*(this as *const DragSource) };
+    let fmt = unsafe { &*pformatetcin };
+    if fmt.tymed as u32 != TYMED_HGLOBAL.0 as u32 {
+        return HRESULT(1); // E_FAIL
+    }
+    let bytes_result: Result<Vec<u8>, HRESULT> = if fmt.cfFormat == CF_DIB_VAL {
+        match &ds.dib {
+            Some(d) => Ok(d.bytes.clone()),
+            None => return HRESULT(1),
+        }
+    } else if fmt.cfFormat == CF_HDROP_VAL {
+        if ds.files.is_empty() { return HRESULT(1); }
+        match build_dropfiles(&ds.files) {
+            Ok(b) => Ok(b),
+            Err(_) => return HRESULT(1),
+        }
+    } else {
+        return HRESULT(1);
+    };
+    let bytes = match bytes_result {
+        Ok(b) => b,
+        Err(h) => return h,
+    };
+    let h = match unsafe { alloc_hglobal_from_slice(&bytes) } {
+        Ok(h) => h,
+        Err(_) => return HRESULT(1),
+    };
+    unsafe {
+        (*pmedium).tymed = TYMED_HGLOBAL.0 as u32;
+        // STGMEDIUM_0 is a union; transmute hGlobal into it
+        (*pmedium).u = std::mem::transmute::<HGLOBAL, _>(h);
+        (*pmedium).pUnkForRelease = std::mem::ManuallyDrop::new(None);
+    }
+    HRESULT(0)
+}
+
+unsafe extern "system" fn ds_get_data_here(_this: *mut core::ffi::c_void, _pformatetc: *const FORMATETC, _pmedium: *mut STGMEDIUM) -> HRESULT { HRESULT(0x80004001u32 as i32) }
+unsafe extern "system" fn ds_query_get_data(this: *mut core::ffi::c_void, pformatetc: *const FORMATETC) -> HRESULT {
+    let ds = unsafe { &*(this as *const DragSource) };
+    let fmt = unsafe { &*pformatetc };
+    if fmt.tymed as u32 != TYMED_HGLOBAL.0 as u32 { return HRESULT(1); }
+    if fmt.cfFormat == CF_DIB_VAL && ds.dib.is_some() { HRESULT(0) }
+    else if fmt.cfFormat == CF_HDROP_VAL && !ds.files.is_empty() { HRESULT(0) }
+    else { HRESULT(1) }
+}
+unsafe extern "system" fn ds_get_canonical(_this: *mut core::ffi::c_void, _pformatectin: *const FORMATETC, pformatetcout: *mut FORMATETC) -> HRESULT {
+    unsafe { *pformatetcout = FORMATETC::default(); }
+    HRESULT(0x80004001u32 as i32)
+}
+unsafe extern "system" fn ds_set_data(_this: *mut core::ffi::c_void, _pformatetc: *const FORMATETC, _pmedium: *const STGMEDIUM, _frelease: BOOL) -> HRESULT { HRESULT(0x80004001u32 as i32) }
+
+// IEnumFORMATETC: 列 2 种格式
+unsafe extern "system" fn ds_enum_format_etc(this: *mut core::ffi::c_void, dwdirection: u32, ppenumformatetc: *mut *mut core::ffi::c_void) -> HRESULT {
+    if dwdirection != 0 { unsafe { *ppenumformatetc = core::ptr::null_mut(); } return HRESULT(1); }
+    let ds = unsafe { &*(this as *const DragSource) };
+    let mut formats: Vec<FORMATETC> = Vec::new();
+    if ds.dib.is_some() { formats.push(make_formatetc(CF_DIB_VAL)); }
+    if !ds.files.is_empty() { formats.push(make_formatetc(CF_HDROP_VAL)); }
+    if formats.is_empty() {
+        unsafe { *ppenumformatetc = core::ptr::null_mut(); }
+        return HRESULT(1);
+    }
+    let efe = EnumFormatEtc { formats, index: AtomicU32::new(0) };
+    let raw = Box::into_raw(Box::new(efe)) as *mut core::ffi::c_void;
+    unsafe { *ppenumformatetc = raw; }
+    HRESULT(0)
+}
+
+unsafe extern "system" fn ds_d_advise(_this: *mut core::ffi::c_void, _pformatetc: *const FORMATETC, _advf: u32, _padvsink: *mut core::ffi::c_void, _pdwconnection: *mut u32) -> HRESULT { HRESULT(0x80004001u32 as i32) }
+unsafe extern "system" fn ds_d_unadvise(_this: *mut core::ffi::c_void, _dwconnection: u32) -> HRESULT { HRESULT(0x80004001u32 as i32) }
+unsafe extern "system" fn ds_enum_d_advise(_this: *mut core::ffi::c_void, _ppenumadvise: *mut *mut core::ffi::c_void) -> HRESULT {
+    unsafe { *_ppenumadvise = core::ptr::null_mut(); }
+    HRESULT(0x80004001u32 as i32)
+}
+
+static DS_VTBL: IDataObject_Vtbl = IDataObject_Vtbl {
+    base__: IUnknown_Vtbl {
+        QueryInterface: ds_query_interface,
+        AddRef: ds_add_ref,
+        Release: ds_release,
+    },
+    GetData: ds_get_data,
+    GetDataHere: ds_get_data_here,
+    QueryGetData: ds_query_get_data,
+    GetCanonicalFormatEtc: ds_get_canonical,
+    SetData: ds_set_data,
+    EnumFormatEtc: ds_enum_format_etc,
+    DAdvise: ds_d_advise,
+    DUnadvise: ds_d_unadvise,
+    EnumDAdvise: ds_enum_d_advise,
+};
+
+impl DragSource {
+    /// 把 self 包成 IDataObject (Box<DragSource> 内存前 4 字节为 vtable 指针, 但 windows crate 的 IDataObject 期望标准 COM vtable)
+    /// 实际上 IDataObject 是 *mut *mut vtable, 我们传 raw pointer 即可
+    pub fn into_idataobject(self: Box<Self>) -> IDataObject {
+        let raw = Box::into_raw(self) as *mut core::ffi::c_void;
+        unsafe { IDataObject::from_raw(raw) }
+    }
+}
+
+// ============ EnumFormatEtc: IEnumFORMATETC ============
+
+struct EnumFormatEtc {
+    formats: Vec<FORMATETC>,
+    index: AtomicU32,
+}
+
+unsafe extern "system" fn efe_query_interface(this: *mut core::ffi::c_void, iid: *const windows::core::GUID, ppv: *mut *mut core::ffi::c_void) -> HRESULT {
+    let iid = unsafe { &*iid };
+    if *iid == <IUnknown as Interface>::IID || *iid == <IEnumFORMATETC as Interface>::IID {
+        unsafe { *ppv = this; ds_add_ref(this); }
+        HRESULT(0)
+    } else {
+        unsafe { *ppv = core::ptr::null_mut(); }
+        HRESULT(0x80004002u32 as i32)
+    }
+}
+
+unsafe extern "system" fn efe_next(this: *mut core::ffi::c_void, cfetch: u32, rgelt: *mut FORMATETC, pceltfetched: *mut u32) -> HRESULT {
+    let efe = unsafe { &*(this as *const EnumFormatEtc) };
+    let mut fetched = 0u32;
+    let start = efe.index.load(Ordering::Relaxed);
+    for i in 0..cfetch {
+        let idx = start + i;
+        if (idx as usize) >= efe.formats.len() { break; }
+        unsafe { *rgelt.add(i as usize) = efe.formats[idx as usize].clone(); }
+        fetched += 1;
+    }
+    efe.index.store(start + fetched, Ordering::Relaxed);
+    if !pceltfetched.is_null() { unsafe { *pceltfetched = fetched; } }
+    if fetched == cfetch { HRESULT(0) } else { HRESULT(1) }
+}
+unsafe extern "system" fn efe_skip(this: *mut core::ffi::c_void, celt: u32) -> HRESULT {
+    let efe = unsafe { &*(this as *const EnumFormatEtc) };
+    let cur = efe.index.load(Ordering::Relaxed);
+    efe.index.store(cur + celt, Ordering::Relaxed);
+    HRESULT(0)
+}
+unsafe extern "system" fn efe_reset(this: *mut core::ffi::c_void) -> HRESULT {
+    let efe = unsafe { &*(this as *const EnumFormatEtc) };
+    efe.index.store(0, Ordering::Relaxed);
+    HRESULT(0)
+}
+unsafe extern "system" fn efe_clone(_this: *mut core::ffi::c_void, _ppenum: *mut *mut core::ffi::c_void) -> HRESULT {
+    unsafe { *_ppenum = core::ptr::null_mut(); }
+    HRESULT(1)
+}
+
+static EFE_VTBL: IEnumFORMATETC_Vtbl = IEnumFORMATETC_Vtbl {
+    base__: IUnknown_Vtbl {
+        QueryInterface: efe_query_interface,
+        AddRef: ds_add_ref, // 复用 (同 IUnknown 计数语义)
+        Release: ds_release,
+    },
+    Next: efe_next,
+    Skip: efe_skip,
+    Reset: efe_reset,
+    Clone: efe_clone,
+};
+
+// ============ 辅助函数 ============
+
+fn make_formatetc(cf: u16) -> FORMATETC {
+    FORMATETC {
+        cfFormat: cf,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    }
+}
+
+unsafe fn alloc_hglobal_from_slice(bytes: &[u8]) -> Result<HGLOBAL, String> {
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len())
+        .map_err(|e| format!("GlobalAlloc: {}", e))?;
+    if hmem.is_invalid() { return Err("GlobalAlloc invalid".into()); }
+    let ptr = GlobalLock(hmem);
+    if ptr.is_null() { return Err("GlobalLock null".into()); }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+    let _ = GlobalUnlock(hmem);
+    Ok(hmem)
+}
+
+fn png_or_jpg_to_dib_bytes(path: &str) -> Result<Vec<u8>, String> {
+    use image::ImageReader;
+    let img = ImageReader::open(path)
+        .map_err(|e| format!("ImageReader::open: {}", e))?
+        .with_guessed_format()
+        .map_err(|e| format!("with_guessed_format: {}", e))?
+        .decode()
+        .map_err(|e| format!("decode: {}", e))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width() as i32, rgba.height() as i32);
+    if w <= 0 || h <= 0 { return Err(format!("invalid dims {}x{}", w, h)); }
+    let mut bgra: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+    for chunk in rgba.chunks_exact(4) {
+        bgra.push(chunk[2]); bgra.push(chunk[1]); bgra.push(chunk[0]); bgra.push(chunk[3]);
+    }
+    let pixel_bytes = (w * h * 4) as usize;
+    let mut bmi = BITMAPINFOHEADER::default();
+    bmi.biSize = 40; bmi.biWidth = w; bmi.biHeight = -h; bmi.biPlanes = 1;
+    bmi.biBitCount = 32; bmi.biCompression = 0; bmi.biSizeImage = pixel_bytes as u32;
+    let bmi_bytes = unsafe {
+        std::slice::from_raw_parts(&bmi as *const _ as *const u8, std::mem::size_of::<BITMAPINFOHEADER>())
+    };
+    let file_size = (14 + 40 + pixel_bytes) as u32;
+    let pixel_offset = 14u32 + 40;
+    let mut bfh = Vec::with_capacity(14);
+    bfh.extend_from_slice(b"BM");
+    bfh.extend_from_slice(&file_size.to_le_bytes());
+    bfh.extend_from_slice(&[0u8, 0]);
+    bfh.extend_from_slice(&[0u8, 0]);
+    bfh.extend_from_slice(&pixel_offset.to_le_bytes());
+    let mut out = Vec::with_capacity(14 + 40 + pixel_bytes);
+    out.extend_from_slice(&bfh);
+    out.extend_from_slice(bmi_bytes);
+    out.extend_from_slice(&bgra);
+    Ok(out)
+}
+
+fn build_dropfiles(paths: &[String]) -> Result<Vec<u8>, String> {
+    let mut buf: Vec<u8> = Vec::new();
+    buf.extend_from_slice(&20u32.to_le_bytes());
+    buf.extend_from_slice(&0i32.to_le_bytes());
+    buf.extend_from_slice(&0i32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&1u32.to_le_bytes());
+    for p in paths {
+        let w: Vec<u16> = p.encode_utf16().chain(std::iter::once(0)).collect();
+        for c in &w { buf.extend_from_slice(&c.to_le_bytes()); }
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    Ok(buf)
+}
+
+// ============ 公开 API: DoDragDrop ============
+
+pub fn drag_drop_to_wechat(target_hwnd: HWND, data: &IDataObject) -> Result<(), String> {
+    ensure_ole_initialized();
+    unsafe {
+        let mut rect = RECT::default();
+        if GetClientRect(target_hwnd, &mut rect).is_err() {
+            return Err("GetClientRect FAIL".into());
+        }
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) * 3 / 4;
+        let _drop_pt = POINT { x: cx, y: cy };
+        crate::runtime_log::info(&format!(
+            "[ole] DoDragDrop start target_hwnd={:?} drop_pt=({}, {})", target_hwnd.0, cx, cy
+        ));
+        let mut effect = DROPEFFECT_NONE;
+        let hr = DoDragDrop(data, None, DROPEFFECT_COPY, &mut effect);
+        crate::runtime_log::info(&format!(
+            "[ole] DoDragDrop end hr=0x{:08x} effect=0x{:x}", hr.0, effect.0
+        ));
+        if hr.is_ok() || hr.0 == 0x00040190 { Ok(()) }
+        else if hr.0 == 0x00040191 { Err("拖拽被取消 (用户/微信拒绝)".into()) }
+        else { Err(format!("DoDragDrop FAIL hr=0x{:08x}", hr.0)) }
+    }
+}
+
+// ============ 单元测试 ============
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_dropfiles_single() {
+        let paths = vec!["D:\\test\\file.txt".to_string()];
+        let buf = build_dropfiles(&paths).unwrap();
+        let p_files = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        assert_eq!(p_files, 20);
+        let f_w = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
+        assert_eq!(f_w, 1);
+    }
+
+    #[test]
+    fn test_png_to_dib_bytes_minimal() {
+        use image::{ImageBuffer, Rgba};
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_fn(2, 2, |_x, _y| Rgba([255u8, 0, 0, 255]));
+        let tmp = std::env::temp_dir().join("ole_dragdrop_test.png");
+        img.save(&tmp).unwrap();
+        let bytes = png_or_jpg_to_dib_bytes(tmp.to_str().unwrap()).unwrap();
+        assert_eq!(bytes.len(), 14 + 40 + 16);
+        assert_eq!(&bytes[0..2], b"BM");
+        let _ = std::fs::remove_file(tmp);
+    }
+}
