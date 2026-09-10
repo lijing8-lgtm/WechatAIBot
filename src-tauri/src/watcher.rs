@@ -2273,7 +2273,7 @@ fn session_switched(anchor: &str, current: &str) -> bool {
 /// v5.6.1 P0-1: 发送前重识别当前会话标题 (轻量版 — 只 OCR 标题带 ~60 行, 不做整轮 OCR)
 ///   坐标系: 子图 (x_sub, y_sub) → 原窗口 (x_sub + roi_left, y_sub + CHAT_TITLE_Y_TOP)
 ///   失败 (截图/OCR 异常) 返回空串 = "当前不可识别" → session_switched 放行, 不吞回复
-fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i32) -> String {
+pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i32) -> String {
     let cap = match crate::capture::capture_window(hwnd) {
         Ok(c) => c,
         Err(_) => return String::new(),
@@ -2327,7 +2327,7 @@ fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i32) -> Stri
 ///   理由: 人类客服也这样 — 回复的是上一条问题, 新问题下一条继续回复 (事件驱动会触发第二次处理)
 ///   v5.6.1 P0-1: 该拍板不覆盖"会话身份"校验 — 步骤9 每条气泡发送前由调用方
 ///   verify_send_session 校验 chat_title 锚点 (只防串聊, 不校验消息新旧)
-fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
+pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     crate::runtime_log::info(&format!("[send] send_reply_to_wechat 内容长度={}", content.len()));
 
     // v5.13 (老板 8/31 16:17+ 拍板): 100% 自动切换 IME

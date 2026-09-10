@@ -1092,6 +1092,13 @@ pub fn build_prompt_v2(
         }
         sys.push_str(&profile_block);
     }
+    // 官方表情文字指令 (老板 9/11 拍板): 白名单=真机探测表 (data/emoji_whitelist.json),
+    //   空 → 不注入 (功能整体关闭)。放 system 恒定段 — 探测表只随探测更新, 不逐轮变,
+    //   不破坏 A30 "system 会话内恒定" 的前缀缓存不变量。
+    let emoji_block = crate::emoji_codes::emoji_prompt_block();
+    if !emoji_block.is_empty() {
+        sys.push_str(&emoji_block);
+    }
 
     // ── user: 当轮消息 + KB 参考 + 近况 + RAG — 全部放尾部动态段 ──
     // A3(老板 9/3 拍板 A+B): 删 "用户:" 前缀与末尾 "回复:" 脚手架 (机器味补全提示),

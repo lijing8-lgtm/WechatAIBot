@@ -15,6 +15,7 @@ mod image_detect;     // v5.12 (老板 8/31 15:48+ 拍板): 图片气泡轮廓�
 mod ime_switcher;    // v5.13 (老板 8/31 16:17+ 拍板): 100% 自动输入法切换 (RAII guard + TSF COM)
 mod ime_register;     // v5.5.5 客户机「微客 AI 输入」TSF 输入法首启自注册 (per-user HKCU)
 mod capture;          // v5.2 Phase 1 (老板 8/25 02:38+ 批准)
+mod emoji_codes;      // 9/11 老板拍板: 微信官方表情·文字指令 ([表情:名字]→/名字, 白名单=真机探测)
 // PATCH 2026-08-26 19:55+: 强制 proc-macro tauri::generate_context!() 重 embed 最新 dist (含 17:54 首页 A 计划 + 规则页)
 mod context;
 mod cropper;          // v5.2 Phase 1
@@ -2067,6 +2068,17 @@ pub fn run() {
                 std::thread::spawn(|| {
                     panic!("WEIKEAI_CRASH_SELFTEST 故意 panic — 用于验证崩溃现场是否落盘");
                 });
+            }
+
+            // 9/11 老板拍板·官方表情指令真机探测: WEIKEAI_EMOJI_PROBE=1 → 只向「文件传输助手」
+            //   逐个发候选指令, OCR 读回判转换, 白名单写 data/emoji_whitelist.json 后退出。
+            //   红线前置: 微信前台 + 当前会话 OCR 复核=文件传输助手, 否则中止不乱发。
+            //   注意: 需先退出常驻微客AI 再跑 (单实例互斥 + 防双进程抢微信窗口)。
+            if std::env::var("WEIKEAI_EMOJI_PROBE").as_deref() == Ok("1") {
+                crate::runtime_log::err(
+                    "[emoji-probe] 探测模式 (WEIKEAI_EMOJI_PROBE=1): 只向「文件传输助手」发测试指令",
+                );
+                crate::emoji_codes::run_probe_and_exit();
             }
 
             // v5.3.5 老板 8/26 20:43+ 拍板: 最小化要退到系统托盘 (通知区域), 不是任务栏

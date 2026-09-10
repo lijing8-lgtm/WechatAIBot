@@ -706,6 +706,16 @@ impl ReplyPipeline {
                 name
             ));
         }
+        // 5.6 官方表情文字指令 (老板 9/11 拍板): [表情:名字] → /名字, 随正文发出后微信自动转官方表情。
+        //   白名单 = 真机探测生成 (data/emoji_whitelist.json, 捂脸实测不转所以必须探测);
+        //   表外标记剥除、每条最多翻 1 个 — 标记和表外名字都绝不穿帮到客户窗口。
+        let (reply_text, emoji_ok_n, emoji_drop_n) = crate::emoji_codes::translate_emoji_markers(&reply_text);
+        if emoji_ok_n > 0 || emoji_drop_n > 0 {
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 步骤5.6: 表情指令 翻译 {} 个, 剥除 {} 个 (白名单=真机探测表)",
+                emoji_ok_n, emoji_drop_n
+            ));
+        }
         crate::runtime_log::info(&format!("[pipeline] 步骤5: 截断后 {} 字符", reply_text.chars().count()));
 
         result.reply = Some(reply_text.clone());

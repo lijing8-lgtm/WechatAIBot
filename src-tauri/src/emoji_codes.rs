@@ -1,0 +1,294 @@
+// emoji_codes.rs — 微信官方表情·文字指令 (老板 9/11 拍板: "像千牛那样输入字符产生表情")
+// 机制 (老板真机实证): PC 微信输入框打 /表情名 发送后自动转成官方表情;
+//   表外名字不转、以原样文字发出 (/微笑 ✓ /捂脸 ✗) → 白名单绝不能抄网上列表,
+//   唯一可信来源 = 本机探测 (WEIKEAI_EMOJI_PROBE=1, 见 run_probe_and_exit)。
+// 安全模型: 纯文本通道 — 和回复正文同一条 TSF 注入链, 零坐标点击/零面板操作/零素材文件。
+//   模型侧只允许输出 [表情:名字] 标记; 发送前翻译, 白名单外剥除, 标记永不穿帮到客户窗口。
+
+use std::path::PathBuf;
+
+/// 探测候选集 (老板 9/11 拍板 "10 个左右常用"; 全部经典代表情 — 捂脸/笑哭等新代已实测不转)
+pub const CANDIDATES: [&str; 10] = [
+    "微笑", "呲牙", "得意", "流泪", "撇嘴", "发呆", "强", "握手", "咖啡", "玫瑰",
+];
+
+/// 白名单落盘路径: data/emoji_whitelist.json (探测写, 回复链读)
+pub fn whitelist_path() -> PathBuf {
+    let mut p = crate::screenshot::rel_path("data");
+    p.push("emoji_whitelist.json");
+    p
+}
+
+/// 读白名单; 文件不存在/损坏 → 空表 (= 功能整体关闭: 提示词不注入, 标记照剥)
+pub fn load_whitelist() -> Vec<String> {
+    let raw = match std::fs::read_to_string(whitelist_path()) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let v: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    v.get("names")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| n.as_str())
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty() && n.chars().count() <= 12)
+                .take(20) // 安全上限: 提示词块不因坏文件膨胀
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_whitelist(names: &[String]) -> Result<(), String> {
+    let path = whitelist_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::json!({ "names": names, "probed_at": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string() });
+    std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap_or_default())
+        .map_err(|e| format!("write {}: {}", path.display(), e))
+}
+
+/// 提示词块 (拼 system 恒定段; 白名单空 → "" = 不注入, A30 前缀缓存不变量不受逐轮影响)
+pub fn emoji_prompt_block() -> String {
+    let wl = load_whitelist();
+    emoji_prompt_block_with(&wl)
+}
+
+pub fn emoji_prompt_block_with(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n## 可用表情 (可选, 不强制)\n\
+         想让消息带一个微信官方表情时, 在句子合适位置写 [表情:名字], 系统发送前会自动转成官方表情。\n\
+         名字只能从这些里选: {}。\n\
+         每条回复最多 1 个; 名单外的名字绝对不要写 (发出去会变成文字很尴尬); 不要连续每条都用表情。",
+        names.join("、")
+    )
+}
+
+/// 标记翻译 (纯函数, 白名单作参数以便单测): [表情:名字] → /名字
+///   - 只翻译**第一个**白名单内标记 (每条回复最多 1 个), 其余标记一律剥除 (留原文会穿帮)
+///   - 表外/空名字 → 剥除
+///   - 无闭合 ] → 视作普通文本原样保留 (防吞正文)
+///   返回 (翻译后文本, 翻译数, 剥除数)
+pub fn translate_with(text: &str, whitelist: &[&str]) -> (String, usize, usize) {
+    const HEAD: &str = "[表情:";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut translated = 0usize;
+    let mut dropped = 0usize;
+    while let Some(i) = rest.find(HEAD) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + HEAD.len()..];
+        match after.find(']') {
+            Some(j) => {
+                let name = after[..j].trim();
+                rest = &after[j + 1..];
+                let allowed = !name.is_empty()
+                    && translated == 0
+                    && whitelist.iter().any(|w| *w == name);
+                if allowed {
+                    out.push('/');
+                    out.push_str(name);
+                    translated += 1;
+                } else {
+                    dropped += 1;
+                }
+            }
+            None => {
+                // 没有闭合括号: 不是完整标记, 原样保留剩余文本并结束
+                out.push_str(HEAD);
+                out.push_str(after);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    // 剥除/翻译后的行内空白收敛 (与 strip_sticker_marker 同款约定): 剥掉标记会留下
+    // " 好的"/"a  b" 这类残渣 — 按行收敛空白、丢空行, 客户可见文本不留双空格
+    let cleaned = out
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (cleaned.trim().to_string(), translated, dropped)
+}
+
+/// 回复链入口: 用落盘白名单翻译
+pub fn translate_emoji_markers(text: &str) -> (String, usize, usize) {
+    let wl = load_whitelist();
+    // Vec<String> → Vec<&str> 借用即可, 不额外分配
+    let refs: Vec<&str> = wl.iter().map(|s| s.as_str()).collect();
+    translate_with(text, &refs)
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 真机探测 (WEIKEAI_EMOJI_PROBE=1): 只向「文件传输助手」逐个发 /候选名,
+//   OCR 读回判转换 (读回含原样文字 = 未转换), 结果写 data/emoji_whitelist.json 后退出。
+// 红线前置 (不满足即中止, 绝不乱发): 微信在前台 + 当前会话是「文件传输助手」(OCR 标题复核)。
+// 注意: 需先退出常驻的微客AI 再跑探测 (避免单实例互斥/双进程抢微信窗口)。
+// ══════════════════════════════════════════════════════════════════════════
+pub fn run_probe_and_exit() -> ! {
+    let say = |m: &str| {
+        crate::runtime_log::err(&format!("[emoji-probe] {}", m));
+        println!("[emoji-probe] {}", m);
+    };
+    say("=== 官方表情指令真机探测开始 (只发「文件传输助手」) ===");
+
+    let hwnd = match crate::watcher::find_wechat_main_window() {
+        Some(h) => h,
+        None => {
+            say("找不到微信主窗口 → 中止 (请先打开微信并登录)");
+            std::process::exit(2);
+        }
+    };
+    // 前置 1: 微信必须前台 (发送链路自身的前台闸也会拒, 这里先给出可读提示)
+    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if fg.is_invalid() || fg.0 != hwnd.0 {
+        say("微信不在前台 → 中止 (请点开微信 → 切到「文件传输助手」会话 → 保持微信在前台, 再重跑)");
+        std::process::exit(3);
+    }
+    // 前置 2: 会话复核 (OCR 标题带) — 红线: 测试消息只准进文件传输助手
+    let cap_w = match crate::capture::capture_window(hwnd) {
+        Ok(c) => c.width as i32,
+        Err(e) => {
+            say(&format!("截微信窗口失败 → 中止: {}", e));
+            std::process::exit(4);
+        }
+    };
+    let title = crate::watcher::reidentify_chat_title_band(hwnd, 0, cap_w);
+    if !title.contains("文件传输助手") {
+        say(&format!(
+            "当前会话 OCR 标题='{}' 不是「文件传输助手」→ 中止 (防测试消息灌进真实会话)",
+            title
+        ));
+        std::process::exit(5);
+    }
+    say(&format!("会话复核 OK: '{}' — 开始逐个探测 {} 个候选", title, CANDIDATES.len()));
+
+    let mut converted: Vec<String> = Vec::new();
+    for name in CANDIDATES.iter() {
+        let literal = format!("/{}", name);
+        if let Err(e) = crate::watcher::send_reply_to_wechat(hwnd, &literal) {
+            say(&format!("{} → 发送失败 ({}), 不入白名单", literal, e));
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let ocr = ocr_window_text(hwnd);
+        let hit = ocr.contains(&literal);
+        if hit {
+            say(&format!("{} → 未转换 (读回原样文字), 不入白名单", literal));
+        } else {
+            say(&format!("{} → 已转换 ✓", literal));
+            converted.push((*name).to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+
+    match save_whitelist(&converted) {
+        Ok(_) => say(&format!(
+            "=== 探测完成: {} 个可用 {:?} → 已写 {} (功能即刻生效; 重启后恢复常驻服务) ===",
+            converted.len(),
+            converted,
+            whitelist_path().display()
+        )),
+        Err(e) => say(&format!("白名单写入失败: {} (本次探测结果未落盘)", e)),
+    }
+    std::process::exit(0);
+}
+
+/// 截微信窗口全文 OCR (探测读回用; 失败返回空串 → 候选按"未转换含 literal=否"处理,
+///   配合 send Ok 判定, 宁可误入白名单一次、真机手测兜底, 也不空转)
+fn ocr_window_text(hwnd: windows::Win32::Foundation::HWND) -> String {
+    let cap = match crate::capture::capture_window(hwnd) {
+        Ok(c) => c,
+        Err(_) => return String::new(),
+    };
+    match crate::ocr::ocr_run(&cap.bgr, cap.width as i32, cap.height as i32) {
+        Ok(lines) => lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n"),
+        Err(_) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translate_whitelisted_inline() {
+        // 行内标记 (9/10 表情包事故同款位置) → 翻译成 /名字
+        let (out, t, d) = translate_with("好的 [表情:微笑] 已收到", &["微笑"]);
+        assert_eq!(out, "好的 /微笑 已收到");
+        assert_eq!((t, d), (1, 0));
+        assert!(!out.contains("[表情"), "标记不得残留: {:?}", out);
+    }
+
+    #[test]
+    fn translate_unknown_name_stripped() {
+        // 表外名字 (捂脸实测不转) → 剥除, 绝不原样漏出
+        let (out, t, d) = translate_with("[表情:捂脸] 好的", &["微笑"]);
+        assert_eq!(out, "好的");
+        assert_eq!((t, d), (0, 1));
+        assert!(!out.contains("捂脸"), "表外名字不得残留: {:?}", out);
+    }
+
+    #[test]
+    fn translate_only_first_is_translated_rest_dropped() {
+        // 每条最多 1 个: 第一个白名单内翻译, 后续全部剥除 (剥除优先于翻译, 不留原文)
+        let (out, t, d) = translate_with("[表情:微笑][表情:呲牙]", &["微笑", "呲牙"]);
+        assert_eq!(out, "/微笑");
+        assert_eq!((t, d), (1, 1));
+    }
+
+    #[test]
+    fn translate_second_whitelisted_after_first_also_dropped() {
+        let (out, t, d) = translate_with("a [表情:呲牙] b [表情:微笑] c", &["微笑", "呲牙"]);
+        assert_eq!(out, "a /呲牙 b c");
+        assert_eq!((t, d), (1, 1));
+        assert!(!out.contains("[表情"));
+    }
+
+    #[test]
+    fn translate_unclosed_bracket_untouched() {
+        // 无闭合 ] → 普通文本, 原样保留 (防吞正文)
+        let (out, t, d) = translate_with("看看 [表情:微笑 这个写法", &["微笑"]);
+        assert_eq!(out, "看看 [表情:微笑 这个写法");
+        assert_eq!((t, d), (0, 0));
+    }
+
+    #[test]
+    fn translate_empty_name_dropped() {
+        let (out, t, d) = translate_with("x [表情:] y", &["微笑"]);
+        assert_eq!(out, "x y");
+        assert_eq!((t, d), (0, 1));
+    }
+
+    #[test]
+    fn translate_empty_whitelist_strips_all() {
+        // 白名单空 (未探测/功能关闭) → 所有标记剥除, 零翻译
+        let (out, t, d) = translate_with("a [表情:微笑] b", &[]);
+        assert_eq!(out, "a b");
+        assert_eq!((t, d), (0, 1));
+    }
+
+    #[test]
+    fn prompt_block_empty_whitelist_is_empty() {
+        assert_eq!(emoji_prompt_block_with(&[]), "");
+    }
+
+    #[test]
+    fn prompt_block_lists_names_and_caps_rule() {
+        let wl = vec!["微笑".to_string(), "呲牙".to_string()];
+        let b = emoji_prompt_block_with(&wl);
+        assert!(b.contains("[表情:名字]"));
+        assert!(b.contains("微笑、呲牙"));
+        assert!(b.contains("最多 1 个"));
+        assert!(b.contains("名单外"), "必须给模型讲清表外名字不可写");
+    }
+}
