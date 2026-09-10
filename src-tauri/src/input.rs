@@ -9,7 +9,7 @@
 //   走 mouse_event 真实鼠标 (老板 8/14 16:41+ 拍"必须真实键盘动作", 鼠标也算真实动作)
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
+use windows::Win32::Foundation::{GlobalFree, HWND, HGLOBAL, HANDLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_RETURN, VK_V, VIRTUAL_KEY,
 };
@@ -296,26 +296,64 @@ fn build_dropfiles(paths: &[&str]) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-pub fn set_clipboard_files(paths: &[&str], hwnd: HWND) -> Result<(), String> {
-    unsafe {
-        let buf = build_dropfiles(paths)?;
-        let bytes_needed = buf.len();
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes_needed)
-            .map_err(|e| format!("GlobalAlloc: {}", e))?;
-        if hmem.is_invalid() { return Err("GlobalAlloc invalid".into()); }
-        let ptr = GlobalLock(hmem);
-        if ptr.is_null() { return Err("GlobalLock null".into()); }
-        std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr as *mut u8, bytes_needed);
-        let _ = GlobalUnlock(hmem);
-        // v5.38.3 (老板 9/9 拍板): 用真实微信 hwnd, 防竞态
-        if OpenClipboard(hwnd).is_err() { return Err("OpenClipboard failed".into()); }
-        let _ = EmptyClipboard();
-        let handle = HANDLE(hmem.0);
-        if SetClipboardData::<HANDLE>(CF_HDROP, handle).is_err() {
+/// RAII: OpenClipboard 成功之后, 任何 return 路径都必定 CloseClipboard。
+///   ⚠ 泄漏的剪贴板锁会卡住**别的程序** (凡是要读写剪贴板的: 浏览器/编辑器/编程工具),
+///   老板 9/10 那次"卡死"体验里, 这是仅次于"左键卡在按下态"的第二个加害面 —
+///   所以用一个类型把它钉死: 新增分支时不可能忘记 Close (guard 出作用域必然 drop)。
+struct ClipboardGuard;
+
+impl ClipboardGuard {
+    fn open(hwnd: HWND) -> Result<Self, String> {
+        unsafe {
+            OpenClipboard(hwnd)
+                .map_err(|_| "OpenClipboard failed (剪贴板被其他程序占用)".to_string())
+                .map(|_| ClipboardGuard)
+        }
+    }
+}
+
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe {
             let _ = CloseClipboard();
+        }
+    }
+}
+
+/// GlobalAlloc(GMEM_MOVEABLE) + 拷贝字节。
+///   v5.38.9 修泄漏: 旧版 GlobalLock 失败 / SetClipboardData 失败两条路径都没释放 hmem
+///   —— 图片是几 MB 一块, 反复失败重试就是内存持续上涨 (发图片这条链路恰好最重)。
+unsafe fn global_copy(bytes: &[u8]) -> Result<HGLOBAL, String> {
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| format!("GlobalAlloc: {}", e))?;
+    if hmem.is_invalid() {
+        return Err("GlobalAlloc invalid".into());
+    }
+    let ptr = GlobalLock(hmem);
+    if ptr.is_null() {
+        let _ = GlobalFree(hmem); // 分配了必须还
+        return Err("GlobalLock null".into());
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+    let _ = GlobalUnlock(hmem);
+    Ok(hmem)
+}
+
+pub fn set_clipboard_files(paths: &[&str], hwnd: HWND) -> Result<(), String> {
+    let buf = build_dropfiles(paths)?;
+    crate::runtime_log::info(&format!(
+        "[input] set_clipboard_files {} 项 {} bytes",
+        paths.len(),
+        buf.len()
+    ));
+    // 先开剪贴板再分配: 剪贴板被人占时直接失败, 不留已分配的句柄 (旧顺序是分配在前 → 失败即泄漏)
+    let _clip = ClipboardGuard::open(hwnd)?;
+    unsafe {
+        let hmem = global_copy(&buf)?;
+        let _ = EmptyClipboard();
+        if SetClipboardData::<HANDLE>(CF_HDROP, HANDLE(hmem.0)).is_err() {
+            let _ = GlobalFree(hmem); // 系统没接管这块内存 → 自己释放
             return Err("SetClipboardData CF_HDROP failed".into());
         }
-        let _ = CloseClipboard();
         Ok(())
     }
 }
@@ -413,6 +451,81 @@ pub fn input_box_has_attachment(
     Some(has_attachment)
 }
 
+/// v5.38.9 提交前正断言 (老板 9/10 "我怕又死机了" → 也要怕"看着发了其实没发"):
+///   发出去之前先确认素材**真的进了输入框**。这是现有回执的盲区 ——
+///   现有 media_commit_receipt 只断言"提交后预览消失", 如果 Ctrl+V 压根没生效,
+///   输入框本来就是空的, 它会开开心心报"已发送", 客户什么都没收到 (老板最恨的那类假成功)。
+///
+///   ⚠ 现在只做**诊断级** (写日志, 绝不阻断发送), 理由写清楚, 免得后来人当成硬闸:
+///   input_box_has_attachment 的采样区 (窗口右下角内缩 100px 的 60×60) 只在纯逻辑单测里验过,
+///   真机上"粘贴后的预览是否落在采样区"没取过证。拿没校准的判据当硬闸 = 可能把本来能发的图拦住,
+///   比漏报更糟。校准办法就在下面这条日志里:
+///     客户收到图 + 有"疑似空提交"WARN → 采样判据要改 (区域/阈值不对);
+///     客户收到图 + 无该 WARN      → 判据可信, 下一版可升级成硬闸。
+#[derive(Debug, PartialEq, Eq)]
+pub enum AttachVerdict {
+    /// 见到过附件预览 → Ctrl+V 确实生效
+    Seen,
+    /// 全程采样都明确"没有附件" → 疑似空提交
+    NeverSeen,
+    /// 截图失败 / 采样区越界 → 判不了, 放行 (宁漏报不误拦, 与 OCR 失败降级同精神)
+    Unknown,
+}
+
+/// 纯逻辑: 从一串采样结论判定"提交前是否见到过附件"
+pub fn judge_attachment(samples: &[Option<bool>]) -> AttachVerdict {
+    if samples.iter().any(|s| *s == Some(true)) {
+        return AttachVerdict::Seen;
+    }
+    if samples.is_empty() || samples.iter().any(|s| s.is_none()) {
+        return AttachVerdict::Unknown;
+    }
+    AttachVerdict::NeverSeen
+}
+
+/// 提交前采样 (真机 IO): 返回 true = 确认附件已进输入框
+fn note_attachment_arrival(hwnd: HWND, kind: &str) -> bool {
+    let mut samples: Vec<Option<bool>> = Vec::new();
+    for i in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(if i == 0 { 400 } else { 350 }));
+        match crate::capture::capture_window(hwnd) {
+            Ok(cap) => samples.push(input_box_has_attachment(cap.width, cap.height, &cap.bgr)),
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[input] 入框采样截图失败 (放行提交): {}", e));
+                samples.push(None);
+                break;
+            }
+        }
+        if samples.last() == Some(&Some(true)) {
+            break; // 已经确认进框, 不必再等
+        }
+    }
+    match judge_attachment(&samples) {
+        AttachVerdict::Seen => {
+            crate::runtime_log::warn(&format!(
+                "[input] {} 入框确认 ✓ (Ctrl+V 后输入框已见附件预览)",
+                kind
+            ));
+            true
+        }
+        AttachVerdict::NeverSeen => {
+            crate::runtime_log::warn(&format!(
+                "[input] 疑似空提交: {} 提交前未在采样区见到附件预览 (照旧尝试提交; \
+                 若客户确实收到 = 采样判据待校准, 若没收到 = Ctrl+V 真没生效)",
+                kind
+            ));
+            false
+        }
+        AttachVerdict::Unknown => {
+            crate::runtime_log::warn(&format!(
+                "[input] {} 入框判定不可用 (截图/采样区不满足) → 直接提交, 不做结论",
+                kind
+            ));
+            false
+        }
+    }
+}
+
 /// α″ 支柱④: 素材发送回执 — 提交后读回输入框: 预览消失 = 成交实锤。
 ///   未确认时上层 **不重发** (老板禁令), 只回报错误走前端红条。
 ///   截图失败/区域太小 → 返回 Ok(()) 放行 (宁漏报不误拦, 与 OCR 失败降级同精神)
@@ -472,24 +585,14 @@ pub fn set_clipboard_dib(path: &str, hwnd: HWND) -> Result<(), String> {
     let bytes = crate::ole_dragdrop::dib_clipboard_bytes(path)?;
     const CF_DIB: u32 = 8;
     crate::runtime_log::info(&format!("[input] set_clipboard_dib {} bytes", bytes.len()));
+    let _clip = ClipboardGuard::open(hwnd)?;
     unsafe {
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len())
-            .map_err(|e| format!("GlobalAlloc: {}", e))?;
-        if hmem.is_invalid() { return Err("GlobalAlloc invalid".into()); }
-        let ptr = GlobalLock(hmem);
-        if ptr.is_null() { return Err("GlobalLock null".into()); }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-        let _ = GlobalUnlock(hmem);
-        if OpenClipboard(hwnd).is_err() {
-            return Err("OpenClipboard failed (剪贴板被其他程序占用)".into());
-        }
+        let hmem = global_copy(&bytes)?;
         let _ = EmptyClipboard();
-        let handle = HANDLE(hmem.0);
-        if SetClipboardData::<HANDLE>(CF_DIB, handle).is_err() {
-            let _ = CloseClipboard();
+        if SetClipboardData::<HANDLE>(CF_DIB, HANDLE(hmem.0)).is_err() {
+            let _ = GlobalFree(hmem); // 系统没接管 → 自己释放 (旧版这里每次失败泄漏整张图)
             return Err("SetClipboardData CF_DIB failed".into());
         }
-        let _ = CloseClipboard();
         Ok(())
     }
 }
@@ -498,10 +601,17 @@ pub fn set_clipboard_dib(path: &str, hwnd: HWND) -> Result<(), String> {
 ///   提交一律 UIA 发送按钮 (不再无条件全局 Enter)
 pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
     ensure_wechat_foreground(hwnd)?;
+    let mut confirmed = false;
     if media_mode() == "paste" {
         set_clipboard_dib(path, hwnd)?;
         std::thread::sleep(std::time::Duration::from_millis(60));
-        send_paste()?; // 带原语级前台闸 (v5.38.6)
+        let sent = send_paste()?; // 带原语级前台闸 (v5.38.6)
+        if sent == 0 {
+            // SendInput 一个事件都没进去 (前台不符/UIPI 拦截/输入被系统吃掉): 绝不能接着点提交 —
+            //   否则就是"点了发送、报了成功、客户什么都没收到"
+            return Err("Ctrl+V 未被系统接受 (注入 0 个事件): 已中止本轮发送, 未点提交".into());
+        }
+        confirmed = note_attachment_arrival(hwnd, "图片");
     } else {
         use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
         let ds = DragSource::new_image(path)?;
@@ -509,7 +619,8 @@ pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
         let obj = Box::new(ds).into_idataobject();
         drag_drop_with_gesture(hwnd, &obj)?;
     }
-    std::thread::sleep(std::time::Duration::from_millis(800)); // 微信预览/上传渲染耗时
+    // 已确认预览在输入框里 → 微信无需再渲染, 省掉旧版无脑 800ms
+    std::thread::sleep(std::time::Duration::from_millis(if confirmed { 300 } else { 800 }));
     commit_media_send(hwnd)
 }
 
@@ -517,10 +628,15 @@ pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
 pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
     if paths.is_empty() { return Err("no file paths".into()); }
     ensure_wechat_foreground(hwnd)?;
+    let mut confirmed = false;
     if media_mode() == "paste" {
         set_clipboard_files(paths, hwnd)?;
         std::thread::sleep(std::time::Duration::from_millis(60));
-        send_paste()?;
+        let sent = send_paste()?;
+        if sent == 0 {
+            return Err("Ctrl+V 未被系统接受 (注入 0 个事件): 已中止本轮发送, 未点提交".into());
+        }
+        confirmed = note_attachment_arrival(hwnd, "文件");
     } else {
         use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
         let owned: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
@@ -528,7 +644,7 @@ pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
         let obj = Box::new(ds).into_idataobject();
         drag_drop_with_gesture(hwnd, &obj)?;
     }
-    std::thread::sleep(std::time::Duration::from_millis(800));
+    std::thread::sleep(std::time::Duration::from_millis(if confirmed { 300 } else { 800 }));
     commit_media_send(hwnd)
 }
 
@@ -815,5 +931,28 @@ mod tests {
         assert_eq!(input_box_has_attachment(120, 120, &vec![255u8; 120 * 120 * 3]), None);
         // bgr 长度不足 → None (防越界读)
         assert_eq!(input_box_has_attachment(w, h, &vec![255u8; 10]), None);
+    }
+
+    // v5.38.9 提交前正断言: 采样序列 → 结论。
+    //   铁律: 只要有一帧看见附件就是 Seen (粘贴后的预览可能晚到, 不能因为第一帧是空的就判空提交);
+    //        有一帧判定不了 (截图失败/区域越界) 就只能 Unknown — 绝不把"判不了"当"没有"。
+    #[test]
+    fn attachment_verdict_seen_wins_over_unknown_and_false() {
+        assert_eq!(judge_attachment(&[Some(false), Some(true)]), AttachVerdict::Seen);
+        assert_eq!(judge_attachment(&[Some(false), None, Some(true)]), AttachVerdict::Seen);
+        assert_eq!(judge_attachment(&[Some(true)]), AttachVerdict::Seen);
+    }
+
+    #[test]
+    fn attachment_verdict_never_seen_requires_all_frames_negative() {
+        assert_eq!(judge_attachment(&[Some(false), Some(false), Some(false)]), AttachVerdict::NeverSeen);
+        assert_eq!(judge_attachment(&[Some(false)]), AttachVerdict::NeverSeen);
+    }
+
+    #[test]
+    fn attachment_verdict_unknown_never_treated_as_missing() {
+        assert_eq!(judge_attachment(&[Some(false), None]), AttachVerdict::Unknown);
+        assert_eq!(judge_attachment(&[None]), AttachVerdict::Unknown);
+        assert_eq!(judge_attachment(&[]), AttachVerdict::Unknown);
     }
 }

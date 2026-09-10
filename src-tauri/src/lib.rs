@@ -41,6 +41,7 @@ mod reply_pipeline;    // v5.2 Phase 3 (老板 8/25 09:13+ 拍"Phase 3-4 一气�
 mod roi_cache;        // v5.2 Phase 1
 mod roi_detector;     // v5.2 Phase 1
 mod runtime_log;      // v5.2.2 老板 8/25 12:00+ 拍 P0: 所有动作 log
+mod crashlog;         // v5.38.9 老板 9/10 "我怕又死机了": 崩溃现场保全 (panic 钩子 + 上轮非正常退出 + 启动回灌)
 mod screenshot;
 mod semantic_cache; // A30-D12(老板 9/3 拍板): 语义缓存 — 只缓存商家盖章答案的 7 天直返
 mod stats;       // v5.3 (老板 8/25 17:45+ 拍板: 统计驾驶舱)
@@ -2053,6 +2054,41 @@ pub fn run() {
                 std::process::id()
             ));
 
+            // v5.38.9 (老板 9/10 "我怕又死机了"): 崩溃现场保全 — 顺序不能变。
+            //   ① 先读上轮结论 + 归档上轮 panic 原文 (只做记录, 不动任何业务状态)
+            //   ② 再装本轮 panic 钩子 (必须在任何工作线程起来之前)
+            //   ⚠ 上一轮 0xc0000005 那种死亡不走 panic 路径, 唯一线索就是 ① 的"未正常退出"结论。
+            let crash_dir = crate::screenshot::rel_path("data");
+            let prev_marker = crate::crashlog::begin_run(&crash_dir);
+            let prev_crash = crate::crashlog::surface_previous(&crash_dir);
+            if let Some(msg) = prev_marker {
+                crate::runtime_log::err(&format!("[crash] {}", msg));
+            }
+            if let Some(text) = prev_crash {
+                let total = text.lines().filter(|l| !l.trim().is_empty()).count();
+                crate::runtime_log::err(&format!(
+                    "[crash] 上次运行留下了 panic 现场 (共 {} 行, 已归档 data/crash-archive.log); 以下回灌前 40 行:",
+                    total
+                ));
+                for line in text.lines().filter(|l| !l.trim().is_empty()).take(40) {
+                    crate::runtime_log::err(&format!("[crash] {}", line));
+                }
+            }
+            crate::crashlog::install(crash_dir);
+
+            // v5.38.9 自检开关 (只诊断用, 不设变量=零影响): 故意 panic 一次, 验证
+            //   "崩溃现场保全"这条链在真机上真的工作 (钩子落盘 → 下次启动报未正常退出 + 回灌原文)。
+            //   光靠单测说"应该能行"不够 —— 记忆里那条教训就是"单测全过 ≠ 真机可用"。
+            //   设了它进程会真的死掉, 这是验证取证链唯一诚实的办法。
+            if std::env::var("WEIKEAI_CRASH_SELFTEST").as_deref() == Ok("panic") {
+                crate::runtime_log::err(
+                    "[crash] 自检开关 WEIKEAI_CRASH_SELFTEST=panic 已开: 即将在独立线程故意 panic (验证取证链, 非真实故障)",
+                );
+                std::thread::spawn(|| {
+                    panic!("WEIKEAI_CRASH_SELFTEST 故意 panic — 用于验证崩溃现场是否落盘");
+                });
+            }
+
             // v5.3.5 老板 8/26 20:43+ 拍板: 最小化要退到系统托盘 (通知区域), 不是任务栏
             //   - 创建 TrayIcon (右键 menu: 显示主窗口 / 退出)
             //   - 左键 click toggle 显隐
@@ -2407,6 +2443,10 @@ pub fn run() {
 
                 // 4) PROCESS_LOCK 不需要主动 drop, 进程退出时 Rust std 会自动回收
                 //    main_loop 主循环也随进程退出 (std::thread::spawn 不需要显式 join)
+
+                // 5) v5.38.9: 打"正常退出"标 — 下次启动就不报"上轮未正常退出"。
+                //    放在清理最后: 前面任何一步崩掉/挂掉都不该被记成正常退出。
+                crate::crashlog::mark_clean_exit_here();
 
                 eprintln!("[WechatAIBot-Rust] 退出清理完成");
                 crate::runtime_log::info("[shutdown] 退出清理完成");
