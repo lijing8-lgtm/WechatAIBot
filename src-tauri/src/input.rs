@@ -354,36 +354,173 @@ fn ensure_wechat_foreground(hwnd: HWND) -> Result<(), String> {
     }
 }
 
-/// 发图片 (单张, 本地路径)
-///   v5.38.3 (老板 9/9 12:30+ P0 拍板): 走 CF_BITMAP (Windows 通用位图剪贴板) —
-///   v5.38.7 (老板 9/10 拍 B 方案): **改走 OLE 拖拽** — 微信 IDropTarget::Drop 接 CF_DIB
-///   完全绕开 OpenClipboard 剪贴板锁竞争; 微信 4.x 兼容性更好
-///   DoDragDrop 不发键鼠事件, 不抢焦点, 不污染剪贴板
-pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
-    use crate::ole_dragdrop::{DragSource, drag_drop_to_wechat};
-    ensure_wechat_foreground(hwnd)?;
-    let ds = DragSource::new_image(path)?;
-    // 手写 vtable, 必须 Box 出来才能让 IDataObject 接管堆内存
-    let obj = Box::new(ds).into_idataobject();
-    drag_drop_to_wechat(hwnd, &obj)?;
-    std::thread::sleep(std::time::Duration::from_millis(800)); // 微信上传预览耗时
-    send_enter()?; // 触发实际发送 (Drop 只完成"附加", 不发)
+// ===== α″ 支柱③: 媒体发送链路重建 (9/10 老板拍板) =====
+//   探针 O (默认) = OLE 完整鼠标手势拖拽 (drag_drop_with_gesture, 修根因#3 裸调必取消)
+//   探针 V (对照) = CF_DIB/CF_HDROP 剪贴板 + 带闸 Ctrl+V (行业通用, v5.38.3 败在格式错非方案错)
+//   提交 = UIA 点「发送」按钮 (零按键); UIA 不可用 → 降级带原语闸的 Enter (EXPECTED 不符即拒)
+//   真机探针二选一: 环境变量 WEIKEAI_MEDIA_MODE=paste|ole (默认 ole), 探针都过优先 ole
+fn media_mode() -> String {
+    std::env::var("WEIKEAI_MEDIA_MODE").unwrap_or_else(|_| "ole".to_string())
+}
+
+/// α″ 支柱④ 纯逻辑 (可测): 输入框采样区是否仍挂着素材预览。
+///   判据: 60x60 采样的亮度标准差 > 30 或 (均值非近白 且 标准差 > 12) → 视为有附件。
+///   空输入框 = 近白底 + 灰占位符, 低方差; 图片/文件预览 = 色块, 高方差。
+///   返回 None = 采样区越界 (窗口太小, 无法判定)。
+pub fn input_box_has_attachment(
+    width: u32,
+    height: u32,
+    bgr: &[u8],
+) -> Option<bool> {
+    let (w, h) = (width as i32, height as i32);
+    let (cx, cy) = (w - 100, h - 100); // 老板拍板的输入框中心规则 (right-100, bottom-100)
+    if cx - 30 < 0 || cy - 30 < 0 || cx + 30 >= w || cy + 30 >= h || bgr.len() < (w * h * 3) as usize {
+        return None;
+    }
+    let (mut n, mut sum, mut sum2) = (0f64, 0f64, 0f64);
+    let mut sat_sum = 0f64;
+    let mut mean_b = 0f64;
+    let mut mean_g = 0f64;
+    let mut mean_r = 0f64;
+    for y in (cy - 30)..(cy + 30) {
+        for x in (cx - 30)..(cx + 30) {
+            let i = ((y * w + x) * 3) as usize;
+            let (b, g, r) = (bgr[i] as f64, bgr[i + 1] as f64, bgr[i + 2] as f64);
+            let lum = 0.114 * b + 0.587 * g + 0.299 * r;
+            sum += lum;
+            sum2 += lum * lum;
+            sat_sum += (b.max(g).max(r) - b.min(g).min(r)) as f64;
+            mean_b += b; mean_g += g; mean_r += r;
+            n += 1.0;
+        }
+    }
+    if n == 0.0 { return None; }
+    let mean = sum / n;
+    let var = (sum2 / n - mean * mean).max(0.0);
+    let std = var.sqrt();
+    let sat = sat_sum / n;
+    let near_white = mean_b / n > 225.0 && mean_g / n > 225.0 && mean_r / n > 225.0;
+    let has_attachment = std > 30.0 || (!near_white && std > 12.0) || sat > 60.0;
+    Some(has_attachment)
+}
+
+/// α″ 支柱④: 素材发送回执 — 提交后读回输入框: 预览消失 = 成交实锤。
+///   未确认时上层 **不重发** (老板禁令), 只回报错误走前端红条。
+///   截图失败/区域太小 → 返回 Ok(()) 放行 (宁漏报不误拦, 与 OCR 失败降级同精神)
+fn media_commit_receipt(hwnd: HWND) -> Result<(), String> {
+    for attempt in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 { 500 } else { 400 }));
+        let cap = match crate::capture::capture_window(hwnd) {
+            Ok(c) => c,
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[input] 回执截图失败 (放行): {}", e));
+                return Ok(());
+            }
+        };
+        match input_box_has_attachment(cap.width, cap.height, &cap.bgr) {
+            None => {
+                crate::runtime_log::warn("[input] 回执采样区越界 (放行)");
+                return Ok(());
+            }
+            Some(false) => {
+                crate::runtime_log::info("[input] 回执确认 ✓ 输入框预览已消失 (素材已发送)");
+                return Ok(());
+            }
+            Some(true) => {
+                if attempt == 2 {
+                    return Err(
+                        "发送回执未确认: 输入框仍挂附件 (提交可能未生效; \
+                         已按规范不再重发, 请在前台人工确认或稍后自动补验)".to_string(),
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
 
-/// 发文件 (单/多, 本地路径) — 走 OLE 拖拽 (CF_HDROP + DoDragDrop)
-///   v5.38.7 (老板 9/10 拍 B 方案): 替换 v5.38.3 的 CF_HDROP + Ctrl+V 路径
-pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
-    use crate::ole_dragdrop::{DragSource, drag_drop_to_wechat};
-    if paths.is_empty() { return Err("no file paths".into()); }
-    let owned: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
+/// 提交素材发送: UIA 发送按钮优先, 全局按键只在结构闸内做降级 (老板拍板 3)
+fn commit_media_send(hwnd: HWND) -> Result<(), String> {
+    let r = match crate::uia_send::invoke_send_button(hwnd) {
+        Ok(true) => {
+            crate::runtime_log::info("[input] 素材提交: UIA「发送」按钮 Invoke OK (零按键)");
+            Ok(())
+        }
+        other => {
+            crate::runtime_log::warn(&format!(
+                "[input] UIA 发送按钮不可用 ({:?}) → 降级带闸 Enter (前台闸不过则拒发)", other
+            ));
+            send_enter().map(|_| ())
+        }
+    };
+    // α″ 支柱④: 提交动作成功 ≠ 送达 — 读回输入框预览消失才算数
+    r?;
+    media_commit_receipt(hwnd)
+}
+
+/// 探针 V 的剪贴板位图载荷 (标准 CF_DIB = BITMAPINFOHEADER + 像素, 无 "BM" 文件头)
+pub fn set_clipboard_dib(path: &str, hwnd: HWND) -> Result<(), String> {
+    let bytes = crate::ole_dragdrop::dib_clipboard_bytes(path)?;
+    const CF_DIB: u32 = 8;
+    crate::runtime_log::info(&format!("[input] set_clipboard_dib {} bytes", bytes.len()));
+    unsafe {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len())
+            .map_err(|e| format!("GlobalAlloc: {}", e))?;
+        if hmem.is_invalid() { return Err("GlobalAlloc invalid".into()); }
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() { return Err("GlobalLock null".into()); }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+        let _ = GlobalUnlock(hmem);
+        if OpenClipboard(hwnd).is_err() {
+            return Err("OpenClipboard failed (剪贴板被其他程序占用)".into());
+        }
+        let _ = EmptyClipboard();
+        let handle = HANDLE(hmem.0);
+        if SetClipboardData::<HANDLE>(CF_DIB, handle).is_err() {
+            let _ = CloseClipboard();
+            return Err("SetClipboardData CF_DIB failed".into());
+        }
+        let _ = CloseClipboard();
+        Ok(())
+    }
+}
+
+/// 发图片 (单张, 本地路径) — α″: 默认 OLE 完整手势拖拽, WEIKEAI_MEDIA_MODE=paste 走 CF_DIB+Ctrl+V
+///   提交一律 UIA 发送按钮 (不再无条件全局 Enter)
+pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
     ensure_wechat_foreground(hwnd)?;
-    let ds = DragSource::new_files(owned);
-    let obj = Box::new(ds).into_idataobject();
-    drag_drop_to_wechat(hwnd, &obj)?;
+    if media_mode() == "paste" {
+        set_clipboard_dib(path, hwnd)?;
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        send_paste()?; // 带原语级前台闸 (v5.38.6)
+    } else {
+        use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
+        let ds = DragSource::new_image(path)?;
+        // 手写 vtable, 必须 Box 出来才能让 IDataObject 接管堆内存
+        let obj = Box::new(ds).into_idataobject();
+        drag_drop_with_gesture(hwnd, &obj)?;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(800)); // 微信预览/上传渲染耗时
+    commit_media_send(hwnd)
+}
+
+/// 发文件 (单/多, 本地路径) — α″: 同 send_image, 剪贴板路用 CF_HDROP (既有 set_clipboard_files)
+pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
+    if paths.is_empty() { return Err("no file paths".into()); }
+    ensure_wechat_foreground(hwnd)?;
+    if media_mode() == "paste" {
+        set_clipboard_files(paths, hwnd)?;
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        send_paste()?;
+    } else {
+        use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
+        let owned: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
+        let ds = DragSource::new_files(owned);
+        let obj = Box::new(ds).into_idataobject();
+        drag_drop_with_gesture(hwnd, &obj)?;
+    }
     std::thread::sleep(std::time::Duration::from_millis(800));
-    send_enter()?;
-    Ok(())
+    commit_media_send(hwnd)
 }
 
 // 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR")
@@ -643,5 +780,31 @@ mod tests {
         let _f2: fn(&[&str], HWND) -> Result<(), String> = send_file;
         let _f3: fn(&str, HWND) -> Result<(), String> = paste_and_send;
         let _f4: fn(&str, HWND) -> Result<(), String> = set_clipboard_text;
+    }
+
+    // α″ 支柱④: 输入框附件判据 — 纯白空输入框 vs 高方差预览图, 必须可分
+    #[test]
+    fn attachment_judge_white_vs_colorful() {
+        let w = 600u32;
+        let h = 500u32;
+        // 纯白输入框 (微信空态近似) → 无附件
+        let white = vec![255u8; (w as usize) * (h as usize) * 3];
+        assert_eq!(input_box_has_attachment(w, h, &white), Some(false));
+        // 采样区红蓝棋盘格 (图片预览近似) → 有附件
+        let mut grid = vec![0u8; (w as usize) * (h as usize) * 3];
+        let (cx, cy) = (w as i32 - 100, h as i32 - 100);
+        for y in (cy - 30)..(cy + 30) {
+            for x in (cx - 30)..(cx + 30) {
+                let i = ((y * w as i32 + x) * 3) as usize;
+                let chk = ((x + y) / 4) % 2 == 0;
+                if chk { grid[i] = 30; grid[i + 1] = 40; grid[i + 2] = 220; }
+                else { grid[i] = 230; grid[i + 1] = 60; grid[i + 2] = 30; }
+            }
+        }
+        assert_eq!(input_box_has_attachment(w, h, &grid), Some(true));
+        // 窗口太小采样越界 → None (放行不判)
+        assert_eq!(input_box_has_attachment(120, 120, &vec![255u8; 120 * 120 * 3]), None);
+        // bgr 长度不足 → None (防越界读)
+        assert_eq!(input_box_has_attachment(w, h, &vec![255u8; 10]), None);
     }
 }

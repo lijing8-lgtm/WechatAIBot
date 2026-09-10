@@ -2763,4 +2763,91 @@ mod live_send_image_tests {
         save_proof(&cap, "live_send_image_proof.png");
         println!("LIVE_SEND_IMAGE_OK — 截图: data/live_send_image_proof.png");
     }
+
+    /// α″ 支柱③ 真机探针 (老板 9/10 批准, 半日预算): OLE 完整手势 (O) vs CF_DIB/CF_HDROP 粘贴 (V)
+    /// 前置: 微信已登录, 且**人工点进「文件传输助手」会话并保持** (红线校验不过 = panic 终止,
+    ///   绝不往非文件传输助手的窗口发任何东西 — 零真实客户铁律)。
+    /// 跑法: WEIKEAI_TEST_MANIFEST=1 cargo test --release --lib live_probe_media -- --ignored --nocapture
+    /// 产出: 每条一行 PROBE_RESULT mode=... kind=... ok/err + 整窗存证截图 probe_after_*.png
+    /// 判定: O/V 都过 → 生产钉 ole (老板方案偏好); 只 V 过 → 钉 paste; 都挂 → 存证回炉。
+    #[test]
+    #[ignore]
+    fn live_probe_media_ole_vs_paste() {
+        use std::time::Instant;
+        let hwnd = find_wechat_main_window().expect("微信主窗未找到 — 请先启动并登录微信");
+        crate::taskbar_actuator::prepare_wechat_foreground(hwnd).expect("门卫激活失败");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        // 红线: 当前会话标题必须含「文件传输」
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }.expect("GetWindowRect 失败");
+        let title = reidentify_chat_title_band(hwnd, rect.left, rect.right);
+        assert!(
+            title.contains("文件传输"),
+            "RED_LINE: 当前会话标题='{}' 不是文件传输助手, 终止探针 (请人工点开文件传输助手再跑)",
+            title
+        );
+
+        // 探针素材: 300x200 棋盘 png + 带时间戳 txt
+        let dir = crate::screenshot::data_path("probe_assets");
+        std::fs::create_dir_all(&dir).ok();
+        let png_path = dir.join("probe_img.png");
+        {
+            let img: image::ImageBuffer<image::Rgba<u8>, Vec<u8>> =
+                image::ImageBuffer::from_fn(300, 200, |x, y| {
+                    if ((x / 25 + y / 25) % 2) == 0 { image::Rgba([220, 40, 40, 255]) }
+                    else { image::Rgba([40, 80, 220, 255]) }
+                });
+            img.save(&png_path).expect("存探针图失败");
+        }
+        let txt_path = dir.join(format!("probe_file_{}.txt", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()));
+        std::fs::write(&txt_path, "微客AI α″ 探针文件 (收到即链路通)\n").expect("存探针文件失败");
+        let png_str = png_path.to_string_lossy().to_string();
+        let txt_str = txt_path.to_string_lossy().to_string();
+
+        let save_shot = |hwnd: HWND, name: &str| {
+            if let Ok(cap) = crate::capture::capture_window(hwnd) {
+                let (w, h) = (cap.width, cap.height);
+                let mut rgba = vec![255u8; (w as usize) * (h as usize) * 4];
+                for i in 0..(w as usize * h as usize) {
+                    rgba[i * 4] = cap.bgr[i * 3 + 2];
+                    rgba[i * 4 + 1] = cap.bgr[i * 3 + 1];
+                    rgba[i * 4 + 2] = cap.bgr[i * 3];
+                }
+                let _ = image::save_buffer(dir.join(name), &rgba, w, h, image::ColorType::Rgba8);
+            }
+        };
+
+        let cases = [
+            ("ole", "image", &png_str),
+            ("paste", "image", &png_str),
+            ("ole", "file", &txt_str),
+            ("paste", "file", &txt_str),
+        ];
+        let mut summary = Vec::new();
+        for (idx, (mode, kind, path)) in cases.iter().enumerate() {
+            std::env::set_var("WEIKEAI_MEDIA_MODE", mode);
+            // 每条前重过红线 (探针中途老板切窗 = 立即停)
+            let t = reidentify_chat_title_band(hwnd, rect.left, rect.right);
+            assert!(t.contains("文件传输"), "RED_LINE: 第{}条前会话变 '{}', 终止", idx + 1, t);
+            let t0 = Instant::now();
+            let r = if *kind == "image" {
+                crate::input::send_image(path, hwnd)
+            } else {
+                crate::input::send_file(&[path.as_str()], hwnd)
+            };
+            let ms = t0.elapsed().as_millis();
+            let line = match &r {
+                Ok(()) => format!("PROBE_RESULT #{} mode={} kind={} OK {}ms", idx + 1, mode, kind, ms),
+                Err(e) => format!("PROBE_RESULT #{} mode={} kind={} FAIL {}ms err={}", idx + 1, mode, kind, ms, e),
+            };
+            println!("{}", line);
+            summary.push(line);
+            save_shot(hwnd, &format!("probe_after_{}.png", idx + 1));
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+        }
+        println!("=== α″ 探针汇总 (存证: data/probe_assets/) ===");
+        for s in &summary { println!("{}", s); }
+    }
 }

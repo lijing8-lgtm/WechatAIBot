@@ -55,11 +55,19 @@ impl DragSource {
         ensure_ole_initialized();
         Self { files: paths, dib: None, refcount: AtomicU32::new(1) }
     }
+    /// α″ 双格式: 图片同时给 CF_HDROP (文件路径, 微信按"拖文件"处理 = 发原图,
+    ///   与老板手动拖图行为 1:1) + CF_DIB (无文件场景兜底)。
+    ///   旧版只给 CF_DIB → 微信拖放处理器优先找 CF_HDROP, 找不到才看 DIB, 偏色/拒收风险高。
     pub fn new_image(image_path: &str) -> Result<Self, String> {
         ensure_ole_initialized();
         let bytes = png_or_jpg_to_dib_bytes(image_path)?;
+        let files = if std::path::Path::new(image_path).exists() {
+            vec![image_path.to_string()]
+        } else {
+            Vec::new()
+        };
         Ok(Self {
-            files: Vec::new(),
+            files,
             dib: Some(DibBytes { bytes }),
             refcount: AtomicU32::new(1),
         })
@@ -106,9 +114,19 @@ unsafe extern "system" fn ds_get_data(this: *mut core::ffi::c_void, pformatetcin
     if fmt.tymed as u32 != TYMED_HGLOBAL.0 as u32 {
         return HRESULT(1); // E_FAIL
     }
+    // α″ 格式修正: CF_DIB 规范 = BITMAPINFOHEADER + 像素, **不含 14 字节 "BM" 文件头**。
+    //   旧版把整个 .bmp 文件塞进 CF_DIB → 微信按 DIB 解析首字段 (bfType 两字节污染
+    //   BITMAPINFOHEADER.biSize) → 解码失败/拒收 (v5.38.7 发图不成交的第二处暗伤)。
+    //   DibBytes.bytes 仍存完整 BMP (单测/调试友好), 仅在此供给路径剥头。
     let bytes_result: Result<Vec<u8>, HRESULT> = if fmt.cfFormat == CF_DIB_VAL {
         match &ds.dib {
-            Some(d) => Ok(d.bytes.clone()),
+            Some(d) => {
+                if d.bytes.len() > 14 && &d.bytes[0..2] == b"BM" {
+                    Ok(d.bytes[14..].to_vec())
+                } else {
+                    Ok(d.bytes.clone())
+                }
+            }
             None => return HRESULT(1),
         }
     } else if fmt.cfFormat == CF_HDROP_VAL {
@@ -285,6 +303,17 @@ unsafe fn alloc_hglobal_from_slice(bytes: &[u8]) -> Result<HGLOBAL, String> {
     Ok(hmem)
 }
 
+/// α″ 探针 V 供料: 标准 CF_DIB 剪贴板载荷 = BITMAPINFOHEADER + 像素 (剥 "BM" 文件头)。
+///   CF_DIB 规范不含 BMP 文件头, 带头上层解析必错位 (v5.38.7 暗伤同源修正)。
+pub fn dib_clipboard_bytes(path: &str) -> Result<Vec<u8>, String> {
+    let full = png_or_jpg_to_dib_bytes(path)?;
+    if full.len() > 14 && &full[0..2] == b"BM" {
+        Ok(full[14..].to_vec())
+    } else {
+        Ok(full)
+    }
+}
+
 fn png_or_jpg_to_dib_bytes(path: &str) -> Result<Vec<u8>, String> {
     use image::ImageReader;
     let img = ImageReader::open(path)
@@ -340,6 +369,11 @@ fn build_dropfiles(paths: &[String]) -> Result<Vec<u8>, String> {
 
 // ============ 公开 API: DoDragDrop ============
 
+/// ⚠ 已废弃 (α″ 支柱③ 根因#3): 裸调 DoDragDrop 没有真实鼠标按下/移动/释放,
+///   OLE 状态机在"按钮未按下 + 位移未过 SM_CXDRAG 阈值"时立即返回 DRAGDROP_S_CANCEL
+///   (0x00040191) — 这就是 v5.38.7 之前"OLE 拖拽从来没成功过"的全部原因。
+///   生产路径请改用 [`drag_drop_with_gesture`]。保留本函数仅作对照组 (live 探针两版对比)。
+#[deprecated(note = "裸调必被取消; 用 drag_drop_with_gesture (完整鼠标手势版)")]
 pub fn drag_drop_to_wechat(target_hwnd: HWND, data: &IDataObject) -> Result<(), String> {
     ensure_ole_initialized();
     unsafe {
@@ -349,18 +383,148 @@ pub fn drag_drop_to_wechat(target_hwnd: HWND, data: &IDataObject) -> Result<(), 
         }
         let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) * 3 / 4;
-        let _drop_pt = POINT { x: cx, y: cy };
-        crate::runtime_log::info(&format!(
-            "[ole] DoDragDrop start target_hwnd={:?} drop_pt=({}, {})", target_hwnd.0, cx, cy
-        ));
         let mut effect = DROPEFFECT_NONE;
         let hr = DoDragDrop(data, None, DROPEFFECT_COPY, &mut effect);
         crate::runtime_log::info(&format!(
-            "[ole] DoDragDrop end hr=0x{:08x} effect=0x{:x}", hr.0, effect.0
+            "[ole] (bare, deprecated) DoDragDrop end hr=0x{:08x} effect=0x{:x}", hr.0, effect.0
         ));
         if hr.is_ok() || hr.0 == 0x00040190 { Ok(()) }
-        else if hr.0 == 0x00040191 { Err("拖拽被取消 (用户/微信拒绝)".into()) }
+        else if hr.0 == 0x00040191 { Err("拖拽被取消 (裸调必然: 无鼠标手势)".into()) }
         else { Err(format!("DoDragDrop FAIL hr=0x{:08x}", hr.0)) }
+    }
+}
+
+/// α″ 支柱③ 探针 O: **完整鼠标手势**的 OLE 拖拽 (修复根因#3)。
+///
+/// 时序 (经典程序化拖拽配方):
+///   1) 光标移到微信聊天区上方起点 → mouse_event LEFTDOWN (真实左键按下)
+///   2) 隔离线程 STA COM 里调 DoDragDrop (阻塞模态循环, 自己跟踪光标下目标)
+///   3) 控制线程: 先横移 (阈值+15px) 越过 SM_CXDRAG 激活拖拽, 再分步下移到落点
+///      (输入框中心, 与 watcher 同款 right-100/bottom-100 规则) → 停顿 → LEFTUP
+///   4) DoDragDrop 返回 effect; 只有 DROPEFFECT_COPY 才算微信 IDropTarget::Drop 接单
+///
+/// 安全性: 全程零键盘、零剪贴板锁; 抢焦点/鼠标在老板 9/10 拍板允许范围内。
+pub fn drag_drop_with_gesture(target_hwnd: HWND, data: &IDataObject) -> Result<(), String> {
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        mouse_event, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, GetWindowRect, SetCursorPos, SM_CXDRAG, SM_CYDRAG,
+    };
+
+    // 1) 几何: 起点 = 聊天区上部, 落点 = 输入框中心 (屏幕坐标)
+    let (start, drop_pt, thresh) = unsafe {
+        let mut wr = RECT::default();
+        GetWindowRect(target_hwnd, &mut wr).map_err(|_| "GetWindowRect FAIL".to_string())?;
+        if wr.right - wr.left < 200 || wr.bottom - wr.top < 200 {
+            return Err(format!("微信窗口几何异常: {:?}", (wr.right - wr.left, wr.bottom - wr.top)));
+        }
+        let drop = POINT { x: wr.right - 100, y: wr.bottom - 100 };
+        let thresh = GetSystemMetrics(SM_CXDRAG).max(GetSystemMetrics(SM_CYDRAG)).max(4) + 15;
+        let start = POINT { x: drop.x, y: (wr.top + 120).max(drop.y - 300) };
+        (start, drop, thresh)
+    };
+    crate::runtime_log::info(&format!(
+        "[ole] gesture start=({},{}) drop=({},{}) thresh={}",
+        start.x, start.y, drop_pt.x, drop_pt.y, thresh
+    ));
+
+    // 2) 真实左键按下 (DoDragDrop 状态机入场券)
+    unsafe {
+        if SetCursorPos(start.x, start.y).is_err() {
+            return Err(format!("SetCursorPos 起点失败 ({},{})", start.x, start.y));
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    unsafe { mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0) };
+    std::thread::sleep(std::time::Duration::from_millis(40));
+
+    // 3) DoDragDrop 在隔离线程阻塞 (它需要消息循环跟踪拖拽); 主线程负责移动+释放
+    let (tx, rx) = std::sync::mpsc::channel::<(i32, i32)>(); // (hr.0, effect.0)
+    // COM 指针非 Send: 以裸指针 isize 过线程边界, 先 AddRef 一份引用,
+    // 线程内 IDataObject::from_raw 接管并在 drop 时 Release (引用计数守恒)
+    let data_ptr = SendIface(unsafe {
+        // windows-core 0.58 未暴露 AddRef 方法 → 直接走 IUnknown vtable
+        (<IDataObject as Interface>::vtable(data).base__.AddRef)(<IDataObject as Interface>::as_raw(data))
+            as isize
+    });
+    struct SendIface(isize);
+    unsafe impl Send for SendIface {}
+    let drag_thread = std::thread::Builder::new()
+        .name("ole-drag".into())
+        .spawn(move || {
+            let data2: IDataObject = unsafe { IDataObject::from_raw(data_ptr.0 as *mut _) };
+            // STA: DoDragDrop 要求 OLE 初始化; 本线程自行 CoInitializeEx
+            let hr_init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let owned_com = hr_init.is_ok();
+            let mut effect = DROPEFFECT_NONE;
+            let hr = unsafe { DoDragDrop(&data2, None, DROPEFFECT_COPY, &mut effect) };
+            if owned_com {
+                unsafe { CoUninitialize() };
+            }
+            let _ = tx.send((hr.0, effect.0 as i32));
+        });
+    if drag_thread.is_err() {
+        unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
+        return Err("拖拽线程创建失败".into());
+    }
+    let drag_thread = drag_thread.unwrap();
+
+    let gesture = (|| -> Result<(), String> {
+        std::thread::sleep(std::time::Duration::from_millis(80)); // 等 DoDragDrop 进模态循环
+        // 3a) 越过拖拽阈值 → OLE 进入拖拽态 (向光标下窗口发 DragEnter)
+        if unsafe { SetCursorPos(start.x + thresh, start.y) }.is_err() {
+            return Err("阈值移动 SetCursorPos 失败".into());
+        }
+        // 3b) 分 8 步移到落点 (让 DragOver 逐窗跟踪, 每步 30ms)
+        for i in 1..=8 {
+            let t = i as f64 / 8.0;
+            let x = start.x + thresh + ((drop_pt.x - start.x - thresh) as f64 * t).round() as i32;
+            let y = (start.y as f64 + (drop_pt.y - start.y) as f64 * t).round() as i32;
+            if unsafe { SetCursorPos(x, y) }.is_err() {
+                return Err(format!("中途 SetCursorPos 失败 ({},{})", x, y));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        Ok(())
+    })();
+
+    // 4) 无论移动是否全成功, 必须释放左键, 否则系统卡在按下态
+    std::thread::sleep(std::time::Duration::from_millis(150)); // 落点停顿, GiveFeedback/Drop 落地
+    unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
+    if let Err(e) = gesture {
+        let _ = drag_thread.join();
+        return Err(e);
+    }
+
+    // 5) 等结果 (拖拽循环应在 LEFTUP 后立即返回; 2s 保护)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+    let (hr0, effect0) = loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(v) => break v,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("拖拽线程异常退出".into())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("DoDragDrop 未在 LEFTUP 后 2s 内返回 (疑似微信未接拖拽)".into());
+                }
+            }
+        }
+    };
+    crate::runtime_log::info(&format!(
+        "[ole] gesture end hr=0x{:08x} effect=0x{:x} (COPY=0x1)", hr0, effect0
+    ));
+    // S_OK(0) 且 effect==DROPEFFECT_COPY → Drop 被接受
+    if hr0 == 0 && effect0 == DROPEFFECT_COPY.0 as i32 {
+        Ok(())
+    } else if hr0 == 0x00040191 {
+        Err("微信取消了拖拽 (DragLeave: 落点不接受此数据)".into())
+    } else {
+        Err(format!("拖拽未成交 hr=0x{:08x} effect=0x{:x}", hr0, effect0))
     }
 }
 

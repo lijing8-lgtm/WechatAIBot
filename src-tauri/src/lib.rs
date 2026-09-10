@@ -53,6 +53,7 @@ pub mod core_trigger;   // v5.4.4 老板 8/29 13:13+ 铁令: 文件名去 wasapi
 pub use core_trigger as event_source;   // 对外别名 (核心机密保护)
 mod watcher;          // v5.2 Phase 3
 mod taskbar_actuator;  // v3.1.2 老板 8/28 12:25+ 拍板: 纯鼠标点击, 无后台程序干预 (模板匹配 + click_at)
+mod uia_send;          // α″ 支柱③: UIA 点微信「发送」按钮 (媒体路径消灭全局 Enter)
 mod ime;
 pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
