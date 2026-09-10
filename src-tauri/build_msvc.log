@@ -406,12 +406,12 @@ warning: fields `id`, `source`, and `created_at` are never read
    = note: `HistoryItem` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
 
 warning: method `recent` is never used
-   --> src\history_store.rs:374:12
+   --> src\history_store.rs:376:12
     |
  42 | impl HistoryStore {
     | ----------------- method in this implementation
 ...
-374 |     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
+376 |     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
     |            ^^^^^^
 
 warning: function `paste_and_send` is never used
@@ -585,21 +585,21 @@ warning: function `record_dedup_skip` is never used
     |        ^^^^^^^^^^^^^^^^^
 
 warning: methods `history_snapshot` and `clear_history` are never used
-   --> src\status.rs:157:12
+   --> src\status.rs:155:12
     |
- 97 | impl StatusBus {
+ 95 | impl StatusBus {
     | -------------- methods in this implementation
 ...
-157 |     pub fn history_snapshot(&self) -> Vec<BotStatusEvent> {
+155 |     pub fn history_snapshot(&self) -> Vec<BotStatusEvent> {
     |            ^^^^^^^^^^^^^^^^
 ...
-162 |     pub fn clear_history(&self) {
+160 |     pub fn clear_history(&self) {
     |            ^^^^^^^^^^^^^
 
 warning: function `now_unix` is never used
-   --> src\status.rs:167:4
+   --> src\status.rs:165:4
     |
-167 | fn now_unix() -> i64 {
+165 | fn now_unix() -> i64 {
     |    ^^^^^^^^
 
 warning: enum `TriggerMode` is never used
@@ -685,9 +685,9 @@ help: consider changing the field to be of unit type to suppress this warning wh
     |
 
 warning: function `read_config_bool` is never used
-    --> src\watcher.rs:1876:4
+    --> src\watcher.rs:1846:4
      |
-1876 | fn read_config_bool(key: &str) -> Option<bool> {
+1846 | fn read_config_bool(key: &str) -> Option<bool> {
      |    ^^^^^^^^^^^^^^^^
 
 warning: constant `CLICK_DELAY_MS` is never used
@@ -814,4 +814,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 111 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 30 suggestions)
-    Finished `release` profile [optimized] target(s) in 15m 48s
+    Finished `release` profile [optimized] target(s) in 10m 04s
