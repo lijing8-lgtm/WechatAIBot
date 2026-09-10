@@ -1,10 +1,10 @@
 ﻿{
-    "p95_ms":  2079,
+    "p95_ms":  4672,
     "hangs":  0,
-    "mem_grow_mb":  0.7,
+    "mem_grow_mb":  0,
     "watchdogs":  0,
     "verdict":  "PASS",
-    "report":  "D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\tests\\soak\\soak-report-20260907-065818.md",
-    "total":  399,
-    "replied":  399
+    "report":  "D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\tests\\soak\\soak-report-20260909-105024.md",
+    "total":  82,
+    "replied":  82
 }
