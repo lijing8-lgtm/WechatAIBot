@@ -737,6 +737,35 @@ pub fn read_config_endpoint() -> Option<String> {
     Some(b64_dec(DEFAULT_AI_ENDPOINT_B64))
 }
 
+/// v5.38.6b (老板 9/10 拍板): 回声闸命中后"换个说法"而不是拦截 — 老板实锤"发任何信息都不回复",
+///   沉默比复读更糟。独立小请求 (纯文本, 无 KB 无图), 12s 短超时 (换说法不值得吃 45s 预算);
+///   失败/超时返回 Err, 调用方 (watcher 回声闸) 放行原回复。
+pub fn rewrite_variant(text: &str) -> Result<String, String> {
+    let system = "你是微信聊天助手。把下面这句话换一种说法: 意思完全一样, 口吻像真人随手打字, \
+        长度相近, 不用句号, 不加引号, 不解释。只输出换说法后的那一句。".to_string();
+    let user = text.to_string();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let spawned = std::thread::Builder::new().name("echo-rewrite".into()).spawn(move || {
+        let req = AiRequest {
+            query: user,
+            kb_answer: None,
+            persona: system,
+            chat_id: "echo_rewrite".into(),
+            reply_style: "warm".into(),
+            ai_name: "小智".into(),
+            images: vec![],
+        };
+        let _ = tx.send(AI_CLIENT.ai_call_media(req).map(|r| r.text.trim().to_string()));
+    });
+    match spawned {
+        Ok(_) => match rx.recv_timeout(std::time::Duration::from_secs(12)) {
+            Ok(r) => r,
+            Err(_) => Err("rewrite 12s 硬超时".into()),
+        },
+        Err(e) => Err(format!("spawn: {}", e)),
+    }
+}
+
 pub static AI_CLIENT: once_cell::sync::Lazy<AiClient> =
     once_cell::sync::Lazy::new(|| {
         let c = AiClient::new();

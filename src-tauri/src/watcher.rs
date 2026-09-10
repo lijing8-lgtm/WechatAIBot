@@ -1559,32 +1559,39 @@ fn process_one_round(
             STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截发送 (防止回复错人)".to_string());
             return Err("会话已切走, 已拦截发送".to_string());
         }
-        // v5.38.6 (老板 9/10 目标①): 回声闸 — 客户连发多条时 AI 每条独立生成同款回复,
-        //   李女士 3 分钟连收 3 条一模一样的"在的 有啥事说哈" (P11-B 零冷却的副作用)。
-        //   不动拍板的队列层 (每条必回), 只加发送层纪律: 同一联系人对同一句话 5 分钟内不说第二遍。
-        //   拆条气泡互不相同不受影响; 5 分钟后同内容正常放行 (真人隔一阵再说"在的"也正常)。
-        //   查询失败 → 放行 (每条必回优先, 宁可复读不可沉默)。
+        // v5.38.6b (老板 9/10 两次拍板): 回声闸 = **换个说法回, 不是拦截**。
+        //   v1 跳过版实锤: 客户连发"在吗", KB 直答每次同款 8 字 → 第 2 条起全被闸 → "发任何信息都不回复"。
+        //   沉默比复读更糟。现在: 命中后调 rewrite_variant 换说法 (最多 2 次), 仍相同才放行原回复。
         let recent_bubbles = crate::history_store::HISTORY
             .load_recent_sent_bubbles_since(&chat_title, 300)
             .unwrap_or_default();
-        if crate::history_store::HistoryStore::is_echo(&recent_bubbles, bubble) {
-            crate::runtime_log::warn(&format!(
-                "[watcher] 步骤9 回声闸: 气泡 {}/{} 与 5 分钟内已发内容完全相同, 跳过 (防复读)",
-                i + 1,
-                bubbles.len()
-            ));
-            crate::stats::record_dedup_skip();
-            STATUS.publish(
-                BotStage::Skipped,
-                chat_title.clone(),
-                "与刚发过的内容相同, 已合并不再重复".to_string(),
-            );
-            continue;
+        let mut bubble = bubble.clone();
+        if crate::history_store::HistoryStore::is_echo(&recent_bubbles, &bubble) {
+            for attempt in 1..=2 {
+                match crate::ai::rewrite_variant(&bubble) {
+                    Ok(v) if !v.is_empty() && v != bubble && !crate::history_store::HistoryStore::is_echo(&recent_bubbles, &v) => {
+                        crate::runtime_log::warn(&format!(
+                            "[watcher] 步骤9 回声闸: 换说法 (第{}次) '{}' → '{}'",
+                            attempt, bubble, v
+                        ));
+                        bubble = v;
+                        break;
+                    }
+                    other => {
+                        crate::runtime_log::warn(&format!(
+                            "[watcher] 步骤9 回声闸: 换说法第{}次未果 ({:?}), {}",
+                            attempt,
+                            other.as_ref().map(|s| s.chars().take(20).collect::<String>()),
+                            if attempt == 1 { "再试一次" } else { "放行原回复 (宁可复读不可沉默)" }
+                        ));
+                    }
+                }
+            }
         }
         // v5.31 P1-4 重试逻辑抽成 send_with_retry (A27 拆条后每条气泡都要走一遍)
-        send_with_retry(hwnd, bubble)?;
+        send_with_retry(hwnd, &bubble)?;
         // A27: 逐气泡登记 (回环加固 — OCR 下轮读到任一条都能被防线 2 剔除)
-        if let Err(e) = crate::history_store::HISTORY.save_sent_bubble(&chat_title, bubble) {
+        if let Err(e) = crate::history_store::HISTORY.save_sent_bubble(&chat_title, &bubble) {
             crate::runtime_log::warn(&format!("[watcher] 步骤9: save_sent_bubble 失败 (不影响发送): {}", e));
         }
         crate::runtime_log::info(&format!(
