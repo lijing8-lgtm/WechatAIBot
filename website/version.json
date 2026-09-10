@@ -1,6 +1,7 @@
 {
-  "version": "5.6.1",
-  "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.6.1-setup.zip",
-  "changelog": "v5.6.1 安全与稳定升级：回复发出前会再核对一次当前聊天窗口，如果期间您手动切到了别的会话，会自动拦下这条回复（防止把 A 家的话误发给 B 家），拦截会在动态里可见；手动从素材库直发文件也改为只允许发「发送库」里登记过的资料，学习资料绝无可能误发客户。学习资料智能提取修复：资料很长导致输出被截断时，以前会整块失败，现在能保住已识别出的内容。推荐系统、额度口径、人设与 v5.6.0 一致，另含十余项内部测试与稳定性修复。",
-  "sha256": "60b13a1858c57f79c4f7521ff6a7a43ff65a08ba1a8c5a1830aed52fba4d57a2"
+    "version":  "5.7.3",
+    "url":  "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.3-setup.zip",
+    "sha256":  "700a6160037b715bbd081d2d4dd69678f40c98fe9e321d9d462eb39f01f53965",
+    "changelog":  "v5.7.3 更新：新增官方表情回复，客服消息可自然带表情、更有人情味；回复节奏默认更干脆；界面更简洁；多项稳定性优化。",
+    "mandatory":  false
 }

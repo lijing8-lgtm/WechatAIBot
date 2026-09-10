@@ -474,18 +474,6 @@ warning: function `media_get` is never used
 547 | pub fn media_get(source_ref: &str) -> Option<MediaItem> {
     |        ^^^^^^^^^
 
-warning: function `sticker_rel_path_by_name` is never used
-   --> src\media.rs:789:8
-    |
-789 | pub fn sticker_rel_path_by_name(name: &str) -> Option<String> {
-    |        ^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: function `sticker_prompt_block` is never used
-   --> src\media.rs:804:8
-    |
-804 | pub fn sticker_prompt_block() -> Option<String> {
-    |        ^^^^^^^^^^^^^^^^^^^^
-
 warning: function `find_voice_icon` is never used
   --> src\pipeline.rs:10:8
    |
@@ -813,5 +801,5 @@ help: use `let _ = ...` to ignore the resulting value
 118 |         let _ = DeleteDC(mem_dc);
     |         +++++++
 
-warning: `wechat-ai-bot` (lib) generated 111 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 30 suggestions)
-    Finished `release` profile [optimized] target(s) in 10m 04s
+warning: `wechat-ai-bot` (lib) generated 109 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 30 suggestions)
+    Finished `release` profile [optimized] target(s) in 10m 51s
