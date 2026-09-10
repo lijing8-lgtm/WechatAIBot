@@ -459,7 +459,14 @@ impl HistoryStore {
         std::fs::create_dir_all(&dir).map_err(|e| format!("创建 exports 目录失败: {}", e))?;
         // 9/9: 文件名加毫秒 — 秒级时间戳下同秒两次导出 (含并行单测) 会同名互覆,
         //   实锤过测试竞态 (读到对方/半截文件), 生产上双击导出同样会踩
-        let file_name = format!("history_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S%3f"));
+        // 9/10 补: 毫秒仍会撞 (9/10 单测实锤 left=2/right=1 — 两个并行测试同毫秒导出,
+        //   一个读到了另一个的文件) → 再加进程内自增序号, 彻底消掉同名窗口
+        static EXPORT_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let file_name = format!(
+            "history_{}_{}.csv",
+            chrono::Local::now().format("%Y%m%d_%H%M%S%3f"),
+            EXPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = dir.join(file_name);
 
         let conn = self.connect()?;

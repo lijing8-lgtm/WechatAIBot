@@ -28,9 +28,8 @@ const MAX_REPLY_CHARS: usize = 300;
 /// dead-loop 窗口 (对标 alpha9 L33)
 const DEAD_LOOP_WINDOW: usize = 10;
 
-// 表情包拟人回复 (老板 9/8 拍板): 预算制 — 进程内计数取模, 每 10 条回复最多 1 条带表情包
-const STICKER_INTERVAL: u32 = 10;
-static STICKER_BUDGET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+// 表情包功能已于 9/10 老板拍板删除 (1x1 占位图 + 学习库禁发 → 功能本身站不住);
+//   原预算制常量 (STICKER_INTERVAL/STICKER_BUDGET) 随功能一起去掉。
 
 // ============================================================================
 // A45 (老板 9/5 反馈"卡在AI正在思考回复"): 卡死诊断 + 看门狗
@@ -95,33 +94,48 @@ fn strip_need_boss(text: &str) -> (String, bool) {
     (clean, true)
 }
 
-/// 表情包拟人回复 (老板 9/8 拍板): 剥离 AI 回复中的独立 [表情]文件名 行 (防标记穿帮给客户);
-/// 取第一个标记的文件名, 其余标记行一并剥掉。返回 (干净文本, Option<文件名>)
+/// [表情]文件名 标记剥离 (老板 9/8 拍板; 9/10 真机事故加固)。
+///   目标只有一个: **内部标记绝不穿帮到客户窗口**。名字要不要用是次要的, 剥干净是硬要求。
+///   ⚠ 9/10 真机事故: 旧实现只认"整行以 [表情] 开头", 而 LLM 这次写的是**行内**形态
+///     "哈哈 过奖了 有啥想了解的随时说 [表情]微笑招手猫.png" (history.db 铁证)
+///     → 没剥掉 → 客户收到文字气泡 "[表情]微笑招手猫.png"。
+///   这和 9/9 修过的 extract_media_refs (内联标记) 是同一个 bug 类: 那处修了, 这处漏了。
+///   现在: 标记出现在任何位置都剥; 取第一个非空文件名; 剥完归一行内空格。
 fn strip_sticker_marker(text: &str) -> (String, Option<String>) {
+    const MARK: &str = "[表情]";
     let mut name: Option<String> = None;
-    let mut clean_lines: Vec<&str> = Vec::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if let Some(rest) = t.strip_prefix("[表情]") {
-            let n = rest.trim();
-            if !n.is_empty() {
-                if name.is_none() { name = Some(n.to_string()); }
-                continue;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(MARK) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + MARK.len()..];
+        // 标记之后的整行都是"文件名" (到行尾为止) — 一并吃掉, 不留残渣
+        match after.find('\n') {
+            Some(j) => {
+                let n = after[..j].trim();
+                if !n.is_empty() && name.is_none() {
+                    name = Some(n.to_string());
+                }
+                out.push('\n');
+                rest = &after[j + 1..];
+            }
+            None => {
+                let n = after.trim();
+                if !n.is_empty() && name.is_none() {
+                    name = Some(n.to_string());
+                }
+                rest = "";
             }
         }
-        clean_lines.push(line);
     }
-    (clean_lines.join("\n").trim().to_string(), name)
-}
-
-/// 9/9 P0 修复: sticker_attach 此前构造后从未挂回 result.reply → 表情包永不发送 (功能瘫痪)。
-/// 追加为独立末行 — extract_media_refs (watcher 步骤9) 只认整行标记, 行内拼接会穿帮给客户;
-/// history/回环比对/dead_loop 仍用干净文本, 内部标记只进发送链路。
-fn append_sticker_marker(clean_reply: &str, attach: &Option<String>) -> String {
-    match attach {
-        Some(mark) if !mark.trim().is_empty() => format!("{}\n{}", clean_reply, mark),
-        _ => clean_reply.to_string(),
-    }
+    out.push_str(rest);
+    let cleaned = out
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (cleaned.trim().to_string(), name)
 }
 
 /// 通知真人老板需要介入: 系统 Toast + 前端事件 (多端同步, 老板手机上直接回复)
@@ -680,41 +694,21 @@ impl ReplyPipeline {
         if need_boss {
             notify_boss_needed(chat_title, &user_text.chars().take(40).collect::<String>(), "ai_mark");
         }
-        // 5.5 表情包标记处理 (老板 9/8 拍板): 先剥离 [表情] 标记 — 历史记录/后续 dedup
-        //   一律用剥离后的干净文本; 预算+开关+库存三关都过 → 稍后把 [SEND_IMAGE] 标记
-        //   挂回 result.reply, 由既有发送链路 (watcher 步骤9.5) 在文字气泡之后补发。
-        //   A9 铁令: 文字回复永远先发、表情包后补; 任何失败只 log, 绝不 block 文字回复。
-        use std::sync::atomic::Ordering as AtomicOrdering;
-        let budget_slot = STICKER_BUDGET.fetch_add(1, AtomicOrdering::Relaxed) % STICKER_INTERVAL == 0;
+        // 5.5 表情包: 老板 9/10 拍板 **删除该功能** — 标记只剥不发。
+        //   三条理由: ① 老板上传的"表情包"真身是 1x1 占位 png (70 字节), 发出去就是坏图;
+        //            ② 它在学习库, 而"学习库素材绝不进客户窗口"是 9/4 拍板的双库铁律, 这个功能自己就站不住;
+        //            ③ 客户要的是图片/文件/报价单, 不需要表情。
+        //   剥离动作必须保留: 万一模型再写出标记 (历史 persona 里可能残留), 也绝不穿帮到客户窗口。
         let (reply_text, sticker_name) = strip_sticker_marker(&reply_text);
-        let mut sticker_attach: Option<String> = None;
         if let Some(name) = sticker_name {
-            if reply_text.trim().is_empty() {
-                crate::runtime_log::warn("[pipeline] 步骤5.5: 剥离 [表情] 后正文为空, 放弃表情包 (不发)");
-            } else if !budget_slot {
-                crate::runtime_log::info(&format!(
-                    "[pipeline] 步骤5.5: 表情包 '{}' 超出预算 (每{}条回复最多1张), 只剥离不发送",
-                    name, STICKER_INTERVAL
-                ));
-            } else if !crate::media::sticker_enabled() {
-                crate::runtime_log::info("[pipeline] 步骤5.5: 表情包开关未开启, 只剥离不发送");
-            } else {
-                match crate::media::sticker_rel_path_by_name(&name) {
-                    Some(rel) => {
-                        crate::runtime_log::info(&format!("[pipeline] 步骤5.5: 本轮配发表情包 '{}'", name));
-                        sticker_attach = Some(format!("[SEND_IMAGE:{}]", rel));
-                    }
-                    None => {
-                        crate::runtime_log::warn(&format!(
-                            "[pipeline] 步骤5.5: 表情包 '{}' 不在素材库, 只剥离不发送", name
-                        ));
-                    }
-                }
-            }
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 步骤5.5: 表情包功能已删除 → 只剥离标记, 不发送 (标记名 '{}')",
+                name
+            ));
         }
         crate::runtime_log::info(&format!("[pipeline] 步骤5: 截断后 {} 字符", reply_text.chars().count()));
 
-        result.reply = Some(append_sticker_marker(&reply_text, &sticker_attach));
+        result.reply = Some(reply_text.clone());
         result.confidence = 0.8;
         result.latency_ms = sw.elapsed().as_millis() as u64;
 
@@ -1028,7 +1022,13 @@ fn kb_reason_name(ctx: &KbContext) -> String {
 ///   算法: 基于 MediaItem.kb_q 包含匹配, 取最高命中数
 ///   命中则用 send_image/send_file 发送
 fn try_match_and_send_asset(chat_title: &str, user_text: &str) -> Option<String> {
-    let items = crate::media::media_list();
+    // 9/10 老板拍板删除表情包功能 → 匹配池里排除 kind=sticker:
+    //   学习库里的那个 sticker 是 1x1 占位图, 既不该参与"客户要资料"的匹配,
+    //   也不该因为匹配成功而出现在发送链路上 (末闸 is_sendable_ref 也已收紧为拦截)。
+    let items: Vec<crate::media::MediaItem> = crate::media::media_list()
+        .into_iter()
+        .filter(|i| i.kind != "sticker")
+        .collect();
     crate::runtime_log::warn(&format!("[p4] 素材索引 {} 项", items.len()));
     if items.is_empty() { return None; }
 
@@ -1208,17 +1208,25 @@ mod tests {
         assert_eq!(name3.as_deref(), Some("x.png"));
     }
 
-    // 9/9 P0 回归: append_sticker_marker 必须产出 extract_media_refs 能解析的独立末行
+    // 9/10 真机事故回归: LLM 把标记写在**行内** → 客户收到文字气泡 "[表情]微笑招手猫.png"
+    //   (history.db: BOT "哈哈 过奖了 有啥想了解的随时说 [表情]微笑招手猫.png")。
+    //   这条守住的是"内部标记绝不穿帮" — 任何位置出现都必须剥干净。
     #[test]
-    fn test_append_sticker_marker() {
-        let attached = append_sticker_marker("哈哈 太逗了", &Some("[SEND_IMAGE:data/media/stickers/x.png]".into()));
-        let (clean, refs) = crate::ai::extract_media_refs(&attached);
-        assert_eq!(clean, "哈哈 太逗了", "标记剥离后正文无损");
-        assert_eq!(refs, vec!["data/media/stickers/x.png".to_string()]);
-        // 无附件原样
-        assert_eq!(append_sticker_marker("普通回复", &None), "普通回复");
-        // 空串标记防误伤
-        assert_eq!(append_sticker_marker("普通回复", &Some(String::new())), "普通回复");
+    fn test_strip_sticker_marker_inline_never_leaks() {
+        let (clean, name) = strip_sticker_marker("哈哈 过奖了 有啥想了解的随时说 [表情]微笑招手猫.png");
+        assert_eq!(clean, "哈哈 过奖了 有啥想了解的随时说");
+        assert_eq!(name.as_deref(), Some("微笑招手猫.png"));
+        assert!(!clean.contains("[表情]"), "标记必须剥干净: {:?}", clean);
+        assert!(!clean.contains(".png"), "文件名不能留在正文: {:?}", clean);
+        // 行内 + 行尾标记混合
+        let (clean2, name2) = strip_sticker_marker("正文一句 [表情]a.gif\n第二句 [表情]b.png");
+        assert_eq!(clean2, "正文一句\n第二句");
+        assert_eq!(name2.as_deref(), Some("a.gif"), "取第一个");
+        assert!(!clean2.contains("[表情]") && !clean2.contains(".gif"));
+        // 标记后面没名字 → 只剥标记, 不吞正文
+        let (clean3, name3) = strip_sticker_marker("说完了 [表情]");
+        assert_eq!(clean3, "说完了");
+        assert!(name3.is_none());
     }
 
     #[test]

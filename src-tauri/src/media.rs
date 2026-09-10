@@ -525,13 +525,12 @@ pub fn media_send_suggest_desc(source_ref: &str) -> Result<String, String> {
 /// A33 发送末闸: watcher 步骤9.5 发送前强制校验 — 相对路径必须是发送库在册素材。
 /// 学习库 data/media/ 的任何路径在这里都过不去 (物理隔绝的最后一道)。
 pub fn is_sendable_ref(rel: &str) -> bool {
-    // 表情包放行 (老板 9/8 拍板): 仅放行 stickers/ 子目录下在册的 kind=sticker 条目;
-    // A33 双库铁律不变 — 其它一切学习库路径 (资料/图片) 仍然一律拦截
-    if rel.starts_with("data/media/stickers/") && !rel.contains("..") {
-        let idx = MEDIA_INDEX.read();
-        return idx.items.iter().any(|i| {
-            i.kind == "sticker" && i.source_ref.splitn(2, ':').nth(1) == Some(rel)
-        });
+    // 9/10 老板拍板删除表情包功能 → 撤掉原来对 data/media/stickers/ 的放行例外。
+    //   原因: 那个"表情包"是 1x1 占位 png (70 字节), 且在**学习库**下 ——
+    //   放行它等于给"学习库素材绝不进客户窗口"这条 9/4 铁律开了个口子。
+    //   现在 stickers/ 与其它学习库路径一样: 一律拦截。
+    if rel.starts_with("data/media/stickers/") {
+        return false;
     }
     if !rel.starts_with(SEND_ROOT) {
         return false;

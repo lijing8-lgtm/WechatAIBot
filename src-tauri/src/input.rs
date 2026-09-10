@@ -22,6 +22,7 @@ extern "system" {
 }
 // 批 D4 v2: SetCursorPos 在 WindowsAndMessaging (不是 KeyboardAndMouse), 跟 user32 SetCursorPos 一致
 use windows::Win32::UI::WindowsAndMessaging::{SetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowTextW, GetWindowThreadProcessId, WindowFromPoint, GA_ROOT};
 // v5.38.5 (老板 9/9 拍板 P0-1): 素材发送前台闸 — paste 前核验微信仍在前台;
 //   旧缺口: 文字气泡与素材间隔数十秒, 期间老板 Alt+Tab 回 ZCode, Ctrl+V 把几 MB CF_BITMAP
 //   灌进当时的前台窗口 (实测 ZCode 卡死根因), 后随 Enter 还替老板提交消息
@@ -191,9 +192,95 @@ fn guard_expected_foreground() -> Result<(), String> {
     }
 }
 
+/// v5.38.9 P0 (老板 9/10 真机: 发图/发文字过程中 ZCode 与千牛同时卡死) —
+///   **键盘注入的闸必须 fail-closed**, 下面这条是查证结果:
+///   `set_expected_foreground` 全仓只有 taskbar_actuator 一处调用 → 发送链路上 EXPECTED_HWND
+///   恒为 0 → 旧 guard 直接放行。也就是说 v5.38.6 加的"全局按键前台闸"**从来没在发送链路上生效过**
+///   (注释里"未登记就放行, 零回归"对点击是合理的, 对 Ctrl+V/Enter 等于没有闸)。
+///   而 watcher 发送链是: 步骤3 点输入框 → 步骤4 TSF 注入(实测 ~1.2s) → 不行再剪贴板+Ctrl+V
+///   → 步骤6 **无条件全局 Enter**。这一段之间没有任何前台复核, 老板 Alt+Tab 的瞬间,
+///   按键就灌进了当时的前台窗口(编译器/千牛这类 CEF 程序被灌粘贴 = 卡死)。
+///   现在: Ctrl+V / Enter 必须"本轮已登记、且登记的就是当前前台", 否则一律拒绝, 并记名拒绝对象。
+fn guard_expected_foreground_strict() -> Result<(), String> {
+    if TASKBAR_CLICK_BYPASS.with(|c| c.get()) {
+        return Ok(());
+    }
+    let want = EXPECTED_HWND.load(std::sync::atomic::Ordering::Relaxed);
+    if want == 0 {
+        return Err(
+            "全局按键被拒: 本轮未登记前台窗口 (发送链路必须先 arm, 否则不知道按键该进哪个程序)"
+                .to_string(),
+        );
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_invalid() && fg.0 as usize == want {
+        return Ok(());
+    }
+    Err(format!(
+        "全局按键被拒: 前台已切走 → 拒绝把按键灌进 {} (期望 hwnd=0x{:x})",
+        foreground_desc(fg),
+        want
+    ))
+}
+
+/// 前台窗口的可读描述 (进程名 + pid + 标题头) — 出事故时要能一眼看出"键差点灌给了谁"
+fn foreground_desc(hwnd: HWND) -> String {
+    if hwnd.is_invalid() {
+        return "无前台窗口".to_string();
+    }
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+    let title: String = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let name = crate::watcher::get_process_name(pid);
+    format!(
+        "{} (pid={}, hwnd=0x{:x}, 标题={})",
+        if name.is_empty() { "?".to_string() } else { name },
+        pid,
+        hwnd.0 as usize,
+        title.chars().take(20).collect::<String>()
+    )
+}
+
+/// 本轮"按键允许进哪个窗口"的作用域登记 (RAII)。
+///   为什么必须是作用域而不是一次性设置: 登记完就必须在结束时还原, 否则一轮发送结束后
+///   这个值还挂着, 后续任何注入都会被拿去和过期 hwnd 比对 —— 要么误拒合法发送,
+///   要么在窗口重建后比对上另一个窗口。作用域让它天然只能覆盖"正在发送的这一段"。
+pub struct ForegroundScope {
+    prev: usize,
+}
+
+impl ForegroundScope {
+    /// 显式登记 (发送链路用: 调用点已知微信 hwnd)
+    pub fn arm(hwnd: HWND) -> Self {
+        let prev = EXPECTED_HWND.swap(hwnd.0 as usize, std::sync::atomic::Ordering::Relaxed);
+        ForegroundScope { prev }
+    }
+
+    /// 以"某个屏幕坐标所在的顶层窗口"登记 (坐标驱动的手势用: 语音转文字要右键声波图标,
+    ///   它没有 hwnd 参数, 但"图标在谁的窗口里"就是按键该去的地方)
+    pub fn arm_at_point(x: i32, y: i32) -> Result<Self, String> {
+        let pt = windows::Win32::Foundation::POINT { x, y };
+        let hit = unsafe { WindowFromPoint(pt) };
+        if hit.is_invalid() {
+            return Err(format!("坐标 ({},{}) 处没有窗口 (无法确定按键该进哪里)", x, y));
+        }
+        let root = unsafe { GetAncestor(hit, GA_ROOT) };
+        let root = if root.is_invalid() { hit } else { root };
+        Ok(ForegroundScope::arm(root))
+    }
+}
+
+impl Drop for ForegroundScope {
+    fn drop(&mut self) {
+        EXPECTED_HWND.store(self.prev, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 // 2) 真实键盘 Ctrl+V 粘贴 (SendInput)
 pub fn send_paste() -> Result<u32, String> {
-    guard_expected_foreground()?; // v5.38.6: 原语级前台闸 (老板切窗瞬间拒发, 根治灌 ZCode)
+    guard_expected_foreground_strict()?; // v5.38.9 P0: 严格闸 — 未登记/前台已切走一律拒发
     unsafe {
         let mut inputs: [INPUT; 4] = std::mem::zeroed();
         // Ctrl down
@@ -234,7 +321,7 @@ pub fn send_paste() -> Result<u32, String> {
 
 // 3) 真实键盘 Enter
 pub fn send_enter() -> Result<u32, String> {
-    guard_expected_foreground()?; // v5.38.6: Enter 是全局最危险注入, 同闸
+    guard_expected_foreground_strict()?; // v5.38.9 P0: Enter 是全局最危险注入, 同严格闸
     unsafe {
         let mut inputs: [INPUT; 2] = std::mem::zeroed();
         inputs[0].r#type = INPUT_KEYBOARD;
@@ -260,6 +347,8 @@ pub fn send_enter() -> Result<u32, String> {
 // 一站式: 写剪贴板 + Ctrl+V + Enter
 // v5.38.3 (老板 9/9 拍板): 加 hwnd 参数, OpenClipboard 用真实 hwnd
 pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
+    // v5.38.9: 登记"这一轮的按键只能进这个窗口" — 否则下面的 Ctrl+V/Enter 会被严格闸拒绝
+    let _fg = ForegroundScope::arm(hwnd);
     set_clipboard_text(text, hwnd)?;
     std::thread::sleep(std::time::Duration::from_millis(50));
     send_paste()?;
@@ -601,6 +690,7 @@ pub fn set_clipboard_dib(path: &str, hwnd: HWND) -> Result<(), String> {
 ///   提交一律 UIA 发送按钮 (不再无条件全局 Enter)
 pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
     ensure_wechat_foreground(hwnd)?;
+    let _fg = ForegroundScope::arm(hwnd); // v5.38.9: 覆盖 Ctrl+V 到 UIA/Enter 提交的整段
     let mut confirmed = false;
     if media_mode() == "paste" {
         set_clipboard_dib(path, hwnd)?;
@@ -628,6 +718,7 @@ pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
 pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
     if paths.is_empty() { return Err("no file paths".into()); }
     ensure_wechat_foreground(hwnd)?;
+    let _fg = ForegroundScope::arm(hwnd); // v5.38.9: 同 send_image
     let mut confirmed = false;
     if media_mode() == "paste" {
         set_clipboard_files(paths, hwnd)?;
@@ -795,6 +886,11 @@ pub fn send_down() -> Result<u32, String> {
 /// v5.26 (老板 8/31 21:50+ 拍板): 完成后必须把鼠标移到屏幕右下角,
 ///   否则鼠标光标停在声波图标位置 → 转好的文字气泡被鼠标挡住 → OCR 提取不到
 pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
+    // v5.38.9 P0: 右键 + Down + Enter 全是全局注入, 必须登记作用域。
+    //   这个函数没有 hwnd 参数 (调用点是 OCR 扫出来的声波图标屏幕坐标), 所以用
+    //   "图标落在谁的窗口里"来定作用域: 图标在微信窗口内 → 按键只允许进那个窗口。
+    //   老板中途 Alt+Tab → 后面的 Down/Enter 被拒 (这一条语音没转成, 但绝不把键灌进别的程序)。
+    let _fg = ForegroundScope::arm_at_point(icon_x, icon_y)?;
     crate::runtime_log::info(&format!("[input] convert_voice_to_text: 声波图标屏幕 ({},{})", icon_x, icon_y));
     right_click_at(icon_x, icon_y)?;
     // 等菜单显示 (8/23 16:13+ 老板 P0 批 alpha18 砍 500→200)
@@ -954,5 +1050,41 @@ mod tests {
         assert_eq!(judge_attachment(&[Some(false), None]), AttachVerdict::Unknown);
         assert_eq!(judge_attachment(&[None]), AttachVerdict::Unknown);
         assert_eq!(judge_attachment(&[]), AttachVerdict::Unknown);
+    }
+
+    // v5.38.9 P0 回归: 全局按键闸必须 fail-closed, 且作用域必须能还原。
+    //   事故: set_expected_foreground 全仓只有 taskbar 一处调用 → 发送链路上 EXPECTED_HWND 恒为 0
+    //   → 旧 guard 直接放行 ("未登记就放行") → 老板 Alt+Tab 之后 Enter 灌进 ZCode/千牛,
+    //   两个程序当场卡死并被系统关闭 (Application Hang)。所以这条测试守的是:
+    //   ① 没登记 = 拒绝 (不是放行); ② 登记了但前台不符 = 拒绝; ③ 作用域结束必须还原。
+    // 用一个测试覆盖三件事 — EXPECTED_HWND 是进程级静态, 拆成多个测试会并行互相踩。
+    #[test]
+    fn global_key_gate_fail_closed_and_scope_restores() {
+        use std::sync::atomic::Ordering;
+
+        EXPECTED_HWND.store(0, Ordering::Relaxed);
+        assert!(
+            guard_expected_foreground_strict().is_err(),
+            "未登记时必须拒绝 (旧版这里返回 Ok = 死闸)"
+        );
+
+        {
+            let bogus = HWND(0x1234 as *mut core::ffi::c_void); // 不可能是真实前台窗口
+            let _scope = ForegroundScope::arm(bogus);
+            assert_eq!(EXPECTED_HWND.load(Ordering::Relaxed), 0x1234, "登记必须生效");
+            assert!(
+                guard_expected_foreground_strict().is_err(),
+                "登记了但前台不是它 → 必须拒绝"
+            );
+        }
+        assert_eq!(
+            EXPECTED_HWND.load(Ordering::Relaxed),
+            0,
+            "作用域结束必须还原, 否则会拿过期 hwnd 比对后续发送"
+        );
+        assert!(guard_expected_foreground_strict().is_err(), "还原后仍是未登记=拒绝");
+
+        // 屏幕外坐标无法确定"按键该进哪个窗口" → 直接拒绝, 不做盲点
+        assert!(ForegroundScope::arm_at_point(-9999, -9999).is_err());
     }
 }

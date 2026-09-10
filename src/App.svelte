@@ -2588,18 +2588,7 @@
         </div>
       </div>
 
-      <!-- F5: 表情包回复 (get/set_sticker_config) — 老板拍板默认关 -->
-      <div class="rule-card">
-        <div class="rule-card-head">
-          <span class="rule-card-icon"><Icon name="send" size={18} /></span>
-          <span class="rule-card-title">表情包回复</span>
-          <label class="rule-switch">
-            <input type="checkbox" checked={stickerEnabled} onchange={(e) => setStickerConfig(e.currentTarget.checked)} />
-            <span class="rule-switch-slider"></span>
-          </label>
-        </div>
-        <p class="rule-card-desc">AI 判断对方开玩笑/感谢时，可在回复后自动配一张您上传的表情包（发送资料 → 表情包里上传）。默认关闭</p>
-      </div>
+      <!-- 表情包回复卡片: 老板 9/10 拍板删除该功能 (上传的是 1x1 占位图 + 落在学习库禁发) → UI 一并撤掉 -->
 
       <!-- 老板 9/8 拍板: 位置卡片自动发送 (收藏定位, 后端 fav_card) — 零成本, 全系列可用 -->
       <div class="rule-card">
@@ -2957,9 +2946,9 @@
           {uploadBusy ? "学习中..." : "上传学习素材"}
         </button>
       </div>
-      <!-- F5: 分类筛选 (纯前端按 kind 过滤: 全部/图片/视频/文件/表情包) -->
+      <!-- 分类筛选 (9/10 起去掉"表情包"分类 — 该功能已按老板拍板删除) -->
       <div class="row" style="margin-bottom: 10px; gap: 6px;">
-        {#each ["all", "image", "video", "file", "sticker"] as kf (kf)}
+        {#each ["all", "image", "video", "file"] as kf (kf)}
           <button class="btn btn-sm" class:btn-primary={mediaKindFilter === kf} onclick={() => mediaKindFilter = kf}>{kindLabel(kf)}</button>
         {/each}
       </div>
@@ -3043,12 +3032,11 @@
         <button class="btn btn-primary" onclick={() => uploadMedia("send")} disabled={uploadBusy}>
           {uploadBusy ? "登记中..." : "上传发送素材"}
         </button>
-        <!-- F5: 表情包入口 (media_upload + as_sticker:true) -->
-        <button class="btn btn-secondary" onclick={uploadSticker} disabled={uploadBusy}>上传表情包</button>
       </div>
-      <!-- F5: 分类筛选 (纯前端按 kind 过滤: 全部/图片/视频/文件/表情包) -->
+      <!-- 表情包上传入口: 9/10 老板拍板删除该功能 → 入口撤掉 (后端 media_upload as_sticker 保留但不暴露) -->
+      <!-- 分类筛选 (9/10 起去掉"表情包"分类 — 该功能已按老板拍板删除) -->
       <div class="row" style="margin-bottom: 10px; gap: 6px;">
-        {#each ["all", "image", "video", "file", "sticker"] as kf (kf)}
+        {#each ["all", "image", "video", "file"] as kf (kf)}
           <button class="btn btn-sm" class:btn-primary={mediaKindFilter === kf} onclick={() => mediaKindFilter = kf}>{kindLabel(kf)}</button>
         {/each}
       </div>

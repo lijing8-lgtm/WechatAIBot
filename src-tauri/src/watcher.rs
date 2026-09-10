@@ -206,25 +206,31 @@ pub fn wechat_login_state() -> WechatLoginState {
 /// 拿进程名 (Win32 OpenProcess + GetModuleFileNameExW, 老板 v2.5.18 真跑通路径)
 /// 8/25 老板拍: QueryFullProcessImageNameW 在 windows crate 0.58 不可用, 换 GetModuleFileNameExW
 /// Python 已验证: GetModuleFileNameExW 返回 23, path="D:\微信\weixin\Weixin.exe"
-fn get_process_name(pid: u32) -> String {
+pub(crate) fn get_process_name(pid: u32) -> String {
     if pid == 0 {
         return String::new();
     }
     unsafe {
         use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if let Ok(h) = handle {
-            if !h.is_invalid() {
-                // 优先 GetModuleFileNameExW (windows 0.58 标准路径, 已验证可用)
-                let mut buf = [0u16; 512];
-                let n = psapi_get_module_file_name(h, &mut buf);
-                if n > 0 {
-                    let path = String::from_utf16_lossy(&buf[..n as usize]);
-                    let name = path.rsplit('\\').next().unwrap_or("");
-                    let exe = name.strip_suffix(".exe").unwrap_or(name);
-                    return exe.to_string();
-                }
-            }
+        use windows::Win32::Foundation::CloseHandle;
+        let h = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) if !h.is_invalid() => h,
+            _ => return String::new(),
+        };
+        let mut buf = [0u16; 512];
+        let n = psapi_get_module_file_name(h, &mut buf);
+        // v5.38.9 P0 内核句柄泄漏修复:
+        //   旧版这里是 `if n > 0 { ...return exe.to_string(); }` —— 成功路径直接 return、
+        //   失败路径也没有 CloseHandle → **每调用一次泄漏一个内核句柄**。
+        //   调用点 (窗口扫描 watcher.rs:106) 每轮都跑: 实测空闲状态每秒漏 20 个
+        //   (30 秒 +597, 折算 7.2 万/小时) —— 句柄表持续膨胀吃内核池,
+        //   长时间运行会拖慢整机 (老板今晚"ZCode/千牛卡死"的环境背景里就有这一笔)。
+        let _ = CloseHandle(h);
+        if n > 0 {
+            let path = String::from_utf16_lossy(&buf[..n as usize]);
+            let name = path.rsplit('\\').next().unwrap_or("");
+            let exe = name.strip_suffix(".exe").unwrap_or(name);
+            return exe.to_string();
         }
     }
     String::new()
@@ -2392,6 +2398,12 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
         crate::runtime_log::warn(&format!("[send] {}", msg));
         return Err(msg);
     }
+    // v5.38.9 P0 (老板 9/10 真机: 发文字过程中 ZCode + 千牛同时卡死):
+    //   从这一行往下, 整段发送 (click_at → TSF/剪贴板 → Ctrl+V → **无条件全局 Enter**) 都登记在
+    //   "只能进 hwnd 这个窗口" 的作用域里。旧版没有这个作用域 → 严格闸只能拒绝,
+    //   而旧的宽松闸对未登记一律放行 = 老板 Alt+Tab 之后, Enter 就交给了 ZCode/千牛。
+    //   现在: 中途切窗 → Ctrl+V/Enter 被严格闸拒绝 (这一轮回复失败但绝不灌错窗口)。
+    let _fg = crate::input::ForegroundScope::arm(hwnd);
     crate::input::click_at(input_x, input_y)?;
     crate::runtime_log::info("[send] 步骤3: click_at OK");
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -2485,6 +2497,36 @@ fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // v5.38.9 P0 内核句柄泄漏回归闸。
+    //   背景: get_process_name 每次调用都 OpenProcess, 而旧版成功路径直接 return、从不 CloseHandle
+    //   → 实测空闲状态每秒漏 20 个句柄 (30 秒 +597, 折算 7.2 万/小时)。它由窗口扫描每轮调用,
+    //   泄漏会一直持续到内核池见底, 而 CPU/内存全都看不出异常 —— 只能靠"句柄数"这把尺子。
+    //   容差说明: 同进程里其他并行单测也会开关句柄, 所以放宽到 +100; 有 bug 时是 +300, 分得开。
+    #[test]
+    fn test_get_process_name_does_not_leak_handles() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        fn count() -> u32 {
+            let mut c = 0u32;
+            unsafe {
+                let _ = GetProcessHandleCount(GetCurrentProcess(), &mut c);
+            }
+            c
+        }
+        let pid = std::process::id();
+        let _ = get_process_name(pid); // 预热 (首次会加载 psapi)
+        let before = count();
+        for _ in 0..300 {
+            let _ = get_process_name(pid);
+        }
+        let after = count();
+        assert!(
+            after <= before + 100,
+            "get_process_name 泄漏内核句柄: {} → {} (300 次调用) — 必须 CloseHandle (含成功路径的提前 return)",
+            before,
+            after
+        );
+    }
 
     #[test]
     fn test_is_human_recent_excludes_bot_injection() {

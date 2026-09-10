@@ -679,10 +679,10 @@ fn inject_style_rules(system: &mut String, chat_id: &str) {
     );
     // A43 (老板 9/5 拍板): 砍价让利授权 — 老板设置页配置, AI 硬约束遵守; 未开启=零让利权限
     system.push_str(&crate::rules::discount_prompt_block());
-    // 表情包拟人回复 (老板 9/8 拍板): 开关开且库非空才注入; 关/空/读失败一律静默不注入
-    if let Some(block) = crate::media::sticker_prompt_block() {
-        system.push_str(&block);
-    }
+    // 表情包拟人回复: 9/10 老板拍板删除该功能 → 不再往提示词里注入表情清单。
+    //   事故链: 注入清单教会模型写 "[表情]文件名" → 而剥离函数只认整行标记 → 标记原样发给客户
+    //   (客户聊天里出现 "[表情]微笑招手猫.png")。删掉注入 = 从源头不再诱导模型产出这种标记;
+    //   剥离函数同时加固成"任何位置都剥", 两道一起上, 这类穿帮不可能再发生。
 }
 
 /// 确定性微风格变体: chat_id 字节 FNV-1a 64 位 hash 取模选 1/4。
