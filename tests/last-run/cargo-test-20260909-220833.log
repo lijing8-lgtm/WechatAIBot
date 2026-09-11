@@ -1,0 +1,1047 @@
+   Compiling wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+warning: unused imports: `KbMatchReason` and `KbMatchResult`
+    --> src\ai.rs:1113:38
+     |
+1113 |     use crate::kb_matcher::{KbEntry, KbMatchReason, KbMatchResult};
+     |                                      ^^^^^^^^^^^^^  ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::ffi::c_void`
+ --> src\engine_trigger.rs:6:5
+  |
+6 | use std::ffi::c_void;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Write`
+  --> src\tsf_client.rs:22:21
+   |
+22 | use std::io::{Read, Write};
+   |                     ^^^^^
+
+warning: unused import: `SetForegroundWindow`
+  --> src\capture.rs:17:40
+   |
+17 |     GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
+   |                                        ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::ffi::OsStr`
+  --> src\input.rs:10:5
+   |
+10 | use std::ffi::OsStr;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `std::os::windows::ffi::OsStrExt`
+  --> src\input.rs:11:5
+   |
+11 | use std::os::windows::ffi::OsStrExt;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `HGLOBAL`
+  --> src\input.rs:12:40
+   |
+12 | use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
+   |                                        ^^^^^^^
+
+warning: unused import: `keybd_event`
+  --> src\input.rs:14:5
+   |
+14 |     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN,...
+   |     ^^^^^^^^^^^
+
+warning: unused import: `DeleteObject`
+  --> src\input.rs:33:39
+   |
+33 |     BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject,
+   |                                       ^^^^^^^^^^^^
+
+warning: unused imports: `ColorType` and `ImageFormat`
+  --> src\input.rs:36:26
+   |
+36 | use image::{ImageReader, ImageFormat, ColorType};
+   |                          ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused import: `OptionalExtension`
+  --> src\kb_embedding.rs:12:36
+   |
+12 | use rusqlite::{params, Connection, OptionalExtension};
+   |                                    ^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::collections::HashSet`
+  --> src\kb_embedding.rs:14:5
+   |
+14 | use std::collections::HashSet;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+  --> src\main_loop.rs:10:5
+   |
+10 | use std::time::Duration;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `PathBuf`
+  --> src\media.rs:18:23
+   |
+18 | use std::path::{Path, PathBuf};
+   |                       ^^^^^^^
+
+warning: unused import: `KbMatchResult`
+  --> src\reply_pipeline.rs:21:45
+   |
+21 | use crate::kb_matcher::{KbEntry, KbMatcher, KbMatchResult};
+   |                                             ^^^^^^^^^^^^^
+
+warning: unused import: `std::path::PathBuf`
+    --> src\reply_pipeline.rs:1107:9
+     |
+1107 |     use std::path::PathBuf;
+     |         ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Duration`
+  --> src\roi_cache.rs:15:17
+   |
+15 | use std::time::{Duration, SystemTime, UNIX_EPOCH};
+   |                 ^^^^^^^^
+
+warning: unused import: `IsWindowVisible`
+  --> src\watcher.rs:19:25
+   |
+19 |     IsIconic, IsWindow, IsWindowVisible,
+   |                         ^^^^^^^^^^^^^^^
+
+warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:762:60
+    |
+762 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+    |                                                            ^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:762:17
+    |
+762 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+    |                 ^^^^
+
+warning: unused import: `Read`
+  --> src\tsf_client.rs:22:15
+   |
+22 | use std::io::{Read, Write};
+   |               ^^^^
+
+warning: unused variable: `e`
+   --> src\ai.rs:760:13
+    |
+760 |         Err(e) => {
+    |             ^ help: if this is intentional, prefix it with an underscore: `_e`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `has_any_creds`
+   --> src\auth.rs:372:24
+    |
+372 |         let (auth_url, has_any_creds) = {
+    |                        ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_any_creds`
+
+warning: variable `count` is assigned to, but never used
+   --> src\image_detect.rs:125:17
+    |
+125 |             let mut count = 0i32;
+    |                 ^^^^^^^^^
+    |
+    = note: consider using `_count` instead
+
+warning: value assigned to `count` is never read
+   --> src\image_detect.rs:127:17
+    |
+127 |                 count += 1;
+    |                 ^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src\ime_register.rs:137:13
+    |
+137 |         let mut val = wide(&dll.to_string_lossy());
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `name`
+  --> src\context.rs:50:26
+   |
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |                          ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unused variable: `w`
+  --> src\cropper.rs:32:10
+   |
+32 |     let (w, h) = src.dimensions();
+   |          ^ help: if this is intentional, prefix it with an underscore: `_w`
+
+warning: unused variable: `h`
+  --> src\cropper.rs:32:13
+   |
+32 |     let (w, h) = src.dimensions();
+   |             ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unused variable: `handle`
+  --> src\input.rs:77:13
+   |
+77 |         let handle = HANDLE(hmem.0);
+   |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_handle`
+
+warning: unused variable: `v`
+   --> src\pipeline.rs:117:14
+    |
+117 |         let (v, x, y) = pt;
+    |              ^ help: if this is intentional, prefix it with an underscore: `_v`
+
+warning: unused variable: `new_count`
+   --> src\reply_pipeline.rs:443:17
+    |
+443 |             let new_count = new_lines.len();
+    |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_count`
+
+warning: variable does not need to be mutable
+    --> src\reply_pipeline.rs:1154:13
+     |
+1154 |         let mut p = ReplyPipeline::new(h, list);
+     |             ----^
+     |             |
+     |             help: remove this `mut`
+
+warning: unused variable: `p`
+    --> src\reply_pipeline.rs:1154:13
+     |
+1154 |         let mut p = ReplyPipeline::new(h, list);
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: unnecessary `unsafe` block
+   --> src\core_trigger.rs:314:29
+    |
+292 |     unsafe {
+    |     ------ because it's nested under this `unsafe` block
+...
+314 |             let pid = match unsafe { ctl2.GetProcessId() } {
+    |                             ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `cls_name`
+  --> src\watcher.rs:99:13
+   |
+99 |         let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+   |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cls_name`
+
+warning: value assigned to `cap` is never read
+    --> src\watcher.rs:1345:29
+     |
+1345 | ...                   cap = recapped;
+     |                       ^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `cap` is never read
+    --> src\watcher.rs:1351:29
+     |
+1351 | ...                   cap = recapped;
+     |                       ^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: variable `fallback_x` is assigned to, but never used
+   --> src\taskbar_actuator.rs:581:9
+    |
+581 |     let mut fallback_x = 0usize;
+    |         ^^^^^^^^^^^^^^
+    |
+    = note: consider using `_fallback_x` instead
+
+warning: variable `fallback_y` is assigned to, but never used
+   --> src\taskbar_actuator.rs:582:9
+    |
+582 |     let mut fallback_y = 0usize;
+    |         ^^^^^^^^^^^^^^
+    |
+    = note: consider using `_fallback_y` instead
+
+warning: value assigned to `fallback_x` is never read
+   --> src\taskbar_actuator.rs:640:17
+    |
+640 |                 fallback_x = cx;
+    |                 ^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: value assigned to `fallback_y` is never read
+   --> src\taskbar_actuator.rs:641:17
+    |
+641 |                 fallback_y = cy;
+    |                 ^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: method `get_by_id` is never used
+   --> src\ai.rs:197:12
+    |
+186 | impl PersonaStore {
+    | ----------------- method in this implementation
+...
+197 |     pub fn get_by_id(&self, id: &str) -> Option<&PersonaPreset> {
+    |            ^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `entry` is never used
+    --> src\ai.rs:1115:8
+     |
+1115 |     fn entry(id: i64, q: &str, a: &str, kw: &str) -> KbEntry {
+     |        ^^^^^
+
+warning: fields `user` and `account` are never read
+   --> src\auth.rs:224:5
+    |
+217 | struct LoginResp {
+    |        --------- fields in this struct
+...
+224 |     user: Option<LoginUser>,
+    |     ^^^^
+225 |     #[serde(default)]
+226 |     account: Option<Value>,
+    |     ^^^^^^^
+    |
+    = note: `LoginResp` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `id` and `phone` are never read
+   --> src\auth.rs:231:5
+    |
+230 | struct LoginUser {
+    |        --------- fields in this struct
+231 |     id: i64,
+    |     ^^
+232 |     #[serde(default)]
+233 |     phone: Option<String>,
+    |     ^^^^^
+    |
+    = note: `LoginUser` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `write_field_to_config_int` is never used
+   --> src\auth.rs:743:4
+    |
+743 | fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type alias `EngineGetLastPeak` is never used
+  --> src\engine_trigger.rs:27:6
+   |
+27 | type EngineGetLastPeak = unsafe extern "C" fn() -> f32;
+   |      ^^^^^^^^^^^^^^^^^
+
+warning: function `chat_id_from_filename` is never used
+  --> src\context.rs:50:4
+   |
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `clear` and `list_chats` are never used
+   --> src\context.rs:134:12
+    |
+ 57 | impl ContextStore {
+    | ----------------- methods in this implementation
+...
+134 |     pub fn clear(&self, chat_id: &str) {
+    |            ^^^^^
+...
+143 |     pub fn list_chats(&self) -> Vec<String> {
+    |            ^^^^^^^^^^
+
+warning: function `crop_and_resize` is never used
+  --> src\cropper.rs:25:8
+   |
+25 | pub fn crop_and_resize(
+   |        ^^^^^^^^^^^^^^^
+
+warning: function `uuid_like` is never used
+  --> src\cropper.rs:68:4
+   |
+68 | fn uuid_like() -> String {
+   |    ^^^^^^^^^
+
+warning: fields `id`, `source`, and `created_at` are never read
+  --> src\history_store.rs:30:9
+   |
+29 | pub struct HistoryItem {
+   |            ----------- fields in this struct
+30 |     pub id: i64,
+   |         ^^
+...
+33 |     pub source: String,
+   |         ^^^^^^
+34 |     pub created_at: String,
+   |         ^^^^^^^^^^
+   |
+   = note: `HistoryItem` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `MOUSEEVENTF_MOVE` is never used
+   --> src\input.rs:452:7
+    |
+452 | const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `MOUSEEVENTF_ABSOLUTE` is never used
+   --> src\input.rs:453:7
+    |
+453 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+    |       ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `KB_CONFLICT_SIM_MIN` is never used
+   --> src\kb.rs:335:7
+    |
+335 | const KB_CONFLICT_SIM_MIN: f64 = 0.85; // cosine 0~1 口径, Top1 ≥ 0.85 视为同题
+    |       ^^^^^^^^^^^^^^^^^^^
+
+warning: function `normalize_answer` is never used
+   --> src\kb.rs:342:4
+    |
+342 | fn normalize_answer(s: &str) -> String {
+    |    ^^^^^^^^^^^^^^^^
+
+warning: function `find_entry_store` is never used
+   --> src\kb.rs:373:4
+    |
+373 | fn find_entry_store(q: &str) -> Option<&'static str> {
+    |    ^^^^^^^^^^^^^^^^
+
+warning: function `remove` is never used
+   --> src\kb_embedding.rs:262:8
+    |
+262 | pub fn remove(source_ref: &str) {
+    |        ^^^^^^
+
+warning: function `cloud_snap` is never used
+   --> src\limits.rs:203:8
+    |
+203 | pub fn cloud_snap() -> Option<serde_json::Value> {
+    |        ^^^^^^^^^^
+
+warning: function `reply_warn` is never used
+   --> src\limits.rs:323:8
+    |
+323 | pub fn reply_warn() -> bool {
+    |        ^^^^^^^^^^
+
+warning: function `block_ack_done` is never used
+   --> src\limits.rs:351:8
+    |
+351 | pub fn block_ack_done() -> bool {
+    |        ^^^^^^^^^^^^^^
+
+warning: function `load_voice_icon_template` is never used
+  --> src\main_loop.rs:15:4
+   |
+15 | fn load_voice_icon_template() -> Option<image::GrayImage> {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `media_get` is never used
+   --> src\media.rs:365:8
+    |
+365 | pub fn media_get(source_ref: &str) -> Option<MediaItem> {
+    |        ^^^^^^^^^
+
+warning: function `find_voice_icon` is never used
+  --> src\pipeline.rs:10:8
+   |
+10 | pub fn find_voice_icon(template: &GrayImage, full_img: &GrayImage) -> Option<(i32, i32)> {
+   |        ^^^^^^^^^^^^^^^
+
+warning: constant `MIN_SAMPLES` is never used
+  --> src\pipeline.rs:68:11
+   |
+68 |     const MIN_SAMPLES: usize = 2; // 1 个点算 noise
+   |           ^^^^^^^^^^^
+
+warning: constant `BLOCK_H` is never used
+   --> src\pipeline.rs:224:11
+    |
+224 |     const BLOCK_H: u32 = 36;        // 每块高度 (一行气泡高度)
+    |           ^^^^^^^
+
+warning: constant `MAX_SCAN_UP` is never used
+   --> src\pipeline.rs:233:11
+    |
+233 |     const MAX_SCAN_UP: u32 = 280;
+    |           ^^^^^^^^^^^
+
+warning: fields `kb_matcher` and `kb_ctx_builder` are never read
+   --> src\reply_pipeline.rs:182:5
+    |
+181 | pub struct ReplyPipeline {
+    |            ------------- fields in this struct
+182 |     kb_matcher: KbMatcher,
+    |     ^^^^^^^^^^
+183 |     kb_ctx_builder: KbContextBuilder,
+    |     ^^^^^^^^^^^^^^
+
+warning: associated function `from_whitelist` is never used
+   --> src\reply_pipeline.rs:213:12
+    |
+192 | impl ReplyPipeline {
+    | ------------------ associated function in this implementation
+...
+213 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
+    |            ^^^^^^^^^^^^^^
+
+warning: fields `rect`, `contacts_radius`, `window_w`, and `window_h` are never read
+  --> src\roi_detector.rs:74:9
+   |
+73 | pub struct RoiInfo {
+   |            ------- fields in this struct
+74 |     pub rect: (i32, i32, i32, i32),
+   |         ^^^^
+...
+81 |     pub contacts_radius: f64,
+   |         ^^^^^^^^^^^^^^^
+82 |     pub window_w: i32,
+   |         ^^^^^^^^
+83 |     pub window_h: i32,
+   |         ^^^^^^^^
+   |
+   = note: `RoiInfo` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `record_dedup_skip` is never used
+   --> src\stats.rs:157:8
+    |
+157 | pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dedup_skips += 1; }
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `now_unix` is never used
+   --> src\status.rs:167:4
+    |
+167 | fn now_unix() -> i64 {
+    |    ^^^^^^^^
+
+warning: variant `FileSystemWatcher` is never constructed
+  --> src\trigger.rs:17:5
+   |
+13 | pub enum TriggerMode {
+   |          ----------- variant in this enum
+...
+17 |     FileSystemWatcher,
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `TriggerMode` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `start_new_version` is never used
+   --> src\updater.rs:238:8
+    |
+238 | pub fn start_new_version(exe_path: &str) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `http_client` is never used
+  --> src\vision.rs:31:4
+   |
+31 | fn http_client() -> reqwest::blocking::Client {
+   |    ^^^^^^^^^^^
+
+warning: fields `weixin_pids` and `meter` are never read
+  --> src\core_trigger.rs:66:5
+   |
+64 | struct TriggerState {
+   |        ------------ fields in this struct
+65 |     stop: Arc<AtomicBool>,
+66 |     weixin_pids: Arc<Mutex<HashSet<u32>>>,
+   |     ^^^^^^^^^^^
+67 |     meter: Arc<Mutex<Option<SendMeter>>>,
+   |     ^^^^^
+
+warning: constant `WECHAT_CLASS_QT` is never used
+  --> src\watcher.rs:27:7
+   |
+27 | const WECHAT_CLASS_QT: &str = "Qt51514QWindowIcon";
+   |       ^^^^^^^^^^^^^^^
+
+warning: constant `WECHAT_CLASS_OLD` is never used
+  --> src\watcher.rs:29:7
+   |
+29 | const WECHAT_CLASS_OLD: &str = "WeChatMainWndForPC";
+   |       ^^^^^^^^^^^^^^^^
+
+warning: fields `last_peer_latest` and `last_error` are never read
+  --> src\watcher.rs:45:5
+   |
+43 | pub struct WatcherState {
+   |            ------------ fields in this struct
+44 |     /// 上次对方最新一条 (防抖, 对标 alpha9 _lastPeerLatest L52)
+45 |     last_peer_latest: Mutex<String>,
+   |     ^^^^^^^^^^^^^^^^
+...
+53 |     pub last_error: Mutex<String>,
+   |         ^^^^^^^^^^
+
+warning: method `set_error` is never used
+  --> src\watcher.rs:71:12
+   |
+59 | impl WatcherState {
+   | ----------------- method in this implementation
+...
+71 |     pub fn set_error(&self, e: String) {
+   |            ^^^^^^^^^
+
+warning: field `0` is never read
+   --> src\watcher.rs:169:14
+    |
+169 |     LoggedIn(HWND),
+    |     -------- ^^^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+169 -     LoggedIn(HWND),
+169 +     LoggedIn(()),
+    |
+
+warning: function `read_config_bool` is never used
+    --> src\watcher.rs:1819:4
+     |
+1819 | fn read_config_bool(key: &str) -> Option<bool> {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: constant `CLICK_DELAY_MS` is never used
+  --> src\taskbar_actuator.rs:52:7
+   |
+52 | const CLICK_DELAY_MS: u64 = 100;
+   |       ^^^^^^^^^^^^^^
+
+warning: enum `ClickResult` is never used
+   --> src\taskbar_actuator.rs:143:10
+    |
+143 | pub enum ClickResult {
+    |          ^^^^^^^^^^^
+
+warning: function `click_wechat_taskbar_icon` is never used
+   --> src\taskbar_actuator.rs:651:8
+    |
+651 | pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type alias `InjectTextFn` is never used
+  --> src\ime.rs:14:6
+   |
+14 | type InjectTextFn = unsafe extern "C" fn(*const u16, u32) -> i32;
+   |      ^^^^^^^^^^^^
+
+warning: type alias `GetVersionFn` is never used
+  --> src\ime.rs:15:6
+   |
+15 | type GetVersionFn = unsafe extern "C" fn() -> *const i8;
+   |      ^^^^^^^^^^^^
+
+warning: struct `ImeHandle` is never constructed
+  --> src\ime.rs:17:8
+   |
+17 | struct ImeHandle {
+   |        ^^^^^^^^^
+
+warning: static `IME` is never used
+  --> src\ime.rs:23:8
+   |
+23 | static IME: OnceLock<Result<ImeHandle, String>> = OnceLock::new();
+   |        ^^^
+
+warning: function `load_ime` is never used
+  --> src\ime.rs:27:4
+   |
+27 | fn load_ime() -> Result<&'static ImeHandle, &'static str> {
+   |    ^^^^^^^^
+
+warning: function `inject_text_via_ime` is never used
+  --> src\ime.rs:51:8
+   |
+51 | pub fn inject_text_via_ime(text: &str) -> bool {
+   |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `lookup_auto_reply` is never used
+  --> src\whitelist.rs:81:8
+   |
+81 | pub fn lookup_auto_reply(chat_title: &str) -> (bool, String) {
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: function `get_persona` is never used
+  --> src\whitelist.rs:98:8
+   |
+98 | pub fn get_persona() -> String {
+   |        ^^^^^^^^^^^
+
+warning: function `wl_save_entries` is never used
+   --> src\whitelist.rs:167:8
+    |
+167 | pub fn wl_save_entries(path: String, entries: Vec<AutoReplyEntry>) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^
+
+warning: unused `BOOL` that must be used
+  --> src\capture.rs:82:13
+   |
+82 |             DeleteObject(bitmap);
+   |             ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+82 |             let _ = DeleteObject(bitmap);
+   |             +++++++
+
+warning: unused `BOOL` that must be used
+  --> src\capture.rs:83:13
+   |
+83 |             DeleteDC(mem_dc);
+   |             ^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+83 |             let _ = DeleteDC(mem_dc);
+   |             +++++++
+
+warning: unused `BOOL` that must be used
+   --> src\capture.rs:117:9
+    |
+117 |         DeleteObject(bitmap);
+    |         ^^^^^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+117 |         let _ = DeleteObject(bitmap);
+    |         +++++++
+
+warning: unused `BOOL` that must be used
+   --> src\capture.rs:118:9
+    |
+118 |         DeleteDC(mem_dc);
+    |         ^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+118 |         let _ = DeleteDC(mem_dc);
+    |         +++++++
+
+warning: `wechat-ai-bot` (lib test) generated 99 warnings (run `cargo fix --lib -p wechat-ai-bot --tests` to apply 30 suggestions)
+    Finished `release` profile [optimized] target(s) in 4m 52s
+     Running unittests src\lib.rs (target\release\deps\wechat_ai_bot_lib-cbbe96fb6080093f.exe)
+
+running 244 tests
+test ai::phase2_tests::test_build_prompt_v2_no_kb_no_rag ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_kb_in_prompt ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_metadata ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_rag ... ok
+test ai::phase2_tests::test_kb_high_score_no_longer_direct ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_profile ... ok
+test ai::phase2_tests::test_kb_inprompt_has_block ... ok
+test ai::phase2_tests::test_kb_none_mode ... ok
+test ai::phase2_tests::test_v538_banned_honorifics_completeness ... ok
+test ai::phase2_tests::test_v538_inject_style_rules_bans_ai_honorifics ... ok
+test ai::tests::extract_media_refs_handles_inline_bracket ... ok
+test ai::tests::extract_media_refs_inline_mixed_with_standalone ... ok
+test ai::tests::extract_media_refs_keeps_malformed_marker_as_text ... ok
+test ai::tests::extract_media_refs_keeps_plain_bracket_text ... ok
+test ai::tests::extract_media_refs_keeps_plain_reply ... ok
+test ai::tests::extract_media_refs_parses_file_and_image ... ok
+test ai::tests::extract_media_refs_strips_inline_marker_same_line ... ok
+test ai::tests::kb_entry_serialization ... ok
+test ai::tests::parse_empty_fields_filled ... ok
+test ai::tests::parse_invalid_json_uses_fallback ... ok
+test ai::tests::parse_markdown_fenced_json ... ok
+test ai::tests::parse_priority_out_of_range_clamped ... ok
+test ai::tests::parse_strict_json ... ok
+test auth::dpapi_tests::dpapi_legacy_plaintext_passthrough ... ok
+test calibrate::tests::calib_state_serialize ... ok
+test calibrate::tests::rect_default ... ok
+test core_trigger::tests::thresholds_match_naudio_v1 ... ok
+test cropper::tests::resize_scale_constant_0_8 ... ok
+test dedup::tests::dedup_first_call_allow ... ok
+test dedup::tests::dedup_short_ack_passes_cooldown ... ok
+test dedup::tests::dedup_zero_cooldown_allows_immediate_repeat ... ok
+test dedup::tests::md5_hex_known_value ... ok
+test dedup::tests::text_differ_dedup_within_current ... ok
+test dedup::tests::text_differ_empty_current ... ok
+test dedup::tests::text_differ_extract_new_lines_basic ... ok
+test dedup::tests::text_differ_skip_short_lines ... ok
+test express::tests::t10_number_len_cap_32 ... ok
+test express::tests::t11_throttle_reuse_on_success ... ok
+test express::tests::t12_throttle_skip_on_failure ... ok
+test auth::dpapi_tests::dpapi_roundtrip ... ok
+test express::tests::t13_throttle_expired_after_30min ... ok
+test express::tests::t14_throttle_note_roundtrip ... ok
+test express::tests::t15_need_phone_tail_block ... ok
+test express::tests::t16_need_phone_tail_err_judgement ... ok
+test express::tests::t17_need_phone_tail_not_throttled ... ok
+test express::tests::t18_bare_phone_tail ... ok
+test express::tests::t19_pending_number_roundtrip ... ok
+test express::tests::t1_hit_plain_number ... ok
+test express::tests::t20_pending_number_expired ... ok
+test express::tests::t21_tail_with_context_word ... ok
+test express::tests::t2_no_intent_word_no_hit ... ok
+test express::tests::t3_price_number_no_hit ... ok
+test express::tests::t4_phone_number_no_hit ... ok
+test express::tests::t5_alpha_prefix_hit ... ok
+test express::tests::t6_multiline_hit_and_longest ... ok
+test express::tests::t7_phone_tail_only_with_hint ... ok
+test express::tests::t8_format_block_non_empty ... ok
+test express::tests::t9_reject_malformed_tokens ... ok
+test fact_card::tests::test_card_to_entry ... ok
+test fact_card::tests::test_number_tokens ... ok
+test fact_card::tests::test_parse_cards_fenced_and_dirty ... ok
+test fact_card::tests::test_split_chunks ... ok
+test fact_card::tests::test_stale_hint ... ok
+test fact_card::tests::test_verify_numbers_pass ... ok
+test fact_card::tests::test_verify_numbers_reject ... ok
+test fav_card::tests::address_intent_hits ... ok
+test fav_card::tests::address_intent_misses ... [2026-09-09 22:13:27.695] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 2 张 (尾部不完整卡已弃, 原错误: EOF while parsing a value at line 1 column 91)
+ok
+[2026-09-09 22:13:27.696] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 2 张 (尾部不完整卡已弃, 原错误: EOF while parsing a list at line 1 column 58)
+test fav_card::tests::card_y_offset_matches_pitch ... ok[2026-09-09 22:13:27.696] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 1 张 (尾部不完整卡已弃, 原错误: EOF while parsing a string at line 1 column 45)
+
+[2026-09-09 22:13:27.697] [WARN] [fact_card] LLM 输出无数组, 丢弃 (前80字): 随便说点什么
+test fav_card::tests::cfg_defaults_when_missing ... [2026-09-09 22:13:27.697] [WARN] [fact_card] JSON 解析失败(含截断抢救失败): key must be a string at line 1 column 3
+ok
+test fav_card::tests::cfg_index_boundary ... ok
+test fav_card::tests::cfg_reads_existing ... ok
+test fav_card::tests::fallback_panel_rect_centers_in_window ... ok
+test fav_card::tests::fallback_panel_rect_survives_other_window_sizes ... ok
+test fact_card::tests::test_parse_cards_truncated_salvage ... ok
+test fav_card::tests::looks_like_address_hits ... ok
+test fav_card::tests::looks_like_address_misses ... ok
+test fav_card::tests::measured_points_inside_measured_panel ... ok
+test fav_card::tests::panel_hard_timeout_under_watchdog_budget ... ok
+[2026-09-09 22:13:27.698] [WARN] [fg] ensure_in_foreground: hwnd null, return false
+test fav_card::tests::sentinel_is_stable_marker ... ok
+test fav_card::tests::wait_until_returns_true_immediately ... ok
+test geom_sane_tests::test_ghost_minimized_rect_rejected ... ok
+test foreground::tests::null_hwnd_returns_false ... ok
+test geom_sane_tests::test_normal_rects_accepted ... ok
+test history_store::tests::test_csv_escape ... ok
+test history_store::tests::test_extract_keywords ... ok
+test auth::tests::hwid_format ... ok
+test history_store::tests::test_clear ... ok
+test history_store::tests::test_create_and_save ... ok
+test history_store::tests::test_save_last_ocr_idempotent_overwrite ... ok
+test history_store::tests::test_export_csv_excludes_sentinels ... ok
+test history_store::tests::test_migrate_add_chat_title ... ok
+test history_store::tests::test_metadata_excludes_internal_rows ... ok
+test image_detect::tests::test_inner_stddev_pure_color ... ok
+test image_detect::tests::test_inner_stddev_textured ... ok
+test ime_register::tests::inproc_key_matches_guids_h ... ok
+test input::tests::build_dropfiles_two_paths_b_utf16 ... ok
+test input::tests::image_ext_judge_covers_all_bitmap_formats ... ok
+test input::tests::set_clipboard_bitmap_decodes_real_png ... ok
+test input::tests::signatures_require_hwnd ... ok
+test kb::tests::auto_kb_dedup_by_q_and_source_ref ... ok
+test kb::tests::backward_compat_kb_search_returns_first_hit ... ok
+test kb::tests::kb_import_json_accepts_both_formats ... ok
+test kb_context_builder::tests::test_empty_matches ... ok
+test kb_context_builder::tests::test_high_score_no_longer_direct ... ok
+test kb_context_builder::tests::test_in_prompt_mode_mid_score ... ok
+test kb_context_builder::tests::test_max_prompt_items_limit ... ok
+test kb_context_builder::tests::test_none_mode_low_score ... ok
+test kb_context_builder::tests::test_prompt_block_truncate ... ok
+test kb_matcher::tests::test_empty_message ... ok
+test kb_matcher::tests::test_exact_match ... ok
+test fav_card::tests::wait_until_poll_floor_prevents_busy_loop ... ok
+test history_store::tests::test_save_last_reply_empty_skips ... ok
+test history_store::tests::test_search_similar_by_keyword ... ok
+test history_store::tests::test_search_recent ... ok
+test history_store::tests::test_sent_bubbles_roundtrip ... ok
+test kb_pack::tests::clean_keywords_trims_dedups_and_drops_empty ... ok
+test kb_pack::tests::factory_packs_have_finalized_embedded_persona ... ok
+test kb_pack::tests::industry_valid_rejects_traversal_and_bad_chars ... ok
+test kb_pack::tests::is_industry_pack_file_name_only_plain_json ... ok
+[2026-09-09 22:13:27.850] [WARN] [pack] 跳过损坏套包 industry_broken.json: parse pack json: key must be a string at line 1 column 3
+[2026-09-09 22:13:27.852] [WARN] [pack] 跳过损坏套包 industry_broken.json: parse pack json: key must be a string at line 1 column 3
+test kb_pack::tests::metas_from_dir_skips_corrupt_and_kwbak ... ok
+test kb_pack::tests::pack_version_must_be_number_not_string ... ok
+test kb_pack::tests::parse_pack_ok_with_numeric_fields_and_unknown_locked ... ok
+test kb_pack::tests::persona_null_and_missing_both_tolerated ... ok
+test kb_pack::tests::persona_present_parsed_into_preset ... ok
+test kb_suggest::tests::adopted_not_in_list ... ok
+test kb_suggest::tests::decide_merge_vs_push ... ok
+test kb_suggest::tests::decide_skip_ignored_high_sim ... ok
+test kb_suggest::tests::decide_skip_short_and_image ... ok
+test kb_suggest::tests::decide_skip_when_units_too_few ... ok
+test kb_suggest::tests::jaccard_basic ... ok
+test kb_suggest::tests::parse_keywords_splits_and_caps ... ok
+test kb_suggest::tests::prune_evicts_oldest_pending ... ok
+test kb_suggest::tests::suggestions_file_roundtrip ... ok
+test limits::tests::express_gate_pro_and_unl_only ... ok
+test main_loop::humanize_tests::test_cloud_throttle_humanized ... ok
+test main_loop::humanize_tests::test_cursor_failures_map_to_human_text ... ok
+test main_loop::humanize_tests::test_network_failure_humanized ... ok
+test main_loop::humanize_tests::test_quota_exhausted_humanized ... ok
+test main_loop::humanize_tests::test_unknown_err_keeps_original ... ok
+test main_loop::humanize_tests::test_v5381_r9_wrapped_wechat_window_error_humanized ... ok
+test main_loop::humanize_tests::test_wechat_login_paths_unchanged ... ok
+test media::tests::media_index_serialize_roundtrip ... ok
+test media::tests::media_item_serialize_with_all_fields ... ok
+test media::tests::sha1_empty ... ok
+test media::tests::sha1_known ... ok
+test profile::tests::profile_path_sanitizes_chinese ... ok
+test profile::tests::profile_serialize_roundtrip ... ok
+test profile::tests::profile_set_and_get_roundtrip ... ok
+test profile::tests::profile_touch_increments ... ok
+[2026-09-09 22:13:27.884] [WARN] [pipeline] 步骤0.1 SKIP: empty_user_text (OCR 无对方有效文本, 不回复防连发)
+test regression_tests::regression_mock::e2e_empty_text_is_skipped_no_reply_loop ... ok
+test history_store::tests::test_sent_bubbles_keep_8 ... ok
+test regression_tests::regression_mock::e2e_off_whitelist_message_is_skipped ... ok
+test fav_card::tests::wait_until_times_out_within_budget ... ok
+test reply_pace::tests::test_bubble_gap_bounds ... ok
+test reply_pace::tests::test_delay_cap ... ok
+test reply_pace::tests::test_delay_fast_bounds ... ok
+test reply_pace::tests::test_delay_natural_bounds ... ok
+test reply_pace::tests::test_split_address_sentence ... ok
+test reply_pace::tests::test_split_longer_three_bubbles ... ok
+test reply_pace::tests::test_split_never_break_price ... ok
+test reply_pace::tests::test_split_never_break_thousands_separator ... ok
+test reply_pace::tests::test_split_normal_two_bubbles ... ok
+test reply_pace::tests::test_split_question_ending ... ok
+test reply_pace::tests::test_split_short_no_split ... ok
+test reply_pace::tests::test_split_too_long_no_split ... ok
+test reply_pace::tests::test_two_bubbles_read_by_ocr_no_retrigger ... ok
+test reply_pipeline::tests::test_append_sticker_marker ... ok
+test reply_pipeline::tests::test_dead_loop_detection ... ok
+test reply_pipeline::tests::test_empty_whitelist_most_strict ... ok
+test reply_pipeline::tests::test_history_save_and_rag ... ok
+test kb_matcher::tests::test_fuzzy_match ... ok
+test kb_matcher::tests::test_keyword_hit_priority ... ok
+test reply_pipeline::tests::test_not_in_whitelist_skip ... ok
+test reply_pipeline::tests::test_strip_sticker_marker ... ok
+test reply_pipeline::tests::test_truncate_300 ... ok
+[2026-09-09 22:13:31.816] [ERROR] [roi] ❌ 微信窗口太小 (600x500), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+test roi_cache::tests::cache_returns_err_when_no_contacts_template ... ok
+test roi_cache::tests::invalidate_clears_cache ... ok
+test roi_cache::tests::max_age_constant ... ok
+test roi_detector::tests::accepts_min_window_size ... ok
+test roi_detector::tests::constants_are_correct ... ok
+test roi_detector::tests::detects_hardcoded_roi ... ok
+test roi_detector::tests::detects_hardcoded_roi_1064_width ... ok
+[2026-09-09 22:13:31.818] [ERROR] [roi] ❌ 微信窗口太小 (400x400), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-09 22:13:31.819] [ERROR] [roi] ❌ 微信窗口太小 (799x600), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-09 22:13:31.819] [ERROR] [roi] ❌ 微信窗口太小 (800x599), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-09 22:13:31.819] [ERROR] [roi] ❌ 微信窗口太小 (100x100), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+test roi_detector::tests::rejects_window_too_small ... ok
+test rules::tests::test_cross_midnight_window ... ok
+test rules::tests::test_empty_string_fallback ... ok
+test rules::tests::test_normal_window ... ok
+test rules::tests::test_normalize_hhmm ... ok
+test semantic_cache::tests::test_normalize ... ok
+test send_gate_tests::test_gate_rejects_absolute_path_outside_data_dir ... ok
+test send_gate_tests::test_gate_rejects_traversal ... ok
+test send_gate_tests::test_gate_rejects_unregistered_send_library_item ... ok
+test stats::tests::day_stats_metrics ... ok
+test stats::tests::unix_ts_to_date_basic ... ok
+test status::tests::history_capacity_limit ... ok
+test status::tests::stage_default_kind_mapping ... ok
+test status::tests::status_publish_no_panic ... ok
+test status::tests::throttle_skips_repeated_publish ... ok
+test taskbar_actuator::tests::test_find_taskbar_rect_exists ... ok
+test taskbar_actuator::tests::test_find_wechat_taskbar_icon_empty_range_returns_err ... ok
+test taskbar_actuator::tests::test_get_system_dpi_scale_returns_positive ... ok
+test taskbar_actuator::tests::test_load_taskbar_templates_has_at_least_one ... ok
+test taskbar_actuator::tests::test_tpl_path ... ok
+[2026-09-09 22:13:31.916] [WARN] [taskbar] 校验: 缓存坐标 (0,-1032) 超出任务栏局部范围 (1920x48), 视为漂移
+[2026-09-09 22:13:31.961] [WARN] [taskbar] 校验: 缓存坐标 (-100,-1132) 超出任务栏局部范围 (1920x48), 视为漂移
+[2026-09-09 22:13:32.002] [WARN] [taskbar] 校验: 缓存坐标 (100,-932) 超出任务栏局部范围 (1920x48), 视为漂移
+test taskbar_actuator::tests::test_verify_logo_at_cached_position_out_of_bounds_returns_none ... ok
+test trigger::tests::trigger_mode_is_message_peak ... ok
+test tsf_client::tests::test_build_request_shape ... ok
+test tsf_client::tests::test_json_escape ... ok
+test tsf_client::tests::test_parse_committed ... ok
+test tsf_client::tests::test_parse_rejected_with_code ... ok
+test tsf_client::tests::test_pick_pipe_for_pid ... ok
+test unread_jumper::tests::badge_roi_matches_boss_measure ... ok
+test unread_jumper::tests::green_circle_matches_boss_measure ... ok
+test unread_jumper::tests::row1_matches_boss_measure ... ok
+test updater::tests::test_is_newer ... ok
+test updater::tests::test_validate_download_url ... ok
+test updater::tests::test_validate_version_url ... ok
+test watcher::login_state_tests::test_login_size_ok_thresholds ... ok
+test watcher::tests::test_best_send_asset_picks_longest_overlap ... ok
+test watcher::tests::test_chat_title_right_offset_covers_measured_icons ... ok
+test watcher::tests::test_extract_chat_title ... ok
+test watcher::tests::test_extract_chat_title_filter_x_range_right_icons ... ok
+test watcher::tests::test_extract_chat_title_filter_y_range ... ok
+test watcher::tests::test_extract_chat_title_gap_drops_right_icons ... ok
+test watcher::tests::test_extract_chat_title_merges_tight_blocks ... ok
+test watcher::tests::test_extract_chat_title_v5_4_3 ... ok
+test watcher::tests::test_extract_peer_filters_own_green ... ok
+test watcher::tests::test_extract_peer_sorts_by_y_desc ... ok
+test watcher::tests::test_is_material_request_needs_verb_and_noun ... ok
+test watcher::tests::test_norm_asset_name_strips_extension ... ok
+test watcher::tests::test_overlap_score_cjk_partial ... ok
+test watcher::tests::test_pipeline_reason_zh_non_whitelist_passthrough ... ok
+test watcher::tests::test_pipeline_reason_zh_whitelist_empty_list ... ok
+test watcher::tests::test_pipeline_reason_zh_whitelist_with_count ... ok
+test watcher::tests::test_sample_bubble_gray_is_peer ... ok
+test watcher::tests::test_sample_bubble_green_is_own ... ok
+test watcher::tests::test_session_switched_different_title ... ok
+test watcher::tests::test_session_switched_same_title ... ok
+test watcher::tests::test_session_switched_unreadable_fails_open ... ok
+test kb_matcher::tests::test_keyword_short_message ... ok
+test kb_matcher::tests::test_min_score_filter ... ok
+test kb_matcher::tests::test_top_k_limit ... ok
+[2026-09-09 22:13:39.802] [WARN] [pipeline] 白名单 '李女士' persona 字段空, 用 persona.json 的 active 预设 (老板 8/30 16:14 拍板 B)
+[2026-09-09 22:13:39.803] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-09 22:13:39.804] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`在吗`, 加 hint 避免套开场白
+[2026-09-09 22:13:39.804] [WARN] [p4] 素材索引 0 项
+[2026-09-09 22:13:39.804] [WARN] [p4] 素材匹配完成
+[2026-09-09 22:13:39.804] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-09 22:13:39.804] [WARN] [p4] call_llm 进入
+[2026-09-09 22:13:39.805] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-09 22:13:39.805] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-09 22:13:39.805] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-09 22:13:39.805] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+[2026-09-09 22:13:41.803] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-09 22:13:41.804] [WARN] [p4] 素材索引 0 项
+[2026-09-09 22:13:41.804] [WARN] [p4] 素材匹配完成
+[2026-09-09 22:13:41.804] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-09 22:13:41.804] [WARN] [p4] call_llm 进入
+[2026-09-09 22:13:41.804] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-09 22:13:41.805] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-09 22:13:41.805] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-09 22:13:41.805] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+test regression_tests::regression_mock::e2e_whitelist_message_produces_reply ... ok
+[2026-09-09 22:13:43.804] [WARN] [p4] 素材索引 0 项
+[2026-09-09 22:13:43.804] [WARN] [p4] 素材匹配完成
+[2026-09-09 22:13:43.804] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-09 22:13:43.804] [WARN] [p4] call_llm 进入
+[2026-09-09 22:13:43.805] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-09 22:13:43.805] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-09 22:13:43.805] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-09 22:13:43.805] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+test reply_pipeline::tests::test_in_whitelist_passes ... ok
+test reply_pipeline::tests::test_kb_direct_hit ... ok
+[2026-09-09 22:13:47.804] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-09 22:13:47.805] [WARN] [p4] 素材索引 0 项
+[2026-09-09 22:13:47.805] [WARN] [p4] 素材匹配完成
+[2026-09-09 22:13:47.805] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-09 22:13:47.805] [WARN] [p4] call_llm 进入
+[2026-09-09 22:13:47.805] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-09 22:13:47.805] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-09 22:13:47.805] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-09 22:13:47.805] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+[2026-09-09 22:13:47.819] [WARN] [pipeline] 步骤0.1 SKIP: empty_user_text (OCR 无对方有效文本, 不回复防连发)
+[2026-09-09 22:13:49.805] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-09 22:13:49.806] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`！！！？？？？`, 加 hint 避免套开场白
+[2026-09-09 22:13:49.806] [WARN] [p4] 素材索引 0 项
+[2026-09-09 22:13:49.806] [WARN] [p4] 素材匹配完成
+[2026-09-09 22:13:49.806] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-09 22:13:49.806] [WARN] [p4] call_llm 进入
+[2026-09-09 22:13:49.806] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-09 22:13:49.806] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-09 22:13:49.807] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-09 22:13:49.807] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+test regression_tests::regression_mock::e2e_pipeline_always_decides_never_hangs ... ok
+
+test result: ok. 244 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.13s
+

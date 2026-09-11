@@ -1,0 +1,1342 @@
+warning: output filename collision at D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\deps\wechat_ai_bot_lib.lib
+  |
+  = note: the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)` has the same output filename as the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)`
+  = note: this may become a hard error in the future; see <https://github.com/rust-lang/cargo/issues/6313>
+  = help: consider changing their names to be unique or compiling them separately
+warning: output filename collision at D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\deps\wechat_ai_bot_lib.dll
+  |
+  = note: the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)` has the same output filename as the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)`
+  = note: this may become a hard error in the future; see <https://github.com/rust-lang/cargo/issues/6313>
+  = help: consider changing their names to be unique or compiling them separately
+warning: output filename collision at D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\deps\wechat_ai_bot_lib.dll.lib
+  |
+  = note: the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)` has the same output filename as the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)`
+  = note: this may become a hard error in the future; see <https://github.com/rust-lang/cargo/issues/6313>
+  = help: consider changing their names to be unique or compiling them separately
+warning: output filename collision at D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\deps\wechat_ai_bot_lib.dll.exp
+  |
+  = note: the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)` has the same output filename as the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)`
+  = note: this may become a hard error in the future; see <https://github.com/rust-lang/cargo/issues/6313>
+  = help: consider changing their names to be unique or compiling them separately
+warning: output filename collision at D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\deps\wechat_ai_bot_lib.pdb
+  |
+  = note: the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)` has the same output filename as the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)`
+  = note: this may become a hard error in the future; see <https://github.com/rust-lang/cargo/issues/6313>
+  = help: consider changing their names to be unique or compiling them separately
+warning: output filename collision at D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\deps\libwechat_ai_bot_lib.rlib
+  |
+  = note: the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)` has the same output filename as the lib target `wechat_ai_bot_lib` in package `wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)`
+  = note: this may become a hard error in the future; see <https://github.com/rust-lang/cargo/issues/6313>
+  = help: consider changing their names to be unique or compiling them separately
+   Compiling cfg-if v1.0.4
+   Compiling serde_core v1.0.229
+   Compiling windows-link v0.2.1
+   Compiling memchr v2.8.3
+   Compiling stable_deref_trait v1.2.1
+   Compiling libm v0.2.16
+   Compiling smallvec v1.15.2
+   Compiling itoa v1.0.18
+   Compiling windows-sys v0.61.2
+   Compiling zerofrom v0.1.8
+   Compiling crossbeam-utils v0.8.22
+   Compiling yoke v0.8.3
+   Compiling once_cell v1.21.4
+   Compiling log v0.4.34
+   Compiling zerovec v0.11.8
+   Compiling thiserror v2.0.20
+   Compiling bytes v1.12.1
+   Compiling pin-project-lite v0.2.17
+   Compiling windows-link v0.1.3
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling windows-strings v0.4.2
+   Compiling windows-result v0.3.4
+   Compiling tinystr v0.8.4
+   Compiling litemap v0.8.3
+   Compiling serde v1.0.229
+   Compiling bitflags v2.13.1
+   Compiling writeable v0.6.4
+   Compiling windows-core v0.61.2
+   Compiling potential_utf v0.1.6
+   Compiling windows-targets v0.52.6
+   Compiling num-traits v0.2.19
+   Compiling icu_locale_core v2.3.0
+   Compiling zerotrie v0.2.5
+   Compiling utf8_iter v1.0.4
+   Compiling icu_collections v2.3.0
+   Compiling http v1.5.0
+   Compiling libc v0.2.189
+   Compiling zerocopy v0.8.56
+   Compiling equivalent v1.0.2
+   Compiling percent-encoding v2.3.2
+   Compiling hashbrown v0.17.1
+   Compiling windows-threading v0.1.0
+   Compiling icu_properties_data v2.3.0
+   Compiling icu_normalizer_data v2.3.0
+   Compiling anyhow v1.0.104
+   Compiling icu_provider v2.3.1
+   Compiling indexmap v2.14.0
+   Compiling windows-future v0.2.1
+   Compiling icu_normalizer v2.3.0
+   Compiling windows-collections v0.2.0
+   Compiling windows-numerics v0.2.0
+   Compiling tracing-core v0.1.36
+   Compiling fnv v1.0.7
+   Compiling windows v0.61.3
+   Compiling form_urlencoded v1.2.2
+   Compiling num-integer v0.1.47
+   Compiling icu_properties v2.3.0
+   Compiling tracing v0.1.44
+   Compiling deranged v0.5.8
+   Compiling zmij v1.0.23
+   Compiling powerfmt v0.2.0
+   Compiling num-conv v0.2.2
+   Compiling time-core v0.1.9
+   Compiling bytemuck v1.25.2
+   Compiling serde_json v1.0.151
+   Compiling simd-adler32 v0.3.10
+   Compiling crossbeam-epoch v0.9.20
+   Compiling socket2 v0.6.5
+   Compiling mio v1.2.2
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling time v0.3.55
+   Compiling raw-window-handle v0.6.2
+   Compiling base64 v0.22.1
+   Compiling tokio v1.53.1
+   Compiling url v2.5.8
+   Compiling crossbeam-deque v0.8.7
+   Compiling dpi v0.1.2
+   Compiling aho-corasick v1.1.5
+   Compiling getrandom v0.4.3
+   Compiling windows-version v0.1.7
+   Compiling regex-syntax v0.8.11
+   Compiling either v1.18.0
+   Compiling futures-core v0.3.34
+   Compiling byteorder v1.5.0
+   Compiling unic-common v0.9.0
+   Compiling alloc-no-stdlib v2.0.4
+   Compiling adler2 v2.0.1
+   Compiling unic-char-range v0.9.0
+   Compiling typenum v1.20.1
+   Compiling unic-char-property v0.9.0
+   Compiling miniz_oxide v0.8.9
+   Compiling alloc-stdlib v0.2.4
+   Compiling unic-ucd-version v0.9.0
+   Compiling uuid v1.25.0
+   Compiling rayon-core v1.13.0
+   Compiling num-complex v0.4.6
+   Compiling regex-automata v0.4.18
+   Compiling winapi-util v0.1.11
+   Compiling num-bigint v0.4.8
+   Compiling typeid v1.0.3
+   Compiling scopeguard v1.2.0
+   Compiling siphasher v1.0.3
+   Compiling dunce v1.0.5
+   Compiling winnow v1.0.4
+   Compiling unicode-segmentation v1.13.3
+   Compiling toml_parser v1.1.3+spec-1.1.0
+   Compiling regex v1.13.1
+   Compiling num-rational v0.4.2
+   Compiling phf_shared v0.13.1
+   Compiling erased-serde v0.4.10
+   Compiling same-file v1.0.6
+   Compiling cfb v0.7.3
+   Compiling unic-ucd-ident v0.9.0
+   Compiling brotli-decompressor v5.0.3
+   Compiling jsonptr v0.6.3
+   Compiling serde_spanned v1.1.1
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling quick-xml v0.41.0
+   Compiling crossbeam-channel v0.5.16
+   Compiling equator v0.4.2
+   Compiling crc32fast v1.5.1
+   Compiling thiserror v1.0.69
+   Compiling futures-sink v0.3.34
+   Compiling toml_writer v1.1.2+spec-1.1.0
+   Compiling json-patch v3.0.1
+   Compiling aligned-vec v0.6.4
+   Compiling flate2 v1.1.9
+   Compiling toml v1.1.4+spec-1.1.0
+   Compiling plist v1.10.0
+   Compiling brotli v8.0.4
+   Compiling infer v0.19.0
+   Compiling urlpattern v0.3.0
+   Compiling serde-untagged v0.1.9
+   Compiling walkdir v2.5.0
+   Compiling phf v0.13.1
+   Compiling lock_api v0.4.14
+   Compiling rayon v1.12.0
+   Compiling cookie v0.18.2
+   Compiling serde_with v3.22.0
+   Compiling parking_lot_core v0.9.12
+   Compiling getrandom v0.3.4
+   Compiling ctor v0.8.0
+   Compiling semver v1.0.28
+   Compiling glob v0.3.4
+   Compiling arrayvec v0.7.8
+   Compiling parking_lot v0.12.5
+   Compiling tauri-utils v2.9.3
+   Compiling v_frame v0.3.9
+   Compiling keyboard-types v0.7.0
+   Compiling generic-array v0.14.7
+   Compiling ppv-lite86 v0.2.21
+   Compiling as-slice v0.2.1
+   Compiling option-ext v0.2.0
+   Compiling weezl v0.1.12
+   Compiling slab v0.4.12
+   Compiling dirs-sys v0.5.0
+   Compiling aligned v0.4.3
+   Compiling softbuffer v0.4.8
+   Compiling windows_x86_64_msvc v0.53.1
+   Compiling windows-sys v0.59.0
+   Compiling nom v8.0.0
+   Compiling muda v0.19.3
+   Compiling no_std_io2 v0.9.4
+   Compiling mime v0.3.17
+   Compiling quick-error v2.0.1
+   Compiling y4m v0.8.0
+   Compiling window-vibrancy v0.6.0
+   Compiling tray-icon v0.24.2
+   Compiling av-scenechange v0.14.1
+   Compiling bitstream-io v4.10.0
+   Compiling windows-targets v0.53.5
+   Compiling dirs v6.0.0
+   Compiling block-buffer v0.10.4
+   Compiling av1-grain v0.2.5
+   Compiling crypto-common v0.1.7
+   Compiling maybe-rayon v0.1.1
+   Compiling itertools v0.14.0
+   Compiling serialize-to-javascript v0.1.2
+   Compiling half v2.7.1
+   Compiling profiling v1.0.18
+   Compiling http-body v1.1.0
+   Compiling windows-result v0.1.2
+   Compiling raw-cpuid v11.6.0
+   Compiling getrandom v0.2.17
+   Compiling futures-io v0.3.34
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling futures-task v0.3.34
+   Compiling new_debug_unreachable v1.0.6
+   Compiling zune-core v0.5.3
+   Compiling imgref v1.12.2
+   Compiling reborrow v0.5.5
+   Compiling heck v0.5.0
+   Compiling rawpointer v0.2.1
+   Compiling futures-util v0.3.34
+   Compiling matrixmultiply v0.3.11
+   Compiling loop9 v0.1.5
+   Compiling zune-jpeg v0.5.15
+   Compiling rav1e v0.8.1
+   Compiling rand_core v0.6.4
+   Compiling digest v0.10.7
+   Compiling pulp v0.22.3
+   Compiling windows-sys v0.60.2
+   Compiling avif-serialize v0.8.9
+   Compiling tokio-util v0.7.19
+   Compiling fdeflate v0.3.7
+   Compiling zune-inflate v0.2.54
+   Compiling safe_arch v0.7.4
+   Compiling try-lock v0.2.5
+   Compiling fax v0.2.7
+   Compiling pxfm v0.1.30
+   Compiling atomic-waker v1.1.2
+   Compiling color_quant v1.1.0
+   Compiling webview2-com-sys v0.38.2
+   Compiling tao v0.35.3
+   Compiling rgb v0.8.53
+   Compiling tower-service v0.3.3
+   Compiling byteorder-lite v0.1.0
+   Compiling lebe v0.5.3
+   Compiling bit_field v0.10.3
+   Compiling exr v1.74.2
+   Compiling image-webp v0.2.4
+   Compiling webview2-com v0.38.2
+   Compiling moxcms v0.8.1
+   Compiling ravif v0.13.0
+   Compiling gif v0.14.2
+   Compiling tauri-runtime v2.11.3
+   Compiling wry v0.55.1
+   Compiling tauri-runtime-wry v2.11.4
+   Compiling tiff v0.11.3
+   Compiling tauri v2.11.5
+   Compiling wide v0.7.33
+   Compiling h2 v0.4.18
+   Compiling want v0.3.1
+   Compiling png v0.18.1
+   Compiling rand_chacha v0.3.1
+   Compiling futures-channel v0.3.34
+   Compiling httparse v1.10.1
+   Compiling qoi v0.4.1
+   Compiling schannel v0.1.29
+   Compiling approx v0.5.1
+   Compiling encoding_rs v0.8.35
+   Compiling windows-result v0.4.1
+   Compiling windows-strings v0.5.1
+   Compiling ttf-parser v0.25.1
+   Compiling windows-registry v0.6.1
+   Compiling native-tls v0.2.18
+   Compiling simba v0.8.1
+   Compiling hyper v1.11.0
+   Compiling owned_ttf_parser v0.25.1
+   Compiling image v0.25.10
+   Compiling rand v0.8.7
+   Compiling rand_core v0.9.5
+   Compiling ahash v0.8.12
+   Compiling sync_wrapper v1.0.2
+   Compiling num-iter v0.1.46
+   Compiling windows-result v0.2.0
+   Compiling ab_glyph_rasterizer v0.1.10
+   Compiling pom v1.1.0
+   Compiling tower-layer v0.3.3
+   Compiling minimal-lexical v0.2.1
+   Compiling ipnet v2.12.1
+   Compiling tinyvec_macros v0.1.1
+   Compiling nom v7.1.3
+   Compiling tinyvec v1.12.0
+   Compiling hyper-util v0.1.20
+   Compiling tower v0.5.3
+   Compiling ab_glyph v0.2.32
+   Compiling windows-strings v0.1.0
+   Compiling num v0.4.3
+   Compiling rand_distr v0.4.3
+   Compiling hashbrown v0.14.5
+   Compiling rand_chacha v0.9.0
+   Compiling nalgebra v0.32.6
+   Compiling tokio-native-tls v0.3.1
+   Compiling tauri-winrt-notification v0.7.3
+   Compiling ndarray v0.16.1
+   Compiling md-5 v0.10.6
+   Compiling windows-core v0.57.0
+   Compiling windows-core v0.56.0
+   Compiling http-body-util v0.1.5
+   Compiling ort-sys v2.0.0-rc.10
+   Compiling clipper-sys v0.8.0
+   Compiling winapi v0.3.9
+   Compiling itertools v0.12.1
+   Compiling geo-types v0.7.20
+   Compiling rangemap v1.8.0
+   Compiling ryu v1.0.23
+   Compiling cpufeatures v0.2.17
+   Compiling smallvec v2.0.0-alpha.10
+   Compiling zeroize v1.9.0
+   Compiling ort v2.0.0-rc.10
+   Compiling rustls-pki-types v1.15.1
+   Compiling ntapi v0.4.3
+   Compiling serde_urlencoded v0.7.1
+   Compiling lopdf v0.34.0
+   Compiling geo-clipper v0.9.0
+   Compiling imageproc v0.25.1
+   Compiling windows v0.56.0
+   Compiling windows v0.57.0
+   Compiling hyper-tls v0.6.0
+   Compiling notify-rust v4.18.0
+   Compiling hashlink v0.9.1
+   Compiling rand v0.9.5
+   Compiling windows-core v0.58.0
+   Compiling tower-http v0.6.11
+   Compiling unicode-normalization v0.1.25
+   Compiling adobe-cmap-parser v0.4.1
+   Compiling type1-encoding-parser v0.1.1
+   Compiling tauri-plugin-fs v2.5.1
+   Compiling shared_child v1.1.1
+   Compiling rfd v0.16.0
+   Compiling libsqlite3-sys v0.28.0
+   Compiling open v5.4.1
+   Compiling os_pipe v1.2.3
+   Compiling euclid v0.20.14
+   Compiling widestring v1.2.1
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling fallible-iterator v0.3.0
+   Compiling postscript v0.14.1
+   Compiling rusqlite v0.31.0
+   Compiling pdf-extract v0.7.12
+   Compiling xcap v0.7.1
+   Compiling wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling tauri-plugin-shell v2.3.5
+   Compiling tauri-plugin-dialog v2.7.2
+warning: unused import: `std::ffi::c_void`
+ --> src\engine_trigger.rs:6:5
+  |
+6 | use std::ffi::c_void;
+  |     ^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Write`
+  --> src\tsf_client.rs:22:21
+   |
+22 | use std::io::{Read, Write};
+   |                     ^^^^^
+
+warning: unused import: `SetForegroundWindow`
+  --> src\capture.rs:17:40
+   |
+17 |     GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
+   |                                        ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::ffi::OsStr`
+  --> src\input.rs:10:5
+   |
+10 | use std::ffi::OsStr;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `std::os::windows::ffi::OsStrExt`
+  --> src\input.rs:11:5
+   |
+11 | use std::os::windows::ffi::OsStrExt;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `HGLOBAL`
+  --> src\input.rs:12:40
+   |
+12 | use windows::Win32::Foundation::{HWND, HGLOBAL, HANDLE};
+   |                                        ^^^^^^^
+
+warning: unused import: `keybd_event`
+  --> src\input.rs:14:5
+   |
+14 |     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN,...
+   |     ^^^^^^^^^^^
+
+warning: unused imports: `BITMAPINFOHEADER`, `DIB_RGB_COLORS`, and `DeleteObject`
+  --> src\input.rs:33:5
+   |
+33 |     BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject,
+   |     ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^
+
+warning: unused imports: `ColorType`, `ImageFormat`, and `ImageReader`
+  --> src\input.rs:36:13
+   |
+36 | use image::{ImageReader, ImageFormat, ColorType};
+   |             ^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused imports: `Error`, `IUnknownImpl`, and `Ref`
+ --> src\ole_dragdrop.rs:9:31
+  |
+9 | use windows::core::{IUnknown, IUnknownImpl, IUnknown_Vtbl, Interface, Ref, HRESULT, Error};
+  |                               ^^^^^^^^^^^^                            ^^^           ^^^^^
+
+warning: unused import: `HANDLE`
+  --> src\ole_dragdrop.rs:10:62
+   |
+10 | use windows::Win32::Foundation::{HWND, HGLOBAL, POINT, RECT, HANDLE, BOOL};
+   |                                                              ^^^^^^
+
+warning: unused import: `IAdviseSink`
+  --> src\ole_dragdrop.rs:13:38
+   |
+13 |     TYMED_HGLOBAL, DVASPECT_CONTENT, IAdviseSink,
+   |                                      ^^^^^^^^^^^
+
+warning: unused import: `OleUninitialize`
+  --> src\ole_dragdrop.rs:16:32
+   |
+16 |     DoDragDrop, OleInitialize, OleUninitialize, DROPEFFECT_COPY, DROPEFFECT_NONE,
+   |                                ^^^^^^^^^^^^^^^
+
+warning: unused import: `OptionalExtension`
+  --> src\kb_embedding.rs:12:36
+   |
+12 | use rusqlite::{params, Connection, OptionalExtension};
+   |                                    ^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::collections::HashSet`
+  --> src\kb_embedding.rs:14:5
+   |
+14 | use std::collections::HashSet;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+  --> src\main_loop.rs:10:5
+   |
+10 | use std::time::Duration;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `PathBuf`
+  --> src\media.rs:18:23
+   |
+18 | use std::path::{Path, PathBuf};
+   |                       ^^^^^^^
+
+warning: unused import: `KbMatchResult`
+  --> src\reply_pipeline.rs:21:45
+   |
+21 | use crate::kb_matcher::{KbEntry, KbMatcher, KbMatchResult};
+   |                                             ^^^^^^^^^^^^^
+
+warning: unused import: `Duration`
+  --> src\roi_cache.rs:15:17
+   |
+15 | use std::time::{Duration, SystemTime, UNIX_EPOCH};
+   |                 ^^^^^^^^
+
+warning: unused import: `IsWindowVisible`
+  --> src\watcher.rs:19:25
+   |
+19 |     IsIconic, IsWindow, IsWindowVisible,
+   |                         ^^^^^^^^^^^^^^^
+
+warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:763:60
+    |
+763 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+    |                                                            ^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+   Compiling reqwest v0.12.28
+   Compiling windows v0.58.0
+warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:763:17
+    |
+763 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+    |                 ^^^^
+
+warning: unused import: `Read`
+  --> src\tsf_client.rs:22:15
+   |
+22 | use std::io::{Read, Write};
+   |               ^^^^
+
+warning: unused variable: `e`
+   --> src\ai.rs:790:13
+    |
+790 |         Err(e) => {
+    |             ^ help: if this is intentional, prefix it with an underscore: `_e`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `has_any_creds`
+   --> src\auth.rs:372:24
+    |
+372 |         let (auth_url, has_any_creds) = {
+    |                        ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_any_creds`
+
+warning: variable `count` is assigned to, but never used
+   --> src\image_detect.rs:125:17
+    |
+125 |             let mut count = 0i32;
+    |                 ^^^^^^^^^
+    |
+    = note: consider using `_count` instead
+
+warning: value assigned to `count` is never read
+   --> src\image_detect.rs:127:17
+    |
+127 |                 count += 1;
+    |                 ^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src\ime_register.rs:137:13
+    |
+137 |         let mut val = wide(&dll.to_string_lossy());
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `name`
+  --> src\context.rs:50:26
+   |
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |                          ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unused variable: `w`
+  --> src\cropper.rs:32:10
+   |
+32 |     let (w, h) = src.dimensions();
+   |          ^ help: if this is intentional, prefix it with an underscore: `_w`
+
+warning: unused variable: `h`
+  --> src\cropper.rs:32:13
+   |
+32 |     let (w, h) = src.dimensions();
+   |             ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unused variable: `handle`
+  --> src\input.rs:77:13
+   |
+77 |         let handle = HANDLE(hmem.0);
+   |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_handle`
+
+warning: value assigned to `stg` is never read
+   --> src\ole_dragdrop.rs:429:23
+    |
+429 |         let mut stg = STGMEDIUM::default();
+    |                       ^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+439 |                 Ok(s) => { stg = s; Some(stg) }
+    |                            ------- `stg` is overwritten here before the previous value is read
+
+warning: unused variable: `v`
+   --> src\pipeline.rs:117:14
+    |
+117 |         let (v, x, y) = pt;
+    |              ^ help: if this is intentional, prefix it with an underscore: `_v`
+
+warning: unused variable: `new_count`
+   --> src\reply_pipeline.rs:443:17
+    |
+443 |             let new_count = new_lines.len();
+    |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_count`
+
+warning: unnecessary `unsafe` block
+   --> src\core_trigger.rs:314:29
+    |
+292 |     unsafe {
+    |     ------ because it's nested under this `unsafe` block
+...
+314 |             let pid = match unsafe { ctl2.GetProcessId() } {
+    |                             ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `cls_name`
+  --> src\watcher.rs:99:13
+   |
+99 |         let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+   |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cls_name`
+
+warning: value assigned to `cap` is never read
+    --> src\watcher.rs:1345:29
+     |
+1345 | ...                   cap = recapped;
+     |                       ^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `cap` is never read
+    --> src\watcher.rs:1351:29
+     |
+1351 | ...                   cap = recapped;
+     |                       ^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: variable `fallback_x` is assigned to, but never used
+   --> src\taskbar_actuator.rs:581:9
+    |
+581 |     let mut fallback_x = 0usize;
+    |         ^^^^^^^^^^^^^^
+    |
+    = note: consider using `_fallback_x` instead
+
+warning: variable `fallback_y` is assigned to, but never used
+   --> src\taskbar_actuator.rs:582:9
+    |
+582 |     let mut fallback_y = 0usize;
+    |         ^^^^^^^^^^^^^^
+    |
+    = note: consider using `_fallback_y` instead
+
+warning: value assigned to `fallback_x` is never read
+   --> src\taskbar_actuator.rs:640:17
+    |
+640 |                 fallback_x = cx;
+    |                 ^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: value assigned to `fallback_y` is never read
+   --> src\taskbar_actuator.rs:641:17
+    |
+641 |                 fallback_y = cy;
+    |                 ^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: method `get_by_id` is never used
+   --> src\ai.rs:197:12
+    |
+186 | impl PersonaStore {
+    | ----------------- method in this implementation
+...
+197 |     pub fn get_by_id(&self, id: &str) -> Option<&PersonaPreset> {
+    |            ^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `user` and `account` are never read
+   --> src\auth.rs:224:5
+    |
+217 | struct LoginResp {
+    |        --------- fields in this struct
+...
+224 |     user: Option<LoginUser>,
+    |     ^^^^
+225 |     #[serde(default)]
+226 |     account: Option<Value>,
+    |     ^^^^^^^
+    |
+    = note: `LoginResp` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `id` and `phone` are never read
+   --> src\auth.rs:231:5
+    |
+230 | struct LoginUser {
+    |        --------- fields in this struct
+231 |     id: i64,
+    |     ^^
+232 |     #[serde(default)]
+233 |     phone: Option<String>,
+    |     ^^^^^
+    |
+    = note: `LoginUser` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `write_field_to_config_int` is never used
+   --> src\auth.rs:743:4
+    |
+743 | fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type alias `EngineGetLastPeak` is never used
+  --> src\engine_trigger.rs:27:6
+   |
+27 | type EngineGetLastPeak = unsafe extern "C" fn() -> f32;
+   |      ^^^^^^^^^^^^^^^^^
+
+warning: function `chat_id_from_filename` is never used
+  --> src\context.rs:50:4
+   |
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `clear` and `list_chats` are never used
+   --> src\context.rs:134:12
+    |
+ 57 | impl ContextStore {
+    | ----------------- methods in this implementation
+...
+134 |     pub fn clear(&self, chat_id: &str) {
+    |            ^^^^^
+...
+143 |     pub fn list_chats(&self) -> Vec<String> {
+    |            ^^^^^^^^^^
+
+warning: constant `RESIZE_SCALE` is never used
+  --> src\cropper.rs:15:11
+   |
+15 | pub const RESIZE_SCALE: f64 = 0.8;
+   |           ^^^^^^^^^^^^
+
+warning: function `crop_and_resize` is never used
+  --> src\cropper.rs:25:8
+   |
+25 | pub fn crop_and_resize(
+   |        ^^^^^^^^^^^^^^^
+
+warning: function `uuid_like` is never used
+  --> src\cropper.rs:68:4
+   |
+68 | fn uuid_like() -> String {
+   |    ^^^^^^^^^
+
+warning: function `ensure_in_foreground` is never used
+  --> src\foreground.rs:36:8
+   |
+36 | pub fn ensure_in_foreground(hwnd: HWND) -> bool {
+   |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `id`, `source`, and `created_at` are never read
+  --> src\history_store.rs:30:9
+   |
+29 | pub struct HistoryItem {
+   |            ----------- fields in this struct
+30 |     pub id: i64,
+   |         ^^
+...
+33 |     pub source: String,
+   |         ^^^^^^
+34 |     pub created_at: String,
+   |         ^^^^^^^^^^
+   |
+   = note: `HistoryItem` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `recent` is never used
+   --> src\history_store.rs:366:12
+    |
+ 42 | impl HistoryStore {
+    | ----------------- method in this implementation
+...
+366 |     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
+    |            ^^^^^^
+
+warning: function `paste_and_send` is never used
+   --> src\input.rs:229:8
+    |
+229 | pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^
+
+warning: constant `CF_HDROP` is never used
+   --> src\input.rs:241:7
+    |
+241 | const CF_HDROP: u32 = 15;
+    |       ^^^^^^^^
+
+warning: function `wide_null` is never used
+   --> src\input.rs:243:4
+    |
+243 | fn wide_null(s: &str) -> Vec<u16> {
+    |    ^^^^^^^^^
+
+warning: function `build_dropfiles` is never used
+   --> src\input.rs:247:4
+    |
+247 | fn build_dropfiles(paths: &[&str]) -> Result<Vec<u8>, String> {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `set_clipboard_files` is never used
+   --> src\input.rs:266:8
+    |
+266 | pub fn set_clipboard_files(paths: &[&str], hwnd: HWND) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `set_clipboard_bitmap` is never used
+   --> src\input.rs:296:8
+    |
+296 | pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `MOUSEEVENTF_MOVE` is never used
+   --> src\input.rs:404:7
+    |
+404 | const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `MOUSEEVENTF_ABSOLUTE` is never used
+   --> src\input.rs:405:7
+    |
+405 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+    |       ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `CF_HDROP_VAL` is never used
+  --> src\ole_dragdrop.rs:44:7
+   |
+44 | const CF_HDROP_VAL: u16 = 15;
+   |       ^^^^^^^^^^^^
+
+warning: constant `CF_DIB_VAL` is never used
+  --> src\ole_dragdrop.rs:45:7
+   |
+45 | const CF_DIB_VAL: u16 = 8;
+   |       ^^^^^^^^^^
+
+warning: function `ds_query_interface` is never used
+  --> src\ole_dragdrop.rs:70:27
+   |
+70 | unsafe extern "system" fn ds_query_interface(this: *mut core::ffi::c_void, iid: *const windows::core::GUID, ppv: *mut *mut core::ffi...
+   |                           ^^^^^^^^^^^^^^^^^^
+
+warning: function `ds_add_ref` is never used
+  --> src\ole_dragdrop.rs:87:27
+   |
+87 | unsafe extern "system" fn ds_add_ref(this: *mut core::ffi::c_void) -> u32 {
+   |                           ^^^^^^^^^^
+
+warning: function `ds_release` is never used
+  --> src\ole_dragdrop.rs:92:27
+   |
+92 | unsafe extern "system" fn ds_release(this: *mut core::ffi::c_void) -> u32 {
+   |                           ^^^^^^^^^^
+
+warning: function `ds_get_data` is never used
+   --> src\ole_dragdrop.rs:103:27
+    |
+103 | unsafe extern "system" fn ds_get_data(this: *mut core::ffi::c_void, pformatetcin: *const FORMATETC, pmedium: *mut STGMEDIUM) -> HRE...
+    |                           ^^^^^^^^^^^
+
+warning: function `ds_get_data_here` is never used
+   --> src\ole_dragdrop.rs:140:27
+    |
+140 | unsafe extern "system" fn ds_get_data_here(_this: *mut core::ffi::c_void, _pformatetc: *const FORMATETC, _pmedium: *mut STGMEDIUM) ...
+    |                           ^^^^^^^^^^^^^^^^
+
+warning: function `ds_query_get_data` is never used
+   --> src\ole_dragdrop.rs:141:27
+    |
+141 | unsafe extern "system" fn ds_query_get_data(this: *mut core::ffi::c_void, pformatetc: *const FORMATETC) -> HRESULT {
+    |                           ^^^^^^^^^^^^^^^^^
+
+warning: function `ds_get_canonical` is never used
+   --> src\ole_dragdrop.rs:149:27
+    |
+149 | unsafe extern "system" fn ds_get_canonical(_this: *mut core::ffi::c_void, _pformatectin: *const FORMATETC, pformatetcout: *mut FORM...
+    |                           ^^^^^^^^^^^^^^^^
+
+warning: function `ds_set_data` is never used
+   --> src\ole_dragdrop.rs:153:27
+    |
+153 | unsafe extern "system" fn ds_set_data(_this: *mut core::ffi::c_void, _pformatetc: *const FORMATETC, _pmedium: *const STGMEDIUM, _fr...
+    |                           ^^^^^^^^^^^
+
+warning: function `ds_enum_format_etc` is never used
+   --> src\ole_dragdrop.rs:156:27
+    |
+156 | unsafe extern "system" fn ds_enum_format_etc(this: *mut core::ffi::c_void, dwdirection: u32, ppenumformatetc: *mut *mut core::ffi::...
+    |                           ^^^^^^^^^^^^^^^^^^
+
+warning: function `ds_d_advise` is never used
+   --> src\ole_dragdrop.rs:172:27
+    |
+172 | unsafe extern "system" fn ds_d_advise(_this: *mut core::ffi::c_void, _pformatetc: *const FORMATETC, _advf: u32, _padvsink: *mut cor...
+    |                           ^^^^^^^^^^^
+
+warning: function `ds_d_unadvise` is never used
+   --> src\ole_dragdrop.rs:173:27
+    |
+173 | unsafe extern "system" fn ds_d_unadvise(_this: *mut core::ffi::c_void, _dwconnection: u32) -> HRESULT { HRESULT(0x80004001u32 as i3...
+    |                           ^^^^^^^^^^^^^
+
+warning: function `ds_enum_d_advise` is never used
+   --> src\ole_dragdrop.rs:174:27
+    |
+174 | unsafe extern "system" fn ds_enum_d_advise(_this: *mut core::ffi::c_void, _ppenumadvise: *mut *mut core::ffi::c_void) -> HRESULT {
+    |                           ^^^^^^^^^^^^^^^^
+
+warning: static `DS_VTBL` is never used
+   --> src\ole_dragdrop.rs:179:8
+    |
+179 | static DS_VTBL: IDataObject_Vtbl = IDataObject_Vtbl {
+    |        ^^^^^^^
+
+warning: struct `EnumFormatEtc` is never constructed
+   --> src\ole_dragdrop.rs:207:8
+    |
+207 | struct EnumFormatEtc {
+    |        ^^^^^^^^^^^^^
+
+warning: function `efe_query_interface` is never used
+   --> src\ole_dragdrop.rs:212:27
+    |
+212 | unsafe extern "system" fn efe_query_interface(this: *mut core::ffi::c_void, iid: *const windows::core::GUID, ppv: *mut *mut core::f...
+    |                           ^^^^^^^^^^^^^^^^^^^
+
+warning: function `efe_next` is never used
+   --> src\ole_dragdrop.rs:223:27
+    |
+223 | unsafe extern "system" fn efe_next(this: *mut core::ffi::c_void, cfetch: u32, rgelt: *mut FORMATETC, pceltfetched: *mut u32) -> HRE...
+    |                           ^^^^^^^^
+
+warning: function `efe_skip` is never used
+   --> src\ole_dragdrop.rs:237:27
+    |
+237 | unsafe extern "system" fn efe_skip(this: *mut core::ffi::c_void, celt: u32) -> HRESULT {
+    |                           ^^^^^^^^
+
+warning: function `efe_reset` is never used
+   --> src\ole_dragdrop.rs:243:27
+    |
+243 | unsafe extern "system" fn efe_reset(this: *mut core::ffi::c_void) -> HRESULT {
+    |                           ^^^^^^^^^
+
+warning: function `efe_clone` is never used
+   --> src\ole_dragdrop.rs:248:27
+    |
+248 | unsafe extern "system" fn efe_clone(_this: *mut core::ffi::c_void, _ppenum: *mut *mut core::ffi::c_void) -> HRESULT {
+    |                           ^^^^^^^^^
+
+warning: static `EFE_VTBL` is never used
+   --> src\ole_dragdrop.rs:253:8
+    |
+253 | static EFE_VTBL: IEnumFORMATETC_Vtbl = IEnumFORMATETC_Vtbl {
+    |        ^^^^^^^^
+
+warning: function `make_formatetc` is never used
+   --> src\ole_dragdrop.rs:267:4
+    |
+267 | fn make_formatetc(cf: u16) -> FORMATETC {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `alloc_hglobal_from_slice` is never used
+   --> src\ole_dragdrop.rs:277:11
+    |
+277 | unsafe fn alloc_hglobal_from_slice(bytes: &[u8]) -> Result<HGLOBAL, String> {
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `build_dropfiles` is never used
+   --> src\ole_dragdrop.rs:325:4
+    |
+325 | fn build_dropfiles(paths: &[String]) -> Result<Vec<u8>, String> {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `remove` is never used
+   --> src\kb_embedding.rs:262:8
+    |
+262 | pub fn remove(source_ref: &str) {
+    |        ^^^^^^
+
+warning: function `cloud_snap` is never used
+   --> src\limits.rs:203:8
+    |
+203 | pub fn cloud_snap() -> Option<serde_json::Value> {
+    |        ^^^^^^^^^^
+
+warning: function `reply_warn` is never used
+   --> src\limits.rs:323:8
+    |
+323 | pub fn reply_warn() -> bool {
+    |        ^^^^^^^^^^
+
+warning: function `block_ack_done` is never used
+   --> src\limits.rs:351:8
+    |
+351 | pub fn block_ack_done() -> bool {
+    |        ^^^^^^^^^^^^^^
+
+warning: function `load_voice_icon_template` is never used
+  --> src\main_loop.rs:15:4
+   |
+15 | fn load_voice_icon_template() -> Option<image::GrayImage> {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `media_get` is never used
+   --> src\media.rs:365:8
+    |
+365 | pub fn media_get(source_ref: &str) -> Option<MediaItem> {
+    |        ^^^^^^^^^
+
+warning: function `find_voice_icon` is never used
+  --> src\pipeline.rs:10:8
+   |
+10 | pub fn find_voice_icon(template: &GrayImage, full_img: &GrayImage) -> Option<(i32, i32)> {
+   |        ^^^^^^^^^^^^^^^
+
+warning: constant `MIN_SAMPLES` is never used
+  --> src\pipeline.rs:68:11
+   |
+68 |     const MIN_SAMPLES: usize = 2; // 1 个点算 noise
+   |           ^^^^^^^^^^^
+
+warning: constant `BLOCK_H` is never used
+   --> src\pipeline.rs:224:11
+    |
+224 |     const BLOCK_H: u32 = 36;        // 每块高度 (一行气泡高度)
+    |           ^^^^^^^
+
+warning: constant `MAX_SCAN_UP` is never used
+   --> src\pipeline.rs:233:11
+    |
+233 |     const MAX_SCAN_UP: u32 = 280;
+    |           ^^^^^^^^^^^
+
+warning: fields `kb_matcher` and `kb_ctx_builder` are never read
+   --> src\reply_pipeline.rs:182:5
+    |
+181 | pub struct ReplyPipeline {
+    |            ------------- fields in this struct
+182 |     kb_matcher: KbMatcher,
+    |     ^^^^^^^^^^
+183 |     kb_ctx_builder: KbContextBuilder,
+    |     ^^^^^^^^^^^^^^
+
+warning: associated function `from_whitelist` is never used
+   --> src\reply_pipeline.rs:213:12
+    |
+192 | impl ReplyPipeline {
+    | ------------------ associated function in this implementation
+...
+213 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
+    |            ^^^^^^^^^^^^^^
+
+warning: method `invalidate` is never used
+  --> src\roi_cache.rs:73:12
+   |
+38 | impl RoiCache {
+   | ------------- method in this implementation
+...
+73 |     pub fn invalidate(&self) {
+   |            ^^^^^^^^^^
+
+warning: fields `rect`, `input_box_bottom_y`, `contacts_radius`, `window_w`, `window_h`, and `confidence` are never read
+  --> src\roi_detector.rs:74:9
+   |
+73 | pub struct RoiInfo {
+   |            ------- fields in this struct
+74 |     pub rect: (i32, i32, i32, i32),
+   |         ^^^^
+...
+79 |     pub input_box_bottom_y: i32,
+   |         ^^^^^^^^^^^^^^^^^^
+80 |     /// 历史字段 (不再使用, 保留兼容)
+81 |     pub contacts_radius: f64,
+   |         ^^^^^^^^^^^^^^^
+82 |     pub window_w: i32,
+   |         ^^^^^^^^
+83 |     pub window_h: i32,
+   |         ^^^^^^^^
+84 |     pub confidence: f64,
+   |         ^^^^^^^^^^
+   |
+   = note: `RoiInfo` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `record_dedup_skip` is never used
+   --> src\stats.rs:157:8
+    |
+157 | pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dedup_skips += 1; }
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: methods `history_snapshot` and `clear_history` are never used
+   --> src\status.rs:157:12
+    |
+ 97 | impl StatusBus {
+    | -------------- methods in this implementation
+...
+157 |     pub fn history_snapshot(&self) -> Vec<BotStatusEvent> {
+    |            ^^^^^^^^^^^^^^^^
+...
+162 |     pub fn clear_history(&self) {
+    |            ^^^^^^^^^^^^^
+
+warning: function `now_unix` is never used
+   --> src\status.rs:167:4
+    |
+167 | fn now_unix() -> i64 {
+    |    ^^^^^^^^
+
+warning: enum `TriggerMode` is never used
+  --> src\trigger.rs:13:10
+   |
+13 | pub enum TriggerMode {
+   |          ^^^^^^^^^^^
+
+warning: constant `MODE` is never used
+  --> src\trigger.rs:21:11
+   |
+21 | pub const MODE: TriggerMode = TriggerMode::MessagePeak;
+   |           ^^^^
+
+warning: function `start_new_version` is never used
+   --> src\updater.rs:238:8
+    |
+238 | pub fn start_new_version(exe_path: &str) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `http_client` is never used
+  --> src\vision.rs:31:4
+   |
+31 | fn http_client() -> reqwest::blocking::Client {
+   |    ^^^^^^^^^^^
+
+warning: fields `weixin_pids` and `meter` are never read
+  --> src\core_trigger.rs:66:5
+   |
+64 | struct TriggerState {
+   |        ------------ fields in this struct
+65 |     stop: Arc<AtomicBool>,
+66 |     weixin_pids: Arc<Mutex<HashSet<u32>>>,
+   |     ^^^^^^^^^^^
+67 |     meter: Arc<Mutex<Option<SendMeter>>>,
+   |     ^^^^^
+
+warning: constant `WECHAT_CLASS_QT` is never used
+  --> src\watcher.rs:27:7
+   |
+27 | const WECHAT_CLASS_QT: &str = "Qt51514QWindowIcon";
+   |       ^^^^^^^^^^^^^^^
+
+warning: constant `WECHAT_CLASS_OLD` is never used
+  --> src\watcher.rs:29:7
+   |
+29 | const WECHAT_CLASS_OLD: &str = "WeChatMainWndForPC";
+   |       ^^^^^^^^^^^^^^^^
+
+warning: fields `last_peer_latest` and `last_error` are never read
+  --> src\watcher.rs:45:5
+   |
+43 | pub struct WatcherState {
+   |            ------------ fields in this struct
+44 |     /// 上次对方最新一条 (防抖, 对标 alpha9 _lastPeerLatest L52)
+45 |     last_peer_latest: Mutex<String>,
+   |     ^^^^^^^^^^^^^^^^
+...
+53 |     pub last_error: Mutex<String>,
+   |         ^^^^^^^^^^
+
+warning: method `set_error` is never used
+  --> src\watcher.rs:71:12
+   |
+59 | impl WatcherState {
+   | ----------------- method in this implementation
+...
+71 |     pub fn set_error(&self, e: String) {
+   |            ^^^^^^^^^
+
+warning: field `0` is never read
+   --> src\watcher.rs:169:14
+    |
+169 |     LoggedIn(HWND),
+    |     -------- ^^^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+169 -     LoggedIn(HWND),
+169 +     LoggedIn(()),
+    |
+
+warning: function `read_config_bool` is never used
+    --> src\watcher.rs:1848:4
+     |
+1848 | fn read_config_bool(key: &str) -> Option<bool> {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: constant `CLICK_DELAY_MS` is never used
+  --> src\taskbar_actuator.rs:52:7
+   |
+52 | const CLICK_DELAY_MS: u64 = 100;
+   |       ^^^^^^^^^^^^^^
+
+warning: function `tpl_path` is never used
+  --> src\taskbar_actuator.rs:95:4
+   |
+95 | fn tpl_path(name: &str) -> PathBuf {
+   |    ^^^^^^^^
+
+warning: enum `ClickResult` is never used
+   --> src\taskbar_actuator.rs:143:10
+    |
+143 | pub enum ClickResult {
+    |          ^^^^^^^^^^^
+
+warning: function `click_wechat_taskbar_icon` is never used
+   --> src\taskbar_actuator.rs:651:8
+    |
+651 | pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type alias `InjectTextFn` is never used
+  --> src\ime.rs:14:6
+   |
+14 | type InjectTextFn = unsafe extern "C" fn(*const u16, u32) -> i32;
+   |      ^^^^^^^^^^^^
+
+warning: type alias `GetVersionFn` is never used
+  --> src\ime.rs:15:6
+   |
+15 | type GetVersionFn = unsafe extern "C" fn() -> *const i8;
+   |      ^^^^^^^^^^^^
+
+warning: struct `ImeHandle` is never constructed
+  --> src\ime.rs:17:8
+   |
+17 | struct ImeHandle {
+   |        ^^^^^^^^^
+
+warning: static `IME` is never used
+  --> src\ime.rs:23:8
+   |
+23 | static IME: OnceLock<Result<ImeHandle, String>> = OnceLock::new();
+   |        ^^^
+
+warning: function `load_ime` is never used
+  --> src\ime.rs:27:4
+   |
+27 | fn load_ime() -> Result<&'static ImeHandle, &'static str> {
+   |    ^^^^^^^^
+
+warning: function `inject_text_via_ime` is never used
+  --> src\ime.rs:51:8
+   |
+51 | pub fn inject_text_via_ime(text: &str) -> bool {
+   |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `lookup_auto_reply` is never used
+  --> src\whitelist.rs:81:8
+   |
+81 | pub fn lookup_auto_reply(chat_title: &str) -> (bool, String) {
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: function `get_persona` is never used
+  --> src\whitelist.rs:98:8
+   |
+98 | pub fn get_persona() -> String {
+   |        ^^^^^^^^^^^
+
+warning: function `wl_save_entries` is never used
+   --> src\whitelist.rs:167:8
+    |
+167 | pub fn wl_save_entries(path: String, entries: Vec<AutoReplyEntry>) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^
+
+warning: unused `BOOL` that must be used
+  --> src\capture.rs:82:13
+   |
+82 |             DeleteObject(bitmap);
+   |             ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+82 |             let _ = DeleteObject(bitmap);
+   |             +++++++
+
+warning: unused `BOOL` that must be used
+  --> src\capture.rs:83:13
+   |
+83 |             DeleteDC(mem_dc);
+   |             ^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+83 |             let _ = DeleteDC(mem_dc);
+   |             +++++++
+
+warning: unused `BOOL` that must be used
+   --> src\capture.rs:117:9
+    |
+117 |         DeleteObject(bitmap);
+    |         ^^^^^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+117 |         let _ = DeleteObject(bitmap);
+    |         +++++++
+
+warning: unused `BOOL` that must be used
+   --> src\capture.rs:118:9
+    |
+118 |         DeleteDC(mem_dc);
+    |         ^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+118 |         let _ = DeleteDC(mem_dc);
+    |         +++++++
+
+   Compiling tauri-plugin-notification v2.4.0
+   Compiling enigo v0.2.1
+   Compiling paddle-ocr-rs v0.6.1
+   Compiling sha2 v0.10.9
+   Compiling sha1 v0.10.7
+   Compiling tauri-plugin-single-instance v2.4.3
+   Compiling zip v0.6.6
+   Compiling chrono v0.4.45
+   Compiling libloading v0.8.9
+   Compiling md5 v0.7.0
+   Compiling sysinfo v0.32.1
+error: linking with `link.exe` failed: exit code: 1
+  |
+  = note: "link.exe" "/DEF:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustcXtorfF\\lib.def" "/NOLOGO" "D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustcXtorfF\\symbols.o" "<2 object files omitted>" "<sysroot>\\lib\\rustlib\\x86_64-pc-windows-msvc\\lib/libpanic_abort-*.rlib" "D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps/{libtauri_plugin_single_instance-bb45e94645b94d25,libtauri_plugin_dialog-2035d6f8f46d9182,librfd-88973b05f06f679d,libtauri_plugin_fs-a8bde0f29702b00a,libzip-e47168e62743f34e,libpdf_extract-662899b9ba990801,libunicode_normalization-1483e2d64dce4aa2,libtinyvec-b730adc282c5e759,libtinyvec_macros-b914c86d5db6f830,libtype1_encoding_parser-15bc7b15cf8c5595,libadobe_cmap_parser-3eb9e514ba19115f,libpom-a997cc71454686a1,libeuclid-cb6d3f67a6febbb9,liblopdf-bf393d1d3de9dd27,libmd5-f41da7850b0c8987,librangemap-dc39020b83af7f23,libnom-1f220cf9fba0e52e,libmd5-a69ecd938cb1b040,libreqwest-71adb668a6dd85e2,librustls_pki_types-62e33d38424d02a1,libzeroize-a85d60b26cd774b8,libhyper_tls-71c8f8534475d854,libtokio_native_tls-dca7a3cb40812d91,libserde_urlencoded-4fe0158cd13fd56c,libryu-46af63f3de1b4129,libtower_http-0e15d6f7334ba99e,libtower-4d2bea17a45c6adf,libtower_layer-06cebb716e446350,libnative_tls-b179010487931e73,libschannel-401b1f0c7943171c,libhyper_util-c28a457af1ef6c66,libwindows_registry-1eed4af503af82bd,libwindows_strings-f45461e24c5b9089,libwindows_result-3d24edc184abb0bd,libipnet-d30bd943365fc12e,libtower_service-2f3749d6dfa6cb65,libhyper-5a2a6cd7f1fbef07,libwant-f6b3e2096634509b,libtry_lock-a6edc973c68543d6,libhttparse-d942cbda9a437821,libh2-48923d921e71aa9e,libtokio_util-6cf0a8c1a616f0dc,libatomic_waker-e7d170d8ba9e659d,libfutures_channel-53adea46b98ad51c,libhttp_body_util-3275db4b8906b43e,libhttp_body-3a12fb2c98b3ecc5,libfutures_util-73ea69aa57f4c1cc,libfutures_io-71c118106e328758,libslab-a7ddd87440e3009e,libfutures_sink-962532764067d63d,libfutures_task-b1683ae0360085aa,libsync_wrapper-bfbfb1e9645509f6,libfutures_core-c681e1ff6a5bb068,libtauri_plugin_shell-d893e55e156a9b93,libopen-331e7c5016622898,libshared_child-210325f0f7bd5422,libwindows_sys-2f977d4f56f9769a,libwindows_targets-907e69aa5d2ca76c,libos_pipe-a478e1b507a680d7,libencoding_rs-d0d17ed90058d93b,libsysinfo-fc3240838124b462,libntapi-27fd86300d00486c,libwinapi-897326aac206b440,liblibc-7df9ce9ea1c62fbb,libwindows-a50171ee6859913d,libwindows_core-7f1577a80677f371,libwindows_result-46769abd24189ed2,libsha2-f8762a4468c6b314,libxcap-3abb68425b4d3376,libwidestring-8630517cb609378e,libchrono-ad5a6395c97f170c,libtauri_plugin_notification-4d70eb70f2c68a96,librand-8dd37a1852ccf2f1,librand_chacha-54ccd707938a086a,librand_core-ea00ade369676ac1,libnotify_rust-4454d2d6e390c7fb,libtauri_winrt_notification-9c78d934dc9e1d5c,libtauri-b2d1bb0f830c1bc2,libdirs-ae6a754adc0cea66,libdirs_sys-eb1ad5dbc37c6373,liboption_ext-d51db108380257d5,libwindow_vibrancy-dfd4ef47c3acd953,libwindows_sys-8c91af1c595faedd,libmime-86e80e69b5455ff7,libgetrandom-381c94967010d9fa,libtauri_runtime_wry-4bee27b1a17a222a,libsoftbuffer-efcf874c9a228f34,libwry-9a97581d847c2231,libtao-f37cdad44da8bd65,libwindows_version-789cf5c2d84e0cc2,libtray_icon-611801542ef5d92b,libmuda-7e4942dae4ffadf7,libkeyboard_types-b2ab0bdc4dd1b7d2,libunicode_segmentation-711566349cf95dba,libcrossbeam_channel-6e50a30e0ce93714,libtokio-f4c084fdea63b2fc,libsocket2-c29c495d640b28f7,libmio-e03905a1a2b62f14,libtauri_runtime-7b069dc0ed5f5caf,libwebview2_com-ceafa366e49d1a80,libwebview2_com_sys-ee4b31da4086b1f5,libcookie-391a31548fcd32f3,libwindows-45078cba81725ab6,libwindows_collections-101accca88a2f3c0,libwindows_future-50c1a05726422e4e,libwindows_core-ab25eb044ff1ec6e,libwindows_strings-4d11ed7b0649e446,libwindows_result-4b15353b5dca2c0e,libwindows_link-6e9b83506bbf559e,libdpi-b1af21845970706e,libserialize_to_javascript-e6ce66f89f38b553,libraw_window_handle-ef45e8907898afd7,libtauri_utils-18589c790160f131,libdunce-9a4ed31cf569cb26,libinfer-94fdc93225fdfc8d,libcfb-e77bd0bc86d6813e,libfnv-3357ba989faa9a1d,libbyteorder-05c53d3da3fa2c7d,libbrotli-b851ae7eac832c39,libbrotli_decompressor-1aeb0e8c2290932b,liballoc_stdlib-0094c7cf13be5014,liballoc_no_stdlib-23dd2e60a9961614,liburlpattern-3b0f1167bafeb344,libunic_ucd_ident-8e8233d69802dc65,libunic_ucd_version-6f99c9bdec392c88,libunic_common-3e15166ec864cdac,libunic_char_property-2907f84db7bf70eb,libunic_char_range-f75be6db981347c6,libregex-baae4d968977e977,libregex_automata-03bf71dad56a8796,libaho_corasick-d8c589cc0c30fc57,libregex_syntax-fc86736a8476a07e,libglob-864ea91acab91a24,libwalkdir-a63e87ee60361aa0,libsame_file-859a29628c2485e6,libwinapi_util-13270b74be35505f,libwindows_sys-f068bc411b1b3605,libctor-bc0771249be36c39,libplist-6f6b22916811a109,libtime-8e0f8fabd17da166,libpowerfmt-dc0088077329faf8,libnum_conv-ce65ae519ed69a2c,libderanged-e1b186c876fa756b,libtime_core-cc7fbf7a2afb23cb,libquick_xml-a8703d125a04bcfe,libindexmap-7f2364ccab8f86a4,libequivalent-45587ded76998158,libhashbrown-eb4afb0c9ace667e,libjson_patch-bdf6d4f3d1db4c4b,libthiserror-aad0fc96ea855ff9,libjsonptr-ade547fafb4ef9eb,libserde_with-f4f2dcef4805b283,libhttp-fc4af4fa5f7eae8b,libbytes-d8abc4a2ad331bb2,libphf-2034c36cb851b5b7,libphf_shared-3be0abd2c34413e7,libsiphasher-fa497d11c4f0c0a9,libtoml-9cd113fc830e9a83,libtoml_writer-6987534084508215,libtoml_parser-30a7416ce33ef623,libwinnow-ab5586b06f11ebeb,libserde_spanned-5cc6a841cadaf84f,libtoml_datetime-07de40ddcadcb9df,libserde_untagged-141ea0f9b0d308f7,liberased_serde-f3d6c5671fab40ae,libtypeid-9c9090910428a150,liburl-2fb7b29428782696,libidna-6c06a3cfae2dd770,libidna_adapter-5e34c9e01fbc3e6b,libicu_properties-00f0881f273e23b6,libicu_properties_data-04f61f28c82d08fd,libicu_normalizer-e9ced5e6103eee1d,libicu_normalizer_data-f722ae9168fae012,libicu_collections-9538aa95ec211b2f,libutf8_iter-a30bb4c6c4cf28f8,libpotential_utf-13565c307e564749,libicu_provider-d87c9ca8b7cf1132,libicu_locale_core-575e1fbaac746b30,libtinystr-874df583159e5ab9,liblitemap-c8877ac7fbb4b465,libwriteable-35280d1c74effa4e,libzerovec-238d1352ad290789,libzerotrie-232dee6c2819803e,libyoke-e9ab1e82976cecc2,libzerofrom-6d8857b0a930729b,libform_urlencoded-c4cf266cb403b9b8,libpercent_encoding-6c1c0a2e3c6746e9,libsemver-5e3d449421459f1c,libpaddle_ocr_rs-42ae7ee5b3d2042a,libgeo_clipper-fd47e408eea792ae,libgeo_types-4d6646c658b54053,libclipper_sys-cd6f6b4299eab8fa,libort-03e545e77453cc44,libtracing-0eb6a015ccabe66b,libpin_project_lite-1dd91a363822e1f1,libtracing_core-dc5466420a8ffdc7,libort_sys-eddf5959b15c1b18,libndarray-76d9a2352d6993ed,libsmallvec-4912fbf4bfc14cd0,librusqlite-304ebe53577ae3f4,libfallible_streaming_iterator-22174c75491ed361,libfallible_iterator-7f5ed5221a877ab7,libhashlink-a9edf4fecd30eb48,libhashbrown-446128d4686d545b,libahash-dca9b6fd43f95b2a,liblibsqlite3_sys-351834a259a5334a,libsha1-64f73c3adc9de22a,libcpufeatures-d79949d996d02eef,libdigest-e3ee88329d1f4c9d,libblock_buffer-898014d1bdf6aad8,libcrypto_common-878e15f744392e90,libgeneric_array-e85de9435ecf065b,libimageproc-a67dd478ead529f9,libnalgebra-35ce4b0f3283959b,libmatrixmultiply-b4af296830ef77e0,librawpointer-ea68bc9182f94bab,libtypenum-a3b3f3bab20ebde3,libsimba-f1f2dc355369dffb,libwide-2dd82a083ca0d61a,libsafe_arch-a8ef25e30b592508,libapprox-f4a4295454f5f22b,libab_glyph-556e52e8b4055eb9,libowned_ttf_parser-1a708426e8aab51d,libttf_parser-4e6d3b4bc87892f2,libab_glyph_rasterizer-6104d8ff5fdddccc,libnum-1942616af61b7822,libnum_iter-43ed9896bbc33cb2,librand_distr-7bc773f46aac036e,librand-d06723ed257b3952,librand_chacha-599befb0b4429be7,libppv_lite86-d42339a384f764a8,librand_core-5c71e8790ca12e9c,libgetrandom-1b8f50fd3bc3f3b6,libitertools-68b9db9c18f230ab,libimage-ff2e2adb9beeefd4,libqoi-bd5f41dd39e3f268,libmoxcms-ab25693b70f8f5fd,libpxfm-c4d716a66ab9c9db,libimage_webp-b0686ab7013ad061,libtiff-663eeeb29e79ba54,libfax-c423f4c534672642,libpng-f04f7f5951a5e0da,libbitflags-df3bce85397f5fc7,libflate2-857ed449256d4f1f,libfdeflate-705043434dd9cce6,libcrc32fast-331375ca9c0f71db,libexr-5530718019a1ccdb,libminiz_oxide-1c29b4902e917853,libzune_inflate-70422034bca5b7d9,libsimd_adler32-99a629898acca442,libbit_field-5370fc9d2906e3ae,libpulp-9ffe4dfc9ea225fb,libnum_complex-61acd5c19a95b308,liblebe-3ddbcf4774ae58a8,libhalf-4037f4d04b78f466,libzerocopy-cf687c55850f3fed,libzune_jpeg-1628a3dd92c30c73,libzune_core-723ea86bd0241a9b,libgif-997858b25aaadb98,libcolor_quant-ce0d86d79e406925,libweezl-8c9192839f28eb85,libbyteorder_lite-db55b9d35e71afb8,libravif-dffb884ceb40de9d,libloop9-71f16cb468ea9b52,libavif_serialize-9611d4bff6018eac,libquick_error-8d5758172311b4eb,librgb-97e9a00f1e88ac00,librav1e-b27278058d8c7eb7,libprofiling-efabec4823aaefe2,libav_scenechange-d8a9c87b3e1c05a2,liby4m-e94dafb7fef3e0b0,libaligned-b2231351a3f379f4,libas_slice-b336aed5b1ec110b,libstable_deref_trait-040795ab7a5b1a8c,libav1_grain-f4b679e0c16fb2a2,liblog-2b1e1bf297db5f91,libnom-eee2b30b2f5219fe,libnum_rational-ccfcb64364abd99d,libnum_bigint-83fe4e89d85448ae,libnum_integer-3d78eac8fe3d8105,libanyhow-f3700849e111c65e,libmaybe_rayon-8ec9e4a783ac3763,librayon-188f7e810e6f1478,librayon_core-f00fba2f33c85cfe,libcrossbeam_deque-0a87265e2c49c8b3,libcrossbeam_epoch-5b91835816ec6852,libcrossbeam_utils-9bf711ff9435a20f,libv_frame-1f06f8d324013275,libarrayvec-dd1e6e78a8d9a28a,libaligned_vec-82bbbf6c7935e034,libequator-8cc080960d8e5a9b,libthiserror-3db6f711453d49cb,libbitstream_io-b70c57bf2b0b66cb,libitertools-23c91ce0628b6492,libeither-c000d1756851ad1b,libimgref-e59e3c6b8569ddd6,libbytemuck-87994b682f829c4b,libnum_traits-6d85f48e365813f8,libuuid-f2a651c575ed808b,libgetrandom-9b29c2d706800f18,libonce_cell-4363ca041ba5eebd,liblibloading-e1d1c1e9ed4de513,libwindows-db80fe08b42ffbba,libwindows_core-2a71df9d251fbdbe,libwindows_strings-e7025bd9ecf06576,libwindows_result-4e091b1717bcddac,libwindows_targets-826787307113fa18,libbase64-81af0f77b4c01d53,libserde_json-5dfbab77467f7551,libmemchr-5c9cd5aabefd2411,libitoa-df4972dc8f1cc04b,libzmij-3a1a9da4d20e89fd,libserde-b8733956a16e3020,libserde_core-a3693a3f869f62b2,libparking_lot-c4eb04e7600d1f1e,libparking_lot_core-379d138a579fcd6c,libwindows_link-ae4524590d47d5a0,libcfg_if-b63bfca066cb5b28,libsmallvec-958f76db03811017,liblock_api-4fd8299d9468ef1b,libscopeguard-c35fb2e24e6b50ea}.rlib" "<sysroot>\\lib\\rustlib\\x86_64-pc-windows-msvc\\lib/{libstd-*,libcfg_if-*,libwindows_link-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libunwind-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "advapi32.lib" "shell32.lib" "ole32.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.53.1\\lib\\windows.0.53.0.lib" "ntdll.lib" "advapi32.lib" "credui.lib" "kernel32.lib" "secur32.lib" "legacy_stdio_definitions.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "advapi32.lib" "dxguid.lib" "DXCORE.lib" "DXGI.lib" "D3D12.lib" "DirectML.lib" "bcrypt.lib" "advapi32.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "kernel32.lib" "kernel32.lib" "kernel32.lib" "ntdll.lib" "userenv.lib" "ws2_32.lib" "dbghelp.lib" "/defaultlib:msvcrt" "/NXCOMPAT" "/LIBPATH:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\build\\clipper-sys-735794f40d13b681\\out" "/LIBPATH:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\build\\libsqlite3-sys-c3afac02a2c5da1c\\out" "/LIBPATH:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\build\\webview2-com-sys-45723d8b69485a1d\\out\\x64" "/LIBPATH:C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib" "/LIBPATH:C:\\Users\\Administrator\\AppData\\Local\\ort.pyke.io\\dfbin\\x86_64-pc-windows-msvc\\540D19B3379FDA6FB8F7280D8C15EFDE20ED225A67A357A6DAE38C4300FE190D\\onnxruntime\\lib" "/LIBPATH:C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.53.1\\lib" "/OUT:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\wechat_ai_bot_lib.dll" "/OPT:REF,ICF" "/DLL" "/IMPLIB:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\wechat_ai_bot_lib.dll.lib" "/DEBUG" "/PDBALTPATH:%_PDB%" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\intrinsic.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\liballoc.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\libcore.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\libstd.natvis" "/NATVIS:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustcXtorfF\\wechat_ai_bot_lib-0.natvis" "/NATVIS:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustcXtorfF\\wechat_ai_bot_lib-1.natvis" "/NATVIS:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustcXtorfF\\wechat_ai_bot_lib-2.natvis" "/MANIFEST:EMBED" "/MANIFESTINPUT:D:/minimax_backup/workspace/WechatAIBot-Rust/src-tauri/tests.manifest"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: Non-UTF-8 output: link: missing operand after \'\xff\xfe\'\nTry \'link --help\' for more information.\n
+
+note: `link.exe` returned an unexpected error
+
+note: you may need to install Visual Studio build tools with the "C++ build tools" workload
+
+warning: `wechat-ai-bot` (lib) generated 134 warnings
+error: could not compile `wechat-ai-bot` (lib) due to 1 previous error; 134 warnings emitted
+warning: build failed, waiting for other jobs to finish...
+error: linking with `link.exe` failed: exit code: 1
+  |
+  = note: "link.exe" "/DEF:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustc6LfNxI\\lib.def" "/NOLOGO" "D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustc6LfNxI\\symbols.o" "<2 object files omitted>" "D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps/{libtauri_plugin_single_instance-2ab63f9a29fb1c29,libtauri_plugin_dialog-4e105e0d12f665d1,librfd-132bf45920c457e1,libtauri_plugin_fs-a4eb4b189481b0aa,libzip-496805a03c06529d,libpdf_extract-a20a8e08dce53728,libunicode_normalization-548c2bfe1804ec9f,libtinyvec-b13f88607da1041b,libtinyvec_macros-502e4de6d75c0cd8,libtype1_encoding_parser-a36cecc3e40cd272,libadobe_cmap_parser-783fe4dee43abbd7,libpom-30517007eb8d1c7b,libeuclid-985660bd8bc10e47,liblopdf-1e98a5567e77fff9,libmd5-8de7512cb5a74642,librangemap-f13bad661d011a10,libnom-6c879352c20a2b46,libmd5-46c7ce7261629d07,libreqwest-1b8126fb02468873,librustls_pki_types-243d1082f932c596,libzeroize-70eae3f7e5f0ab1e,libhyper_tls-13e44cc0f31ce36f,libtokio_native_tls-bb772f1098d1a6d9,libserde_urlencoded-011786f009e1f219,libryu-a70e41cbf50559dd,libtower_http-f69b60c58d994a13,libtower-f41ebd648fe506a1,libtower_layer-7342b3c8e7cc6220,libnative_tls-fd2c48f4ac6e3267,libschannel-12afad6bbdba6502,libhyper_util-c1ff43a572b9bf82,libwindows_registry-a12c9d2ceb807522,libwindows_strings-c1e2a4c4e7aba621,libwindows_result-3d225811170a69a8,libipnet-50f492c2edfcfd53,libtower_service-848aedaafe919e90,libhyper-9e488595935824d2,libwant-f75f216733213335,libtry_lock-e91559dd32e1168f,libhttparse-a1806c6b245d0891,libh2-12b43647e80b3e81,libtokio_util-dfdd7e1f5f20e4df,libatomic_waker-6833dc7396fadc16,libfutures_channel-bb8e58d9786ac318,libhttp_body_util-358b532838e9caed,libhttp_body-5ce09ec73f9f93e4,libfutures_util-862d3bffaf708870,libfutures_io-f89606ae93df8f17,libslab-42f055d4a3cbcbd2,libfutures_sink-e46149555cbf60eb,libfutures_task-97c3920790282bbd,libsync_wrapper-b695c93a6915a258,libfutures_core-f99073f6af54958f,libtauri_plugin_shell-a93a0552d0746738,libopen-8a829588b1593fa8,libshared_child-0f0d9cbe11f6e31c,libwindows_sys-2e675158e9e772d0,libwindows_targets-c7a22fe26489f243,libos_pipe-bc847c16c0a42e1d,libencoding_rs-b7a93f7402d4528e,libsysinfo-110316d550ceffad,libntapi-41576bd9f6918a4a,libwinapi-06b358e021b8a8ec,liblibc-c03fda0df09313f3,libwindows-12742d688dad55ec,libwindows_core-eb48cb70e9225ee8,libwindows_result-a091a397c3cc7279,libsha2-edbab5d6e1d22b4a,libxcap-c5bc450ca761b6ef,libwidestring-e41ceb31ee39a6e3,libchrono-f037aaf535e45b2b,libtauri_plugin_notification-3f30b5b67b86d863,librand-fdad005152b6dc68,librand_chacha-a1c1e225e98f8b5b,librand_core-e56df0eef6a4cb4e,libnotify_rust-4e73b7917da3985f,libtauri_winrt_notification-b395e5990b24120e,libtauri-165d6ae7ffc35c63,libdirs-a2de6f24c944d69b,libdirs_sys-fb69ad481a94c830,liboption_ext-a21474c8112d694b,libwindow_vibrancy-09fc3be3a6085354,libwindows_sys-0dd7d429ff65b339,libmime-962d2b49baae9ead,libgetrandom-f70a403bf759246f,libtauri_runtime_wry-fa862a6072d92601,libsoftbuffer-c3bb342554ebcbff,libwry-26a584de7e3a9d06,libtao-4bdae25550a99a44,libwindows_version-1492e29f1a9b8792,libtray_icon-4654d6466b686eef,libmuda-3ce5b0f0774ffc96,libkeyboard_types-3eab4dd1ab0f1053,libunicode_segmentation-e32fb3dd7ced1ff0,libcrossbeam_channel-d09d606f7ed701d1,libtokio-861f1337ee03b581,libsocket2-89f2fd80604c738b,libmio-05c1c9f3af8cd354,libtauri_runtime-ad071987d3668d2a,libwebview2_com-643c275c7cfbf59a,libwebview2_com_sys-ea938439a5b48832,libcookie-eaa2658cf6db80b5,libwindows-9bf64b8d46f68b9f,libwindows_collections-d9ef5de0f0eda15a,libwindows_future-6e780a946db3c743,libwindows_core-a8ab61cd92d9ac49,libwindows_strings-5ac286c849e5e8ab,libwindows_result-932b009ca7e97097,libwindows_link-32f6b1c2cacf51ae,libdpi-9058e511573f5c0f,libserialize_to_javascript-4bb81cc5994f8bbe,libraw_window_handle-49d9fbdbf2dec50c,libtauri_utils-94110346bbe59eb4,libdunce-6c7d1828453a42b7,libinfer-af4368b0830ae8d3,libcfb-ae542d5871793dda,libfnv-421d49099c234670,libbyteorder-52a6ede0c1951e35,libbrotli-595efcce00dccb84,libbrotli_decompressor-14332793f041668b,liballoc_stdlib-5642141e74a8ed81,liballoc_no_stdlib-e3e56a492308a4a2,liburlpattern-89a852870be0fb86,libunic_ucd_ident-85b8190ecdc30421,libunic_ucd_version-f456b81ecbe2bbb6,libunic_common-2a0a67b9f7f749e2,libunic_char_property-c34aacb85675bdb6,libunic_char_range-7e3dbfee4ad356a5,libregex-86d2d35630efb491,libregex_automata-f32a9fefad72ccfa,libaho_corasick-e56b758d10515dff,libregex_syntax-9f75ecf0948e80d4,libglob-ad27741609e22a00,libwalkdir-69540181b41a58be,libsame_file-8a5c78a2d19f8242,libwinapi_util-bc8e88cc78622a95,libwindows_sys-e8e06ade3317c248,libctor-854327fef87a0547,libplist-a3b3c2e9c813bbde,libtime-c7da016e43b7e178,libpowerfmt-6d6c6d7f46061a77,libnum_conv-bfa26859823958d8,libderanged-40124425d88e1442,libtime_core-aba259690b9fbf61,libquick_xml-bce0ee01481fa67e,libindexmap-7015c7a27bd75722,libequivalent-8c08508bc68189c0,libhashbrown-397637e0d6c841e3,libjson_patch-36cfdbd51d273a41,libthiserror-8d6059a76e710f8d,libjsonptr-4cdae87f124fe711,libserde_with-e9c0c14d0d4d0a5b,libhttp-1d37285916282e84,libbytes-f1d233a09083f230,libphf-cce36e759c91bf5d,libphf_shared-5e13f6532e5fa3cc,libsiphasher-13ff139345f5f917,libtoml-a1a6a2c883ebc3ec,libtoml_writer-36f27e213d95d49e,libtoml_parser-d642a54d9055348f,libwinnow-6df9e076647448c8,libserde_spanned-7dd0b84ef3b18fda,libtoml_datetime-3cc3d57082bcb498,libserde_untagged-5e779a6692bd4c88,liberased_serde-e8c5ddfe6ce6481e,libtypeid-5a0401340e6ef0d7,liburl-de9bd93f0737e4a3,libidna-3d6c24844a3cedb0,libidna_adapter-0d37776ad147132d,libicu_properties-8eb241aa0eccfcb3,libicu_properties_data-6b5046f6b4d0ff30,libicu_normalizer-68937feea567d174,libicu_normalizer_data-2ae35503e7914b7c,libicu_collections-8636baec5136dab2,libutf8_iter-eb52ecd5a525b132,libpotential_utf-b7b2ef05503aa915,libicu_provider-a805c9f18bfa7409,libicu_locale_core-ca64248269d5acbb,libtinystr-81d35546ef66657c,liblitemap-4adf88410cda7057,libwriteable-6e0be768d00efef7,libzerovec-12e07b0b47e5f25f,libzerotrie-2813cfb4a1088beb,libyoke-a6efe5ab47ddf7ca,libzerofrom-59c1c2c113ec327c,libform_urlencoded-02eef6d38b98b995,libpercent_encoding-5b72531a06c05c2c,libsemver-ecc4637ce6864d00,libpaddle_ocr_rs-75e4cbe706717ee5,libgeo_clipper-43b71ea23a7512ba,libgeo_types-e4acf098e0f90b99,libclipper_sys-fab2e8401ed918d3,libort-eee22aeef9a5190c,libtracing-499c0743a66f3554,libpin_project_lite-fbece59fd2aae215,libtracing_core-b19e28eebec43abf,libort_sys-4c687ea335ad2d40,libndarray-0e91a919822a3890,libsmallvec-2c3887c87310414a,librusqlite-398332ed58e5e8a6,libfallible_streaming_iterator-ab743619c1006df5,libfallible_iterator-d8afdc92bfc68265,libhashlink-2d0299990a3a4667,libhashbrown-ec41079d1e8fbed7,libahash-47d749c75ceed131,liblibsqlite3_sys-8c483a75a57baa11,libsha1-0931ea4fe80d8610,libcpufeatures-24390b2750cb7a7e,libdigest-1919eab2bdf307ac,libblock_buffer-0da55e8bf80442bb,libcrypto_common-5134256fe8abebfa,libgeneric_array-51ed00201d7c70fb,libimageproc-365d32e7f45a1441,libnalgebra-3cf9455ac3af6ed2,libmatrixmultiply-7a375658d53c62a5,librawpointer-ecbc3e8e6dd3b7b4,libtypenum-dd2687f9cbf3a063,libsimba-9f709ff72878465a,libwide-d26b2fb34198478c,libsafe_arch-b3c6eceef6febf7d,libapprox-678293832202ac43,libab_glyph-ab2ab6dfad308f8e,libowned_ttf_parser-68b072fd21f8649d,libttf_parser-a7b14fc8a9d2f0bc,libab_glyph_rasterizer-8ca8ab5d8f2105ba,libnum-cb1e06c12d06913f,libnum_iter-b01dad3c920a6330,librand_distr-ab55661e43dd9779,librand-631350bc72db92f7,librand_chacha-ad1f8aac824480f7,libppv_lite86-9c1292b5bccee258,librand_core-39d758d958e280c5,libgetrandom-fb979c486bbb3f86,libitertools-c948de934661e7de,libimage-4505f22296325a9a,libqoi-6032182ddf105dd0,libmoxcms-ada51bf969a057c9,libpxfm-81133bc07e80a032,libimage_webp-251387699de65e25,libtiff-964864ac5badd071,libfax-3c61d96b74d7710c,libpng-258b2f5b937e0279,libbitflags-39b3b94c18523193,libflate2-675b1dfd5948048e,libfdeflate-e857a5475043bed2,libcrc32fast-72aacc43afeaba82,libexr-473c936b626ac91a,libminiz_oxide-ddb215d619609382,libzune_inflate-815acfbc03a8cec9,libsimd_adler32-254a3efbc857c05b,libbit_field-61667e22fe2f3d26,libpulp-5527deb75635b409,libnum_complex-aceb3c8077a60988,liblebe-c548a233028482cf,libhalf-09eddca9846cb3c9,libzerocopy-69e5d889d7e42ac4,libzune_jpeg-3f330a254d9ad8ec,libzune_core-4b28ea4742e7d3d4,libgif-55726c996cc49d04,libcolor_quant-557bf6a5518149fa,libweezl-7506e0ebb4ba8b37,libbyteorder_lite-a1928f11ef7bc9c8,libravif-8b7b2b9352ddacbe,libloop9-5e08a674e0e07808,libavif_serialize-2e7d208c1ae84882,libquick_error-1ec8e3ea4fade9cb,librgb-16161798a3768924,librav1e-5832bcea463da4a2,libprofiling-923902149e0e60e7,libav_scenechange-b00377ad7d3654ae,liby4m-f5a42a3cdd503be1,libaligned-69e2b622e8b49e1f,libas_slice-35a13d42c590d050,libstable_deref_trait-68fc49457f367203,libav1_grain-cd8821f507e1c6f7,liblog-8c2d29151a835b64,libnom-f625ce0d475ba764,libnum_rational-15368bfa45fba95b,libnum_bigint-42fe5fa2d99c33a8,libnum_integer-66efdc683501caa3,libanyhow-eb9a928def0becd8,libmaybe_rayon-15ce026e9f610ff4,librayon-f06a83601e25f6c5,librayon_core-11ab21677ac4cf34,libcrossbeam_deque-e4ec2be1807dbd9c,libcrossbeam_epoch-9fdd12f4a429305d,libcrossbeam_utils-b8ca240400f305b9,libv_frame-d87b7badcea4d2f4,libarrayvec-9ec0cc0ea15439a9,libaligned_vec-4f34cf715a6917cc,libequator-85684897b64a9e5c,libthiserror-8a46719297ce3f65,libbitstream_io-8ba55e1d10845d9a,libitertools-4a99e1a6bb5f7703,libeither-0be3eeeef6e93130,libimgref-fd0c9c559d3b5af1,libbytemuck-ac6f256bb21c6cb5,libnum_traits-5e9eee4fe1c1b48c,libuuid-71bf6f5bab0aef35,libgetrandom-861ed25dc6a15ba6,libonce_cell-6c28bb40d27ad151,liblibloading-55a946ebdda0dbfe,libwindows-f43fbef31f1eafd8,libwindows_core-df01471ba5938021,libwindows_strings-493d491d1e52c820,libwindows_result-1b08518abbe4024e,libwindows_targets-c62bb3b52f2dcf83,libbase64-930210c0c1e86e60,libserde_json-13768a03e8561e37,libmemchr-faa11d27258c19c5,libitoa-9fe3fff6e1425b60,libzmij-488b230040704a6c,libserde-7670d391b944c989,libserde_core-4e3b5456cb4ba584,libparking_lot-963457cd67ac8705,libparking_lot_core-c4ae5690e1d7b05f,libwindows_link-a2e0edaf51332118,libcfg_if-a20dd6f3403017f4,libsmallvec-68c9a77797214ca2,liblock_api-1bb86ae9613f2aac,libscopeguard-e1a5fad9622b9e29}.rlib" "<sysroot>\\lib\\rustlib\\x86_64-pc-windows-msvc\\lib/{libstd-*,libpanic_unwind-*,libcfg_if-*,libwindows_link-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libunwind-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "advapi32.lib" "shell32.lib" "ole32.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.53.1\\lib\\windows.0.53.0.lib" "ntdll.lib" "advapi32.lib" "credui.lib" "kernel32.lib" "secur32.lib" "legacy_stdio_definitions.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "advapi32.lib" "dxguid.lib" "DXCORE.lib" "DXGI.lib" "D3D12.lib" "DirectML.lib" "bcrypt.lib" "advapi32.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "kernel32.lib" "kernel32.lib" "kernel32.lib" "ntdll.lib" "userenv.lib" "ws2_32.lib" "dbghelp.lib" "/defaultlib:msvcrt" "/NXCOMPAT" "/LIBPATH:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\build\\clipper-sys-735794f40d13b681\\out" "/LIBPATH:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\build\\libsqlite3-sys-c3afac02a2c5da1c\\out" "/LIBPATH:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\build\\webview2-com-sys-45723d8b69485a1d\\out\\x64" "/LIBPATH:C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib" "/LIBPATH:C:\\Users\\Administrator\\AppData\\Local\\ort.pyke.io\\dfbin\\x86_64-pc-windows-msvc\\540D19B3379FDA6FB8F7280D8C15EFDE20ED225A67A357A6DAE38C4300FE190D\\onnxruntime\\lib" "/LIBPATH:C:\\Users\\Administrator\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.53.1\\lib" "/OUT:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\wechat_ai_bot_lib.dll" "/OPT:REF,ICF" "/DLL" "/IMPLIB:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\wechat_ai_bot_lib.dll.lib" "/DEBUG" "/PDBALTPATH:%_PDB%" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\intrinsic.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\liballoc.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\libcore.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\libstd.natvis" "/NATVIS:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustc6LfNxI\\wechat_ai_bot_lib-0.natvis" "/NATVIS:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustc6LfNxI\\wechat_ai_bot_lib-1.natvis" "/NATVIS:D:\\minimax_backup\\workspace\\WechatAIBot-Rust\\src-tauri\\target\\release\\deps\\rustc6LfNxI\\wechat_ai_bot_lib-2.natvis" "/MANIFEST:EMBED" "/MANIFESTINPUT:D:/minimax_backup/workspace/WechatAIBot-Rust/src-tauri/tests.manifest"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: Non-UTF-8 output: link: missing operand after \'\xff\xfe\'\nTry \'link --help\' for more information.\n
+
+warning: `wechat-ai-bot` (lib) generated 134 warnings (134 duplicates)
+error: could not compile `wechat-ai-bot` (lib) due to 1 previous error; 134 warnings emitted

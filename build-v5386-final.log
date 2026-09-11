@@ -1,0 +1,6 @@
+118 |         let _ = DeleteDC(mem_dc);
+    |         +++++++
+
+warning: `wechat-ai-bot` (lib) generated 98 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 26 suggestions)
+    Finished `release` profile [optimized] target(s) in 7m 40s
+EXIT=0

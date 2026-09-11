@@ -423,39 +423,52 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
         crate::runtime_log::warn(&format!(
             "[watcher] 步骤5: peer_latest='{}' 是语音时长标记 (转文字未生效), 用占位文案替代", out
         ));
-        return "[客户发了一条语音消息, 语音转文字没成功, 你没听清内容]".to_string();
+        return VOICE_UNCONVERTED_PLACEHOLDER.to_string();
     }
     out
 }
 
-/// v5.6.1: 纯语音时长标记判定 — 微信语音气泡的时长角标 (如 5"), 含 OCR 误读形态 (刃2")
+/// v5.6.1: 纯语音时长标记判定 — 微信语音气泡的时长角标 (如 5"), 含 OCR 误读形态
+/// v5.7.9 (老板 9/12 02:15 实测铁证): OCR 把 "7"" 误读成 '刃で"' (で 不是数字) →
+///   旧判定要求含数字 → 漏判 → 乱码直接喂 LLM → AI 回 "这字看着像乱码哈"。
+///   修: ≤5 字 + 结尾引号状字符 即判标记 (真实消息几乎不可能 ≤5 字还以引号收尾)。
 fn is_voice_duration_marker(t: &str) -> bool {
     let t = t.trim();
     let n = t.chars().count();
     if n == 0 || n > 5 {
         return false;
     }
-    let last = t.chars().last().unwrap();
-    if !matches!(last, '"' | '”' | '″' | '˝' | '\'' | '’') {
-        return false;
-    }
-    t.chars().any(|c| c.is_ascii_digit())
+    matches!(t.chars().last().unwrap(), '"' | '”' | '″' | '˝' | '\'' | '’')
 }
+
+/// v5.7.9: 占位文案常量 — extract_peer_latest_line 对时长标记返回此串;
+/// 步骤5 的转写兜底必须能认出它 (9/12 02:08 实测: 兜底拿占位串当"正常提取结果"放行 = 修一失效根因)
+pub const VOICE_UNCONVERTED_PLACEHOLDER: &str = "[客户发了一条语音消息, 语音转文字没成功, 你没听清内容]";
 
 /// v5.7.8 (老板 9/11 夜 "语音都转出文字了, 但 AI 说没看到" 拍板修一):
 ///   展开态语音的已记录转写匹配 — vy±56px 窗口内找 voice_done 记录过的转写文本块,
 ///   取最下面一组 (y 差 <25 视为同一段转写的折行), 自上而下拼接。
 ///   判定窗口与 transcription_expanded (v5.6.1) 完全一致; 找不到返回 None。
-fn find_expanded_transcription(blocks: &[OcrLine], vy: i32, already_done: &[String]) -> Option<String> {
+/// v5.7.9: 阈值 ≥6→≥4 (5 字转写 "看到了吗?" 曾被漏); 加 own 颜色过滤
+///   (自己的绿色气泡块永不参与匹配 — 防记录污染后被自己气泡误命中)。
+fn find_expanded_transcription(
+    blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, vy: i32, already_done: &[String],
+) -> Option<String> {
     let mut hits: Vec<(i32, String)> = Vec::new();
     for b in blocks {
         let bt = b.text.trim();
-        if bt.chars().count() < 6 || b.y < vy - 12 || b.y > vy + 56 {
+        if bt.chars().count() < 4 || b.y < vy - 12 || b.y > vy + 56 {
+            continue;
+        }
+        let cx = b.x + b.w / 2;
+        let cy = b.y + b.h / 2;
+        let (is_own, _, _, _, _) = sample_bubble_color(bgr, w, h, cx, cy, b.w, b.h);
+        if is_own {
             continue;
         }
         if already_done.iter().any(|p| {
             let pt = p.trim();
-            pt.chars().count() >= 6 && (pt.contains(bt) || bt.contains(pt))
+            pt.chars().count() >= 4 && (pt.contains(bt) || bt.contains(pt))
         }) {
             hits.push((b.y, bt.to_string()));
         }
@@ -869,13 +882,23 @@ fn process_one_round(
                 //   图标下方 ~56px 内只可能是本气泡的转写文字; 老转写都在 vy 上方, 一刀切断误判。
                 let transcription_expanded = !already_done.is_empty() && blocks.iter().any(|b| {
                     let bt = b.text.trim();
-                    bt.chars().count() >= 6
-                        && b.y >= vy - 12
-                        && b.y <= vy + 56
-                        && already_done.iter().any(|p| {
-                            let pt = p.trim();
-                            pt.chars().count() >= 6 && (pt.contains(bt) || bt.contains(pt))
-                        })
+                    // v5.7.9: ≥6→≥4 (5 字转写 "看到了吗?" 曾被漏) + own 绿色块不参与
+                    if bt.chars().count() < 4
+                        || b.y < vy - 12
+                        || b.y > vy + 56
+                    {
+                        return false;
+                    }
+                    let (is_own, _, _, _, _) = sample_bubble_color(
+                        &cap.bgr, w, h, b.x + b.w / 2, b.y + b.h / 2, b.w, b.h,
+                    );
+                    if is_own {
+                        return false;
+                    }
+                    already_done.iter().any(|p| {
+                        let pt = p.trim();
+                        pt.chars().count() >= 4 && (pt.contains(bt) || bt.contains(pt))
+                    })
                 });
                 if transcription_expanded {
                     crate::runtime_log::warn("[watcher] 步骤4.5: 该语音的转写已在展开态, 跳过右键 (防折叠)");
@@ -924,8 +947,8 @@ fn process_one_round(
                                         ));
                                     }
                                     // 已记录转写匹配: 新帧优先, 旧帧兜底 (transcription_expanded 已证明旧帧有匹配)
-                                    let matched_tr = find_expanded_transcription(&new_blocks, vy, &already_done)
-                                        .or_else(|| find_expanded_transcription(&blocks, vy, &already_done));
+                                    let matched_tr = find_expanded_transcription(&new_blocks, &new_cap.bgr, w, h, vy, &already_done)
+                                        .or_else(|| find_expanded_transcription(&blocks, &cap.bgr, w, h, vy, &already_done));
                                     if let Some(tr) = matched_tr {
                                         crate::runtime_log::warn(&format!(
                                             "[watcher] 步骤4.5: 展开态重 OCR 命中已记录转写 '{}' (vy={})", tr, vy
@@ -985,7 +1008,18 @@ fn process_one_round(
                                 }
 
                                 match crate::ocr::ocr_run(&new_roi_bgr, roi_w, ocr_h) {
-                                    Ok(new_blocks) => {
+                                    Ok(mut new_blocks) => {
+                                        // v5.7.9: 坐标还原到窗口系 — 此前转换路径漏了这一步,
+                                        //   转换轮的 blocks 一直是裁剪系 (x 差 roi.left / y 差 ~264),
+                                        //   extract 颜色采样与 y 过滤全错位, 靠偏移量小才没显性炸
+                                        for b in new_blocks.iter_mut() {
+                                            b.x += roi.left;
+                                            b.y = if b.y < TITLE_BAND_H {
+                                                b.y + ocr_top
+                                            } else {
+                                                b.y - TITLE_BAND_H + split_y
+                                            };
+                                        }
                                         // 判断是否出现旧 blocks 没有的文字
                                         let new_text_count = new_blocks.iter()
                                             .filter(|b| !old_block_texts.contains(&b.text) && !b.text.is_empty())
@@ -1033,16 +1067,40 @@ fn process_one_round(
                     // v5.5.5: 记住本次转写 (按窗口), 供后续轮跳过右键防折叠 (须在 move 前借用)
                     if has_new_text {
                         if let Some(nb) = &last_new_blocks {
-                            let new_texts: Vec<String> = nb.iter()
-                                .map(|bb| bb.text.trim().to_string())
-                                .filter(|s| s.chars().count() >= 6)
-                                .filter(|s| !old_block_texts.contains(s))
+                            // v5.7.9: 阈值 ≥6→≥4 (5 字转写 "看到了吗?" 曾漏记); 记录优先取
+                            //   vy 邻域 [vy-12, vy+80] (= 本气泡转写位置), 邻域没有再退回全局最长,
+                            //   防把别处 OCR 抖动变体误记成"转写"; own 绿色块永不入选
+                            let cand: Vec<&OcrLine> = nb.iter()
+                                .filter(|bb| {
+                                    let t = bb.text.trim();
+                                    t.chars().count() >= 4
+                                        && !old_block_texts.contains(&t.to_string())
+                                        && !old_block_texts.contains(&bb.text)
+                                })
                                 .collect();
-                            if let Some(best) = new_texts.iter().max_by_key(|s| s.chars().count()) {
+                            let near: Vec<&OcrLine> = cand.iter().copied()
+                                .filter(|bb| bb.y >= vy - 12 && bb.y <= vy + 80)
+                                .collect();
+                            let pool: Vec<&OcrLine> = if near.is_empty() { cand } else { near };
+                            let best = pool.iter()
+                                .filter(|bb| {
+                                    if let Some(c) = &last_new_cap {
+                                        let (own, _, _, _, _) = sample_bubble_color(
+                                            &c.bgr, w, h,
+                                            bb.x + bb.w / 2, bb.y + bb.h / 2, bb.w, bb.h,
+                                        );
+                                        !own
+                                    } else {
+                                        true
+                                    }
+                                })
+                                .max_by_key(|bb| bb.text.trim().chars().count());
+                            if let Some(best) = best {
+                                let t = best.text.trim().to_string();
                                 let mut done = WATCHER.voice_done.lock().unwrap();
                                 let e = done.entry(hwnd.0 as i64).or_default();
-                                if !e.contains(best) {
-                                    e.push(best.clone());
+                                if !e.contains(&t) {
+                                    e.push(t);
                                     if e.len() > 5 {
                                         let rm = e.len() - 5;
                                         e.drain(0..rm);
@@ -1082,13 +1140,17 @@ fn process_one_round(
     // 5) 提取"对方最新一条" (颜色判断 v3.1)
     crate::runtime_log::info("[watcher] 步骤5: extract_peer_latest_line");
     let mut peer_latest = extract_peer_latest_line(&blocks, &cap.bgr, w, h, roi.bottom);
-    // v5.7.8 (老板 9/11 夜 拍板修一): 展开态语音转写兜底 —
-    //   提取结果仍是时长标记/空 (转写块被颜色/排序丢弃的场景) 而 vy±56px 已命中已记录转写
-    //   → 直接用转写文本喂 AI; 若语音下方还有更新的文字消息则保留提取结果 ("最新一条"语义不变)
+    // v5.7.9 (老板 9/12 02:08 实测): 修一失效根因 — extract 对时长标记返回的是**占位串**,
+    //   旧兜底条件 is_voice_duration_marker(占位串)=false → 命中的转写被放行丢掉。
+    //   兜底条件扩为: 空 / 时长标记 / 占位串 三者任一 → 改用已展开转写;
+    //   若语音下方还有更新的文字消息则保留提取结果 ("最新一条"语义不变)
     if let Some(tr) = &voice_transcription_override {
-        if peer_latest.is_empty() || is_voice_duration_marker(&peer_latest) {
+        if peer_latest.is_empty()
+            || is_voice_duration_marker(&peer_latest)
+            || peer_latest.trim() == VOICE_UNCONVERTED_PLACEHOLDER
+        {
             crate::runtime_log::warn(&format!(
-                "[watcher] 步骤5: peer_latest='{}' 为时长标记/空, 改用已展开转写 '{}'", peer_latest, tr
+                "[watcher] 步骤5: peer_latest='{}' 为时长标记/占位/空, 改用已展开转写 '{}'", peer_latest, tr
             ));
             peer_latest = tr.clone();
         }
@@ -2636,17 +2698,60 @@ mod tests {
         }
     }
 
+    /// 灰底合成帧 (RGB 230) — 采样后 own=false, 模拟对方气泡/白底转写
+    fn grey_bgr() -> Vec<u8> {
+        vec![230u8; 600 * 800 * 3]
+    }
+
+    #[test]
+    fn voice_duration_marker_including_misread() {
+        // v5.7.9 回归: OCR 误读 '刃で"' (で 不是数字) 也必须判为时长标记
+        // (9/12 02:15 实测: 旧判定要求含数字 → 乱码直接喂 LLM → "这字看着像乱码哈")
+        assert!(is_voice_duration_marker("刃で\""));
+        assert!(is_voice_duration_marker("\"6\""));
+        assert!(is_voice_duration_marker("5\""));
+        assert!(is_voice_duration_marker("刃2\""));
+        assert!(!is_voice_duration_marker("好的"));
+        assert!(!is_voice_duration_marker("看到了吗?"));
+        assert!(!is_voice_duration_marker("这是一条正常的消息\""));
+        assert!(!is_voice_duration_marker(""));
+    }
+
     #[test]
     fn expanded_transcription_found_near_icon() {
         // v5.7.8 修一回归: 转写在图标下方 vy+56 窗口内 + voice_done 有记录 → 命中
         let blocks = vec![
-            ocr_line("刃2\"", 500),                          // 气泡时长角标 (<6 字, 不参与)
+            ocr_line("刃2\"", 500),                          // 气泡时长角标 (<4 字, 不参与)
             ocr_line("再发一下你们的地址。", 530),            // 转写 (vy+30)
             ocr_line("很早以前的历史消息内容啊", 400),        // 窗口外 (vy-100)
         ];
         let done = vec!["再发一下你们的地址。".to_string()];
-        let hit = find_expanded_transcription(&blocks, 500, &done);
+        let hit = find_expanded_transcription(&blocks, &grey_bgr(), 600, 800, 500, &done);
         assert_eq!(hit.as_deref(), Some("再发一下你们的地址。"));
+    }
+
+    #[test]
+    fn expanded_transcription_short_5char() {
+        // v5.7.9 回归: 5 字转写 "看到了吗?" (≥4) 必须能命中 — 旧阈值 ≥6 漏掉
+        let blocks = vec![ocr_line("看到了吗?", 530)];
+        let done = vec!["看到了吗?".to_string()];
+        let hit = find_expanded_transcription(&blocks, &grey_bgr(), 600, 800, 500, &done);
+        assert_eq!(hit.as_deref(), Some("看到了吗?"));
+    }
+
+    #[test]
+    fn expanded_transcription_skips_own_bubble() {
+        // v5.7.9 回归: 绿色 own 块即使文本匹配已记录转写也不参与 (防记录污染后自命中)
+        let blocks = vec![ocr_line("再发一下你们的地址。", 530)];
+        let done = vec!["再发一下你们的地址。".to_string()];
+        // 绿底帧 (BGR: B=165 G=230 R=155 → 采出绿色 → own=true)
+        let mut green = vec![0u8; 600 * 800 * 3];
+        for px in green.chunks_exact_mut(3) {
+            px[0] = 165;
+            px[1] = 230;
+            px[2] = 155;
+        }
+        assert!(find_expanded_transcription(&blocks, &green, 600, 800, 500, &done).is_none());
     }
 
     #[test]
@@ -2654,7 +2759,7 @@ mod tests {
         // voice_done 没记录 (从未转过) → None → 走右键转换路径, 不误伤
         let blocks = vec![ocr_line("一条从未转换过的转写", 530)];
         let done: Vec<String> = vec![];
-        assert!(find_expanded_transcription(&blocks, 500, &done).is_none());
+        assert!(find_expanded_transcription(&blocks, &grey_bgr(), 600, 800, 500, &done).is_none());
     }
 
     #[test]
@@ -2668,7 +2773,7 @@ mod tests {
             "上一条语音的老转写文本".to_string(),
             "放在很下面的一条转写".to_string(),
         ];
-        assert!(find_expanded_transcription(&blocks, 500, &done).is_none());
+        assert!(find_expanded_transcription(&blocks, &grey_bgr(), 600, 800, 500, &done).is_none());
     }
 
     #[test]
@@ -2684,7 +2789,7 @@ mod tests {
             "收货的城市名称呗".to_string(),
             "更下面的独立文字消息".to_string(),
         ];
-        let hit = find_expanded_transcription(&blocks, 500, &done);
+        let hit = find_expanded_transcription(&blocks, &grey_bgr(), 600, 800, 500, &done);
         assert_eq!(hit.as_deref(), Some("再发一下你们的地址和收货的城市名称呗"));
     }
 

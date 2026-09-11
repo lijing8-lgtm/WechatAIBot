@@ -1,0 +1,16 @@
+== cargo test --release --lib (log: D:\minimax_backup\workspace\WechatAIBot-Rust\tests\last-run\cargo-test-20260910-025032.log)
+---- history_store::tests::test_echo_gate_time_window stdout ----
+
+thread 'history_store::tests::test_echo_gate_time_window' (17964) panicked at src\history_store.rs:665:9:
+1s 窗不应命�?note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    history_store::tests::test_echo_gate_time_window
+
+test result: FAILED. 247 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.15s
+
+error: test failed, to rerun pass `--lib`
+== 结果统计:
+   test result: FAILED. 247 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.15s
+EXIT=101

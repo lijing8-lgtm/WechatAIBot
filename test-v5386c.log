@@ -1,0 +1,16 @@
+== cargo test --release --lib (log: D:\minimax_backup\workspace\WechatAIBot-Rust\tests\last-run\cargo-test-20260910-025537.log)
+[2026-09-10 03:00:29.746] [WARN] [pipeline] v5.34 检测模糊消�? pattern=短文�? user_text=`！！！？？？？`, �?hint 避免套开场白
+[2026-09-10 03:00:29.746] [WARN] [p4] 素材索引 0 �?[2026-09-10 03:00:29.746] [WARN] [p4] 素材匹配完成
+[2026-09-10 03:00:29.746] [WARN] [p4] 额度检查完�?blocked=None
+[2026-09-10 03:00:29.746] [WARN] [p4] call_llm 进入
+[2026-09-10 03:00:29.746] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-10 03:00:29.747] [ERROR] [pipeline] LLM FAIL: config.json ai.endpoint missing
+[2026-09-10 03:00:29.747] [WARN] [pipeline] 步骤4: LLM 返回 FAIL �?mock fallback
+[2026-09-10 03:00:29.747] [ERROR] [license] async verify FAIL �?沿用缓存/乐观 true: auth config missing
+test regression_tests::regression_mock::e2e_pipeline_always_decides_never_hangs ... ok
+
+test result: ok. 248 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.16s
+
+== 结果统计:
+   test result: ok. 248 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.16s
+EXIT=0
