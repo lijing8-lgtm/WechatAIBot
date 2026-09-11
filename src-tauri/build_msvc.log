@@ -802,4 +802,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 109 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 30 suggestions)
-    Finished `release` profile [optimized] target(s) in 10m 33s
+    Finished `release` profile [optimized] target(s) in 15m 34s

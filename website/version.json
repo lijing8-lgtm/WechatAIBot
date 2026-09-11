@@ -1,7 +1,7 @@
 {
     "version":  "5.7.4",
     "url":  "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.4-setup.zip",
-    "sha256":  "2b330a5452aac7b2917c9ccdcf29546746a337dbdc0d16aa7d8736d0507bd28f",
+    "sha256":  "a5c67d21e074551b84314ddbd37890c71a1eb33f2c71c3a8f55d4cb92d052bf2",
     "changelog":  "v5.7.4 更新：修复电脑被反复打断、新消息偶发重复处理的问题；AI 回复会自然带上表情，更有亲和力；回复节奏默认更干脆；界面更简洁。",
     "mandatory":  false
 }
