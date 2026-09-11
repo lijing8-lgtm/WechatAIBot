@@ -1,4 +1,4 @@
-   Compiling wechat-ai-bot v5.7.2 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling wechat-ai-bot v5.7.4 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 warning: unused import: `std::ffi::c_void`
  --> src\engine_trigger.rs:6:5
   |
@@ -136,9 +136,9 @@ warning: unused import: `IUnknownImpl`
   |                               ^^^^^^^^^^^^
 
 warning: unused variable: `e`
-   --> src\ai.rs:790:13
+   --> src\ai.rs:789:13
     |
-790 |         Err(e) => {
+789 |         Err(e) => {
     |             ^ help: if this is intentional, prefix it with an underscore: `_e`
     |
     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
@@ -802,4 +802,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 109 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 30 suggestions)
-    Finished `release` profile [optimized] target(s) in 10m 51s
+    Finished `release` profile [optimized] target(s) in 10m 33s

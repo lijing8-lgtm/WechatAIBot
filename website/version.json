@@ -1,7 +1,7 @@
 {
-    "version":  "5.7.3",
-    "url":  "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.3-setup.zip",
-    "sha256":  "700a6160037b715bbd081d2d4dd69678f40c98fe9e321d9d462eb39f01f53965",
-    "changelog":  "v5.7.3 更新：新增官方表情回复，客服消息可自然带表情、更有人情味；回复节奏默认更干脆；界面更简洁；多项稳定性优化。",
+    "version":  "5.7.4",
+    "url":  "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.4-setup.zip",
+    "sha256":  "2b330a5452aac7b2917c9ccdcf29546746a337dbdc0d16aa7d8736d0507bd28f",
+    "changelog":  "v5.7.4 更新：修复电脑被反复打断、新消息偶发重复处理的问题；AI 回复会自然带上表情，更有亲和力；回复节奏默认更干脆；界面更简洁。",
     "mandatory":  false
 }
