@@ -1780,23 +1780,32 @@
         // v5.6.1 (老板 9/7 ②): 登记成功 → AI 总结场景说明 → 弹窗核实修改
         if (items.length > 0) openSendConfirm(items);
       } else {
+        // v5.7.6 老板拍板: 视频不进学习库 — 前端先挡一层 (后端 media_upload 亦拒)
+        const learnFiles = files.filter((f) => !/\.(mp4|mov|avi|mkv)$/i.test(f));
+        const skippedVideo = files.length - learnFiles.length;
+        if (learnFiles.length === 0) {
+          uploadNote = `已跳过 ${skippedVideo} 个视频: 视频不能学习。想发给客户请到"发送资料"上传`;
+          uploadBusy = false;
+          return;
+        }
         // v5.6.1 (老板 9/7 ①): 学习进度面板 — 单份解析 10~30 秒, 之前零反馈像卡死
         let idx = 0;
-        for (const f of files) {
+        for (const f of learnFiles) {
           idx++;
-          learnProgress = { total: files.length, done: idx - 1, filename: (f.split(/[\\/]/).pop() || f), tick: 0 };
+          learnProgress = { total: learnFiles.length, done: idx - 1, filename: (f.split(/[\\/]/).pop() || f), tick: 0 };
           if (learnTimer) clearInterval(learnTimer);
           learnTimer = setInterval(() => {
             if (learnProgress) { learnProgress.tick += 1; learnTick = learnTick + 1; }
           }, 1000);
-          uploadNote = `正在解析第 ${idx}/${files.length} 份资料并提取事实卡 (每份约 10~30 秒)...`;
+          uploadNote = `正在解析第 ${idx}/${learnFiles.length} 份资料并提取事实卡 (每份约 10~30 秒)...`;
           try { await invoke("media_upload", { srcPath: f, purpose: "learn", desc: null }); ok++; }
           catch (e) { errs.push(e); }
           learnProgress = { ...learnProgress, done: idx };
         }
         if (learnTimer) { clearInterval(learnTimer); learnTimer = null; }
         learnProgress = null;
-        uploadNote = ok > 0 ? `已提取 ${ok} 份资料的事实卡，请在下方"待核对"逐条确认` + (errs.length ? `，${errs.length} 份失败` : "") : ("提取失败: " + (errs[0] || "无可用文本"));
+        const skipNote = skippedVideo > 0 ? `，已跳过 ${skippedVideo} 个视频 (视频请到"发送资料"上传)` : "";
+        uploadNote = ok > 0 ? `已提取 ${ok} 份资料的事实卡，请在下方"待核对"逐条确认` + (errs.length ? `，${errs.length} 份失败` : "") + skipNote : ("提取失败: " + (errs[0] || "无可用文本") + skipNote);
         await refreshKb();
       }
       uploadBusy = false;
@@ -2834,9 +2843,9 @@
           {uploadBusy ? "学习中..." : "上传学习素材"}
         </button>
       </div>
-      <!-- 分类筛选 (9/10 起去掉"表情包"分类 — 该功能已按老板拍板删除) -->
+      <!-- 分类筛选 (9/10 去掉"表情包"分类; v5.7.6 老板拍板去掉"视频" — 视频不进学习库) -->
       <div class="row" style="margin-bottom: 10px; gap: 6px;">
-        {#each ["all", "image", "video", "file"] as kf (kf)}
+        {#each ["all", "image", "file"] as kf (kf)}
           <button class="btn btn-sm" class:btn-primary={mediaKindFilter === kf} onclick={() => mediaKindFilter = kf}>{kindLabel(kf)}</button>
         {/each}
       </div>

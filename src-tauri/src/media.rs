@@ -560,6 +560,8 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
 
     let ext = src.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     // v3.1 老板 8/28 拍"完整全部执行并检验": 扩 docx/xlsx/pptx/mp4 等文件类型
+    // v5.7.6 老板 9/11 拍板: 视频不进学习库 (只抽文件名语义学不到内容, 徒增困惑) —
+    //   视频只走"发送资料" (media_upload_send), 在那边以文件形式外发。
     let (kind, subdir, src_prefix) = match ext.as_str() {
         "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif" => ("image", "images", "image"),
         "txt" | "md" => ("txt", "files", "doc"),
@@ -567,7 +569,9 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
         "docx" => ("docx", "files", "doc"),
         "xlsx" => ("xlsx", "files", "doc"),
         "pptx" => ("pptx", "files", "doc"),
-        "mp4" | "mov" | "avi" | "mkv" => ("video", "videos", "video"),
+        "mp4" | "mov" | "avi" | "mkv" => {
+            return Err("学习资料不支持视频 (视频请上传到\"发送资料\", 用于外发给客户)".into())
+        }
         _ => return Err(format!("unsupported extension: .{}", ext)),
     };
 
@@ -829,6 +833,21 @@ fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_learn_rejects_video() {
+        // v5.7.6 老板拍板: 视频不进学习库, media_upload(learn) 必须早拒 (不读 LLM/不写索引)
+        let dir = std::env::temp_dir().join(format!("wk_video_learn_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("t.mp4");
+        std::fs::write(&p, b"not-a-real-video").unwrap();
+        let r = media_upload(p.to_str().unwrap());
+        assert!(r.is_err(), "视频学习应被拒");
+        let e = r.unwrap_err();
+        assert!(e.contains("不支持视频"), "错误文案应说明视频不支持学习, 实际: {}", e);
+        std::fs::remove_file(&p).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_media_abs_never_doubles_data_dir() {
