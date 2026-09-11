@@ -1715,6 +1715,15 @@ fn apply_saved_geom(window: &tauri::WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // v5.7.9 (老板 9/12 "聊天会导致zcode卡死"): bot 是后台自动化, OCR/模板扫描的 CPU 尖峰
+    //   不该跟老板前台应用 (ZCode/微信) 抢核 — 整进程降到低于正常优先级, 前台永远先调度。
+    //   WER AppHang_ZCode ×5 与 bot 聊天爆发时段吻合 (9/12 02:10/02:17), 此为无副作用缓解。
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS,
+        };
+        let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+    }
     // v5.6.1 P0-3 (老板目标模式): 测试挂机模式走纯 headless — 不创建窗口/不碰微信/
     //   不连云端 (端点指向进程内 mock), 挂真实原生服务层 (quota tick/pipeline/看门狗)。
     //   必须在 tauri Builder 之前: 正式实例同标识运行时 WebView2 UDF 被锁, 窗口创建即失败。

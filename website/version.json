@@ -1,7 +1,7 @@
 {
-    "version":  "5.7.7",
-    "url":  "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.7-setup.zip",
-    "sha256":  "84905ec936f1afb366656d4a5bd759eb9109d11b36cbfe603a53facc5656eba9",
-    "changelog":  "v5.7.7 更新：单字与简短消息（如“好”“在”“嗯”）都能稳定收到回复；名单页新增“严格白名单”开关——默认仅自动回复白名单联系人，可按需关闭以回复全部来信；学习资料不再支持视频（视频请上传到“发送资料”用于外发给客户）；修复升级后登录状态、白名单与人设被重置的问题。",
-    "mandatory":  false
+    "version": "5.7.9",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.9-setup.zip",
+    "sha256": "5620f717910914f8b9b3374a1a94a2428eb6d9957beb78970c40382d165ba5d8",
+    "changelog": "v5.7.9 更新：语音消息识别更稳，客户发的语音（包括几秒钟的短语音）机器人都能读到内容并准确回复；联系人画像自动显示，AI 总结的客户画像打开即可见；运行更轻快，不拖慢电脑上的其他软件；修复升级后登录状态、白名单与人设被重置的问题。",
+    "mandatory": false
 }

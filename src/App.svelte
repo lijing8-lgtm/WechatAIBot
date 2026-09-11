@@ -1951,6 +1951,9 @@
     loadWhitelist();
     loadBlacklist();
     refreshProfiles();  // v3.1: 加载联系人画像
+    // v5.7.9 (老板 9/12 "联系人画像好像没有自动出来"): 画像列表此前仅启动加载一次,
+    //   AI 运行时生成/刷新后界面永远看不到 → 30s 轮询刷新 (invoke 轻量, 只读内存 map)
+    setInterval(refreshProfiles, 30000);
     refreshStats();
     // 加载我的昵称
     invoke("get_my_nickname").then(n => { myNickname = n || ""; }).catch(() => {});
