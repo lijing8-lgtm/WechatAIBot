@@ -51,6 +51,20 @@ const BADGE_ROI: (i32, i32, i32, i32) = (0, 70, 60, 60);
 ///   实测预期: 无角标 maxVal≈1.0, 有角标 maxVal∈[0.7, 0.85], 阈值 0.9 中间安全
 const BADGE_MATCH_THRESHOLD: f32 = 0.9;
 
+/// v5.39.2 (老板 9/11 早"角标判断失灵, 都会去点 row1"): 陈旧角标比对。
+///   实证: 图标模板检查本身是准的 (干净态彩色 NCC=0.9999; 角标在场时正确判"有角标"),
+///   真正的坑 = 未读不在 row1 (置顶聊天压顶/陈旧未读) → 点 row1 消不掉角标 →
+///   下次触发又判"有角标"又点 row1 (08:01-08:14 实测 46 次) → 抢前台风暴,
+///   WER 实锤 ZCode AppHang ×2 (08:06:27 / 08:15:30) 与风暴窗口完全重合。
+///   老板提示"角标的数字每次会变化" → 裁角标外观与上次 NCC 比对:
+///   未变 = 陈旧角标 (不是本轮新消息) → 按无未读走; 变了 = 新未读 → 点 row1。
+///   不依赖具体数字, 任意位数自适应; 仍是模板匹配 (NCC), 未换方法。
+const BADGE_APPEARANCE_ROI: (i32, i32, i32, i32) = (32, 92, 28, 24);
+/// 两次角标外观 NCC ≥ 此阈值 = 数字未变 (陈旧角标)
+const BADGE_SAME_NCC: f32 = 0.85;
+/// 上次角标外观 (灰度裁剪), 仅内存; 重启后首次见到时学一次
+static LAST_BADGE: std::sync::Mutex<Option<(Vec<u8>, i32, i32)>> = std::sync::Mutex::new(None);
+
 /// 切换结果
 #[derive(Debug, PartialEq)]
 pub enum SwitchResult {
@@ -151,7 +165,46 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
         std::thread::sleep(std::time::Duration::from_millis(500));
         return Ok(SwitchResult::NoBadge);
     }
-    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读), 走硬编码点 row1");
+    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读), 进入角标变化比对");
+
+    // 3.5) v5.39.2 陈旧角标闸: 角标外观与上次一致 = 陈旧角标 (老未读, 点 row1 也消不掉) → 不点
+    if let Some(cur) = crop_gray(&cap2, BADGE_APPEARANCE_ROI) {
+        // 证据落盘: 每次比对覆盖写一张, 远程取证用
+        if let Some(img) = GrayImage::from_raw(cur.1 as u32, cur.2 as u32, cur.0.clone()) {
+            let p = crate::screenshot::data_path("debug_badge_appearance.png");
+            let _ = img.save(p);
+        }
+        let mut last = LAST_BADGE.lock().unwrap();
+        match last.as_ref() {
+            Some((prev, pw, ph)) if *pw == cur.1 && *ph == cur.2 => match ncc_u8(prev, &cur.0) {
+                Some(s) if s >= BADGE_SAME_NCC => {
+                    crate::runtime_log::warn(&format!(
+                        "[jumper] 角标未变 (陈旧角标, NCC={:.3} ≥ {:.2}) → 不点 row1, 按无新未读处理",
+                        s, BADGE_SAME_NCC
+                    ));
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    return Ok(SwitchResult::NoBadge);
+                }
+                Some(s) => {
+                    crate::runtime_log::warn(&format!(
+                        "[jumper] 角标变了 (NCC={:.3} < {:.2}) = 有新未读 → 点 row1",
+                        s, BADGE_SAME_NCC
+                    ));
+                    *last = Some(cur);
+                }
+                None => {
+                    crate::runtime_log::warn("[jumper] 角标区纯色 (外观退化) → 保守点 row1");
+                    *last = Some(cur);
+                }
+            },
+            _ => {
+                crate::runtime_log::warn("[jumper] 首次记录角标外观 → 点 row1");
+                *last = Some(cur);
+            }
+        }
+    } else {
+        crate::runtime_log::warn("[jumper] 角标裁剪越界 → 保守点 row1");
+    }
 
     // 4) 点 row1 (硬编码坐标)
     crate::runtime_log::info(&format!("[jumper] 硬编码点 row1 屏幕 ({},{})", row_x, row_y));
@@ -160,6 +213,55 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
 
     crate::runtime_log::info("[jumper] switch_to_unread OK (v11 硬编码坐标 + 待测真因)");
     Ok(SwitchResult::Switched)
+}
+
+/// 裁灰度子图 (窗口相对 ROI); 越界返 None
+fn crop_gray(
+    cap: &crate::capture::WindowCapture,
+    roi: (i32, i32, i32, i32),
+) -> Option<(Vec<u8>, i32, i32)> {
+    let (rx, ry, rw, rh) = roi;
+    let w = cap.width as i32;
+    let h = cap.height as i32;
+    if rx < 0 || ry < 0 || rx + rw > w || ry + rh > h {
+        return None;
+    }
+    let mut buf = Vec::with_capacity((rw * rh) as usize);
+    for yy in ry..(ry + rh) {
+        let off = (yy * w + rx) as usize;
+        buf.extend_from_slice(&cap.gray[off..off + rw as usize]);
+    }
+    Some((buf, rw, rh))
+}
+
+/// 灰度 NCC (归一化互相关, -1~1); 任一侧纯色 (方差 0) 返 None。
+/// 对整体亮度平移/缩放不敏感 (归一化), 所以侧栏底色轻微漂移不影响"数字没变"的判定。
+fn ncc_u8(a: &[u8], b: &[u8]) -> Option<f32> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    let n = a.len() as f64;
+    let (mut ma, mut mb) = (0f64, 0f64);
+    for i in 0..a.len() {
+        ma += a[i] as f64;
+        mb += b[i] as f64;
+    }
+    ma /= n;
+    mb /= n;
+    let (mut va, mut vb, mut cross) = (0f64, 0f64, 0f64);
+    for i in 0..a.len() {
+        let da = a[i] as f64 - ma;
+        let db = b[i] as f64 - mb;
+        va += da * da;
+        vb += db * db;
+        cross += da * db;
+    }
+    let den = va.sqrt() * vb.sqrt();
+    if den <= 0.0 {
+        None
+    } else {
+        Some((cross / den) as f32)
+    }
 }
 
 /// 绿圆角标检查 (老板 8/27 23:58+ 拍板: ROI=(60,85,50,45) 老板亲自画框)
@@ -283,5 +385,53 @@ mod tests {
         // 老板 8/28 01:06+ 拍板"改": (0,85,60,45) → (0,70,60,60)
         // 旧框切掉红点上半 (红点 y≈76-88), 上扩到 y=70 完整盖住
         assert_eq!(BADGE_ROI, (0, 70, 60, 60));
+    }
+
+    #[test]
+    fn ncc_u8_identical_pattern_is_one() {
+        // 同一数字两次渲染 = 完全一致 → NCC=1 (陈旧角标判定基础)
+        let a: Vec<u8> = (0..=255u8).collect();
+        let s = ncc_u8(&a, &a).unwrap();
+        assert!((s - 1.0).abs() < 1e-4, "NCC={}", s);
+    }
+
+    #[test]
+    fn ncc_u8_survives_uniform_brightness_shift() {
+        // 侧栏底色整体变亮/变暗 (191↔220 场景) 不应把"数字没变"误判成变
+        let a: Vec<u8> = vec![100, 150, 200, 120, 180, 90, 160, 140];
+        let b: Vec<u8> = a.iter().map(|v| v.saturating_add(30)).collect();
+        let s = ncc_u8(&a, &b).unwrap();
+        assert!(s > 0.99, "NCC={}", s);
+    }
+
+    #[test]
+    fn ncc_u8_different_pattern_is_below_same_threshold() {
+        // 数字 '1' 变 '2' 场景: 图案实质不同 → 低于 BADGE_SAME_NCC
+        let a: Vec<u8> = vec![0, 255, 0, 255, 0, 255, 0, 255];
+        let b: Vec<u8> = vec![255, 255, 0, 0, 255, 255, 0, 0];
+        let s = ncc_u8(&a, &b).unwrap();
+        assert!(s < BADGE_SAME_NCC, "NCC={}", s);
+    }
+
+    #[test]
+    fn ncc_u8_uniform_input_returns_none() {
+        // 纯色 (方差 0) 无法归一化 → None (调用方走保守路径)
+        let a = vec![128u8; 64];
+        assert!(ncc_u8(&a, &a).is_none());
+    }
+
+    #[test]
+    fn ncc_u8_length_mismatch_returns_none() {
+        let a = vec![1u8; 10];
+        let b = vec![1u8; 11];
+        assert!(ncc_u8(&a, &b).is_none());
+    }
+
+    #[test]
+    fn badge_appearance_roi_inside_badge_roi() {
+        // 角标外观裁剪必须完整落在绿圆 ROI (0,70,60,60) 内, 保证能取到角标数字区
+        let (bx, by, bw, bh) = BADGE_APPEARANCE_ROI;
+        let (x, y, w, h) = BADGE_ROI;
+        assert!(bx >= x && by >= y && bx + bw <= x + w && by + bh <= y + h);
     }
 }

@@ -41,29 +41,9 @@ pub struct TimeWindow {
 fn default_start() -> String { "09:00".to_string() }
 fn default_end() -> String { "22:00".to_string() }
 
-/// A43 (老板 9/5 拍板): 砍价让利授权 — AI 必须严格遵守老板设置的折扣上限
-///   mode = "percent" (按百分比) | "fixed" (按固定金额/元); min_price = 保底成交价 (0=不设)
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct DiscountRule {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_discount_mode")]
-    pub mode: String,
-    #[serde(default)]
-    pub percent: f64,     // 最多让利百分比 (5 = 最多便宜 5%)
-    #[serde(default)]
-    pub fixed: f64,       // 最多让利固定金额 (元)
-    #[serde(default)]
-    pub min_price: f64,   // 保底价: 成交价不得低于此值 (0 = 不设保底)
-}
-impl Default for DiscountRule {
-    fn default() -> Self {
-        Self { enabled: false, mode: default_discount_mode(), percent: 0.0, fixed: 0.0, min_price: 0.0 }
-    }
-}
-fn default_discount_mode() -> String { "percent".to_string() }
-
 /// 完整规则配置
+/// v5.39.2 (老板 9/11 拍板): A43 砍价让利授权模块整体删除 — 让利话术用户在知识库自行配置。
+///   老用户 rules.json 里残留的 "discount" 键由 serde 默认忽略, 兼容不迁移。
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RulesConfig {
     #[serde(default)]
@@ -72,8 +52,6 @@ pub struct RulesConfig {
     pub strict_whitelist: bool,
     #[serde(default)]
     pub time_window: TimeWindow,
-    #[serde(default)]
-    pub discount: DiscountRule,
 }
 
 static RULES: once_cell::sync::Lazy<Arc<RwLock<RulesConfig>>> =
@@ -98,32 +76,6 @@ pub fn rules_save(path: &str, rules: RulesConfig) -> Result<(), String> {
 /// 前端 GET 时读全局
 pub fn rules_get() -> RulesConfig {
     RULES.read().clone()
-}
-
-/// A43: 生成砍价让利授权段 (注入 system prompt, 老板改设置立即生效)
-///   AI 的让利权限以这段为准 — 上限是硬约束, 超出即触发 [NEED_BOSS]
-pub fn discount_prompt_block() -> String {
-    let r = RULES.read();
-    let d = &r.discount;
-    if !d.enabled {
-        // 未开启授权 = 零让利权限, 也要明确告知 AI (防自由心证)
-        return "\n\n[砍价授权] 你没有任何降价权限。客户砍价一律不答应也不硬拒，说\"价格就这样了，东西值这个价\"；客户坚持要优惠 → 回复末尾加 [NEED_BOSS]".to_string();
-    }
-    let limit_desc = if d.mode == "fixed" {
-        format!("你最多可以让利 {} 元", d.fixed.max(0.0))
-    } else {
-        format!("你最多可以让利原价的 {}%（按你报出的价格算）", d.percent.max(0.0))
-    };
-    let min_desc = if d.min_price > 0.0 {
-        format!("；成交价绝对不能低于 {} 元，低于就是违规", d.min_price)
-    } else {
-        String::new()
-    };
-    format!(
-        "\n\n[砍价授权] 客户砍价时，{limit}，这是你权限的硬上限，绝对不能超{min}。权限内你可以自己拍板成交，不用请示；超出权限的 → \"这个价我真做不了主，你说个心理价\"，回复末尾加 [NEED_BOSS]",
-        limit = limit_desc,
-        min = min_desc,
-    )
 }
 
 /// 检查 user_text 是否命中关键词规则, 返回 Some(fixed_reply) / None

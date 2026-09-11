@@ -445,15 +445,13 @@
       keyword: { enabled: false, entries: [] },
       strict_whitelist: true,    // v5.6.0 (9/6 老板拍板): 默认开, 仅对白名单联系人自动回复
       time_window: { enabled: false, start: "09:00", end: "22:00" },
-      // A43: 砍价让利授权 — 老板设折扣上限, AI 严格遵守
-      discount: { enabled: false, mode: "percent", percent: 5, fixed: 20, min_price: 0 },
+      // A43 砍价让利授权: v5.39.2 老板 9/11 拍板整体删除 (让利话术用户在知识库自行配置)
     };
   }
   async function loadRules() {
     // 优先从后端 rules.json 加载 (后端 reply_pipeline 直接读这个文件)
     try {
       const cfg = await invoke("rules_get");
-      if (!cfg.discount) cfg.discount = defaultRules().discount;
       return cfg || defaultRules();
     } catch (e) {
       // 后端失败回退到 localStorage (向后兼容老用户)
@@ -465,7 +463,6 @@
             keyword: saved.keyword || { enabled: false, entries: [] },
             strict_whitelist: saved.strictWhitelist ?? saved.strict_whitelist ?? false,
             time_window: saved.timeWindow || { enabled: false, start: "09:00", end: "22:00" },
-            discount: saved.discount || defaultRules().discount,
           };
         }
       } catch (_) {}
@@ -550,10 +547,11 @@
     rules.keyword.entries = rules.keyword.entries.filter((_, i) => i !== idx);
     saveRules();
   }
-  // A27 (拍板 D8): 回复节奏挡位 (natural=从容自然 / fast=快速响应)
+  // A27 (拍板 D8): 回复节奏挡位 (natural=从容自然 / fast=快速响应, 后端默认 fast = 老板 9/11 拍板)
   let replyPace = $state("natural");
   $effect(() => {
-    if (!rulesLoaded) return;
+    // 老板 9/11 反馈"选完切页回来选中态丢失" → 依赖 page, 每次进规则页强制重读后端真实值
+    if (page !== "rules" || !rulesLoaded) return;
     invoke("get_reply_pace").then(p => { replyPace = p; }).catch(() => {});
   });
   function setReplyPace(p) {
@@ -2531,7 +2529,7 @@
           <span class="rule-card-icon"><Icon name="gear" size={18} /></span>
           <span class="rule-card-title">回复节奏</span>
         </div>
-        <p class="rule-card-desc">从容自然 = 按真人打字速度稍作停顿再回 (默认)；快速响应 = 缩短等待，适合接待高峰</p>
+        <p class="rule-card-desc">快速响应 = 缩短等待再回 (默认)；从容自然 = 按真人打字速度稍作停顿，适合闲聊氛围</p>
         <div class="rule-time-row">
           <button class="rule-input" class:active={replyPace === "natural"} onclick={() => setReplyPace("natural")}>
             从容自然
@@ -2563,47 +2561,7 @@
         {/if}
       </div>
 
-      <!-- A43 (老板 9/5 拍板): 砍价让利授权 — 老板设上限, AI 严格遵守 -->
-      <div class="rule-card">
-        <div class="rule-card-head">
-          <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
-          <span class="rule-card-title">砍价让利授权</span>
-          <label class="rule-switch">
-            <input type="checkbox" bind:checked={rules.discount.enabled} onchange={saveRules} />
-            <span class="rule-switch-slider"></span>
-          </label>
-        </div>
-        <p class="rule-card-desc">允许 AI 在砍价时自己让利成交，但严格守住你设的上限；超出上限会转给你处理。不开 = AI 一分不让，砍价一律转你</p>
-        {#if rules.discount.enabled}
-          <div class="rule-list">
-            <div class="rule-list-item" style="gap:8px; align-items:center;">
-              <span style="font-size:12px; color:var(--text-2); flex-shrink:0;">按</span>
-              <select class="rule-input" style="width:auto" bind:value={rules.discount.mode} onchange={saveRules}>
-                <option value="percent">百分比</option>
-                <option value="fixed">固定金额</option>
-              </select>
-              <span style="font-size:12px; color:var(--text-2); flex-shrink:0;">最多让利</span>
-              {#if rules.discount.mode === "percent"}
-                <input class="rule-input" style="width:70px" type="number" min="0.5" max="50" step="0.5"
-                       bind:value={rules.discount.percent} onchange={saveRules} />
-                <span style="font-size:12px; color:var(--text-2); flex-shrink:0;">%</span>
-              {:else}
-                <input class="rule-input" style="width:90px" type="number" min="0" step="1"
-                       bind:value={rules.discount.fixed} onchange={saveRules} />
-                <span style="font-size:12px; color:var(--text-2); flex-shrink:0;">元</span>
-              {/if}
-            </div>
-            <div class="rule-list-item" style="gap:8px; align-items:center;">
-              <span style="font-size:12px; color:var(--text-2); flex-shrink:0;">保底价 (元, 0=不设, 成交价不得低于此)</span>
-              <input class="rule-input" style="width:90px" type="number" min="0" step="1"
-                     bind:value={rules.discount.min_price} onchange={saveRules} />
-            </div>
-          </div>
-          <div class="rule-warn" style="margin-top:8px;">
-            示例: 商品 100 元、让利 5% → AI 可报最低 95 元。这是硬约束，AI 超权让利会被视为违规
-          </div>
-        {/if}
-      </div>
+      <!-- A43 砍价让利授权: v5.39.2 老板 9/11 拍板整体删除 — 让利/报价话术用户在知识库自行配置, 不再要独立按钮 -->
     </section>
 
   {:else if page === "account"}
