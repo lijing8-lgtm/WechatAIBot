@@ -720,6 +720,41 @@ fn b64_dec(s: &str) -> String {
     String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(s).unwrap_or_default()).into_owned()
 }
 
+/// v5.7.7: config.json 不再作为安装包资源(防升级覆盖用户登录/设置), 全新安装可能无此文件。
+///   但 auth 的写盘函数用 `read_to_string(&path)?` → 文件缺失会失败 → 首次登录挂。
+///   故启动时若缺失则种子写入出厂默认(与旧打包版内容一致); **已存在则绝不动** (保护用户数据)。
+pub fn ensure_config_seed() {
+    let path = crate::screenshot::data_path("config.json");
+    if path.exists() {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match serde_json::to_string_pretty(&config_seed_value()) {
+        Ok(s) => {
+            if let Err(e) = std::fs::write(&path, s) {
+                crate::runtime_log::warn(&format!("[config] 种子 config.json 写入失败: {}", e));
+            } else {
+                crate::runtime_log::info("[config] 全新安装: 已种子写入默认 config.json");
+            }
+        }
+        Err(e) => crate::runtime_log::warn(&format!("[config] 种子 config.json 序列化失败: {}", e)),
+    }
+}
+
+/// 出厂默认 config.json (纯函数, 可单测): 与旧打包版 src-tauri/data/config.json 内容一致。
+pub(crate) fn config_seed_value() -> Value {
+    serde_json::json!({
+        "ai": {
+            "endpoint": b64_dec(DEFAULT_AI_ENDPOINT_B64),
+            "reply_style": "warm",
+            "ai_name": "小智",
+            "kb_enabled": true
+        }
+    })
+}
+
 /// 读 config.json 的 ai.endpoint
 /// 8/25 老板拍板: 默认 https://dingdang.asia/ai-proxy (走 6000 wechatbot-ai + 5 key 池)
 /// v5.34 (老板 9/1 11:09+ 拍 C): pub 给 vision.rs 复用, 避免两边默认 fallback 不一致
@@ -727,12 +762,16 @@ fn b64_dec(s: &str) -> String {
 /// A38 (发布安全): 默认 base64 编码, 防 strings 直接提取
 pub fn read_config_endpoint() -> Option<String> {
     let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path).ok()?;
-    let v: Value = serde_json::from_str(&s).ok()?;
-    if let Some(ep) = v.get("ai").and_then(|a| a.get("endpoint")).and_then(|e| e.as_str()) {
-        return Some(ep.to_string());
+    // v5.7.7: config.json 不再是安装包资源(避免升级覆盖用户登录/设置), 全新安装可能无此文件。
+    //   文件缺失/损坏/无 endpoint 字段 → 一律回内置默认(base64), 绝不再返回 None
+    //   (旧写法 `read_to_string(&path).ok()?` 在文件缺失时直接 None → AI 报 "config.json ai.endpoint missing")。
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<Value>(&s) {
+            if let Some(ep) = v.get("ai").and_then(|a| a.get("endpoint")).and_then(|e| e.as_str()) {
+                return Some(ep.to_string());
+            }
+        }
     }
-    // A38: 默认 base64 解码
     Some(b64_dec(DEFAULT_AI_ENDPOINT_B64))
 }
 
@@ -912,6 +951,22 @@ pub fn llm_summarize_to_kb(text: &str, source: &str, source_ref: &str) -> Result
 mod tests {
     use super::*;
     use crate::kb::KbEntry;
+
+    #[test]
+    fn default_ai_endpoint_decodes_to_ai_proxy() {
+        // v5.7.7: config.json 不再入包(防升级覆盖用户数据), 全新安装须靠内置默认 endpoint。
+        //   锁死 base64 默认解码 = https://dingdang.asia/ai-proxy (否则 read_config_endpoint 无文件时给错地址)
+        assert_eq!(b64_dec(DEFAULT_AI_ENDPOINT_B64), "https://dingdang.asia/ai-proxy");
+    }
+
+    #[test]
+    fn config_seed_has_required_fields() {
+        // v5.7.7: 全新安装种子 config.json 必须含正确 endpoint (auth 写盘需文件存在)
+        let v = config_seed_value();
+        assert_eq!(v["ai"]["endpoint"], "https://dingdang.asia/ai-proxy");
+        assert_eq!(v["ai"]["kb_enabled"], true);
+        assert!(v["ai"]["ai_name"].is_string());
+    }
 
     #[test]
     fn parse_strict_json() {

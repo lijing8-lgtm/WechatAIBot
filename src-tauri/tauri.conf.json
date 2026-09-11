@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "微客AI助手",
-  "version": "5.7.6",
+  "version": "5.7.7",
   "identifier": "com.mavis.wechataibot-rust",
   "build": {
     "frontendDist": "../dist",
@@ -43,11 +43,7 @@
       "data/models/v6_det.onnx",
       "data/models/v6_rec.onnx",
       "data/models/v6_chars.txt",
-      "data/config.json",
-      "data/persona.json",
-      "data/whitelist.json",
       "data/emoji_whitelist.json",
-      "data/kb_seed.json",
       "data/packs/*.json",
       "data/templates/*.png"
     ]

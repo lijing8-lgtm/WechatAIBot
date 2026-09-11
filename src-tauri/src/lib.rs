@@ -1722,6 +1722,9 @@ pub fn run() {
         crate::soak::run_headless();
         return;
     }
+    // v5.7.7: config.json 已移出安装包资源(防升级覆盖用户登录/设置); 全新安装缺失则种子写入默认。
+    //   必须在任何 auth/AI 读盘前 (persona_migrate 之前)。
+    crate::ai::ensure_config_seed();
     // v5.6.1 (老板 9/7 "基础人设是空的"): 出厂人设迁移必须最先跑 —
     //   AI_CLIENT 是 Lazy, 任何后续代码第一次碰它就会把 persona.json 灌进缓存
     crate::ai::AiClient::persona_migrate_v561();

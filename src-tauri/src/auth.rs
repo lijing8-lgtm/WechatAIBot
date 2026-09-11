@@ -158,8 +158,12 @@ pub fn config_write_lock() -> &'static std::sync::Mutex<()> {
 fn write_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
     let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path)?;
-    let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    // v5.7.7: config.json 可能不存在(移出安装包资源+全新安装) → 缺失/损坏时以空对象起步,
+    //   不再 `read_to_string?` 直接失败 (否则首次登录写盘即挂)。
+    let mut v: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     // A32(治本): ai 缺失时自动创建空对象再写 —— 旧实现 if let Some(ai) 静默跳过,
     //   hwid/auth_jwt 缓存从此永久丢 (ai 段一旦丢没人重建)
     {
@@ -180,8 +184,12 @@ fn write_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
 fn write_auth_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
     let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path)?;
-    let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    // v5.7.7: config.json 可能不存在(移出安装包资源+全新安装) → 缺失/损坏时以空对象起步,
+    //   不再 `read_to_string?` 直接失败 (否则首次登录写盘即挂)。
+    let mut v: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     let auth_obj = ensure_auth_object_mut(&mut v)?;
     auth_obj.insert(field.to_string(), Value::String(value.to_string()));
     let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
@@ -191,8 +199,12 @@ fn write_auth_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
 fn write_auth_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
     let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path)?;
-    let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    // v5.7.7: config.json 可能不存在(移出安装包资源+全新安装) → 缺失/损坏时以空对象起步,
+    //   不再 `read_to_string?` 直接失败 (否则首次登录写盘即挂)。
+    let mut v: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     let auth_obj = ensure_auth_object_mut(&mut v)?;
     auth_obj.insert(field.to_string(), Value::Number(value.into()));
     let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
@@ -742,8 +754,12 @@ pub fn save_credentials(phone: &str, password: Option<&str>) -> Result<(), Strin
 
 fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
     let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path)?;
-    let mut v: Value = serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    // v5.7.7: config.json 可能不存在(移出安装包资源+全新安装) → 缺失/损坏时以空对象起步,
+    //   不再 `read_to_string?` 直接失败 (否则首次登录写盘即挂)。
+    let mut v: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     if let Some(ai) = v.get_mut("ai") {
         if let Some(obj) = ai.as_object_mut() {
             obj.insert(field.to_string(), Value::Number(value.into()));
