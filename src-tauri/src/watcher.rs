@@ -442,6 +442,44 @@ fn is_voice_duration_marker(t: &str) -> bool {
     t.chars().any(|c| c.is_ascii_digit())
 }
 
+/// v5.7.8 (老板 9/11 夜 "语音都转出文字了, 但 AI 说没看到" 拍板修一):
+///   展开态语音的已记录转写匹配 — vy±56px 窗口内找 voice_done 记录过的转写文本块,
+///   取最下面一组 (y 差 <25 视为同一段转写的折行), 自上而下拼接。
+///   判定窗口与 transcription_expanded (v5.6.1) 完全一致; 找不到返回 None。
+fn find_expanded_transcription(blocks: &[OcrLine], vy: i32, already_done: &[String]) -> Option<String> {
+    let mut hits: Vec<(i32, String)> = Vec::new();
+    for b in blocks {
+        let bt = b.text.trim();
+        if bt.chars().count() < 6 || b.y < vy - 12 || b.y > vy + 56 {
+            continue;
+        }
+        if already_done.iter().any(|p| {
+            let pt = p.trim();
+            pt.chars().count() >= 6 && (pt.contains(bt) || bt.contains(pt))
+        }) {
+            hits.push((b.y, bt.to_string()));
+        }
+    }
+    if hits.is_empty() {
+        return None;
+    }
+    hits.sort_by_key(|(y, _)| *y);
+    // 取最下面一组折行: 从最大 y 往上, y 差 >25 断开 (跟 extract_peer_latest_line 合并语义一致)
+    let mut group: Vec<String> = Vec::new();
+    let mut last_y: Option<i32> = None;
+    for (y, t) in hits.iter().rev() {
+        if let Some(ly) = last_y {
+            if ly - *y > 25 {
+                break;
+            }
+        }
+        group.push(t.clone());
+        last_y = Some(*y);
+    }
+    group.reverse();
+    Some(group.concat())
+}
+
 /// 主流程: 处理一次触发 (对标 .NET ClientWatcher.OnNewMessage L226-300)
 /// v5.2.3 (老板 8/25 14:07+ 拍 A): 多轮循环 + SwitchToUnreadChat (双击绿圆+row1) + row1 hash 退出
 /// 老板 8/25 13:55+ 反馈: "没有走完整链路-没有双击绿圆，没有点击row1" → 补齐
@@ -766,6 +804,9 @@ fn process_one_round(
     //   老 .NET ClientWindowHelper.ConvertVoiceToText (L734-797) 模式
     //   已有 convert_voice_to_text 函数 (input.rs L349-361) 接受屏幕坐标
     crate::runtime_log::info("[watcher] 步骤4.5: scan voice icon + convert_voice_to_text (老板 8/25 17:45+ 拍板 v5.4 + 8/26 22:42+ JKL 拍板, 8/29 23:47+ P2 拍板 A 彩色 CCOEFF_NORMED)");
+    // v5.7.8 (老板 9/11 夜 拍板修一): 展开态语音命中的已记录转写 —
+    //   步骤5 提取结果仍是时长标记/空时, 直接用它当 peer_latest (见 transcription_expanded 分支)
+    let mut voice_transcription_override: Option<String> = None;
     let tmpl_path = crate::screenshot::data_path("templates/wechat_voice_icon.png");
     if tmpl_path.exists() {
         if let Ok(tmpl) = image::open(&tmpl_path).map(|i| i.to_rgb8()) {
@@ -837,7 +878,72 @@ fn process_one_round(
                         })
                 });
                 if transcription_expanded {
-                    crate::runtime_log::warn("[watcher] 步骤4.5: 该语音的转写已在展开态, 跳过右键 (防折叠), 直接用当前画面文字走流程");
+                    crate::runtime_log::warn("[watcher] 步骤4.5: 该语音的转写已在展开态, 跳过右键 (防折叠)");
+                    // v5.7.8 (老板 9/11 夜 "语音都转出文字了, 但 AI 说没看到" 拍板修一):
+                    //   展开态跳过分支不再信步骤4 旧帧 — 转写可能在步骤4 截图后才渲染完成
+                    //   (或首扫重试已换帧), 步骤5 从旧帧选"对方最新一条"会选中气泡时长角标
+                    //   (')4"'/'刃2"') → v5.6.1 占位文案 → AI 回"语音没转出来" (9/11 夜 runtime.log 三轮铁证)。
+                    //   修: 立即重新截图+OCR (与转文字成功后的重 OCR 同一套 ROI 拼接);
+                    //   新帧里"最新一条"若仍是时长标记而 vy±56px 有已记录转写, 步骤5 直接改用转写。
+                    match crate::capture::capture_window(hwnd) {
+                        Ok(new_cap) => {
+                            let mut new_roi_bgr = Vec::with_capacity((roi_w * ocr_h * 3) as usize);
+                            for y in ocr_top..(ocr_top + TITLE_BAND_H).min(roi.bottom) {
+                                let row_start = ((y * w + roi.left) * 3) as usize;
+                                let row_end = row_start + (roi_w * 3) as usize;
+                                new_roi_bgr.extend_from_slice(&new_cap.bgr[row_start..row_end]);
+                            }
+                            for y in split_y..roi.bottom {
+                                let row_start = ((y * w + roi.left) * 3) as usize;
+                                let row_end = row_start + (roi_w * 3) as usize;
+                                new_roi_bgr.extend_from_slice(&new_cap.bgr[row_start..row_end]);
+                            }
+                            match crate::ocr::ocr_run(&new_roi_bgr, roi_w, ocr_h) {
+                                Ok(mut new_blocks) => {
+                                    for b in new_blocks.iter_mut() {
+                                        b.x += roi.left;
+                                        b.y = if b.y < TITLE_BAND_H {
+                                            b.y + ocr_top
+                                        } else {
+                                            b.y - TITLE_BAND_H + split_y
+                                        };
+                                    }
+                                    // 诊断日志 (warn 级, release 可见): vy 附近所有块 + 颜色判定 —
+                                    //   再出"转写在屏上却没喂 AI", 一行日志即可钉死是颜色误判还是排序丢失
+                                    for b in new_blocks.iter() {
+                                        if b.y < vy - 80 || b.y > vy + 120 {
+                                            continue;
+                                        }
+                                        let (is_own, ar, ag, ab, cnt) = sample_bubble_color(
+                                            &new_cap.bgr, w, h,
+                                            b.x + b.w / 2, b.y + b.h / 2, b.w, b.h,
+                                        );
+                                        crate::runtime_log::warn(&format!(
+                                            "[watcher] 步骤4.5诊断: y={} x={} w={} own={} rgb=({:.0},{:.0},{:.0}) n={} text='{}'",
+                                            b.y, b.x, b.w, is_own, ar, ag, ab, cnt, b.text
+                                        ));
+                                    }
+                                    // 已记录转写匹配: 新帧优先, 旧帧兜底 (transcription_expanded 已证明旧帧有匹配)
+                                    let matched_tr = find_expanded_transcription(&new_blocks, vy, &already_done)
+                                        .or_else(|| find_expanded_transcription(&blocks, vy, &already_done));
+                                    if let Some(tr) = matched_tr {
+                                        crate::runtime_log::warn(&format!(
+                                            "[watcher] 步骤4.5: 展开态重 OCR 命中已记录转写 '{}' (vy={})", tr, vy
+                                        ));
+                                        voice_transcription_override = Some(tr);
+                                    }
+                                    cap = new_cap;
+                                    blocks = new_blocks;
+                                }
+                                Err(e) => crate::runtime_log::warn(&format!(
+                                    "[watcher] 步骤4.5: 展开态重 OCR 失败: {}, 沿用步骤4 旧帧", e
+                                )),
+                            }
+                        }
+                        Err(e) => crate::runtime_log::warn(&format!(
+                            "[watcher] 步骤4.5: 展开态重新截图失败: {}, 沿用步骤4 旧帧", e
+                        )),
+                    }
                 } else {
                 // 老板 8/28 07:12+ E2: 语音转换中 (chat 此刻还没拿到, 先空)
                 STATUS.publish(BotStage::VoiceConverting, "", "正在转换语音消息...");
@@ -976,6 +1082,17 @@ fn process_one_round(
     // 5) 提取"对方最新一条" (颜色判断 v3.1)
     crate::runtime_log::info("[watcher] 步骤5: extract_peer_latest_line");
     let mut peer_latest = extract_peer_latest_line(&blocks, &cap.bgr, w, h, roi.bottom);
+    // v5.7.8 (老板 9/11 夜 拍板修一): 展开态语音转写兜底 —
+    //   提取结果仍是时长标记/空 (转写块被颜色/排序丢弃的场景) 而 vy±56px 已命中已记录转写
+    //   → 直接用转写文本喂 AI; 若语音下方还有更新的文字消息则保留提取结果 ("最新一条"语义不变)
+    if let Some(tr) = &voice_transcription_override {
+        if peer_latest.is_empty() || is_voice_duration_marker(&peer_latest) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤5: peer_latest='{}' 为时长标记/空, 改用已展开转写 '{}'", peer_latest, tr
+            ));
+            peer_latest = tr.clone();
+        }
+    }
     let mut vision_used = false;
     // A11-A(老板 9/2 17:15 拍板 "看图直答"): 图片气泡 PNG 直传主 LLM (不再先喂 vision 拿描述)
     let mut bubble_png_for_llm: Option<Vec<u8>> = None;
@@ -2506,6 +2623,69 @@ mod tests {
         assert!(!deadloop_reply_hit("在", "在的哈您说"), "单字'在'不应被吞");
         assert!(!deadloop_reply_hit("嗯", "嗯呢好的我看下"), "单字'嗯'不应被吞");
         assert!(!deadloop_reply_hit("？", "好的？没问题"), "单标点不应被吞");
+    }
+
+    fn ocr_line(text: &str, y: i32) -> OcrLine {
+        OcrLine {
+            text: text.to_string(),
+            confidence: 0.9,
+            x: 100,
+            y,
+            w: 200,
+            h: 20,
+        }
+    }
+
+    #[test]
+    fn expanded_transcription_found_near_icon() {
+        // v5.7.8 修一回归: 转写在图标下方 vy+56 窗口内 + voice_done 有记录 → 命中
+        let blocks = vec![
+            ocr_line("刃2\"", 500),                          // 气泡时长角标 (<6 字, 不参与)
+            ocr_line("再发一下你们的地址。", 530),            // 转写 (vy+30)
+            ocr_line("很早以前的历史消息内容啊", 400),        // 窗口外 (vy-100)
+        ];
+        let done = vec!["再发一下你们的地址。".to_string()];
+        let hit = find_expanded_transcription(&blocks, 500, &done);
+        assert_eq!(hit.as_deref(), Some("再发一下你们的地址。"));
+    }
+
+    #[test]
+    fn expanded_transcription_not_matched_without_record() {
+        // voice_done 没记录 (从未转过) → None → 走右键转换路径, 不误伤
+        let blocks = vec![ocr_line("一条从未转换过的转写", 530)];
+        let done: Vec<String> = vec![];
+        assert!(find_expanded_transcription(&blocks, 500, &done).is_none());
+    }
+
+    #[test]
+    fn expanded_transcription_window_bounds() {
+        // 窗口边界: vy-12 以上 / vy+56 以下的块不算 (老转写都在 vy 上方, 一刀切断)
+        let blocks = vec![
+            ocr_line("上一条语音的老转写文本", 470), // vy-30: 窗口上方 → 排除
+            ocr_line("放在很下面的一条转写", 600),   // vy+100: 窗口下方 → 排除
+        ];
+        let done = vec![
+            "上一条语音的老转写文本".to_string(),
+            "放在很下面的一条转写".to_string(),
+        ];
+        assert!(find_expanded_transcription(&blocks, 500, &done).is_none());
+    }
+
+    #[test]
+    fn expanded_transcription_merges_wrapped_lines() {
+        // 转写折行成两块 (y 差 <25) → 自上而下拼接; 窗口外 (vy+100) 的块本就不参与
+        let blocks = vec![
+            ocr_line("再发一下你们的地址和", 528),
+            ocr_line("收货的城市名称呗", 550),      // 与上行差 22 → 同段折行
+            ocr_line("更下面的独立文字消息", 600),   // vy+100: 窗口外 → 排除
+        ];
+        let done = vec![
+            "再发一下你们的地址和".to_string(),
+            "收货的城市名称呗".to_string(),
+            "更下面的独立文字消息".to_string(),
+        ];
+        let hit = find_expanded_transcription(&blocks, 500, &done);
+        assert_eq!(hit.as_deref(), Some("再发一下你们的地址和收货的城市名称呗"));
     }
 
     #[test]
