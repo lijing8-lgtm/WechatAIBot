@@ -1,7 +1,7 @@
 {
-    "version":  "5.7.4",
-    "url":  "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.4-setup.zip",
-    "sha256":  "a5c67d21e074551b84314ddbd37890c71a1eb33f2c71c3a8f55d4cb92d052bf2",
-    "changelog":  "v5.7.4 更新：修复电脑被反复打断、新消息偶发重复处理的问题；AI 回复会自然带上表情，更有亲和力；回复节奏默认更干脆；界面更简洁。",
+    "version":  "5.7.5",
+    "url":  "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.5-setup.zip",
+    "sha256":  "6e7248fc4558680c96c84b88487279c451d9751ed7ab3d8dad4049013cecfee8",
+    "changelog":  "v5.7.5 更新：单字与简短消息（如“好”“在”“嗯”）现在都能稳定收到回复；名单页新增“严格白名单”开关——默认仅自动回复白名单联系人，可按需关闭以回复全部来信。",
     "mandatory":  false
 }

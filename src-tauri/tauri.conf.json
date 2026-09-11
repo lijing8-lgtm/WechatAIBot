@@ -46,6 +46,7 @@
       "data/config.json",
       "data/persona.json",
       "data/whitelist.json",
+      "data/emoji_whitelist.json",
       "data/kb_seed.json",
       "data/packs/*.json",
       "data/templates/*.png"
