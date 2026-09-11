@@ -203,6 +203,14 @@ pub struct ReplyPipeline {
     recent_replies: Vec<String>,
 }
 
+/// v5.7.5 白名单闸决策 (纯函数, 可单测): 该消息是否因白名单被拦下 (skip)。
+///   strict=true  且 不在名单 → 拦 (防乱回复, 默认态)
+///   strict=false             → 不拦 (全部回复模式, 用户明确要求)
+///   在名单 (无论 strict)       → 不拦
+pub(crate) fn whitelist_blocks(strict: bool, in_list: bool) -> bool {
+    strict && !in_list
+}
+
 impl ReplyPipeline {
     pub fn new(history: HistoryStore, auto_reply_list: Vec<AutoReplyEntry>) -> Self {
         Self {
@@ -261,9 +269,13 @@ impl ReplyPipeline {
             return result;
         }
 
-        // 0. 名单检查 (对标 alpha9 L77-90) — 空名单最严模式, 全部 skip
+        // 0. 名单检查 + 严格白名单开关 (v5.7.5 老板 9/11 拍板 2-B: 开关真正交闸)
+        //   strict_whitelist = true  (默认开): 非白名单联系人一律 skip → 防"乱回复"
+        //   strict_whitelist = false (全部回复): 不套白名单闸, 名单外也回 (用户明确要求全部回复)
+        //   旧版此开关只在 0.3 打日志、步骤 0 无条件 skip, 名不副实; 现按开关分支, 行为与文案对齐。
         let (in_list, persona) = self.lookup_auto_reply(chat_title);
-        if !in_list {
+        let strict = crate::rules::is_strict_whitelist_mode();
+        if whitelist_blocks(strict, in_list) {
             let mode = if self.auto_reply_list.is_empty() {
                 "empty (most strict, v2.2.2 boss)"
             } else {
@@ -279,18 +291,12 @@ impl ReplyPipeline {
             crate::runtime_log::info(&format!("[pipeline] 步骤0 SKIP: {}", result.reason));
             return result;
         }
-        crate::runtime_log::info(&format!("[pipeline] 步骤0 OK: 名单命中, persona='{}'", persona));
-
-        // 0.3 严格白名单模式 (P12-B 老板 8/30 18:59 拍板)
-        //   如果用户在 settings 里启用 strict_whitelist, 那不在 auto_reply_list 的一律 skip
-        //   注意: 步骤 0 已经过滤掉不在名单的 chat, 这里主要是防御性逻辑
-        //   (前端严格模式开启 + 名单为空 → 步骤 0 已经 skip 全部)
-        if !crate::rules::is_strict_whitelist_mode() {
-            crate::runtime_log::info("[pipeline] 步骤0.3 OK: 严格白名单模式未启用");
+        if strict {
+            crate::runtime_log::info(&format!("[pipeline] 步骤0 OK: 严格白名单模式, 名单命中 persona='{}'", persona));
         } else {
             crate::runtime_log::info(&format!(
-                "[pipeline] 步骤0.3 OK: 严格白名单模式启用, '{}' 已在名单中",
-                chat_title
+                "[pipeline] 步骤0 OK: 全部回复模式 (严格白名单已关), chat='{}' in_list={}",
+                chat_title, in_list
             ));
         }
 
@@ -1142,6 +1148,17 @@ mod tests {
         let mut p = ReplyPipeline::new(h, list);
         let r = p.process("张三", "你好", None);
         assert_eq!(r.action, "skip");
+    }
+
+    #[test]
+    fn whitelist_blocks_decision_matrix() {
+        // v5.7.5 2-B 白名单闸语义 (纯函数决策矩阵, 不依赖全局/网络):
+        //   严格模式开 (默认): 名单外拦下, 名单内放行
+        assert!(whitelist_blocks(true, false), "严格开+名单外 → 拦");
+        assert!(!whitelist_blocks(true, true), "严格开+名单内 → 放行");
+        //   严格模式关 (全部回复): 名单外也放行
+        assert!(!whitelist_blocks(false, false), "严格关(全部回复) → 名单外放行");
+        assert!(!whitelist_blocks(false, true), "严格关+名单内 → 放行");
     }
 
     #[test]

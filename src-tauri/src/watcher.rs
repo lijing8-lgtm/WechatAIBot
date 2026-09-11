@@ -1385,11 +1385,9 @@ fn process_one_round(
         let trimmed_peer = peer_latest.trim();
         // 防线 1: 整条 last_reply (v5.17 原有)
         if let Ok(Some(last_reply)) = crate::history_store::HISTORY.load_last_reply(&chat_title) {
-            // 双向包含: OCR 文本包含 reply 子串 或 reply 包含 OCR 文本 (短 OCR 漏字)
+            // 判定逻辑收进纯函数 `deadloop_reply_hit` (可单测): 双向包含, 反向仅在 peer≥4 字符生效。
             let trimmed_reply = last_reply.trim();
-            if !trimmed_reply.is_empty()
-                && (trimmed_peer.contains(trimmed_reply) || trimmed_reply.contains(trimmed_peer))
-            {
+            if deadloop_reply_hit(trimmed_peer, trimmed_reply) {
                 crate::runtime_log::warn(&format!(
                     "[watcher] v5.17 死循环剔除: chat='{}' peer_latest='{}' == 上次 LLM reply '{}' → 跳过本轮",
                     chat_title, trimmed_peer, trimmed_reply
@@ -2483,9 +2481,43 @@ fn looks_like_address(text: &str) -> bool {
     kinds >= 2
 }
 
+/// v5.17 死循环剔除 · 防线 1 判定 (纯函数, 可单测)。
+/// 双向包含: peer 含 reply(=OCR 读到整段 AI 回复) 或 reply 含 peer(=OCR 漏字读到片段)。
+/// v5.7.5 单字误伤根治: 反向 `reply.contains(peer)` 对极短 peer 高误报
+///   (客户发"发/好/在/吗/嗯", 只要该字是 AI 上条回复子串即被吞 → 违反 100% 每条必回)。
+///   故反向仅在 peer ≥ 4 字符时生效; peer<4 的字/短词天然绕过 → 正常进 pipeline 按内容回。
+///   正向 `peer.contains(reply)` 要求 peer ≥ reply 长度, 本就伤不到短消息, 不设下限。
+pub(crate) fn deadloop_reply_hit(peer: &str, reply: &str) -> bool {
+    if reply.is_empty() || peer.is_empty() {
+        return false;
+    }
+    peer.contains(reply) || (peer.chars().count() >= 4 && reply.contains(peer))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deadloop_single_char_not_swallowed() {
+        // v5.7.5 回归: 单字/短词即使出现在 AI 上条回复里, 也不应判为死循环被吞。
+        assert!(!deadloop_reply_hit("发", "自拍照发您啦"), "单字'发'不应被吞");
+        assert!(!deadloop_reply_hit("好", "好的收到啦马上处理"), "单字'好'不应被吞");
+        assert!(!deadloop_reply_hit("在", "在的哈您说"), "单字'在'不应被吞");
+        assert!(!deadloop_reply_hit("嗯", "嗯呢好的我看下"), "单字'嗯'不应被吞");
+        assert!(!deadloop_reply_hit("？", "好的？没问题"), "单标点不应被吞");
+    }
+
+    #[test]
+    fn deadloop_long_ai_fragment_still_swallowed() {
+        // 反向锁死: OCR 把 AI 自己的长回复漏字读回 (peer≥4 且为 reply 子串) 仍须命中剔除,
+        // 证明加 ≥4 前置没削弱死循环治理。
+        assert!(deadloop_reply_hit("请问有什么可以帮", "您好, 请问有什么可以帮您"));
+        // 正向: OCR 读到整段 reply (peer 含 reply) 命中。
+        assert!(deadloop_reply_hit("您好 请问有什么可以帮您", "请问有什么可以帮"));
+        // 对方正常新消息 → 不命中。
+        assert!(!deadloop_reply_hit("那你们几点下班", "您好, 请问有什么可以帮您"));
+    }
 
     #[test]
     fn looks_like_address_hits() {

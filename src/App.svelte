@@ -461,7 +461,7 @@
           // 老格式 strictWhitelist / timeWindow 转新格式 strict_whitelist / time_window
           return {
             keyword: saved.keyword || { enabled: false, entries: [] },
-            strict_whitelist: saved.strictWhitelist ?? saved.strict_whitelist ?? false,
+            strict_whitelist: saved.strictWhitelist ?? saved.strict_whitelist ?? true,
             time_window: saved.timeWindow || { enabled: false, start: "09:00", end: "22:00" },
           };
         }
@@ -2971,8 +2971,8 @@
       </div>
 
       {#if listsTab === "white"}
-        <p class="hint">白名单 = 你想让 AI 自动回复的联系人。配合顶部"严格白名单"开关使用 — 开启后, 只有白名单内客户才会被自动回复, 其余一律跳过。</p>
-        <!-- v5.6.0 (9/6 老板拍板): 严格白名单开关从"规则"页面搬到这里顶部, 默认开 -->
+        <p class="hint">白名单 = 你想让 AI 自动回复的联系人。配合下方"回复范围"开关使用 — 严格模式下, 只有白名单内客户才会被自动回复, 其余一律跳过。</p>
+        <!-- v5.7.5 (9/11 老板拍板): 该开关现真正交闸。开=仅白名单; 关=全部回复。默认开 -->
         <div class="rule-card">
           <div class="rule-card-head">
             <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
@@ -2982,9 +2982,17 @@
               <span class="rule-switch-slider"></span>
             </label>
           </div>
-          <p class="rule-card-desc">开启后仅对白名单联系人自动回复, 非白名单一律跳过 (默认开)</p>
+          <p class="rule-card-desc">
+            {#if rules.strict_whitelist}
+              已开启: 仅对白名单联系人自动回复, 非白名单一律跳过 (推荐, 防止误回私人聊天)
+            {:else}
+              已关闭 (全部回复模式): AI 将对所有联系人自动回复, 包括未加入白名单的。请谨慎使用。
+            {/if}
+          </p>
           {#if rules.strict_whitelist}
             <div class="rule-warn">当前白名单共 {whitelist.length} 人, 未在白名单的客户将被跳过</div>
+          {:else}
+            <div class="rule-warn">⚠ 全部回复模式: AI 会自动回复所有来信, 不区分是否在白名单</div>
           {/if}
         </div>
         <div class="row">

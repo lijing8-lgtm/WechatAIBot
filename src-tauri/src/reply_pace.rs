@@ -175,16 +175,23 @@ fn breaks_number_or_price(prev: char, boundary: char, next: char) -> bool {
 // ============ 逐气泡回环匹配 (纯函数) ============
 
 /// A27: OCR 文本是否命中任意一条"最近已发送气泡" (双向包含, v5.17 同款逻辑)
-///   - bubble.contains(ocr): OCR 只读到半条气泡
+///   - bubble.contains(ocr): OCR 只读到半条气泡 (仅当 ocr ≥ 4 字符才生效, 见下)
 ///   - ocr.contains(bubble): OCR 读到整条气泡
+/// v5.7.5 单字误伤根治: `bubble.contains(ocr)` 方向对极短 ocr 高误报
+///   (客户发单字"发", 只要它是某条 AI 气泡子串即被当回环吞掉, 违反 100% 每条必回)。
+///   该方向仅在 ocr ≥ 4 字符时生效; 真正的回环 (AI 长气泡漏字读回) 长度 ≥ 4, 照常命中。
+///   反向 `ocr.contains(bubble)` 要求 ocr ≥ bubble 长度, 本就伤不到短消息, 不动。
 pub fn ocr_matches_any_bubble(ocr: &str, bubbles: &[String]) -> bool {
     let trimmed_ocr = ocr.trim();
     if trimmed_ocr.is_empty() {
         return false;
     }
+    let ocr_len = trimmed_ocr.chars().count();
     bubbles.iter().any(|b| {
         let tb = b.trim();
-        !tb.is_empty() && (trimmed_ocr.contains(tb) || tb.contains(trimmed_ocr))
+        !tb.is_empty()
+            && (trimmed_ocr.contains(tb)
+                || (ocr_len >= 4 && tb.contains(trimmed_ocr)))
     })
 }
 
@@ -347,5 +354,30 @@ mod tests {
         assert!(!ocr_matches_any_bubble("", &bubbles));
         // 空气泡列表 → 不命中
         assert!(!ocr_matches_any_bubble("稍后马上回您哈", &[]));
+    }
+
+    #[test]
+    fn single_char_peer_is_not_swallowed_by_bubble_substring() {
+        // v5.7.5 单字误伤回归: 客户发单字/短词 (如"发"), 只要它是某条已发气泡的子串,
+        // 改前会被 `bubble.contains(ocr)` 当回环吞掉 → 违反 100% 每条必回。
+        // 现该方向要求 ocr ≥ 4 字符, 单字天然绕过 → 不被吞, 正常按内容回。
+        let bubbles = vec!["自拍照发您啦".to_string(), "麻烦稍等一下哈".to_string()];
+        assert!(!ocr_matches_any_bubble("发", &bubbles), "单字'发'不应被气泡子串吞掉");
+        assert!(!ocr_matches_any_bubble("好", &["好的收到啦".to_string()]), "单字'好'不应被吞");
+        assert!(!ocr_matches_any_bubble("在", &["在的哈您说".to_string()]), "单字'在'不应被吞");
+        assert!(!ocr_matches_any_bubble("嗯", &["嗯呢好的".to_string()]), "单字'嗯'不应被吞");
+        // 3 字符短词同样 <4, 不被吞 (保守边界: 阈值定在 4)
+        assert!(!ocr_matches_any_bubble("多少钱", &["多少钱都给您便宜".to_string()]));
+    }
+
+    #[test]
+    fn genuine_deadloop_fragment_still_swallowed() {
+        // 反向锁死: 真正的回环 (AI 自己长气泡被漏字读回) peer ≥ 4, 仍须命中剔除,
+        // 证明加 ≥4 前置没削弱死循环治理。
+        let bubbles = vec!["您好, 请问有什么可以帮您的呢".to_string()];
+        // OCR 漏字读到气泡中段 (≥4) → 命中
+        assert!(ocr_matches_any_bubble("请问有什么可以帮", &bubbles), "长漏字片段仍应命中");
+        // OCR 整条读到 (≥4, 走正向 ocr.contains(bubble)) → 命中
+        assert!(ocr_matches_any_bubble("您好, 请问有什么可以帮您的呢", &bubbles));
     }
 }

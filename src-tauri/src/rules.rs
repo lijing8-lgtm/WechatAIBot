@@ -44,22 +44,71 @@ fn default_end() -> String { "22:00".to_string() }
 /// 完整规则配置
 /// v5.39.2 (老板 9/11 拍板): A43 砍价让利授权模块整体删除 — 让利话术用户在知识库自行配置。
 ///   老用户 rules.json 里残留的 "discount" 键由 serde 默认忽略, 兼容不迁移。
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// v5.7.5 (老板 9/11 拍板 2-B): strict_whitelist 从"只打日志"变成交闸的真开关。
+///   - true  (默认开): 仅白名单联系人回复 (防乱回复, 微信私人聊天铁律)
+///   - false         : 全部回复模式 (用户在 UI 明确要求全部回复才置此值)
+///   缺键 / 无文件 → default_true (与产品意图一致, 修复旧后端 derive Default=false 的相反默认)。
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RulesConfig {
     #[serde(default)]
     pub keyword: KeywordRule,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub strict_whitelist: bool,
     #[serde(default)]
     pub time_window: TimeWindow,
+    /// 一次性升级安全网标记: 旧版 strict_whitelist 无功能, 存量 rules.json 里存的是旧默认 false。
+    ///   该 false 是"历史默认"而非"用户主动选了全部回复", 故首次加载时若未见此标记 → 强制归一回 true
+    ///   (白名单生效), 防升级即给老用户放开全部回复 = 乱回复踩红线。用户此后在 UI 主动关掉才会是 false。
+    #[serde(default)]
+    pub whitelist_migrated: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for RulesConfig {
+    fn default() -> Self {
+        Self {
+            keyword: KeywordRule::default(),
+            strict_whitelist: true,      // 默认开: 仅白名单回复 (v5.7.5)
+            time_window: TimeWindow::default(),
+            whitelist_migrated: true,    // 新装即视为已迁移, 无需再归一
+        }
+    }
 }
 
 static RULES: once_cell::sync::Lazy<Arc<RwLock<RulesConfig>>> =
     once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(RulesConfig::default())));
 
+/// v5.7.5 升级安全网 (纯函数, 可单测): 存量 rules.json 里的 strict_whitelist=false 是
+/// "旧版无功能的历史默认", 不代表用户主动选了全部回复。首次读到未迁移标记 → 强制归一回 true
+/// (白名单生效), 防升级即给老用户放开全部回复 = 乱回复踩红线。返回是否发生了迁移 (需回写)。
+///   已迁移 (whitelist_migrated=true) 后, 用户主动关掉的 false 被完整尊重, 不再归一。
+fn apply_whitelist_migration(cfg: &mut RulesConfig) -> bool {
+    if !cfg.whitelist_migrated {
+        cfg.strict_whitelist = true;
+        cfg.whitelist_migrated = true;
+        true
+    } else {
+        false
+    }
+}
+
 pub fn rules_load(path: &str) -> Result<(), String> {
     let data = std::fs::read_to_string(path).map_err(|e| format!("read: {}", e))?;
-    let parsed: RulesConfig = serde_json::from_str(&data).map_err(|e| format!("parse: {}", e))?;
+    let mut parsed: RulesConfig = serde_json::from_str(&data).map_err(|e| format!("parse: {}", e))?;
+    // 一次性升级归一 (见 apply_whitelist_migration) → 命中则回写标记, 使迁移幂等。
+    if apply_whitelist_migration(&mut parsed) {
+        match serde_json::to_string_pretty(&parsed) {
+            Ok(s) => {
+                if let Err(e) = std::fs::write(path, s) {
+                    crate::runtime_log::warn(&format!("[rules] 迁移回写失败 (不影响本次生效): {}", e));
+                }
+            }
+            Err(e) => crate::runtime_log::warn(&format!("[rules] 迁移序列化失败: {}", e)),
+        }
+    }
     let mut w = RULES.write();
     *w = parsed;
     Ok(())
@@ -157,6 +206,57 @@ pub fn is_in_time_window() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_default_is_strict_whitelist() {
+        // v5.7.5: 全新配置默认严格白名单开 (仅白名单回复)
+        assert!(RulesConfig::default().strict_whitelist);
+        assert!(RulesConfig::default().whitelist_migrated);
+    }
+
+    #[test]
+    fn missing_key_deserializes_to_true() {
+        // rules.json 里缺 strict_whitelist 键 → serde default_true → true (不再走旧 false 默认)
+        let cfg: RulesConfig =
+            serde_json::from_str(r#"{"keyword":{"enabled":false,"entries":[]}}"#).unwrap();
+        assert!(cfg.strict_whitelist, "缺 strict_whitelist 键应为 true");
+    }
+
+    #[test]
+    fn legacy_false_strict_migrates_to_true() {
+        // v5.7.5 升级安全网: 旧文件反序列化后 (strict=false, whitelist_migrated=false)
+        //   → 归一 true + 标记 true, 返回 changed=true。
+        let mut cfg: RulesConfig = serde_json::from_str(
+            r#"{"strict_whitelist":false,"whitelist_migrated":false}"#,
+        )
+        .unwrap();
+        assert!(!cfg.strict_whitelist, "前置: 模拟旧文件存的是 false");
+        let changed = apply_whitelist_migration(&mut cfg);
+        assert!(changed, "未迁移应触发回写");
+        assert!(cfg.strict_whitelist, "旧 false 应被归一为 true");
+        assert!(cfg.whitelist_migrated, "应打迁移标记");
+    }
+
+    #[test]
+    fn explicit_reply_all_survives_after_migration() {
+        // 迁移过一次后 (whitelist_migrated=true), 用户主动关掉的 false 必须被尊重, 不再归一。
+        let mut cfg: RulesConfig = serde_json::from_str(
+            r#"{"strict_whitelist":false,"whitelist_migrated":true}"#,
+        )
+        .unwrap();
+        let changed = apply_whitelist_migration(&mut cfg);
+        assert!(!changed, "已迁移不应再触发回写");
+        assert!(!cfg.strict_whitelist, "已迁移用户主动关掉的 false 应保持 (全部回复模式)");
+    }
+
+    #[test]
+    fn migration_is_idempotent() {
+        // 连续跑两次: 第二次因已带标记, 不动 (幂等)。
+        let mut cfg: RulesConfig =
+            serde_json::from_str(r#"{"strict_whitelist":false,"whitelist_migrated":false}"#).unwrap();
+        assert!(apply_whitelist_migration(&mut cfg));
+        assert!(!apply_whitelist_migration(&mut cfg), "第二次不应再迁移");
+    }
 
     #[test]
     fn test_cross_midnight_window() {
