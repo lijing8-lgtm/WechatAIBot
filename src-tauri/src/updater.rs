@@ -19,6 +19,31 @@ use std::process::Command;
 /// 更新服务器域名白名单 (仅允许从这些域拉版本/安装包)
 const ALLOWED_HOSTS: [&str; 2] = ["dingdang.asia", "shaicheck.asia"];
 
+/// v5.8.4 (老板 9/12): 更新下载用的 HTTP 客户端参数。
+///   连接 15s + 整体 5 分钟上限 —— 以前用裸 `reqwest::blocking::get`, 没有 timeout,
+///   一旦链路卡住就无限等 (而当时它还跑在界面线程上 = 界面永久卡死)。
+const UPDATE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const UPDATE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// 直连客户端 (忽略系统/环境代理)。更新源在国内, 直连才快 (实测 20MB/s vs 代理 50KB/s)。
+fn http_client_direct() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .connect_timeout(UPDATE_CONNECT_TIMEOUT)
+        .timeout(UPDATE_TOTAL_TIMEOUT)
+        .build()
+        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+}
+
+/// 默认客户端 (吃系统代理) — 直连不通时的回退 (照顾必须走代理的客户网络)。
+fn http_client_default() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(UPDATE_CONNECT_TIMEOUT)
+        .timeout(UPDATE_TOTAL_TIMEOUT)
+        .build()
+        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+}
+
 /// v5.7.0 (老板 9/7 拍板): 默认版本 URL (前端不用传, 直接走白名单)
 ///   dingdang.asia/microai/version.json + setup zip 同路径
 pub const DEFAULT_VERSION_URL: &str = "https://dingdang.asia/microai/version.json";
@@ -105,8 +130,24 @@ pub fn download_and_verify(info: &VersionInfo) -> Result<PathBuf, String> {
         info.url,
         dest.display()
     ));
-    let mut resp = reqwest::blocking::get(&info.url)
-        .map_err(|e| format!("HTTP GET download: {}", e))?;
+    // v5.8.4 (老板 9/12 "点更新软件卡死"根因): 直连优先, 失败/超时才退回默认(系统代理)客户端。
+    //   实证: 老板机器开着系统代理 (127.0.0.1:2080, 代理软件), reqwest 默认吃系统代理 →
+    //   同 URL 同机器: 走代理 43~51 KB/s vs 直连 20~26 MB/s (慢约 400~500 倍),
+    //   35MB 要下十几分钟; 而这条命令当时还跑在界面线程 → 点更新 = 窗口卡死十几分钟。
+    //   我们的更新源是国内阿里云北京, 直连才对; 但保留代理回退, 照顾必须走代理的客户网络。
+    let mut resp = match http_client_direct().get(&info.url).send() {
+        Ok(r) => {
+            crate::runtime_log::warn("[updater] 下载通道: 直连 (绕过系统代理)");
+            r
+        }
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[updater] 直连失败 ({e}), 回退系统代理通道重试"));
+            http_client_default()
+                .get(&info.url)
+                .send()
+                .map_err(|e| format!("HTTP GET download: {}", e))?
+        }
+    };
     if !resp.status().is_success() {
         return Err(format!("download HTTP {}: {}", resp.status(), info.url));
     }
@@ -184,9 +225,16 @@ pub fn silent_install(zip_path: &PathBuf, inst_dir: &PathBuf) -> Result<(), Stri
         setup_exe.display(),
         inst_dir.display()
     ));
-    // NSIS /S = 静默, /D=安装目录 (老板 9/1 拍板 LOCALAPPDATA)
+    // NSIS /S = 静默, /D=安装目录 (老板 9/1 拍板 LOCALAPPDATA) —— **/D= 必须是最后一个参数** (NSIS 要求)
+    // v5.8.4 (老板 9/12 "更新完软件不见了"): 补 `/R` + `/ARGS --update`。
+    //   实测生成的 NSIS 脚本里 .onInstSuccess 只在命令行带 /R 时才重开程序 (静默/被动模式),
+    //   旧代码只传 /S /D= → 装完不自动起来, 客户以为"更新完软件没了"。
+    //   `--update` 是客户端自己的标志 (lib.rs should_self_update): 新进程起来会清 pending 缓存。
     let status = Command::new(&setup_exe)
         .arg("/S")
+        .arg("/R")
+        .arg("/ARGS")
+        .arg("--update")
         .arg(format!("/D={}", inst_dir.display()))
         .status()
         .map_err(|e| format!("spawn setup.exe: {}", e))?;

@@ -152,14 +152,14 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
 
     // 老板 8/28 07:12+ 拍板: 文案细化 (chat 还没拿到, 留空; watcher 内部已发带 chat 的 Skipped, 这里只是兜底)
     STATUS.publish(BotStage::MessageReceived, "", "收到消息, 正在处理...");
-    // A45b: PIPELINE 锁同样带上限 — 卡死轮持锁不放时快速失败而不是永久等待
-    let mut pipeline = PIPELINE.try_lock_for(std::time::Duration::from_secs(30)).ok_or_else(|| {
-        crate::runtime_log::err("[loop] PIPELINE 锁 >30s 未释放 (上轮线程卡死), 本轮放弃");
-        "pipeline_busy_stale".to_string()
-    })?;
+    // v5.8.4 (老板 9/12 "锁的问题一并解决"): 这里**不再**持有 PIPELINE。
+    //   旧写法: process_once 开头 try_lock_for(PIPELINE) 一直攥到整轮结束 → 那把锁被
+    //   截图/OCR/AI/发送 + 键鼠空闲闸(最长3分钟)占着, 保存设置的人被整轮挡住 = 界面卡死。
+    //   现在管线锁下沉到 watcher 步骤7 现场 (真正用它的唯一一处)。
+    //   轮次串行性由上面的 PROCESS_LOCK 保证 (老板 8/25 拍板"列队串行"就是它)。
     // v5.30: manual=true → 1 轮 (避免回两句话), manual=false → 2 轮 (扫多未读)
     let max_rounds = if manual { 1 } else { 2 };
-    let result = crate::watcher::handle_new_message(&mut pipeline, max_rounds);
+    let result = crate::watcher::handle_new_message(max_rounds);
     match &result {
         Ok((chat, reply)) => {
             // v5.38.3 (老板 9/9 拍板): Replied 守护 — watcher 返回 Ok 即代表

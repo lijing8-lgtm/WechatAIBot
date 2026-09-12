@@ -199,6 +199,9 @@ pub struct ReplyPipeline {
     history: HistoryStore,
     /// 自动回复名单 (name + persona)
     auto_reply_list: Vec<AutoReplyEntry>,
+    /// v5.8.4 (老板 9/12 "锁的问题一并解决"): 这份名单副本对应的模块代际号。
+    ///   只有代际号变了才重读 (见 sync_whitelist_if_stale), 保存方因此不必抢 PIPELINE 锁。
+    auto_reply_gen: u64,
     /// dead-loop 检测: 最近 N 条回复
     recent_replies: Vec<String>,
 }
@@ -219,6 +222,7 @@ impl ReplyPipeline {
             dedup: DedupFilter::new(),
             history,
             auto_reply_list,
+            auto_reply_gen: crate::whitelist::generation(),
             recent_replies: Vec::new(),
         }
     }
@@ -228,6 +232,33 @@ impl ReplyPipeline {
     pub fn set_whitelist(&mut self, list: Vec<AutoReplyEntry>) {
         crate::runtime_log::info(&format!("[reply_pipeline] 热重载白名单: {} 条", list.len()));
         self.auto_reply_list = list;
+        self.auto_reply_gen = crate::whitelist::generation();
+    }
+
+    /// v5.8.4 (老板 9/12 "锁的问题一并解决"): 惰性同步白名单。
+    ///   旧版是"保存方 (wl_save) 去抢 PIPELINE 锁, 把新名单推进来" —— 于是保存动作
+    ///   必须等回复轮次放锁 (整轮最长 3 分钟), 界面因此卡死。
+    ///   现在反过来: 保存方只写文件 + 刷新模块级 WHITELIST (代际号 +1),
+    ///   回复轮在自己持锁的那一瞬间 (步骤7) 检查代际号, 变了才重读一次。
+    ///   结果是: 名单改动下一轮生效 (不再需要重启), 而保存方完全不碰这把锁。
+    ///   代际号相等时不做事 → 单测里手工注入的名单不会被全局状态覆盖。
+    pub fn sync_whitelist_if_stale(&mut self) {
+        let gen = crate::whitelist::generation();
+        if gen == self.auto_reply_gen {
+            return;
+        }
+        let list: Vec<AutoReplyEntry> = crate::whitelist::get_auto_reply_list()
+            .into_iter()
+            .map(|e| AutoReplyEntry { name: e.name, persona: e.persona })
+            .collect();
+        crate::runtime_log::warn(&format!(
+            "[reply_pipeline] 白名单已更新 (代际 {} → {}), 本轮读到 {} 条",
+            self.auto_reply_gen,
+            gen,
+            list.len()
+        ));
+        self.auto_reply_list = list;
+        self.auto_reply_gen = gen;
     }
 
     /// 兼容旧 List<String> 白名单 → AutoReplyList (Persona 空)
@@ -1148,6 +1179,39 @@ mod tests {
         let mut p = ReplyPipeline::new(h, list);
         let r = p.process("张三", "你好", None);
         assert_eq!(r.action, "skip");
+    }
+
+    /// v5.8.4 (老板 9/12 "锁的问题一并解决"): 白名单惰性同步的两条契约
+    ///   ① 代际没变 → 不覆盖构造时注入的名单 (单测/嵌入式用法不会被全局状态污染)
+    ///   ② 代际变了 (界面保存名单 = 写盘 + 刷新模块) → 下一轮读到新名单
+    ///      —— 这正是"保存方不必再抢 PIPELINE 锁"的根据: 生效点在回复轮自己这一步。
+    #[test]
+    fn whitelist_sync_is_lazy_and_picks_up_generation() {
+        // ① 代际未变: 注入的空名单保持不动 (空名单 = 最严模式, 全 skip)
+        let h = temp_history();
+        let mut p = ReplyPipeline::new(h, vec![]);
+        p.sync_whitelist_if_stale();
+        let r = p.process("李女士", "你好", None);
+        assert_eq!(r.action, "skip");
+        assert!(
+            r.reason.contains("empty"),
+            "代际未变时不该覆盖注入的名单, 实际 reason={}",
+            r.reason
+        );
+
+        // ② 模拟"用户在界面点了保存": 写盘 + 刷新模块级 WHITELIST (代际 +1), 全程不碰 PIPELINE
+        let dir = std::env::temp_dir().join(format!("wl-gen-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("whitelist.json");
+        std::fs::write(&f, r#"{"auto_reply":[{"name":"李女士","persona":""}]}"#).unwrap();
+        crate::whitelist::wl_load(f.to_string_lossy().as_ref()).expect("wl_load");
+
+        // ③ 下一轮惰性同步 → 读到 1 条 → 李女士放行 (不再因白名单 skip)
+        p.sync_whitelist_if_stale();
+        let r2 = p.process("李女士", "你好", None);
+        assert_ne!(r2.action, "skip", "代际变化后应读到新名单, 实际 reason={}", r2.reason);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

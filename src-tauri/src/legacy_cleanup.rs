@@ -82,6 +82,10 @@ fn build_script(exe_path: &str) -> String {
     // 注意: 这里只做"枚举 + 判断 + 删除/写注册表", 不做任何网络/交互
     format!(
         r#"$ErrorActionPreference='SilentlyContinue'
+# v5.8.4: 强制 stdout 走 UTF-8 —— 否则 PowerShell 按 GBK 输出, Rust 侧按 UTF-8 读
+#   中文路径会变成 U+FFFD 乱码 (实测 '微客AI助手' → '微锟斤拷AI锟斤拷锟斤拷'), 日志就没法取证了。
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+$OutputEncoding=[System.Text.Encoding]::UTF8
 $cur = '{exe_path}'
 function Norm([string]$s) {{ try {{ return [System.IO.Path]::GetFullPath($s).TrimEnd('\').ToLowerInvariant() }} catch {{ return ($s).TrimEnd('\').ToLowerInvariant() }} }}
 $curN = Norm $cur

@@ -794,48 +794,25 @@ fn wl_get() -> Vec<String> {
 
 // v5.8.4 (老板 9/12 报"改人设/白名单时软件卡死"): 这条命令改 async。
 //   根因: 默认 #[tauri::command] 走 Tauri 的 body_blocking, 在 IPC 回调里**同线程直接调用**
-//   → 占住界面线程 (窗口停止泵消息 = 白屏卡死)。这条命令要写盘 + 抢 PIPELINE 锁, 必须挪出界面线程。
+//   → 占住界面线程 (窗口停止泵消息 = 白屏卡死)。这条命令要写盘, 必须挪出界面线程。
 #[tauri::command(async)]
 fn wl_save(list: Vec<String>) -> Result<String, String> {
     let path = screenshot::data_path("whitelist.json");
     let p = path.to_string_lossy().to_string();
     whitelist::wl_save(p.clone(), list)?;
     // P10 (老板 8/30 15:56 拍板 B): 保存后立刻热重载内存中的白名单
-    //   根因: PIPELINE 是 once_cell::Lazy 单例, 启动时 wl_load 一次后文件改了不生效
-    //   → 前端保存白名单之后必须重启 bot 才能生效, 太蠢
-    //   修法 (两处都要刷新, 内存里有两份名单):
-    //     1) whitelist::wl_load 重新读盘 → 模块级 WHITELIST 立刻生效 (主要路径)
-    //     2) PIPELINE.set_whitelist 刷新 reply_pipeline 自己缓存的 auto_reply_list
+    //   根因: 启动时只 wl_load 一次, 文件改了内存不生效 → 保存后必须重启 bot, 太蠢
+    //   v5.8.4 (老板 9/12 "锁的问题一并解决") 改成单一真源 + 代际号:
+    //     保存方只做"写盘 + 刷新模块级 WHITELIST"(代际号 +1), **不再碰 PIPELINE 锁**。
+    //     回复轮在步骤7 自己检查代际号, 变了才重读 (reply_pipeline::sync_whitelist_if_stale)
+    //     → 名单改动下一轮生效, 而"保存设置"与"回复轮次"之间再没有任何锁交叉。
     if let Err(e) = whitelist::wl_load(&p) {
         crate::runtime_log::warn(&format!("[wl_save] 热重载失败: {}", e));
     } else {
-        // whitelist::AutoReplyEntry 与 reply_pipeline::AutoReplyEntry 是两个同构类型,
-        // 字段名/顺序完全一致, 手动转换 (避免引入孤儿类型别名)
-        let entries: Vec<crate::reply_pipeline::AutoReplyEntry> =
-            whitelist::get_auto_reply_list()
-                .into_iter()
-                .map(|e| crate::reply_pipeline::AutoReplyEntry {
-                    name: e.name,
-                    persona: e.persona,
-                })
-                .collect();
-        // v5.8.4 (老板 9/12 "改设置软件卡死"根因): 这里**绝不能**用无超时的 .lock()。
-        //   PIPELINE 被 process_once 整轮攥着 (main_loop.rs:156 → handle_new_message),
-        //   而一轮回复含截图/OCR/AI/发送 + 键鼠空闲闸, 最长 3 分钟。
-        //   旧写法 .lock() 会死等 → 保存动作被挂住 (界面同步命令 = 窗口卡死)。
-        //   现在只等 200ms: 拿不到就跳过这次缓存刷新 —— 名单已写盘且模块级 WHITELIST 已生效,
-        //   reply_pipeline 缓存的那份下一次开轮时会自己从模块读, 不影响"保存即生效"。
-        match crate::main_loop::PIPELINE.try_lock_for(std::time::Duration::from_millis(200)) {
-            Some(mut pipe) => {
-                pipe.set_whitelist(entries);
-                crate::runtime_log::warn("[wl_save] 白名单已热重载到 PIPELINE");
-            }
-            None => {
-                crate::runtime_log::warn(
-                    "[wl_save] 回复轮进行中, 跳过本次 PIPELINE 缓存刷新 (名单已写盘 + 模块级已生效, 下一轮自动读到)",
-                );
-            }
-        }
+        crate::runtime_log::warn(&format!(
+            "[wl_save] 白名单已保存并热重载 (代际 {}), 回复轮下一轮自动读到",
+            whitelist::generation()
+        ));
     }
     Ok(p)
 }
@@ -985,7 +962,8 @@ fn stats_load() -> Result<String, String> {
     Ok(path)
 }
 
-#[tauri::command]
+// v5.8.4: 这两条要发 HTTP, 一律出界面线程 (网络卡住时不能连累窗口)
+#[tauri::command(async)]
 fn updater_check(url: String) -> Result<serde_json::Value, String> {
     let info = updater::check_update(&url)?;
     Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
@@ -997,7 +975,7 @@ fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn updater_check_default() -> Result<serde_json::Value, String> {
     let info = updater::check_update(crate::updater::DEFAULT_VERSION_URL)?;
     Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
@@ -1011,7 +989,15 @@ fn updater_get_cached_update() -> Option<serde_json::Value> {
 
 // v5.7.0: 用户在设置页点"立即更新"调用 — 下载 + SHA256 校验 + 静默 NSIS 装
 //   装完 NSIS 会拉起新 exe --update, 当前进程返回 ok 前台弹"即将重启升级"
-#[tauri::command]
+//
+// v5.8.4 (老板 9/12 "软件更新,软件卡死了"): 这条命令改 async。
+//   它是整个应用里最长的同步操作 (拉 version.json + 下载 35MB + 解压 + 等 NSIS 装完),
+//   默认命令走 body_blocking = 在界面线程上直接跑 → 下载多久窗口就卡多久。
+//   实证 9/12 22:00: 界面 10+ 分钟无响应, 而 %TEMP%\WeikeAI-update-5.8.4.zip 还在慢慢涨,
+//   原因是下载吃了系统代理 (127.0.0.1:2080) 只有 43~51 KB/s (直连实测 20+ MB/s),
+//   叠加"同步命令占界面线程"→ 用户看到的就是"点更新, 软件卡死"。
+//   现在: 命令出界面线程; 下载直连优先+超时兜底 (见 updater.rs)。
+#[tauri::command(async)]
 fn updater_download_and_install(version_info: serde_json::Value) -> Result<String, String> {
     // v5.7.2 hardening: 前端传入的可能是面板上的陈旧缓存 (云端已换包时 SHA 对不上),
     //   下载前强制重新拉一次 version.json, 拉取失败才退回前端传入的信息

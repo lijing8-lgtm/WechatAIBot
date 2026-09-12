@@ -20,7 +20,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::ocr::OcrLine;
-use crate::reply_pipeline::ReplyPipeline;
 use crate::status::{BotStage, STATUS};
 
 /// 微信主窗口类名 (微信 4.1, Qt 渲染)
@@ -674,7 +673,12 @@ fn remember_transcription(hwnd: HWND, text: &str) {
 ///   旧 const MAX_ROUNDS=2 写死, 不论 run_now 还是 fire 都跑 2 轮
 ///   run_now 场景下第二轮 OCR 把 LLM 自己刚回的"您好"误判为 peer_latest → 又 send 一次
 ///   修复: run_now → max_rounds=1 (只处理当前窗口 1 次), fire → max_rounds=2 (保持多未读扫)
-pub fn handle_new_message(pipeline: &mut ReplyPipeline, max_rounds: usize) -> Result<(String, String), String> {
+///
+/// v5.8.4 (老板 9/12 "锁的问题一并解决"): 去掉 pipeline 入参。
+///   整条回复链里只有步骤7 用到 pipeline, 旧写法却让调用方从轮次开始就把 PIPELINE 锁攥到结束
+///   (含截图/OCR/AI/发送 + 键鼠空闲闸最长 3 分钟) → 任何要读流水线状态的人都被整轮挡住。
+///   现在锁下沉到步骤7 现场, 持锁范围 = 这一次决策。
+pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String> {
     crate::runtime_log::info("[watcher] handle_new_message START");
     // v5.3 统计埋点: fire 触发
     crate::stats::record_fire();
@@ -724,7 +728,7 @@ pub fn handle_new_message(pipeline: &mut ReplyPipeline, max_rounds: usize) -> Re
         crate::runtime_log::info(&format!("[watcher] === 循环第 {}/{} 轮 ===", round, max_rounds));
 
         // 每轮: 激活 → 切未读 → 处理当前 chat
-        let round_result = process_one_round(hwnd, pipeline);
+        let round_result = process_one_round(hwnd);
 
         // 记录结果 (最后一轮的结果作为最终返回)
         let replied = round_result.is_ok();
@@ -803,10 +807,8 @@ fn trigger_fires_total() -> i64 {
 
 /// 单轮处理: 激活 → 切未读 (双击绿圆+row1) → 截图 → OCR → (vision 兜底) → pipeline → 发送
 /// 对标 .NET OnNewMessageInternalAsync (L380-610)
-fn process_one_round(
-    hwnd: HWND,
-    pipeline: &mut ReplyPipeline,
-) -> Result<(String, String), String> {
+/// v5.8.4: 不再接 pipeline 参数 — 只有步骤7 需要它, 锁在那里现场取 (见该处注释)
+fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // A27: 记录本轮开始时刻 (秒回禁令用: 首条气泡发出时刻 - 本轮开始 ≥ 2s)
     let round_start = std::time::Instant::now();
     // v5.6.0 (老板 9/6 拍板): 连发消息合并窗口的触发计数基线 (步骤6.5 用)
@@ -1903,7 +1905,22 @@ fn process_one_round(
         }
         crate::runtime_log::info(&format!("[watcher] 群聊 '{}' 检测到 @我 ('{}'), 继续", chat_title, my_nick));
     }
-    let result = pipeline.process(&chat_title, &peer_latest, bubble_png_for_llm.as_deref());
+    // v5.8.4 (老板 9/12 "锁的问题一并解决"): 锁下沉到真正用流水线的这一处。
+    //   旧版 process_once 从轮次开始就持有 PIPELINE, 而整条链只有这一行需要它
+    //   → 那把锁被"截图/OCR/AI/发送 + 键鼠空闲闸(最长3分钟)"白白占着, 谁要读流水线状态都得陪等整轮。
+    //   现在持锁范围 = 这一次决策 (含惰性同步白名单), 出块即释放。
+    //   串行性不受影响: 轮次之间本来就有 PROCESS_LOCK (main_loop.rs) 保证"一次只有一轮"。
+    let result = {
+        let mut pipe = crate::main_loop::PIPELINE
+            .try_lock_for(std::time::Duration::from_secs(30))
+            .ok_or_else(|| {
+                crate::runtime_log::err("[watcher] PIPELINE 锁 >30s 未释放, 本轮放弃 (不阻塞键鼠链)");
+                "回复流水线忙 (上轮未释放), 本轮放弃".to_string()
+            })?;
+        crate::runtime_log::info("[watcher] 步骤7: pipeline.process (已持锁, 用完即放)");
+        pipe.sync_whitelist_if_stale();
+        pipe.process(&chat_title, &peer_latest, bubble_png_for_llm.as_deref())
+    };
     crate::runtime_log::info(&format!(
         "[watcher] 步骤8: pipeline action={} reason='{}' confidence={:.2} latency={}ms",
         result.action, result.reason, result.confidence, result.latency_ms

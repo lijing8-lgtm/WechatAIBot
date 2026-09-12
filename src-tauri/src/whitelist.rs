@@ -37,6 +37,20 @@ impl Default for WhitelistConfig {
 static WHITELIST: once_cell::sync::Lazy<Arc<RwLock<WhitelistConfig>>> =
     once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(WhitelistConfig { auto_reply: Vec::new() })));
 
+/// v5.8.4 (老板 9/12 "锁的问题一并解决"): 白名单代际号
+///   每次名单被写入 (wl_load / wl_save / wl_save_entries) 自增。
+///   消费方 (ReplyPipeline) 记着自己上次同步的代际号, 只在变过时重读一次 ——
+///   这样"保存名单"不必再去抢回复轮次那把锁 (旧写法正是 wl_save 卡死界面的根因)。
+static WHITELIST_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn generation() -> u64 {
+    WHITELIST_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn bump_generation() {
+    WHITELIST_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn wl_load(path: &str) -> Result<(), String> {
     let data = std::fs::read_to_string(path).map_err(|e| format!("read: {}", e))?;
     // 兼容旧格式: Vec<String> → 转换为 [{name, persona: ""}]
@@ -60,6 +74,8 @@ pub fn wl_load(path: &str) -> Result<(), String> {
     };
     let mut w = WHITELIST.write();
     *w = parsed;
+    drop(w);
+    bump_generation();
     Ok(())
 }
 
@@ -160,6 +176,8 @@ pub fn wl_save(path: String, list: Vec<String>) -> Result<(), String> {
     std::fs::write(&path, s).map_err(|e| format!("write {}: {}", path, e))?;
     let mut w = WHITELIST.write();
     *w = cfg;
+    drop(w);
+    bump_generation();
     Ok(())
 }
 
@@ -170,6 +188,8 @@ pub fn wl_save_entries(path: String, entries: Vec<AutoReplyEntry>) -> Result<(),
     std::fs::write(&path, s).map_err(|e| format!("write {}: {}", path, e))?;
     let mut w = WHITELIST.write();
     *w = cfg;
+    drop(w);
+    bump_generation();
     Ok(())
 }
 
