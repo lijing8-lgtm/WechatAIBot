@@ -1130,3 +1130,82 @@ Win11 默认把新托盘图标折进 "^" 溢出区(该注册表项无 `IsPromote
 
 - 装机 (需先关正在运行的 5.8.3, 铁律"运行中的 exe 不覆盖")
 - 复测: 改人设/白名单不再卡 + 安装包图标 + 托盘图标是否已露在任务栏
+
+---
+
+## v5.8.5 — 锁结构根治(A+B) + 更新链三修 (2026-09-12 深夜, 已发布)
+
+老板拍板原话: "B 优先，和 A 合并做,锁的问题你也一并解决了" + "打包上传" + "旧的清理掉"。
+另有两处实报: "软件更新,软件卡死了"。
+
+### 一、锁结构根治
+
+**旧结构**: `main_loop::PIPELINE` 一把锁干两件事 —— 兼作"一次只跑一轮"的排队 + `ReplyPipeline` 状态互斥。
+`process_once` 从轮次开始 `try_lock_for` 攥到整轮结束 (`main_loop.rs:156→162`), 整轮含
+截图/OCR/AI/发送 + 键鼠空闲闸 (`watcher.rs` `MAX_HOLD_MS=180_000` 最长 3 分钟)。
+→ 任何想读一点流水线状态的人都被整轮挡死 (老板两次"改设置卡死"都是这个)。
+
+**A 锁下沉**: 全链**只有 watcher 步骤7 一处**真正用 pipeline (grep 全链唯一 `pipeline.process`)。
+去掉 `handle_new_message`/`process_one_round` 的 pipeline 入参, 锁下沉到步骤7 现场
+(`try_lock_for(30s) → sync_whitelist_if_stale() → process()`), 出块即放。
+持锁范围从"整轮(分钟级)"变成"一次决策"。轮次串行不受影响 —— 本来就有 `PROCESS_LOCK`
+(老板 8/25 拍板"列队串行") 把关。
+
+**B 拔交叉点 (单一真源 + 代际号)**: `whitelist` 加 `WHITELIST_GEN: AtomicU64`
+(`generation()`/`bump_generation()`, 在 `wl_load`/`wl_save`/`wl_save_entries` 里 +1)。
+`wl_save` 只做 写盘 + 刷模块级 WHITELIST, **不再碰 PIPELINE 锁** → 交叉点消失。
+`ReplyPipeline` 增 `auto_reply_gen` + `sync_whitelist_if_stale()`, 步骤7 持锁瞬间比对代际, 变了才重读。
+"保存即生效不用重启"语义保住 (下一轮读到); 代际相等不做事 → 单测注入的名单不被全局污染。
+
+### 二、"软件更新,软件卡死了" 三根因
+
+| # | 根因 | 实证 | 修法 |
+|---|---|---|---|
+| 1 | `updater_download_and_install` 是同步命令, 跑在界面线程 (body_blocking), 而它是全应用最长操作 (拉 version.json + 下载 35MB + 解压 + 等 NSIS 装完) | 9/12 22:00 界面 10+ 分钟无响应 | 改 `#[tauri::command(async)]` (`updater_check` 两条同批) |
+| 2 | 下载吃了系统代理, 慢 400~500 倍 | 同机同 URL: app 43~51 KB/s (zip 只涨到 18MB 仍在爬) vs `curl` 直连 **20~26 MB/s**; 根因 = `HKCU\...\Internet Settings` ProxyEnable=1 / 127.0.0.1:2080, 而更新源是国内阿里云北京 | 新增 `http_client_direct()` (`.no_proxy()`) 直连优先 → 失败回退 `http_client_default()` 走代理; 两路加 `connect_timeout(15s)`+`timeout(300s)` (旧代码裸 `reqwest::blocking::get` 无任何 timeout) |
+| 3 | 装完不自动重开软件 | 读生成的 `installer.nsi`: `.onInstSuccess` 只在命令行带 `/R` 时才重开 (静默/被动模式), 旧代码只传 `/S /D=` | 补 `/R` + `/ARGS --update` (`/D=` 仍是 NSIS 要求的最后一位) |
+
+> 那次更新最终**成功**: 22:18:21 zip 下满 → NSIS 静默装时按 `CheckIfAppRunning` 宏**强杀**旧进程
+> (设计如此, 非死锁) → 装机版变 5.8.4, 但没自动重启 (即根因3)。
+
+### 三、旧安装位清理 (老板"旧的清理掉")
+
+| 旧位 | 版本 | 清理前大小 |
+|---|---|---|
+| `C:\Users\Administrator\AppData\Local\WechatAIBot-Rust` | 5.7.3 | 311.5 MB |
+| `C:\WechatAI-Diag` | 5.7.3 | 1709.3 MB |
+| `C:\build_tmp\WechatAI_v532_test` | 5.6.0 | 86.4 MB |
+| `D:\WechatAIBot-Rust` | 5.6.0 | 209.7 MB |
+| `D:\WechatAIBot-Rust-Test2` | 5.3.3 | 207.9 MB |
+| `D:\soak_run` | 5.7.3 | 35.5 MB |
+
+- **用户数据先归档再删代码**: 6 个 `data/`(及 `_data_backup_a7`/`_templates_backup_20260905`/`competitor_frames`)
+  共 286.4MB 移到 `D:\WechatAIBot-old-backups\` (数据不可逆, 留底可回溯)
+- 开始菜单 `WechatAIBot-Rust\` (只剩死链接) 已删; 注册表删死掉的卸载项 `WechatAIBot`(指向不存在的
+  `C:\Program Files\WechatAIBotRust`) + `WechatAIBot-Rust`(指向 `C:\WechatAI-Diag`) + 旧自定义安装器
+  留下的 `HKCU\Software\微客AI助手`(InstallDir=5.7.3)
+- **核对未误伤**: 当前卸载项 `微客AI助手` v5.8.4 仍指向 `AppData\Local\微客AI助手` ✓;
+  TSF 注册 `InprocServer32` 仍指向新装位 DLL ✓
+- ⚠ 教训: PowerShell 5 把**无 BOM 的 UTF-8 .ps1 当 ANSI 读** → 脚本里的中文字面量全变乱码。
+  本次踩到两次: 中文注册表键没删成 / `微客AI助手安装包-最新.exe` 的 KEEP 白名单失效被一并删掉
+  (已用"枚举取键名/不写中文字面量"+重 cp 安装包修好)。写含中文的 ps1 必须先加 UTF-8 BOM。
+  (注: 产品内 `legacy_cleanup` 走 `-EncodedCommand` UTF-16LE, 不受此坑影响)
+
+### 验收
+
+- **单测 305 passed / 0 failed** (新增 `whitelist_sync_is_lazy_and_picks_up_generation`:
+  钉住"代际没变不覆盖注入名单 / 变了读到新名单"两条契约)
+- 版本号三处对齐 **5.8.5**; commit `29cea3a` (22:41) → exe mtime 23:00:17 > commit ✓
+- 生成的 `installer.nsi`: `INSTALLERICON`/`UNINSTALLERICON` = `icons\icon.ico` ✓
+- **新安装包图标抠图复验 = 绿 W** ✓
+- 热更 zip 三重校验 **ALL PASS** (条目名 `微客AI助手_setup.exe` / UTF-8 EFS 0x800 / 解压内容
+  sha 与安装包一致 `b26f2c06f9cc`); zip sha256 `613197aa493f30838fd863e12a7ba74c3f269a093eef4d573e21b925abbf0647`
+- ECS 上线 (先 zip 后 json): 远端 sha256 与本地逐字符一致; version.json 5.8.5; 官网首页 v5.8.5 ×3
+- 公网复验: zip HTTP 200 / 旧版 5.8.3+5.8.4 均 404 / **下载回来的 zip sha256 与本地逐字符相同** ✓
+- 固定入口 `D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe` FileVersion=5.8.5 ✓
+- 5.8.4 的 `legacy_cleanup` 首跑实测有效: 清 5 条残留 lnk + 1 空目录 + `TRAY_PROMOTED`, 当前版本符未被误删
+
+### 待老板
+
+- 装机 5.8.5 (或点「立即更新」——现在这条链应该秒级完成 + 装完自动回来)
+- 复测: 改人设/白名单不再卡 / 更新不卡 / 装完自动重开

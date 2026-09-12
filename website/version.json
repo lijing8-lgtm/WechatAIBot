@@ -1,7 +1,7 @@
 {
-    "version": "5.8.4",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.4-setup.zip",
-    "sha256": "4a337009fc6ed4cd01df3a520c4bc295ac191e7eee5f0a238ea7e7afa31c7f43",
-    "changelog": "v5.8.4 更新：修复在软件里修改设置时偶尔点不动的问题；安装包和卸载程序的图标修正；自动清理旧版本遗留的快捷方式，并让托盘图标在任务栏常显。",
+    "version": "5.8.5",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.5-setup.zip",
+    "sha256": "613197aa493f30838fd863e12a7ba74c3f269a093eef4d573e21b925abbf0647",
+    "changelog": "v5.8.5 更新：修复修改设置时偶尔无响应的问题；升级过程不再卡住界面、下载速度大幅提升，安装完成后会自动重新打开软件。",
     "mandatory": false
 }
