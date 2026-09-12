@@ -1,7 +1,7 @@
 {
-    "version": "5.8.0",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.0-setup.zip",
-    "sha256": "fbbbc66c2bd44c47e54b147a2da2dc7f85f044f1d3a5c01bba621c6a158a3da3",
-    "changelog": "v5.8.0 更新：修复客户语音消息有时读不到内容的问题，现在客户发的语音（含几秒钟的短语音）都能准确读到并回复；修复新消息提醒时偶尔跳错会话窗口的问题，未读消息定位更准；软件运行更轻快，不拖慢电脑。",
+    "version": "5.8.1",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.1-setup.zip",
+    "sha256": "cec15675966fcfa3b75e09ac4fb91e08d6f218e1fd3584b735887036f324320c",
+    "changelog": "v5.8.1 更新：修复同一条客户消息被重复回复的问题，一个提问只回一次、不再重复刷屏；语音消息回复更准确；修复新消息提醒时偶尔跳错会话的问题。",
     "mandatory": false
 }

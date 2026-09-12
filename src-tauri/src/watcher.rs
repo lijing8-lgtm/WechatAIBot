@@ -54,6 +54,21 @@ pub struct WatcherState {
     /// v5.5.5: 本窗口已转换过的语音转写文本 (最近 5 条) —
     ///   防止对"已转文字"的语音再次右键 (菜单第一项变"收起文字"→折叠→整轮中止→后面文字消息连坐)
     voice_done: Mutex<std::collections::HashMap<i64, Vec<String>>>,
+    /// v5.8.1 (老板 9/12 "回答有些碎 + 有重复回答前面的问题" 根治): 已回复过的客户消息 + 最近发送时刻
+    ///   现有防线 (v5.17 / A27 / 定位卡片) 只比对"机器人自己说过的话"; 客户同一条消息被两次 fire
+    ///   反复读到时会各回一次 (9/12 10:51:46 与 10:51:58 铁证: 同一句 '我问你一些其他的新业务。'
+    ///   被回答两遍, 第二遍还命中 KB 缓存 → 回声闸换说法未果 → 放行复读)。
+    ///   这里按"客户消息身份"去重 (归一化文本, 180s 窗)。
+    answered_inbound: Mutex<std::collections::HashMap<i64, ChatAnswered>>,
+}
+
+/// v5.8.1: 单个微信窗口的"已回复客户消息"账本
+#[derive(Default)]
+struct ChatAnswered {
+    /// (归一化文本, 回复时刻) — 最多 12 条
+    texts: Vec<(String, std::time::Instant)>,
+    /// 最近一次成功发送时刻 (语音占位文案走 12s 紧窗, 防同一气泡被两次 fire 各发一条"没听清")
+    last_send: Option<std::time::Instant>,
 }
 
 impl WatcherState {
@@ -65,6 +80,7 @@ impl WatcherState {
             reply_sent_count: Mutex::new(0),
             last_error: Mutex::new(String::new()),
             voice_done: Mutex::new(std::collections::HashMap::new()),
+            answered_inbound: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -571,6 +587,51 @@ fn is_timestamp_like(t: &str) -> bool {
     matches!(t, "昨天" | "今天" | "前天" | "上午" | "下午" | "晚上")
         || t.starts_with("星期")
         || (t.starts_with('周') && t.chars().count() <= 3)
+}
+
+/// v5.8.1: 归一化客户消息文本 (去空白 + 去标点) — 去重比对用, 避免 OCR 标点抖动漏判
+fn normalize_inbound(t: &str) -> String {
+    t.chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '，' | '。' | '？' | '！' | ',' | '.' | '?' | '!' | '、' | '~' | '：' | ':' | '；' | ';'
+                )
+        })
+        .collect()
+}
+
+/// v5.8.1: 这条客户消息在 window 内是否已经回复过 (纯函数, 可单测)
+///   太短 (<2 字) 不判 — "在" / "好" 这类容易被不同轮次正常重复使用
+fn inbound_already_answered(
+    prev: &[(String, std::time::Instant)],
+    text: &str,
+    now: std::time::Instant,
+    window: std::time::Duration,
+) -> bool {
+    let n = normalize_inbound(text);
+    if n.chars().count() < 2 {
+        return false;
+    }
+    prev.iter()
+        .any(|(t, w)| now.saturating_duration_since(*w) < window && *t == n)
+}
+
+/// v5.8.1: 记一条已回复的客户消息 + 更新最近发送时刻 (每窗口最多 12 条)
+fn remember_answered_inbound(hwnd: HWND, text: &str) {
+    let n = normalize_inbound(text);
+    let now = std::time::Instant::now();
+    let mut m = WATCHER.answered_inbound.lock().unwrap();
+    let e = m.entry(hwnd.0 as i64).or_default();
+    e.last_send = Some(now);
+    if n.chars().count() >= 2 {
+        e.texts.push((n, now));
+        if e.texts.len() > 12 {
+            let rm = e.texts.len() - 12;
+            e.texts.drain(0..rm);
+        }
+    }
 }
 
 /// v5.8.0: 记一条转写进 voice_done (按窗口, 最多 5 条) — 后续轮据此判"已展开态", 跳过右键防折叠
@@ -1758,6 +1819,47 @@ fn process_one_round(
         }
     }
 
+    // 防线 4 (v5.8.1, 老板 9/12 报 "回答有些碎 + 有重复回答前面的问题"): 同一条**客户消息**已回复过 → 跳过
+    //   现有防线都在比对"机器人自己说过的话"; 客户同一句被两次 fire 反复读到时会各回一次 —
+    //   9/12 10:51:46 与 10:51:58 铁证: 同一句被回答两遍, 第二遍还命中 KB 缓存 → 回声闸换说法
+    //   (LLM 返回原文, 换不动) → 按老板钉的"宁可复读不可沉默"放行 → 客户看到重复回答。
+    //   修源头: 按客户消息身份去重 (归一化文本, 180s)。
+    //   语音占位文案每轮都相同、不代表消息身份 → 单独走 12s 紧窗 (13s 内刚回过这个会话就不再发"没听清")。
+    {
+        let trimmed_peer = peer_latest.trim();
+        let is_voice_placeholder = trimmed_peer == VOICE_UNCONVERTED_PLACEHOLDER;
+        let (texts, last_send) = {
+            let st = WATCHER.answered_inbound.lock().unwrap();
+            st.get(&(hwnd.0 as i64))
+                .map(|s| (s.texts.clone(), s.last_send))
+                .unwrap_or_default()
+        };
+        let now = std::time::Instant::now();
+        if is_voice_placeholder {
+            if let Some(ls) = last_send {
+                let age = now.saturating_duration_since(ls);
+                if age < std::time::Duration::from_secs(12) {
+                    crate::runtime_log::warn(&format!(
+                        "[watcher] v5.8.1 占位回复去重: chat='{}' {}s 前刚回复过本会话 → 不再重复发'语音没听清'占位",
+                        chat_title, age.as_secs()
+                    ));
+                    return Err("刚回复过本会话, 跳过重复占位回复".to_string());
+                }
+            }
+        } else if inbound_already_answered(
+            &texts,
+            trimmed_peer,
+            now,
+            std::time::Duration::from_secs(180),
+        ) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] v5.8.1 重复客户消息剔除: chat='{}' peer_latest='{}' 180s 内已回复过 → 跳过本轮 (防重复回答)",
+                chat_title, trimmed_peer
+            ));
+            return Err(format!("同一客户消息已回复过, 跳过: {}", trimmed_peer));
+        }
+    }
+
     // 7) pipeline 处理 (名单→dedup→KB→RAG→LLM→300→dead-loop→history)
     // v5.3 老板 8/25 17:45+ 拍板: 黑名单先查 + 群聊 @我检测, 命中直接 skip
     crate::runtime_log::info("[watcher] 步骤7: pipeline.process");
@@ -1958,6 +2060,10 @@ fn process_one_round(
             i + 1, bubbles.len(), bubble
         ));
     }
+
+    // v5.8.1: 记账 — 本轮已回复这条客户消息 (供"重复客户消息剔除"防线比对) + 最近发送时刻
+    //   (放在文字气泡循环之后 = 真的发出去了才记, 发送被拦截/失败时不会误记账)
+    remember_answered_inbound(hwnd, peer_latest.trim());
 
     // 9.5) 发送素材文件/图片 (老板 8/27 17:14+ 拍板: 素材 = AI 按需发给用户的文件)
     //   v5.6.1 P0-1: 文字气泡发完后会话仍可能被切走, 素材同样要过会话校验 (每个素材前查一次)
@@ -2880,6 +2986,38 @@ mod tests {
             w: 160,
             h: 20,
         }
+    }
+
+    // ==== v5.8.1 客户消息身份去重 (老板 9/12 "回答碎+重复前面的问题") ====
+    #[test]
+    fn inbound_dedup_catches_same_question_twice() {
+        // 9/12 10:51:46 / 10:51:58 铁证: 同一句被两次 fire 各回一次 → 第二遍必须被剔除
+        let now = std::time::Instant::now();
+        let prev = vec![("我问你一些其他的新业务".to_string(), now)];
+        // 标点/空白抖动不影响判定
+        assert!(inbound_already_answered(
+            &prev, "我问你一些其他的新业务。", now, std::time::Duration::from_secs(180)
+        ));
+        assert!(!inbound_already_answered(
+            &prev, "保洁上门多少钱?", now, std::time::Duration::from_secs(180)
+        ));
+    }
+
+    #[test]
+    fn inbound_dedup_window_expires_and_ignores_short_text() {
+        let now = std::time::Instant::now();
+        let old = now - std::time::Duration::from_secs(400);
+        let prev = vec![("吃早饭了吗".to_string(), old)];
+        // 超窗 (180s) → 不再剔除 (客户 7 分钟后再问同一句要正常回答)
+        assert!(!inbound_already_answered(
+            &prev, "吃早饭了吗？", now, std::time::Duration::from_secs(180)
+        ));
+        // 短文本 (<2 字) 永不参与去重, 防误伤 "在" / "好"
+        let prev2 = vec![("好".to_string(), now)];
+        assert!(!inbound_already_answered(
+            &prev2, "好", now, std::time::Duration::from_secs(180)
+        ));
+        assert_eq!(normalize_inbound(" 在，吗？ "), "在吗");
     }
 
     #[test]

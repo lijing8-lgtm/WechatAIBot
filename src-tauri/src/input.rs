@@ -347,13 +347,29 @@ pub fn send_enter() -> Result<u32, String> {
 // 一站式: 写剪贴板 + Ctrl+V + Enter
 // v5.38.3 (老板 9/9 拍板): 加 hwnd 参数, OpenClipboard 用真实 hwnd
 pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
+    // v5.8.1: 发送阶段时间戳 (WARN 级, release 可见) — 9/12 10:51 ZCode 卡死与发送序列时间重合,
+    //   留痕后下次卡死可精确判定落在"剪贴板写入 / Ctrl+V / 回车"哪一段 (取证器日志里直接对上)
+    let t0 = std::time::Instant::now();
     // v5.38.9: 登记"这一轮的按键只能进这个窗口" — 否则下面的 Ctrl+V/Enter 会被严格闸拒绝
     let _fg = ForegroundScope::arm(hwnd);
     set_clipboard_text(text, hwnd)?;
+    crate::runtime_log::warn(&format!(
+        "[input] 发送阶段: 剪贴板写入完成 {}ms ({} 字)",
+        t0.elapsed().as_millis(),
+        text.chars().count()
+    ));
     std::thread::sleep(std::time::Duration::from_millis(50));
     send_paste()?;
+    crate::runtime_log::warn(&format!(
+        "[input] 发送阶段: Ctrl+V 完成 {}ms",
+        t0.elapsed().as_millis()
+    ));
     std::thread::sleep(std::time::Duration::from_millis(100));
     send_enter()?;
+    crate::runtime_log::warn(&format!(
+        "[input] 发送阶段: 回车完成, 总计 {}ms",
+        t0.elapsed().as_millis()
+    ));
     Ok(())
 }
 
