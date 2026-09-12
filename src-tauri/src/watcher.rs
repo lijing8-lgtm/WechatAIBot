@@ -493,6 +493,103 @@ fn find_expanded_transcription(
     Some(group.concat())
 }
 
+/// v5.8.0 (老板 9/12 "每条语音都转出文字了, 但 AI 说没看到" 根治):
+///   直接从**当前帧**读出语音气泡的转写文字 —— 不看 voice_done 记忆、不依赖右键转文字流程。
+///   背景: 老板实测每条语音都已转成文字挂在屏上, 但机器人 ①可能压根没找到语音图标
+///   (扫描区/渲染时序) ②右键转文字后的重 OCR 只拿到时长角标抖动 (')3"'→'”3"')
+///   被当成"新文字"假成功 → peer_latest 变占位文案 → AI 回"语音没转出来"。
+///   只要画面上真有转写文字, 本函数就能把它取出来喂 AI。
+///   取法: vy(声波图标 y) 邻域、peer 侧(左半)、非我方绿气泡、非时长角标、非纯时间戳;
+///   以最长的块为锚 (转写必然比时长/时间戳长), 合并其折行 (y 差 <25, 与 extract 同语义)。
+fn find_transcription_near_voice(
+    blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, vy: i32,
+) -> Option<String> {
+    let cand: Vec<&OcrLine> = blocks
+        .iter()
+        .filter(|b| {
+            let t = b.text.trim();
+            if t.chars().count() < 2 || b.y < vy - 8 || b.y > vy + 110 {
+                return false;
+            }
+            if b.x + b.w / 2 >= w / 2 {
+                return false; // 只看对方(左)侧
+            }
+            if is_voice_duration_marker(t) || is_timestamp_like(t) {
+                return false;
+            }
+            let (is_own, _, _, _, _) = sample_bubble_color(
+                bgr, w, h, b.x + b.w / 2, b.y + b.h / 2, b.w, b.h,
+            );
+            !is_own
+        })
+        .collect();
+    if cand.is_empty() {
+        return None;
+    }
+    let anchor = cand.iter().max_by_key(|b| b.text.trim().chars().count())?;
+    let mut group: Vec<&OcrLine> = cand
+        .iter()
+        .copied()
+        .filter(|b| (b.y - anchor.y).abs() < 25)
+        .collect();
+    group.sort_by_key(|b| b.y);
+    let out: String = group
+        .iter()
+        .map(|b| b.text.trim())
+        .collect::<Vec<_>>()
+        .concat();
+    let out = out.trim().to_string();
+    if out.chars().count() < 2 {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// v5.8.0: 语音气泡的锚 y — 优先用扫描到的声波图标 y; 图标没找到时退回"时长标记块"的 y
+///   (步骤5 判为时长标记 = 该块就是本气泡的时长角标, 位置等价于气泡位置)
+///   这样即使声波图标没扫到, 也仍能从画面上直读转写 (9/12 事故里那轮就没留下任何图标日志)
+fn voice_anchor_y(blocks: &[OcrLine], w: i32, icon_y: Option<i32>) -> Option<i32> {
+    icon_y.or_else(|| {
+        blocks
+            .iter()
+            .filter(|b| is_voice_duration_marker(b.text.trim()) && b.x + b.w / 2 < w / 2)
+            .map(|b| b.y)
+            .max()
+    })
+}
+
+/// v5.8.0: 纯时间戳/日期块 — 不是客户内容 (如 "09:04" / "昨天" / "星期四")
+fn is_timestamp_like(t: &str) -> bool {
+    let t = t.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '-' || c == '/' || c == ' ') {
+        return true;
+    }
+    matches!(t, "昨天" | "今天" | "前天" | "上午" | "下午" | "晚上")
+        || t.starts_with("星期")
+        || (t.starts_with('周') && t.chars().count() <= 3)
+}
+
+/// v5.8.0: 记一条转写进 voice_done (按窗口, 最多 5 条) — 后续轮据此判"已展开态", 跳过右键防折叠
+fn remember_transcription(hwnd: HWND, text: &str) {
+    let t = text.trim().to_string();
+    if t.chars().count() < 2 {
+        return;
+    }
+    let mut done = WATCHER.voice_done.lock().unwrap();
+    let e = done.entry(hwnd.0 as i64).or_default();
+    if !e.contains(&t) {
+        e.push(t);
+        if e.len() > 5 {
+            let rm = e.len() - 5;
+            e.drain(0..rm);
+        }
+    }
+}
+
 /// 主流程: 处理一次触发 (对标 .NET ClientWatcher.OnNewMessage L226-300)
 /// v5.2.3 (老板 8/25 14:07+ 拍 A): 多轮循环 + SwitchToUnreadChat (双击绿圆+row1) + row1 hash 退出
 /// 老板 8/25 13:55+ 反馈: "没有走完整链路-没有双击绿圆，没有点击row1" → 补齐
@@ -820,6 +917,8 @@ fn process_one_round(
     // v5.7.8 (老板 9/11 夜 拍板修一): 展开态语音命中的已记录转写 —
     //   步骤5 提取结果仍是时长标记/空时, 直接用它当 peer_latest (见 transcription_expanded 分支)
     let mut voice_transcription_override: Option<String> = None;
+    // v5.8.0: 本帧语音图标 y (供步骤5 直读画面上的转写用; 图标没找到 = None)
+    let mut voice_icon_y: Option<i32> = None;
     let tmpl_path = crate::screenshot::data_path("templates/wechat_voice_icon.png");
     if tmpl_path.exists() {
         if let Ok(tmpl) = image::open(&tmpl_path).map(|i| i.to_rgb8()) {
@@ -859,13 +958,16 @@ fn process_one_round(
             }
 
             if let Some((vx, vy)) = vhit {
+                voice_icon_y = Some(vy);
                 // 转屏幕坐标: 窗口坐标 + GetWindowRect.left/top
                 let mut rect = windows::Win32::Foundation::RECT::default();
                 let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
                 let screen_x = rect.left + vx;
                 let screen_y = rect.top + vy;
-                crate::runtime_log::info(&format!(
-                    "[watcher] 找到 voice icon 窗口 ({},{}) → 屏幕 ({},{})",
+                // v5.8.0: info→warn — release 里 info 是 no-op, "找到/没找到语音图标"
+                //   是判断"为什么 AI 没看到转写"的第一分叉, 必须留痕 (5.7.8 教训)
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤4.5: 找到 voice icon 窗口 ({},{}) → 屏幕 ({},{})",
                     vx, vy, screen_x, screen_y
                 ));
                 // v5.5.5 (老板 9/5 反馈 "语音转文字点两次, 第二次把文字折叠, 后面文字也不回复"):
@@ -1021,12 +1123,27 @@ fn process_one_round(
                                             };
                                         }
                                         // 判断是否出现旧 blocks 没有的文字
-                                        let new_text_count = new_blocks.iter()
-                                            .filter(|b| !old_block_texts.contains(&b.text) && !b.text.is_empty())
-                                            .count();
-                                        crate::runtime_log::info(&format!(
-                                            "[watcher] 步骤4.5: 第 {} 次 OCR {} blocks ({} 个新文字)",
-                                            retry + 1, new_blocks.len(), new_text_count
+                                        // v5.8.0 (老板 9/12 09:04 铁证): 时长角标 OCR 抖动不算"新文字" —
+                                        //   那轮转文字并未生效, 但 '刃3"' 被读成 '”3"' (旧帧没这串) → 假"新文字"
+                                        //   → 提前 break 采用该帧 → 帧里只有时长角标 → 步骤5 判标记 → 占位文案
+                                        //   → AI 回"语音没转出来"。修: 单字符 + 时长标记形态一律不计。
+                                        let new_texts: Vec<String> = new_blocks
+                                            .iter()
+                                            .map(|b| b.text.trim().to_string())
+                                            .filter(|t| {
+                                                !t.is_empty()
+                                                    && !old_block_texts.contains(t)
+                                                    && t.chars().count() >= 2
+                                                    && !is_voice_duration_marker(t)
+                                            })
+                                            .collect();
+                                        let new_text_count = new_texts.len();
+                                        crate::runtime_log::warn(&format!(
+                                            "[watcher] 步骤4.5: 第 {} 次 OCR {} blocks, 有效新文字 {} 个{:?}",
+                                            retry + 1,
+                                            new_blocks.len(),
+                                            new_text_count,
+                                            new_texts.iter().take(3).collect::<Vec<_>>()
                                         ));
                                         last_new_cap = Some(new_cap);
                                         last_new_blocks = Some(new_blocks);
@@ -1059,10 +1176,29 @@ fn process_one_round(
                     //     → 第二次右键菜单项变了 ("取消转文字"), 反而把已转好的文字状态搞坏了
                     //   新逻辑: 没拿到新文字 → 跳过整个流程 (return Err), 不发回复, 不污染窗口
                     if !has_new_text {
-                        crate::runtime_log::warn(
-                            "[watcher] 步骤4.5: 转文字后 2 次 OCR 都没拿到新文字, 中止本轮 (避免二次右键转文字取消已转内容)"
-                        );
-                        return Err("语音转文字后 OCR 未拿到新文字, 中止本轮".to_string());
+                        // v5.8.0: "转文字没拿到新文字" ≠ "画面上没有文字" —
+                        //   老板手动转过 / 此前已展开的转写就挂在屏上, 直接读出来喂 AI,
+                        //   不再整轮中止 (中止 = AI 收占位文案回"语音没转出来")
+                        let direct = last_new_blocks
+                            .as_ref()
+                            .zip(last_new_cap.as_ref())
+                            .and_then(|(nb, nc)| {
+                                find_transcription_near_voice(nb, &nc.bgr, w, h, vy)
+                            })
+                            .or_else(|| find_transcription_near_voice(&blocks, &cap.bgr, w, h, vy));
+                        if let Some(tr) = direct {
+                            crate::runtime_log::warn(&format!(
+                                "[watcher] 步骤4.5: 转文字未拿到新文字, 但画面上已有转写 → 直读 '{}' (vy={})",
+                                tr, vy
+                            ));
+                            remember_transcription(hwnd, &tr);
+                            voice_transcription_override = Some(tr);
+                        } else {
+                            crate::runtime_log::warn(
+                                "[watcher] 步骤4.5: 转文字后 2 次 OCR 都没拿到新文字, 中止本轮 (避免二次右键转文字取消已转内容)"
+                            );
+                            return Err("语音转文字后 OCR 未拿到新文字, 中止本轮".to_string());
+                        }
                     }
                     // v5.5.5: 记住本次转写 (按窗口), 供后续轮跳过右键防折叠 (须在 move 前借用)
                     if has_new_text {
@@ -1122,8 +1258,10 @@ fn process_one_round(
                 }
             } else {
                 // v5.21 (老板 19:37+ 拍板): 改用 voice_scan_area 描述 (左下 25%)
-                crate::runtime_log::info(&format!(
-                    "[watcher] 步骤4.5: 无 voice icon (chat peer 左下 25% y=[{},{}] x=[{},{}] 内没找到), 跳过",
+                // v5.8.0: info→warn — 没找到声波图标 = "AI 为什么没看到转写"的头号嫌疑,
+                //   必须留痕; 此时步骤5 会用"时长标记块"当锚点直读画面上的转写兜底
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤4.5: 无 voice icon (chat peer 左下 25% y=[{},{}] x=[{},{}] 内没找到), 跳过右键 (步骤5 将按时长标记锚点直读转写)",
                     voice_scan_area.top,
                     voice_scan_area.bottom,
                     voice_scan_area.left,
@@ -1144,15 +1282,30 @@ fn process_one_round(
     //   旧兜底条件 is_voice_duration_marker(占位串)=false → 命中的转写被放行丢掉。
     //   兜底条件扩为: 空 / 时长标记 / 占位串 三者任一 → 改用已展开转写;
     //   若语音下方还有更新的文字消息则保留提取结果 ("最新一条"语义不变)
-    if let Some(tr) = &voice_transcription_override {
-        if peer_latest.is_empty()
-            || is_voice_duration_marker(&peer_latest)
-            || peer_latest.trim() == VOICE_UNCONVERTED_PLACEHOLDER
-        {
+    if peer_latest.is_empty()
+        || is_voice_duration_marker(&peer_latest)
+        || peer_latest.trim() == VOICE_UNCONVERTED_PLACEHOLDER
+    {
+        // v5.8.0 (老板 9/12 根治): 转写来源三级兜底 —
+        //   ①步骤4.5 已命中 (展开态重OCR / 转换路径 / 直读) → 直接用
+        //   ②否则**直接读画面上这个语音气泡附近的转写文字** (不依赖 voice_done 记忆, 不依赖右键)
+        //   ③都拿不到才维持占位文案 (绝不把时长角标当内容喂 LLM)
+        let tr = voice_transcription_override.clone().or_else(|| {
+            voice_anchor_y(&blocks, w, voice_icon_y)
+                .and_then(|vy| find_transcription_near_voice(&blocks, &cap.bgr, w, h, vy))
+        });
+        if let Some(tr) = tr {
             crate::runtime_log::warn(&format!(
-                "[watcher] 步骤5: peer_latest='{}' 为时长标记/占位/空, 改用已展开转写 '{}'", peer_latest, tr
+                "[watcher] 步骤5: peer_latest='{}' 为时长标记/占位/空 → 改用转写 '{}'",
+                peer_latest, tr
             ));
-            peer_latest = tr.clone();
+            remember_transcription(hwnd, &tr);
+            peer_latest = tr;
+        } else {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤5: peer_latest='{}' 为时长标记/占位, 画面也读不到转写 (voice_icon_y={:?}) → 维持占位文案",
+                peer_latest, voice_icon_y
+            ));
         }
     }
     let mut vision_used = false;
@@ -2717,9 +2870,79 @@ mod tests {
         assert!(!is_voice_duration_marker(""));
     }
 
+    // ==== v5.8.0 语音转写直读 (老板 9/12 "转出文字了但 AI 没看到" 根治) ====
+    fn ocr_line_at(text: &str, x: i32, y: i32) -> OcrLine {
+        OcrLine {
+            text: text.to_string(),
+            confidence: 0.9,
+            x,
+            y,
+            w: 160,
+            h: 20,
+        }
+    }
+
+    #[test]
+    fn voice_anchor_uses_marker_when_icon_missing() {
+        // v5.8.0: 声波图标没扫到 → 用时长标记块当锚 (9/12 那轮失败没留下任何图标日志)
+        let blocks = vec![ocr_line_at("”3\"", 120, 520), ocr_line("很早的消息", 300)];
+        assert_eq!(voice_anchor_y(&blocks, 600, None), Some(520));
+        assert_eq!(voice_anchor_y(&blocks, 600, Some(480)), Some(480));
+    }
+
+    #[test]
+    fn transcription_direct_read_takes_longest_peer_block() {
+        // v5.8.0 核心回归: 转写文字就挂在屏上 → 直读出来喂 AI (不再走占位文案)
+        let blocks = vec![
+            ocr_line_at("”3\"", 120, 520),                  // 时长角标 → 排除
+            ocr_line_at("09:04", 60, 545),                  // 时间戳 → 排除
+            ocr_line_at("明天下午三点上门装架子", 100, 570),   // 转写 ← 命中
+            ocr_line_at("好的没问题", 100, 900),              // 窗口外 (vy+110 之外)
+        ];
+        let hit = find_transcription_near_voice(&blocks, &grey_bgr(), 600, 800, 520);
+        assert_eq!(hit.as_deref(), Some("明天下午三点上门装架子"));
+    }
+
+    #[test]
+    fn transcription_direct_read_skips_own_bubble() {
+        // 自己(绿气泡)那侧的文字不算客户转写
+        let mut green = vec![0u8; 600 * 800 * 3];
+        for px in green.chunks_exact_mut(3) {
+            px[0] = 165;
+            px[1] = 230;
+            px[2] = 155;
+        }
+        let blocks = vec![ocr_line_at("明天下午三点上门装架子", 100, 570)];
+        assert_eq!(find_transcription_near_voice(&blocks, &green, 600, 800, 520), None);
+    }
+
+    #[test]
+    fn transcription_direct_read_merges_wrapped_lines() {
+        // 转写折行 (y 差 <25) 必须拼成一句
+        let blocks = vec![
+            ocr_line_at("明天下午三点我们", 100, 570),
+            ocr_line_at("上门给您装架子", 100, 588),
+        ];
+        let hit = find_transcription_near_voice(&blocks, &grey_bgr(), 600, 800, 520);
+        assert_eq!(hit.as_deref(), Some("明天下午三点我们上门给您装架子"));
+    }
+
+    #[test]
+    fn transcription_direct_read_ignores_stray_noise() {
+        // 只有角标/时间戳/我方文字时不能瞎读 (宁可不回复, 也不能喂错内容)
+        let blocks = vec![
+            ocr_line_at("”3\"", 120, 520),
+            ocr_line_at("星期日", 60, 560),
+            ocr_line_at("好", 100, 575),
+        ];
+        assert_eq!(find_transcription_near_voice(&blocks, &grey_bgr(), 600, 800, 520), None);
+        assert!(is_timestamp_like("星期日"));
+        assert!(is_timestamp_like("09:04"));
+        assert!(!is_timestamp_like("明天下午三点"));
+    }
+
     #[test]
     fn expanded_transcription_found_near_icon() {
-        // v5.7.8 修一回归: 转写在图标下方 vy+56 窗口内 + voice_done 有记录 → 命中
         let blocks = vec![
             ocr_line("刃2\"", 500),                          // 气泡时长角标 (<4 字, 不参与)
             ocr_line("再发一下你们的地址。", 530),            // 转写 (vy+30)

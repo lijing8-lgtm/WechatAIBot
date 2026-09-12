@@ -190,15 +190,8 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
 
     // 老板 8/28 01:28+ "你检查": 每次检查存整张灰度图, 定位红点真实坐标用
     // v5.38.6: 交替写 _0/_1 两张 (单张覆盖 = 误判现场被下一次检查冲掉, 证据没了)
-    {
-        static DBG_FLIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-        let slot = DBG_FLIP.fetch_xor(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(full) = GrayImage::from_raw(w as u32, h as u32, cap.gray.to_vec()) {
-            let p = crate::screenshot::data_path(if slot == 0 { "debug_badge_full_0.png" } else { "debug_badge_full_1.png" });
-            let _ = full.save(p);
-        }
-    }
-
+    // v5.8.0: 只在判"有角标"(= 会点 row1 的那一侧) 时落盘 — 误判取证要的正是这一侧,
+    //   干净侧不写盘 (每轮 4~8 次检查, 少写 90% 的 964x778 PNG, 少抢鉴盘/CPU)
     if rx + rw > w || ry + rh > h || rx < 0 || ry < 0 {
         crate::runtime_log::warn(&format!("[jumper] 角标 ROI 越界 ({} {} {} {}), cap {}x{}", rx, ry, rw, rh, w, h));
         return false; // 越界 → 保守按有角标 (走 row1 click)
@@ -225,36 +218,118 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
 
     // 单模板: 绿圆头像 (无角标版本) 匹配分数
     // P2: 模板转 RgbImage 走彩色 CCOEFF_NORMED (跟 .NET ImRead(Color) 算法对齐)
-    let score = |path: &str| -> f32 {
-        match image::open(path) {
-            Ok(t) => {
-                let tpl_rgb = t.to_rgb8();
-                let (best, _, _) = crate::taskbar_actuator::color_ccoeff_normed(&roi_img, &tpl_rgb);
-                best
-            }
-            Err(_) => 0.0,
+    let tpl_color = match image::open(tpl_path("wechat_chat_tab_circle.png")) {
+        Ok(t) => t.to_rgb8(),
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[jumper] 绿圆模板读取失败: {} (保守判有角标)", e));
+            return false;
         }
     };
-
-    let no_badge_path = tpl_path("wechat_chat_tab_circle.png");
-    let score_no = score(no_badge_path.to_str().unwrap_or(""));
+    let (score_color, _, _) = crate::taskbar_actuator::color_ccoeff_normed(&roi_img, &tpl_color);
+    // v5.8.0 (老板 9/12 "角标问题又复现" 根治): 彩色 + 灰度 双判据取最大
+    //   9/12 09:04 真机铁证: 画面干净、绿圆完好, 彩色 CCOEFF_NORMED 只给 0.3363 → 判"有角标"
+    //     → 每轮都点 row1, 会话乱跳 (老板可见症状)。
+    //   离线复算同一帧: 灰度 NCC = 0.9999 (图标形状完好)。
+    //   彩色塌掉机理: 模板底色 224 vs 当场侧栏 ~190 → 模板 G 通道对比度仅 29 级
+    //     (绿 G=195 vs 底 224) 底色一暗, G 通道相关符号翻转 → (R +1 / G -1 / B +1)/3 ≈ 0.333
+    //     —— 与日志 0.3363 精确吻合。侧栏是半透明(随窗口后方内容明暗), 固定底色比对靠不住。
+    //   正确性依据 (仓库真机像素 fixture, 见本文件单测):
+    //     干净绿圆 灰度最佳分 0.9998 ≥ 0.9 ✓ / 有角标 "1" 灰度最佳分 0.6661 < 0.9 ✓
+    //   取 max 只会新增"无角标"结论(消除误判乱跳), 不会新增"有角标"结论 → 不会吞掉真未读。
+    let (score_gray, _, _) = crate::taskbar_actuator::color_ccoeff_normed(
+        &gray_as_rgb(&cap.gray, w, h, rx, ry, rw, rh),
+        &gray_tpl_as_rgb(),
+    );
+    let score_no = score_color.max(score_gray);
 
     let no_badge = score_no >= BADGE_MATCH_THRESHOLD;
-    // v5.38.6: 灰区证据日志 (release 只见 WARN; 低于阈值+0.05 = 判定不稳, 留分数供老板对图)
-    if score_no < BADGE_MATCH_THRESHOLD + 0.05 {
-        crate::runtime_log::warn(&format!(
-            "[jumper] 角标灰区: score={:.4} (阈值 {:.3}) → 判{}",
-            score_no,
-            BADGE_MATCH_THRESHOLD,
-            if no_badge { "无角标" } else { "有角标" }
-        ));
-    }
-    crate::runtime_log::info(&format!(
-        "[jumper] 角标检查 (绿圆模板): maxVal={:.4} (阈值 {:.3}) → {}",
-        score_no, BADGE_MATCH_THRESHOLD,
-        if no_badge { "无角标 → skip row1" } else { "有角标 → 点 row1" }
+    // v5.8.0: 双分数一律留 WARN 证据 (release 只见 WARN) — 两个域一起打, 现场一眼看出
+    //   是"颜色态漂移"还是"真有角标", 不必再靠离线复算
+    crate::runtime_log::warn(&format!(
+        "[jumper] 角标判定: 彩色={:.4} 灰度={:.4} 取={:.4} (阈值 {:.3}) → {}",
+        score_color,
+        score_gray,
+        score_no,
+        BADGE_MATCH_THRESHOLD,
+        if no_badge { "无角标 (skip row1)" } else { "有角标 (点 row1)" }
     ));
+    if !no_badge {
+        save_debug_badge(cap, rx, ry, rw, rh, w, h);
+    }
     no_badge
+}
+
+/// v5.8.0: 判"有角标"(会点 row1) 时落盘取证 —
+///   ① 整窗灰度图: 定位红点真实坐标 ② 角标 ROI **彩色**图: 看当场真实颜色态
+///   (9/12 事故里只有灰度图, 颜色态只能靠离线推算; 以后一眼可判)
+fn save_debug_badge(
+    cap: &crate::capture::WindowCapture,
+    rx: i32, ry: i32, rw: i32, rh: i32, w: i32, h: i32,
+) {
+    static DBG_FLIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let slot = DBG_FLIP.fetch_xor(1, std::sync::atomic::Ordering::Relaxed);
+
+    if let Some(full) = GrayImage::from_raw(w as u32, h as u32, cap.gray.to_vec()) {
+        let p = crate::screenshot::data_path(if slot == 0 {
+            "debug_badge_full_0.png"
+        } else {
+            "debug_badge_full_1.png"
+        });
+        let _ = full.save(p);
+    }
+
+    let mut buf = Vec::with_capacity((rw * rh * 3) as usize);
+    for yy in ry..(ry + rh) {
+        for xx in rx..(rx + rw) {
+            let o = ((yy * w + xx) as usize) * 3;
+            buf.push(cap.bgr[o + 2]); // R
+            buf.push(cap.bgr[o + 1]); // G
+            buf.push(cap.bgr[o]);     // B
+        }
+    }
+    if let Some(img) = RgbImage::from_vec(rw as u32, rh as u32, buf) {
+        let p = crate::screenshot::data_path(if slot == 0 {
+            "debug_badge_color_0.png"
+        } else {
+            "debug_badge_color_1.png"
+        });
+        let _ = img.save(p);
+    }
+}
+
+/// v5.8.0: 灰度 ROI → RGB (三通道同值)。生产判据的灰度分支与单测 fixture 走同一条代码路径
+///   (fixture 就是真机窗口的灰度 ROI), 保证真机实测数字 (0.9998 / 0.6661) 可迁移。
+fn gray_as_rgb(gray: &[u8], w: i32, h: i32, rx: i32, ry: i32, rw: i32, rh: i32) -> RgbImage {
+    let mut buf = Vec::with_capacity((rw * rh * 3) as usize);
+    for yy in ry..(ry + rh) {
+        for xx in rx..(rx + rw) {
+            let v = gray[((yy * w + xx) as usize).min(gray.len() - 1)];
+            buf.push(v);
+            buf.push(v);
+            buf.push(v);
+        }
+    }
+    // release 是 panic=abort: 这里宁可就地退化成全黑 ROI (判"有角标"保守侧), 绝不 panic
+    RgbImage::from_vec(rw as u32, rh as u32, buf).unwrap_or_else(|| RgbImage::new(rw as u32, rh as u32))
+}
+
+/// v5.8.0: 绿圆模板的灰度版 (Rec.709, 与 capture.rs 的 gray 同权重) → RGB
+fn gray_tpl_as_rgb() -> RgbImage {
+    static TPL: std::sync::OnceLock<RgbImage> = std::sync::OnceLock::new();
+    TPL.get_or_init(|| {
+        let luma = image::open(tpl_path("wechat_chat_tab_circle.png"))
+            .map(|t| t.to_luma8())
+            .unwrap_or_else(|_| GrayImage::new(24, 24));
+        let (tw, th) = (luma.width(), luma.height());
+        let mut buf = Vec::with_capacity((tw * th * 3) as usize);
+        for p in luma.pixels() {
+            buf.push(p.0[0]);
+            buf.push(p.0[0]);
+            buf.push(p.0[0]);
+        }
+        RgbImage::from_vec(tw, th, buf).unwrap_or_else(|| RgbImage::new(tw, th))
+    })
+    .clone()
 }
 
 /// row1 区域截图 hash (对标 .NET IsRow1Repeated L310-330, 坐标用老板 8/26 15:14 实测 row1=(165,112))
@@ -356,5 +431,57 @@ mod tests {
         let badge = best_score_of(include_bytes!("../tests/fixtures/badge/roi_badge.bin"));
         assert!(clean - BADGE_MATCH_THRESHOLD > 0.05, "干净侧余量不足: {}", clean);
         assert!(BADGE_MATCH_THRESHOLD - badge > 0.05, "角标侧余量不足: {}", badge);
+    }
+
+    // ==== v5.8.0 双判据 (彩色 + 灰度取最大) 生产路径回归 ====
+    /// 走生产同款灰度分支: 灰度 ROI/模板 → 三通道复制 → color_ccoeff_normed
+    fn gray_branch_score(roi_gray: &[u8], tpl_gray: &[u8], tw: u32, th: u32) -> f32 {
+        let roi = gray_to_rgb(roi_gray, 60, 60);
+        let tpl = gray_to_rgb(tpl_gray, tw, th);
+        crate::taskbar_actuator::color_ccoeff_normed(&roi, &tpl).0
+    }
+
+    #[test]
+    fn gray_branch_keeps_both_real_states_separated() {
+        // 生产灰度分支必须保持真机两侧分离: 干净 ≥0.9 (不误点 row1) / 有角标 <0.9 (不漏未读)
+        let clean = gray_branch_score(include_bytes!("../tests/fixtures/badge/roi_clean.bin"), FIXTURE_TPL, 24, 24);
+        let badge = gray_branch_score(include_bytes!("../tests/fixtures/badge/roi_badge.bin"), FIXTURE_TPL, 24, 24);
+        assert!(clean >= BADGE_MATCH_THRESHOLD, "灰度分支干净侧应命中: {:.4}", clean);
+        assert!(badge < BADGE_MATCH_THRESHOLD, "灰度分支角标侧应不命中: {:.4}", badge);
+    }
+
+    #[test]
+    fn regression_0912_color_collapse_is_rescued_by_gray() {
+        // 复现 9/12 09:04 事故: 侧栏底色 ~190 (半透明侧栏随窗口后方内容变暗), 绿圆仍是模板绿 (0,195,117)。
+        // 真机日志: 彩色 CCOEFF_NORMED 塌到 0.3363 → 误判"有角标" → 每轮点 row1 乱跳。
+        // 这里用真机 fixture 的**真实图标几何**构造该颜色态, 断言:
+        //   彩色域塌陷 (<0.6, 与真机 0.3363 同量级) 而 max(彩色,灰度) 仍 ≥0.9 → 修法救得回。
+        let roi_gray = include_bytes!("../tests/fixtures/badge/roi_clean.bin");
+        assert_eq!(roi_gray.len(), 60 * 60);
+
+        // 用真机灰度的图标几何上色: 暗处 = 图标 → 模板绿; 其余 = 侧栏 190
+        let mut buf = Vec::with_capacity(60 * 60 * 3);
+        for v in roi_gray.iter() {
+            if *v < 175 {
+                buf.extend_from_slice(&[0u8, 195, 117]); // 模板绿
+            } else {
+                buf.extend_from_slice(&[190u8, 190, 190]); // 当场侧栏底色
+            }
+        }
+        let roi_color = image::RgbImage::from_raw(60, 60, buf).unwrap();
+        let tpl_color = image::open(tpl_path("wechat_chat_tab_circle.png"))
+            .map(|t| t.to_rgb8())
+            .unwrap_or_else(|_| gray_to_rgb(FIXTURE_TPL, 24, 24));
+
+        let color = crate::taskbar_actuator::color_ccoeff_normed(&roi_color, &tpl_color).0;
+        let gray = gray_branch_score(roi_gray, FIXTURE_TPL, 24, 24);
+        let prod = color.max(gray);
+
+        assert!(color < 0.6, "该颜色态下彩色域应塌陷 (真机 0.3363), 实测 {:.4}", color);
+        assert!(
+            prod >= BADGE_MATCH_THRESHOLD,
+            "双判据应救回干净帧 (彩色 {:.4} / 灰度 {:.4} / 取 {:.4})",
+            color, gray, prod
+        );
     }
 }

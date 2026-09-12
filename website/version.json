@@ -1,7 +1,7 @@
 {
-    "version": "5.7.9",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.7.9-setup.zip",
+    "version": "5.8.0",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.0-setup.zip",
     "sha256": "5620f717910914f8b9b3374a1a94a2428eb6d9957beb78970c40382d165ba5d8",
-    "changelog": "v5.7.9 更新：语音消息识别更稳，客户发的语音（包括几秒钟的短语音）机器人都能读到内容并准确回复；联系人画像自动显示，AI 总结的客户画像打开即可见；运行更轻快，不拖慢电脑上的其他软件；修复升级后登录状态、白名单与人设被重置的问题。",
+    "changelog": "v5.8.0 更新：修复客户语音消息有时读不到内容的问题，现在客户发的语音（含几秒钟的短语音）都能准确读到并回复；修复新消息提醒时偶尔跳错会话窗口的问题，未读消息定位更准；软件运行更轻快，不拖慢电脑。",
     "mandatory": false
 }

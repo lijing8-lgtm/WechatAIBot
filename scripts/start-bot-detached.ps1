@@ -9,15 +9,17 @@
 #
 # 与 build/run 解耦: 只负责"起", 不编译不部署。
 $ErrorActionPreference = "Stop"
-$exe = "C:\Users\Administrator\AppData\Local\WechatAIBot-Rust\wechat-ai-bot.exe"
+# 9/12: NSIS 正式安装位是 微客AI助手 (5.7.x 起); 旧位 WechatAIBot-Rust 残留 5.7.3 —
+#   起错位会双 bot 抢键鼠 + 跑旧版本, 已实锤一次 (9/12 09:19)
+$exe = "C:\Users\Administrator\AppData\Local\微客AI助手\wechat-ai-bot.exe"
 $workdir = Split-Path $exe
 $log = Join-Path $workdir "data\bot-stdout.log"
 if (-not (Test-Path $exe)) { Write-Host "EXE_NOT_FOUND $exe"; exit 1 }
 if (-not (Test-Path (Split-Path $log))) { New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null }
 
-# 只认安装位实例 — soak 副本 (D:\soak_run) 同名进程会误判 ALREADY_RUNNING
+# 只认安装位实例 — 旧位 (WechatAIBot-Rust) / soak 副本 (D:\soak_run) 同名进程不算
 $running = Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Where-Object {
-    $_.Path -like "C:\Users\Administrator\AppData\Local\WechatAIBot-Rust*"
+    $_.Path -like "C:\Users\Administrator\AppData\Local\微客AI助手*"
 } | Select-Object -First 1
 if ($running) { Write-Host "ALREADY_RUNNING PID=$($running.Id) (如要重启先 Stop-Process -Id $($running.Id) -Force)"; exit 0 }
 
