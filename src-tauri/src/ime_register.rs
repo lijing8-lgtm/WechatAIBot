@@ -51,10 +51,35 @@ fn now_unix() -> i64 {
 }
 
 /// 本安装目录下的 TSF DLL
-fn bundled_dll_path() -> Option<PathBuf> {
+/// v5.8.2 (老板 9/12「TSF 必须加入并且使用」): 旧版只认 exe 同目录 → 资源铺在 ime/ 子目录时
+///   永远找不到 → 注册失败 → 全量降级剪贴板 (历史铁证 "安装目录缺少 WechatAIBotIme64.dll")。
+///   现在按 exe 同目录 → exe\ime\ 顺序找, 找到子目录版本就**顺手复制到 exe 旁**
+///   (TSF 的 COM InprocServer32 要求路径稳定, 且升级换目录后老路径会失效)。
+pub fn bundled_dll_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let p = exe.parent()?.join(DLL_NAME);
-    p.is_file().then_some(p)
+    let dir = exe.parent()?;
+    let direct = dir.join(DLL_NAME);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let sub = dir.join("ime").join(DLL_NAME);
+    if sub.is_file() {
+        match std::fs::copy(&sub, &direct) {
+            Ok(_) => {
+                crate::runtime_log::warn(&format!(
+                    "[ime-reg] 已把 ime\\{} 复制到 exe 同目录 ({} 字节)",
+                    DLL_NAME,
+                    std::fs::metadata(&direct).map(|m| m.len()).unwrap_or(0)
+                ));
+                return Some(direct);
+            }
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[ime-reg] 复制 DLL 到 exe 目录失败: {e} (仍用子目录版)"));
+                return Some(sub);
+            }
+        }
+    }
+    None
 }
 
 /// 注册表里烘焙的 DLL 绝对路径 (DllRegisterServer 写入); 未注册 → None
@@ -193,8 +218,12 @@ pub fn ensure_registered_elevated() -> Result<RegOutcome, String> {
     }
     if inproc_err {
         // 非提权进程实测 E_FAIL (0x80004005) — 需要管理员令牌
-        spawn_elevated_regsvr32(&dll)?;
-        // 等 regsvr32 跑完 (UAC 同意后 1-3s), 轮询注册表
+        // v5.8.2 P0: ⚠ call_dll_register_server 非提权失败时会**自己把 HKCU COM 键删净**
+        //   (DLL 侧 DeleteComServerRegistration, 代码注释 9/6 实测记过)。旧逻辑这条路上
+        //   若 UAC 被取消 → 直接 return Err, **注册键保持被删状态** → TSF 通道整个死掉
+        //   (探针 9/12 12:16 现场: Notepad 加载不到我们的 TIP, 12 个进程的管道一度全没)。
+        //   修: 任何失败出口之前, 一律把直写值补回去 (免提权必成), 保证"最差也只是没升级注册"。
+        let elev = spawn_elevated_regsvr32(&dll);
         for _ in 0..20 {
             std::thread::sleep(std::time::Duration::from_millis(300));
             if let Some(have) = registered_dll_path() {
@@ -203,9 +232,18 @@ pub fn ensure_registered_elevated() -> Result<RegOutcome, String> {
                 }
             }
         }
-        return Err("提权 regsvr32 后注册表仍未指向本目录 (用户取消 UAC 或失败)".into());
+        let _ = set_registered_dll_path(&dll);
+        if let Err(e) = elev {
+            return Err(format!("提权 regsvr32 失败 ({e}) → 已补回 HKCU COM 直写值"));
+        }
+        return Err("提权 regsvr32 后注册表仍未指向本目录 (用户取消 UAC?) → 已补回 HKCU COM 直写值".into());
     }
-    Err("进程内注册执行了但注册表未生效".into())
+    // v5.8.2: 进程内注册"执行了但没生效"同样兜底补写
+    let _ = set_registered_dll_path(&dll);
+    match registered_dll_path() {
+        Some(have) if have.eq_ignore_ascii_case(&want) => Ok(RegOutcome::NewlyRegistered),
+        _ => Err("进程内注册执行了但注册表未生效 (已补写 HKCU COM 值)".into()),
+    }
 }
 
 /// ShellExecuteW "runas" 拉起 regsvr32 /s (提权; 用户取消 UAC 时返回值 <=32)

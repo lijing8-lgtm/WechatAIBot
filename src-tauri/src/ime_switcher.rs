@@ -179,6 +179,39 @@ impl ImeGuard {
         }
         Self { snapshot }
     }
+
+    /// v5.8.2 (老板 9/12 P0「卡死其他软件必须 100% 解决」): 只有**前台确实是微信**时才切输入法。
+    ///
+    /// 根因 (真机 + WER + 源码三证):
+    ///   本函数走的是 `ActivateProfile(FORSESSION)` = **会话级**切换 —— 切的是"当前前台那个程序"
+    ///   的输入法。旧代码在发送函数入口无条件切换: 只要发送瞬间前台不是微信 (老板正点着 ZCode/
+    ///   浏览器/IDE), **就把老板正在用的那个程序的输入法切到「微客 AI 输入」** →
+    ///   该程序的界面线程立刻进我们 TIP 的 `ActivateEx` → `StartIpcServer` → 旧 DLL 里
+    ///   `WaitForSingleObject(2000ms)` 把它的界面线程**阻塞最长 2 秒** (TSF 反复激活 = 反复卡),
+    ///   现象就是"聊天时其他软件卡死"(WER AppHang 记录)。
+    ///   修: 前台 PID ≠ 微信 PID → 直接不切 (返回空 guard, 不切也不恢复), 老板的程序我们一根手指都不碰。
+    ///   (DLL 侧也已同步改为绝不等待, 双保险。)
+    pub fn enter_for_wechat(wechat_pid: u32) -> Self {
+        let fg_pid = unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+            let h = GetForegroundWindow();
+            if h.0.is_null() {
+                0
+            } else {
+                let mut p = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut p));
+                p
+            }
+        };
+        if fg_pid == 0 || (wechat_pid != 0 && fg_pid != wechat_pid) {
+            crate::runtime_log::warn(&format!(
+                "[ime_switch] 前台 pid={} ≠ 微信 pid={} → 不切输入法 (防卡死老板正在用的程序, 老板 9/12 P0)",
+                fg_pid, wechat_pid
+            ));
+            return Self { snapshot: None }; // 空 guard: Drop 时不恢复 (因为我们没切)
+        }
+        Self::enter()
+    }
 }
 
 impl Drop for ImeGuard {

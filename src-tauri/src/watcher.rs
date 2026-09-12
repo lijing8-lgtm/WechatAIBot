@@ -2769,9 +2769,15 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     // v5.13 (老板 8/31 16:17+ 拍板): 100% 自动切换 IME
     //   进入函数瞬间 → 切到「微客 AI 输入」(TSF 管道可用)
     //   函数退出 / panic → guard 自动 Drop → 恢复老板原 IME
-    //   已是「微客 AI 输入」→ 跳过切换 (省 200ms)
-    //   老板工作期间无感, 不影响其他操作
-    let _ime_guard = crate::ime_switcher::ImeGuard::enter();
+    // v5.8.2 (老板 9/12 P0「卡死其他软件必须 100% 解决」): 改走 enter_for_wechat —
+    //   前台不是微信时**绝不切输入法** (会话级切换会把老板正在用的程序切到我们 IME,
+    //   那个程序的界面线程随即被 TIP 激活阻塞 = "聊天时其他软件卡死")。
+    let wechat_pid_for_ime: u32 = unsafe {
+        let mut p = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut p));
+        p
+    };
+    let _ime_guard = crate::ime_switcher::ImeGuard::enter_for_wechat(wechat_pid_for_ime);
 
     // 1) 窗口 rect (拿绝对位置)
     let mut rect = windows::Win32::Foundation::RECT::default();
@@ -2880,15 +2886,42 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         }
     }
     if !injected {
-        // v5.38.3 (老板 9/9 拍板): set_clipboard_text 加 hwnd 参数, OpenClipboard 用真实 hwnd
-        crate::input::set_clipboard_text(content, hwnd)?;
-        crate::runtime_log::info(&format!(
-            "[send] 步骤4: set_clipboard_text OK ({} 字符, 剪贴板主路径)",
-            content.chars().count()
-        ));
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        let paste_count = crate::input::send_paste()?;
-        crate::runtime_log::info(&format!("[send] 步骤5: send_paste OK, sent={}", paste_count));
+        // v5.8.2 (老板 9/12 拍板): **TSF 必须用, 绝不降级剪贴板** (TSF 是抗封号通道, 红线)。
+        //   DLL 侧已改为不再阻塞宿主 UI 线程 → 管道就绪有个极短窗口期,
+        //   这里用有界重试兜住 (3 次 × 200ms, 每次顺带试一次注册自愈);
+        //   全部失败则本轮不发送 + 前台明文报错 (宁可漏发一条, 也不破坏抗风控通道)。
+        for attempt in 1..=3u32 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if let crate::tsf_client::TsfResult::TransportError(e) = &tsf_outcome {
+                if crate::ime_register::selfheal_after_transport_error(e) {
+                    crate::runtime_log::warn("[send] TSF 通道: 已触发注册自愈, 继续重试");
+                }
+            }
+            let t = std::time::Instant::now();
+            match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
+                crate::tsf_client::TsfResult::Committed => {
+                    crate::runtime_log::warn(&format!(
+                        "[send] 步骤4-5: TSF 注入 OK (第 {} 次重试, {} 字符, {}ms, 抗指纹)",
+                        attempt,
+                        content.chars().count(),
+                        t.elapsed().as_millis() as u64
+                    ));
+                    injected = true;
+                    break;
+                }
+                other => crate::runtime_log::warn(&format!(
+                    "[send] TSF 第 {} 次重试未成: {:?} ({}ms)",
+                    attempt,
+                    other,
+                    t.elapsed().as_millis() as u64
+                )),
+            }
+        }
+    }
+    if !injected {
+        let msg = "TSF 输入通道不可用 (按老板 9/12 拍板不降级剪贴板) → 本轮不发送".to_string();
+        crate::runtime_log::err(&format!("[send] {}", msg));
+        return Err(msg);
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
 

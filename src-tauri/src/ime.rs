@@ -22,25 +22,44 @@ struct ImeHandle {
 
 static IME: OnceLock<Result<ImeHandle, String>> = OnceLock::new();
 
-/// 加载 WechatAIBot.IME.dll (从主 exe 同目录)
+/// 加载 WechatAIBot.IME.dll (exe 同目录优先, 其次 ime/ 子目录)
 /// 失败时返回错误 (不影响主流程 — 老板 SendInput 是 fallback)
+/// v5.8.2: 旧版只按裸文件名 LoadLibrary → 资源铺在 ime/ 子目录时永远找不到;
+///   改为**绝对路径**按候选顺序找 (exe 同目录 → exe\ime\), 与 ime_register 的搜索顺序一致。
 fn load_ime() -> Result<&'static ImeHandle, &'static str> {
     let result = IME.get_or_init(|| {
         unsafe {
-            let lib = libloading::Library::new("WechatAIBot.IME.dll")
-                .map_err(|e| format!("LoadLibrary 失败: {}", e))?;
-            let inject: InjectTextFn = *lib.get(b"InjectTextW\0")
-                .map_err(|e| format!("GetProcAddress InjectTextW 失败: {}", e))?;
-            let get_ver: GetVersionFn = *lib.get(b"IME_GetVersion\0")
-                .map_err(|e| format!("GetProcAddress IME_GetVersion 失败: {}", e))?;
-            let v = get_ver();
-            let v_str = std::ffi::CStr::from_ptr(v as *const i8).to_string_lossy();
-            crate::runtime_log::info(&format!("[ime] DLL 加载成功: {}", v_str));
-            Ok(ImeHandle {
-                _module: lib,
-                inject,
-                _get_version: get_ver,
-            })
+            let mut cands: Vec<std::path::PathBuf> = Vec::new();
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    cands.push(dir.join("WechatAIBot.IME.dll"));
+                    cands.push(dir.join("ime").join("WechatAIBot.IME.dll"));
+                }
+            }
+            cands.push(std::path::PathBuf::from("WechatAIBot.IME.dll"));
+            let mut last_err = String::from("未找到 WechatAIBot.IME.dll");
+            for p in cands {
+                match libloading::Library::new(&p) {
+                    Ok(lib) => {
+                        let inject: InjectTextFn = *lib.get(b"InjectTextW\0")
+                            .map_err(|e| format!("GetProcAddress InjectTextW 失败: {}", e))?;
+                        let get_ver: GetVersionFn = *lib.get(b"IME_GetVersion\0")
+                            .map_err(|e| format!("GetProcAddress IME_GetVersion 失败: {}", e))?;
+                        let v = get_ver();
+                        let v_str = std::ffi::CStr::from_ptr(v as *const i8).to_string_lossy();
+                        crate::runtime_log::warn(&format!(
+                            "[ime] DLL 加载成功 ({}): {}", p.display(), v_str
+                        ));
+                        return Ok(ImeHandle {
+                            _module: lib,
+                            inject,
+                            _get_version: get_ver,
+                        });
+                    }
+                    Err(e) => last_err = format!("{}: {}", p.display(), e),
+                }
+            }
+            Err(last_err)
         }
     });
     result.as_ref().map_err(|e| e.as_str())

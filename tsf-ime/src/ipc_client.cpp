@@ -391,23 +391,16 @@ HRESULT WechatAIBotPipeServer::Start(WechatAIBotTextService* service) {
     return E_UNEXPECTED;
   }
 
-  const DWORD startup_wait =
-      WaitForSingleObject(startup_event_, kPipeStartupTimeoutMs);
-  if (startup_wait != WAIT_OBJECT_0) {
-    const DWORD error = startup_wait == WAIT_TIMEOUT ? ERROR_TIMEOUT
-                                                     : GetLastError();
-    Stop();
-    return HRESULT_FROM_WIN32(error != ERROR_SUCCESS ? error
-                                                     : ERROR_GEN_FAILURE);
-  }
-
-  const HRESULT startup_result = startup_result_;
-  CloseHandle(startup_event_);
-  startup_event_ = nullptr;
-  if (FAILED(startup_result)) {
-    Stop();
-    return startup_result;
-  }
+  // v5.8.2 (老板 9/12 P0「卡死其他软件必须 100% 解决」): 这里**绝不等待**。
+  //   根因: Start() 是在**宿主程序的 UI 线程**上被调用的
+  //   (TSF 框架 → WechatAIBotTextService::ActivateEx → StartIpcServer → 本函数),
+  //   旧代码 WaitForSingleObject(startup_event_, 2000ms) 一旦管道线程建得慢/建失败,
+  //   宿主(微信 / 编辑器 / IDE / ZCode ……)的界面线程就被我们阻塞最长 2 秒;
+  //   TSF 在切换/聚焦时反复 Activate 就是现场看到的"卡死其他软件"(WER AppHang)。
+  //   改为: 后台线程自行完成建管道, "管道尚未就绪"的窗口期由客户端
+  //   (tsf_client) 的有界重试兜住; 启动结果留在 startup_result_ 供诊断,
+  //   worker 里的 SetEvent(startup_event_) 保留, 句柄由 Stop()/ResetServerState() 统一关闭。
+  (void)kPipeStartupTimeoutMs;
   return S_OK;
 }
 
