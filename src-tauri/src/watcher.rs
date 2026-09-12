@@ -2060,6 +2060,20 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             .load_recent_sent_bubbles_since(&chat_title, 300)
             .unwrap_or_default();
         let mut bubble = bubble.clone();
+        // v5.8.7 复读闸 (9/13 01:48 回声风暴实锤): 回复与对方本轮消息**归一化后完全一致**
+        //   = 在原样复读对方 (OCR 回声把 AI 自己气泡当新消息, LLM 顺嘴复读) → 客户会看到
+        //   自己的话被原样弹回来, 风暴滚雪球。换中性接话顶上 (绝不忘语)。
+        //   归一化相等才拦 (正常承接式回复如"多少钱的话…"含对方词但不相等, 不误伤)。
+        if !bubble.trim().is_empty()
+            && normalize_for_echo(&bubble) == normalize_for_echo(peer_latest.trim())
+        {
+            let neutral = crate::ai::rot_pick(&["哈哈 是吧", "嗯嗯 是呢", "好嘞", "对的对的"]).to_string();
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤9 复读闸: 回复 '{}' 与对方本轮消息相同 → 换中性接话 '{}'",
+                bubble, neutral
+            ));
+            bubble = neutral;
+        }
         if crate::history_store::HistoryStore::is_echo(&recent_bubbles, &bubble) {
             for attempt in 1..=2 {
                 match crate::ai::rewrite_variant(&bubble) {
@@ -2997,11 +3011,58 @@ fn looks_like_address(text: &str) -> bool {
 ///   (客户发"发/好/在/吗/嗯", 只要该字是 AI 上条回复子串即被吞 → 违反 100% 每条必回)。
 ///   故反向仅在 peer ≥ 4 字符时生效; peer<4 的字/短词天然绕过 → 正常进 pipeline 按内容回。
 ///   正向 `peer.contains(reply)` 要求 peer ≥ reply 长度, 本就伤不到短消息, 不设下限。
+/// v5.8.7 回声风暴加固 (9/13 01:48 真机实锤): OCR 读回 AI 气泡时常丢 [表情] 标记、
+///   变标点/空白 → 原文严格 contains 全部漏检 (死循环剔除打点整夜 0 次)。
+///   修: 原文比对不变, 再加**归一化比对** (去空白/标点/括号), 长度门槛语义保持。
 pub(crate) fn deadloop_reply_hit(peer: &str, reply: &str) -> bool {
     if reply.is_empty() || peer.is_empty() {
         return false;
     }
-    peer.contains(reply) || (peer.chars().count() >= 4 && reply.contains(peer))
+    if peer.contains(reply) || (peer.chars().count() >= 4 && reply.contains(peer)) {
+        return true;
+    }
+    let p = normalize_for_echo(peer);
+    let r = normalize_for_echo(reply);
+    if p.is_empty() || r.is_empty() {
+        return false;
+    }
+    p.contains(&r) || (p.chars().count() >= 4 && r.contains(&p))
+}
+
+/// 回声比对归一化: ①成对括号整段剥掉 ([强] [咖啡] 这类表情标记渲染成图片后
+///   OCR 读不到, 文本里的表情名必须连同括号一起消失才能对齐) ②再剥空白/标点。
+///   例: "还没呢 刚忙完 您也早点休息哈 [咖啡]"(原文) vs "还没呢刚忙完您也早点休息哈"(OCR) → 归一化后相等。
+pub(crate) fn normalize_for_echo(text: &str) -> String {
+    // ① 剥成对括号整段 (单层, 微信表情标记无嵌套)
+    const OPEN: [char; 4] = ['[', '【', '(', '（'];
+    const CLOSE: [char; 4] = [']', '】', ')', '）'];
+    let mut stripped = String::with_capacity(text.len());
+    let mut close_pending: Option<char> = None;
+    for c in text.chars() {
+        if let Some(i) = OPEN.iter().position(|&o| o == c) {
+            close_pending = Some(CLOSE[i]);
+            continue;
+        }
+        if let Some(close) = close_pending {
+            if c == close {
+                close_pending = None;
+            }
+            continue; // 括号内内容一律不参与比对
+        }
+        stripped.push(c);
+    }
+    // ② 剩余的空白与标点剥掉, 只留字面序列
+    stripped
+        .chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '，' | '。' | '！' | '？' | '；' | '：' | '、' | '“' | '”' | '‘' | '’' | ',' | '.'
+                        | '!' | '?' | ';' | ':' | '~' | '…' | '-' | '_' | '"' | '\''
+                )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3016,6 +3077,39 @@ mod tests {
         assert!(!deadloop_reply_hit("在", "在的哈您说"), "单字'在'不应被吞");
         assert!(!deadloop_reply_hit("嗯", "嗯呢好的我看下"), "单字'嗯'不应被吞");
         assert!(!deadloop_reply_hit("？", "好的？没问题"), "单标点不应被吞");
+    }
+
+    /// v5.8.7 回声风暴加固: OCR 丢 [表情]/变标点 → 归一化比对兜住
+    #[test]
+    fn deadloop_normalized_hit_catches_stripped_emoji_and_punct() {
+        // 真机 01:48 场景: bot 发"还没呢 刚忙完 您也早点休息哈 [咖啡]",
+        // 微信把 [咖啡] 渲染成图片 → OCR 读回无表情文本 → 旧严格 contains 漏检
+        assert!(deadloop_reply_hit(
+            "还没呢 刚忙完 您也早点休息哈",
+            "还没呢 刚忙完 您也早点休息哈 [咖啡]",
+        ), "OCR 丢表情必须命中");
+        assert!(deadloop_reply_hit(
+            "厉害啊,辛苦啦!",
+            "厉害啊 辛苦啦 [强]",
+        ), "标点差异归一化后命中");
+        // 单字/短词语义保持: 归一化不引入新的误吞
+        assert!(!deadloop_reply_hit("发", "自拍照发您啦"));
+        assert!(!deadloop_reply_hit("嗯", "嗯呢好的我看下"));
+        // 无关文本不命中
+        assert!(!deadloop_reply_hit("今天天气不错", "还没呢 刚忙完"));
+    }
+
+    /// v5.8.7 复读闸: 归一化完全一致才算复读; 承接式回复不误伤
+    #[test]
+    fn normalize_for_echo_parrot_detection() {
+        assert_eq!(normalize_for_echo("睡觉吧，睡觉了没有？"), "睡觉吧睡觉了没有");
+        assert_eq!(
+            normalize_for_echo("厉害啊 辛苦啦 [强]"),
+            normalize_for_echo("厉害啊辛苦啦"),
+            "丢表情后归一化应相等"
+        );
+        // 承接式回复: 含对方词但整体不同 → 不相等 → 复读闸不拦
+        assert_ne!(normalize_for_echo("在的哈"), normalize_for_echo("在吗"));
     }
 
     fn ocr_line(text: &str, y: i32) -> OcrLine {
