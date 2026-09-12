@@ -1279,3 +1279,24 @@ Win11 默认把新托盘图标折进 "^" 溢出区(该注册表项无 `IsPromote
 - 记事规则示例换中性事由 ("换灯泡"), 避免业务词常驻 system
 - **单测 317 passed / 0 failed** (改写 prompt 注入断言为反向: 已办结/冷却条目
   必须不出现; 新增冷却解除测试)
+
+### v5.8.6 出包上线 (9/13 01:30, commit f744a1a)
+
+- 版本号三处对齐 5.8.6 (tauri.conf.json / Cargo.toml / installer.nsi)
+- **单测 317 passed / 0 failed** (出包前复跑) → tauri build (MSVC 链) 17m51s EXIT=0
+- 安装包 `微客AI助手_5.8.6_x64-setup.exe` 33.87MB, exe/installer FileVersion 双 5.8.6,
+  mtime 01:28 > commit 00:59 (防 stale 包铁律), **安装器图标抠图复验 = 绿 W** ✓
+- 热更 zip 三重校验 **ALL PASS** (条目名/EFS 0x800/解压 sha = 安装包 sha 38b55b59);
+  zip sha256 `4dc07131ba2057e0cb54f92bf4d7ad8e6b1f7079648aeadd24593c4770267434`
+- ECS 部署 (先 zip 后 json): 公网 zip 200 + **下载回 sha256 与本地逐字符一致**;
+  version.json 5.8.6; 官网 3 处 v5.8.6 零残留; 旧 5.8.5 zip 已删 (404)
+- 固定入口 `D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe` = 5.8.6 ✓
+- changelog (对外话术): "AI 助手更懂分寸——办完的事不会再反复提起，跟客户聊天更自然。"
+- ⚠ 教训重犯: verify-zip.cjs 参数顺序 <安装包> <zip>, 我传反了一次 (EOCD NOT FOUND
+  的真凶), 脚本头注释即是文档
+
+### 待老板
+
+- 装机 5.8.6 (跑 5.8.6 安装包, 或在 5.8.5 里点「立即更新」——新更新链秒级+自动重开)
+- 真机复测: 小号问事 → 说"装好了不需要了" → 之后不应再被追问;
+  日志打点 [pipeline] 步骤5.0 记账 / 滤旧账 / 事不过三 / 冷却解除
