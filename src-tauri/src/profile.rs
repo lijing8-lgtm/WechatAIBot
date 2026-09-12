@@ -264,6 +264,40 @@ fn same_topic(a: &str, b: &str) -> bool {
     a == b || a.contains(b) || b.contains(a)
 }
 
+/// 分句级剥除 (9/13 出口闸/画像净化共用): 按句读/空格/换行切段
+///   (微信中文聊天空格=自然停顿), 含话题的段剥掉, 其余原序保留
+pub fn strip_topic_clauses(reply: &str, topic: &str) -> String {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in reply.chars() {
+        cur.push(ch);
+        if matches!(ch, '，' | ',' | '。' | '！' | '!' | '？' | '?' | '；' | ';' | '\n' | ' ') {
+            clauses.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.trim().is_empty() {
+        clauses.push(cur);
+    }
+    clauses
+        .into_iter()
+        .filter(|c| !topic_matches_text(topic, c))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// 已办结话题从文本中剥除 (逐话题过一遍); 无命中时原样返回
+pub fn strip_closed_topics(text: &str, ledger: &[LedgerEntry]) -> String {
+    let mut out = text.to_string();
+    for e in ledger.iter().filter(|e| e.is_closed()) {
+        let after = strip_topic_clauses(&out, &e.topic);
+        if after != out {
+            out = after;
+        }
+    }
+    out
+}
+
 /// 台账落账: 同话题覆盖 (状态推进), 新话题追加。办结/拒绝清冷却, 进行中保留原冷却。
 pub fn ledger_upsert(chat_id: &str, entry: LedgerEntry) {
     let mut m = PROFILES.write();
@@ -326,8 +360,11 @@ pub fn profile_generate_ai(chat_id: &str) {
 
         // 2. LLM 总结 (限 300 字, 中文) + 台账兜底核对 (9/13 拟人记账: 主回复漏记的
         //    状态变化在这里从最近对话补记; 看不出来就不记, 零硬凑)
+        //    9/13 老板点名"画像误导": 画像职责收窄为只写性格/沟通风格/偏好 —
+        //    具体事项归台账管, 画像再写"关注X"就是持续邀请函 (01:48 实锤)
         let prompt = format!(
-            "你是客户画像分析师。根据以下对话, 总结客户的画像 (性格/兴趣/需求/偏好), 输出 50-150 字中文, 直接输出, 不要 JSON。\
+            "你是客户画像分析师。根据以下对话, 总结客户的沟通风格与偏好 (性格/语气/习惯), 输出 50-150 字中文, 直接输出, 不要 JSON。\
+注意: 只写性格和偏好, 不要写客户正在办或办过的具体事情 (那由别处管理)。\
 另外: 若对话里能明确看出某件事已办结/被拒绝/有新需求, 在末尾单独一行输出 {m}事项|状态|依据 (状态只写: 进行中/已办结/已拒绝); 看不出来就绝对不要输出该行:\n\n",
             m = LEDGER_MARK
         );
@@ -347,7 +384,7 @@ pub fn profile_generate_ai(chat_id: &str) {
         };
 
         // 3. 剥记事行 + 写回画像 (客户原话依据不允许混进画像文本)
-        let (clean_profile, ledger_entry) = extract_ledger_line(&reply);
+        let (clean_profile0, ledger_entry) = extract_ledger_line(&reply);
         if let Some(entry) = ledger_entry {
             crate::runtime_log::warn(&format!(
                 "[profile] 画像兜底记账: '{}' → {} (依据: {})",
@@ -355,6 +392,10 @@ pub fn profile_generate_ai(chat_id: &str) {
             ));
             ledger_upsert(&chat_id, entry);
         }
+        // 画像净化 (9/13 老板点名"画像误导"): 已办结话题不许残留在画像文本 —
+        //   刷新赶上话题高潮会把"关注X"当性格写进来, 常驻 system 就是持续邀请函
+        let ledger_now = profile_get(&chat_id).ledger;
+        let clean_profile = strip_closed_topics(&clean_profile0, &ledger_now);
         let mut m = PROFILES.write();
         if let Some(p) = m.get_mut(&chat_id) {
             p.ai_profile = clean_profile.chars().take(300).collect();
@@ -483,6 +524,26 @@ mod tests {
         assert!(topic_matches_text("装监控", "监控的事儿您考虑得怎么样啦"));
         assert!(!topic_matches_text("架子安装", "今天天气不错哈"));
         assert!(!topic_matches_text("安装", "今天天气不错哈"));
+    }
+
+    /// 9/13 老板点名"画像误导": 已办结话题必须能从画像文本里剥掉 (存量净化)
+    #[test]
+    fn strip_closed_topics_sanitizes_dirty_profile() {
+        // 01:48 真机实锤的脏画像原文
+        let dirty = "熟客，语气随意带点调侃，关注架子安装等实操问题。偏好微信直接沟通，喜欢表情包互动。";
+        let ledger = vec![LedgerEntry {
+            topic: "装架子".into(),
+            status: LEDGER_DONE.into(),
+            note: String::new(),
+            updated_at: 1,
+            cooldown_until: 0,
+        }];
+        let clean = strip_closed_topics(dirty, &ledger);
+        assert!(!topic_matches_text("装架子", &clean), "画像里不得残留已办结话题: {}", clean);
+        assert!(clean.contains("语气随意"), "无关内容必须保留");
+        assert!(clean.contains("表情包"), "无关内容必须保留");
+        // 无已办结条目 → 原样
+        assert_eq!(strip_closed_topics(dirty, &[]), dirty);
     }
 
     #[test]

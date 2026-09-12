@@ -397,6 +397,15 @@ impl ReplyPipeline {
         };
         if let Some(cached) = cached_hit {
             let cached = strip_trailing_periods(&cached);
+            // 出口闸同样罩住缓存路径 (9/13): 缓存的是老回复, 可能含已办结话题
+            let cached_profile = crate::profile::profile_get(&format!("wechat:{}", chat_title));
+            let cached_closed: Vec<String> = cached_profile
+                .ledger
+                .iter()
+                .filter(|e| e.is_closed())
+                .map(|e| e.topic.clone())
+                .collect();
+            let (cached, _) = gate_closed_topics_on_exit(&cached, user_text, &cached_closed);
             result.action = "reply".to_string();
             result.reply = Some(cached.clone());
             result.reason = "semantic_cache_hit: 复用 7 天内已核对答案 (0 token)".to_string();
@@ -741,6 +750,28 @@ impl ReplyPipeline {
                 "[pipeline] 步骤5.0 记账: '{}' → {} (依据: {})",
                 e.topic, e.status, e.note
             ));
+        }
+        // 5.0b 出口闸 (9/13 拟人记账最后一道): 已办结话题, 客户本轮没提 → 分句剥除。
+        //   01:48 真机实锤: 记账/滤旧账都生效, 但 context 旧话术仍教唆 LLM 顺嘴复用
+        //   ("咱就是问问装架子的事呗") — 唯有出口是确定性的, 账本划掉的事出不了这道闸。
+        let mut closed_topics: Vec<String> = profile
+            .ledger
+            .iter()
+            .filter(|e| e.is_closed())
+            .map(|e| e.topic.clone())
+            .collect();
+        if let Some(e) = &ledger_entry {
+            if e.is_closed() && !closed_topics.contains(&e.topic) {
+                closed_topics.push(e.topic.clone()); // 本轮刚办的结, 立即生效
+            }
+        }
+        let (llm_resp, exit_gated) = gate_closed_topics_on_exit(&llm_resp, &final_user_text, &closed_topics);
+        if exit_gated {
+            result.reason = if result.reason.is_empty() {
+                "exit_gate_closed_topic".to_string()
+            } else {
+                format!("{}+exit_gate_closed_topic", result.reason)
+            };
         }
         // 5. 300 字符截断 (对标 alpha9 L229-232)
         stage_mark(5); // A45 看门狗埋点: 回复后处理/落盘段
@@ -1144,6 +1175,44 @@ fn lift_cooldown_if_customer_rementions(chat_id_key: &str, user_text: &str) -> b
     lifted
 }
 
+/// 出口闸 (9/13 拟人记账最后一道, 老板"彻底根治"令): 台账已办结的话题,
+///   客户本轮没提 → 回复里就不许出现。分句级剥除, 零 LLM 调用, 确定性 —
+///   context 旧话术/RAG 残留/LLM 顺嘴, 无论燃料线从哪来, 出不了这道闸。
+///   拟人原型: 账本划掉的事, 话到嘴边咽得住。客户自己提起 → 放行 (正常接话)。
+fn gate_closed_topics_on_exit(
+    reply: &str,
+    user_text: &str,
+    closed_topics: &[String],
+) -> (String, bool) {
+    if closed_topics.is_empty() || reply.is_empty() {
+        return (reply.to_string(), false);
+    }
+    let mut out = reply.to_string();
+    let mut gated = false;
+    for topic in closed_topics {
+        // 客户本轮在说这事 → 放行, 正常接话 (闸只堵"主动提", 不堵"回应")
+        if crate::profile::topic_matches_text(topic, user_text) {
+            continue;
+        }
+        let after = crate::profile::strip_topic_clauses(&out, topic);
+        if after != out {
+            gated = true;
+            out = after;
+        }
+    }
+    if gated {
+        if out.trim().is_empty() {
+            // 整条都在说已办结话题 → 换中性接话, 绝不失语 (A9 铁令)
+            out = crate::ai::rot_pick(&["哈哈 是吧", "嗯嗯 是呢", "好嘞", "对的对的"]).to_string();
+        }
+        crate::runtime_log::warn(&format!(
+            "[pipeline] 出口闸: 已办结话题在客户未提时出现, 分句剥除 → '{}'",
+            out
+        ));
+    }
+    (out, gated)
+}
+
 /// 事不过三 (9/13 拟人记账): 进行中事项, 最近 3 条自己的回复全在提且本轮还在提
 ///   → 客户一直没接这个话, 冷却 2 小时先放下 (到点自动恢复跟进)。
 ///   判定 = 纯字符串计数 (context assistant 消息 + topic 2-gram), 零 LLM 调用;
@@ -1439,6 +1508,67 @@ mod tests {
         let e = &crate::profile::profile_get(cid).ledger[0];
         assert_eq!(e.cooldown_until, 0, "对方都开口了, 冷却必须解除");
         let _ = crate::profile::profile_delete(cid);
+    }
+
+    /// 9/13 出口闸 (真机实锤场景): 客户没提已办结话题, LLM 顺嘴复用旧话 → 分句剥除
+    #[test]
+    fn exit_gate_strips_closed_topic_when_customer_silent() {
+        let closed = vec!["装架子".to_string()];
+        // 01:48 真机原话: 客户发图"中国人能飞", bot 复用了 context 里客户的旧话
+        let (out, gated) = gate_closed_topics_on_exit(
+            "哈哈这图太逗了 咱就是问问装架子的事呗 [呲牙]",
+            "中国人能飞 [配图]",
+            &closed,
+        );
+        assert!(gated);
+        assert_eq!(out, "哈哈这图太逗了 [呲牙]", "含话题分句应被剥掉, 其余保留");
+        // 词序变体 ("架子装好了啊") 也要接得住
+        let (out2, gated2) = gate_closed_topics_on_exit(
+            "架子装好了啊 那地址发我一下",
+            "中国人能飞 [配图]",
+            &closed,
+        );
+        assert!(gated2);
+        assert_eq!(out2, "那地址发我一下");
+    }
+
+    /// 客户本轮自己提起话题 → 放行 (闸只堵主动提, 不堵回应)
+    #[test]
+    fn exit_gate_passes_when_customer_mentions_topic() {
+        let closed = vec!["装架子".to_string()];
+        let reply = "架子装好了就行 有问题随时找我哈";
+        let (out, gated) = gate_closed_topics_on_exit(reply, "架子用着怎么样", &closed);
+        assert!(!gated);
+        assert_eq!(out, reply);
+    }
+
+    /// 整条回复都在说已办结话题 → 中性接话顶上 (A9 铁令: 绝不失语)
+    #[test]
+    fn exit_gate_full_hit_falls_back_to_neutral() {
+        let closed = vec!["装架子".to_string()];
+        let (out, gated) = gate_closed_topics_on_exit(
+            "咱就是问问装架子的事呗",
+            "早上好",
+            &closed,
+        );
+        assert!(gated);
+        assert!(!out.trim().is_empty());
+        assert!(!crate::profile::topic_matches_text("装架子", &out), "中性句不得再含话题");
+    }
+
+    /// 空账本 / 本轮刚办结立即生效
+    #[test]
+    fn exit_gate_empty_ledger_noop_and_fresh_entry_counts() {
+        let (out, gated) = gate_closed_topics_on_exit("好的哈", "早上好", &[]);
+        assert!(!gated && out == "好的哈");
+        let fresh = vec!["修水管".to_string()]; // 步骤5.0 刚剥出的本轮办结条目
+        let (out2, gated2) = gate_closed_topics_on_exit(
+            "辛苦啦 修水管这种事找师傅快一些",
+            "哈哈晚上吃了吗",
+            &fresh,
+        );
+        assert!(gated2);
+        assert_eq!(out2, "辛苦啦");
     }
 
     #[test]

@@ -1140,14 +1140,22 @@ pub fn build_prompt_v2(
     // ── system: 人设 + (可选) 客户长期画像 — 会话内稳定段 ──
     let mut sys = String::from(persona);
     if let Some((ai_p, user_p)) = profile {
-        let mut profile_block = String::from("\n\n## 客户长期画像\n");
-        if !ai_p.is_empty() {
-            profile_block.push_str(&format!("AI 总结: {}\n", ai_p));
+        // 画像防误导 (9/13 老板点名"是不是画像误导了"):
+        //   画像刷新赶上话题高潮会把"关注X"当性格写进画像, 常驻 system = 持续邀请函,
+        //   且刷新阈值 5/10/20/50 一过, 脏文本永不自愈 (01:48 实锤"关注架子安装等实操问题")。
+        //   修: 注入前按台账已办结话题剥相关分句 (确定性, 存量立即净化);
+        //   生成端职责收窄只写性格偏好 (见 profile_generate_ai), 增量不再吃话题。
+        let ai_clean = crate::profile::strip_closed_topics(ai_p, ledger);
+        if !ai_clean.is_empty() || !user_p.is_empty() {
+            let mut profile_block = String::from("\n\n## 客户长期画像\n");
+            if !ai_clean.is_empty() {
+                profile_block.push_str(&format!("AI 总结: {}\n", ai_clean));
+            }
+            if !user_p.is_empty() {
+                profile_block.push_str(&format!("人工补充: {}\n", user_p));
+            }
+            sys.push_str(&profile_block);
         }
-        if !user_p.is_empty() {
-            profile_block.push_str(&format!("人工补充: {}\n", user_p));
-        }
-        sys.push_str(&profile_block);
     }
     // 客户手头的事 (9/13 拟人记账, 老板拍板修正): **只注进行中且未被冷却的条目** —
     //   已办结/冷却中的事项直接从提示词移除: 事情不存在了不需要提醒它不存在,
@@ -1306,6 +1314,31 @@ mod phase2_tests {
         assert!(sys.contains("客户长期画像"));
         assert!(sys.contains("AI 总结: 客户关注产品外观"));
         assert!(sys.contains("人工补充: 已下单未付款"));
+    }
+
+    #[test]
+    fn test_build_prompt_v2_profile_sanitized_against_closed_topics() {
+        // 9/13 老板点名"画像误导": 画像文本含已办结话题 → 注入前剥除 (存量净化)
+        let kb_ctx = KbContext::empty();
+        let ledger = vec![crate::profile::LedgerEntry {
+            topic: "装架子".to_string(),
+            status: crate::profile::LEDGER_DONE.to_string(),
+            note: String::new(),
+            updated_at: 1,
+            cooldown_until: 0,
+        }];
+        let (sys, _) = build_prompt_v2(
+            "你是小助手",
+            "在吗",
+            &kb_ctx,
+            &[],
+            Some(("熟客，关注架子安装等实操问题，喜欢表情包互动。", "")),
+            None,
+            &ledger,
+        );
+        assert!(!sys.contains("架子"), "画像中已办结话题必须剥除");
+        assert!(sys.contains("表情包"), "无关画像内容保留");
+        assert!(sys.contains("客户长期画像"), "净化后非空画像仍注入");
     }
 
     #[test]
