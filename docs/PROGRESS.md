@@ -1071,3 +1071,62 @@ verifier 指出「出错有温度」4 条异常路径未全覆盖, 实测 humani
 
 1. **端到端发图复测**: 老板挑空闲时机跑 `start-bot-detached.ps1`, 手机让李女士发"发张自拍哈" → 看日志 `步骤9: … 素材 1 个` + `步骤9.5 OK: 已发送图片` + 微信真图片气泡; 全程不碰 ZCode 前台应零卡死 (键鼠闸会先自动让路)
 2. 任务栏模板重截 (P1, 顺带解决激活 4.6s 卡轮次) — 建议老板把微信钉任务栏最左固定位后我做
+
+---
+
+## v5.8.4 — 安装包图标 + 改设置卡死 + 历史残留 (2026-09-12 夜, 已发布)
+
+老板 9/12 晚反馈: ①"安装logo不对" ②"任务栏图标也不对" ③"我改了一下人设内容,以及白名单,软件卡死了"
+
+### 根因 (三条都是真根因, 非猜测)
+
+**① 安装包/卸载程序图标**: tauri 生成的 `installer.nsi` 里 `INSTALLERICON`/`UNINSTALLERICON` 都是空串
+→ 回落 NSIS 自带默认图(安装器=蓝箭头圆圈, 卸载器=红禁止符)。`bundle.icon` 那五项只管**程序自身**图标,
+管不到安装器 —— 必须单独配 `bundle.windows.nsis.installerIcon` / `uninstallerIcon`。
+> 复核: 程序本体 exe 图标 / 运行窗口 `WM_GETICON`(256px, 任务栏取的就是它) / 托盘
+> `IconSnapshot`(注册表) / 桌面快捷方式 —— 逐个抠图验证**本来就是正确的绿 W**, 只有安装器这两个是错的。
+> 所以"安装 logo 不对"和"任务栏图标不对"实际是同一个根因 (安装时任务栏那个按钮用的就是安装包的图标)。
+
+**② 改设置软件卡死**: `lib.rs` 保存白名单的 `PIPELINE.lock()` **无超时**; 该锁被 `process_once`
+从主循环**整轮**攥住 (`main_loop.rs:156` → `watcher::handle_new_message`, 含截图/OCR/AI/发送 + 键鼠空闲闸,
+最长 3 分钟), 全程无 `drop`。而 Tauri 默认命令走 `body_blocking` —— 已读 tauri-macros 源码确认是
+**在 IPC 回调里同线程直接调用** → 同步命令一阻塞 = 界面线程停止泵消息 = 窗口卡死。
+> 实证: `whitelist.json`/`persona.json` 21:03 写盘成功(数据没丢) → 21:04:59 窗口 `IsHungAppWindow=True`
+> 且主线程 state=Wait、总 CPU 冻结在 27.03s → 21:07:01 自愈 `False`, 与"等 3 分钟键鼠闸的轮次"时长吻合。
+
+**③ 历史残留快捷方式 / 托盘图标被折叠**: 开始菜单保留旧安装位/诊断位/测试位/已不存在路径的 lnk
+(实测 4 条, 其中 `微客AI助手\微客AI助手.lnk` 指向旧 5.7.3, 点开即启动旧版抢微信);
+Win11 默认把新托盘图标折进 "^" 溢出区(该注册表项无 `IsPromoted`)。
+
+### 修法
+
+| # | 改动 | 位置 |
+|---|---|---|
+| 1 | 配 `installerIcon` + `uninstallerIcon` = `icons/icon.ico` | `tauri.conf.json` |
+| 2 | `wl_save` 的锁改 `try_lock_for(200ms)`, 拿不到就跳过本次缓存刷新 (名单已写盘 + 模块级 WHITELIST 已生效, 不影响"保存即生效") | `lib.rs` |
+| 3 | 设置类 11 条命令改 `#[tauri::command(async)]` 走线程池, **前端零改动** | `lib.rs` |
+| 4 | 新增 `legacy_cleanup.rs`: 启动后台线程清残留 lnk + 托盘 `IsPromoted` 补 1 | 新文件 |
+
+> `legacy_cleanup` 的三重保守闸: 「快捷方式名字是我们的」+「目标路径含已知历史标识」+「目标不是当前 exe」三者同时成立才删,
+> 绝不误删用户自己的快捷方式; 托盘只在 `IsPromoted` **缺席**时补 1, 用户显式设 0 就尊重不动。
+
+### 验收
+
+- `cargo check` 0 error; **单测 304 passed / 0 failed** (含新增 2 条 legacy_cleanup 保守性断言, 防以后被放宽成"删所有 lnk")
+- 版本号三处对齐 **5.8.4**: `tauri.conf.json` / `Cargo.toml` / `tools/installer.nsi APP_VERSION`
+- commit `ff8d8d1` (21:42) → exe mtime 21:54:54 > commit ✓
+- 生成的 `installer.nsi`: `INSTALLERICON "…\icons\icon.ico"` ✓ (修前是空串)
+- **新安装包图标抠图复验 = 绿 W** ✓ (修前是 NSIS 默认蓝箭头圆圈)
+- 热更 zip `release-artifacts/WeikeAI-v5.8.4-setup.zip` 三重校验 **ALL PASS**
+  (条目名 `微客AI助手_setup.exe` / UTF-8 EFS 0x800 / 解压内容 sha 与安装包一致 `4623888d85bf`)
+- zip sha256 `4a337009fc6ed4cd01df3a520c4bc295ac191e7eee5f0a238ea7e7afa31c7f43`
+- ECS 上线 (先 zip 后 json): 远端 sha256 与本地逐字符一致 → version.json 5.8.4 → 官网首页 v5.8.4 ×3
+- 公网复验: `version.json` 5.8.4 ✓ / zip HTTP 200 且 Content-Length 35496437 一致 ✓ /
+  **下载回来的 zip sha256 与本地逐字符相同** ✓ / 旧版 5.8.2+5.8.3 zip 已删 (均 404) ✓
+- `index.html.bak-pre5.7.2` (公网可 200 的旧首页) 移出 web 根到 `/root/microai-web-backups/`
+- 固定入口 `D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe` 已覆盖, FileVersion=5.8.4
+
+### 待老板
+
+- 装机 (需先关正在运行的 5.8.3, 铁律"运行中的 exe 不覆盖")
+- 复测: 改人设/白名单不再卡 + 安装包图标 + 托盘图标是否已露在任务栏

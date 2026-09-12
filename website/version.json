@@ -1,7 +1,7 @@
 {
-    "version": "5.8.3",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.3-setup.zip",
-    "sha256": "e8c34a139d60ff3725d0bf53de7740ce18c5f2d61b8e1f8e0c001c2c55a1c560",
-    "changelog": "v5.8.3 更新：修复个别情况下收到新消息不回复的问题（现在同一条消息只回一次，新消息一定会回）；回复改为内置输入法通道发送，更贴近真人打字；修复回复时可能影响电脑上其他软件运行的问题。",
+    "version": "5.8.4",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.4-setup.zip",
+    "sha256": "4a337009fc6ed4cd01df3a520c4bc295ac191e7eee5f0a238ea7e7afa31c7f43",
+    "changelog": "v5.8.4 更新：修复在软件里修改设置时偶尔点不动的问题；安装包和卸载程序的图标修正；自动清理旧版本遗留的快捷方式，并让托盘图标在任务栏常显。",
     "mandatory": false
 }
