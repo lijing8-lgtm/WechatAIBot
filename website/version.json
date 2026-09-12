@@ -1,7 +1,7 @@
 {
-    "version": "5.8.5",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.5-setup.zip",
-    "sha256": "613197aa493f30838fd863e12a7ba74c3f269a093eef4d573e21b925abbf0647",
-    "changelog": "v5.8.5 更新：修复修改设置时偶尔无响应的问题；升级过程不再卡住界面、下载速度大幅提升，安装完成后会自动重新打开软件。",
+    "version": "5.8.6",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.6-setup.zip",
+    "sha256": "4dc07131ba2057e0cb54f92bf4d7ad8e6b1f7079648aeadd24593c4770267434",
+    "changelog": "v5.8.6 更新：AI 助手更懂分寸——办完的事不会再反复提起，跟客户聊天更自然。",
     "mandatory": false
 }

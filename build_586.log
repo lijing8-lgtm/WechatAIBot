@@ -1,0 +1,1531 @@
+        Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `npm run build`
+
+> wechat-ai-bot-frontend@0.1.0 build
+> vite build
+
+[36mvite v6.4.3 [32mbuilding for production...[36m[39m
+transforming...
+01:10:09 [vite-plugin-svelte] src/App.svelte:2001:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+1999:           <h2 class="auth-title">登录</h2>
+2000:           <div class="auth-field">
+2001:             <label>手机号</label>
+                                    ^
+2002:             <input type="tel" placeholder="请输入手机号" bind:value={authPhoneInput} maxlength="11" />
+2003:           </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2005:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2003:           </div>
+2004:           <div class="auth-field">
+2005:             <label>密码</label>
+                                   ^
+2006:             <input type="password" placeholder="请输入密码" bind:value={authPwdInput} />
+2007:           </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2022:12 Visible, non-interactive element `<a>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2020:           </button>
+2021:           <div class="auth-forgot">
+2022:             <a onclick={() => { authView = "forgot"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2 = ""; authSmsCode = ""; }}>忘记密码?</a>
+                                                                                                                                                             ^
+2023:           </div>
+2024:           <div class="auth-switch">
+01:10:09 [vite-plugin-svelte] src/App.svelte:2022:12 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2020:           </button>
+2021:           <div class="auth-forgot">
+2022:             <a onclick={() => { authView = "forgot"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2 = ""; authSmsCode = ""; }}>忘记密码?</a>
+                                                                                                                                                             ^
+2023:           </div>
+2024:           <div class="auth-switch">
+01:10:09 [vite-plugin-svelte] src/App.svelte:2022:12 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+2020:           </button>
+2021:           <div class="auth-forgot">
+2022:             <a onclick={() => { authView = "forgot"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2 = ""; authSmsCode = ""; }}>忘记密码?</a>
+                                                                                                                                                             ^
+2023:           </div>
+2024:           <div class="auth-switch">
+01:10:09 [vite-plugin-svelte] src/App.svelte:2025:19 Visible, non-interactive element `<a>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2023:           </div>
+2024:           <div class="auth-switch">
+2025:             还没有账号? <a onclick={() => { authView = "register"; authErr = ""; authNote = ""; }}>立即注册</a>
+                                                                                                            ^
+2026:           </div>
+2027: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:2025:19 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2023:           </div>
+2024:           <div class="auth-switch">
+2025:             还没有账号? <a onclick={() => { authView = "register"; authErr = ""; authNote = ""; }}>立即注册</a>
+                                                                                                            ^
+2026:           </div>
+2027: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:2025:19 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+2023:           </div>
+2024:           <div class="auth-switch">
+2025:             还没有账号? <a onclick={() => { authView = "register"; authErr = ""; authNote = ""; }}>立即注册</a>
+                                                                                                            ^
+2026:           </div>
+2027: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:2031:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2029:           <h2 class="auth-title">注册账号</h2>
+2030:           <div class="auth-field">
+2031:             <label>手机号</label>
+                                    ^
+2032:             <input type="tel" placeholder="请输入手机号" bind:value={authPhoneInput} maxlength="11" />
+2033:           </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2035:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2033:           </div>
+2034:           <div class="auth-field sms">
+2035:             <label>验证码</label>
+                                    ^
+2036:             <div class="sms-row">
+2037:               <input type="text" placeholder="6 位验证码" bind:value={authSmsCode} maxlength="6" />
+01:10:09 [vite-plugin-svelte] src/App.svelte:2044:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2042:           </div>
+2043:           <div class="auth-field">
+2044:             <label>密码 (至少 6 位, 含字母数字)</label>
+                                                   ^
+2045:             <input type="password" placeholder="请设置密码" bind:value={authPwdInput} />
+2046:           </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2049:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2047:           <!-- v5.14 (老板 8/31 16:56+ 拍板): 注册表单加推荐码输入框 -->
+2048:           <div class="auth-field">
+2049:             <label>推荐码 (选填, 双方各得 7 天时长)</label>
+                                                     ^
+2050:             <input type="text" placeholder="朋友的推荐码, 留空跳过" bind:value={authReferralCode} maxlength="32" />
+2051:           </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2061:14 Visible, non-interactive element `<a>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2059:             <input type="checkbox" bind:checked={agreeTerms} />
+2060:             <span>我已阅读并同意
+2061:               <a class="legal-link" onclick={() => legalDlg = "user"}>《用户协议》</a>和
+                                                                                      ^
+2062:               <a class="legal-link" onclick={() => legalDlg = "privacy"}>《隐私政策》</a>
+2063:             </span>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2061:14 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2059:             <input type="checkbox" bind:checked={agreeTerms} />
+2060:             <span>我已阅读并同意
+2061:               <a class="legal-link" onclick={() => legalDlg = "user"}>《用户协议》</a>和
+                                                                                      ^
+2062:               <a class="legal-link" onclick={() => legalDlg = "privacy"}>《隐私政策》</a>
+2063:             </span>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2061:14 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+2059:             <input type="checkbox" bind:checked={agreeTerms} />
+2060:             <span>我已阅读并同意
+2061:               <a class="legal-link" onclick={() => legalDlg = "user"}>《用户协议》</a>和
+                                                                                      ^
+2062:               <a class="legal-link" onclick={() => legalDlg = "privacy"}>《隐私政策》</a>
+2063:             </span>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2062:14 Visible, non-interactive element `<a>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2060:             <span>我已阅读并同意
+2061:               <a class="legal-link" onclick={() => legalDlg = "user"}>《用户协议》</a>和
+2062:               <a class="legal-link" onclick={() => legalDlg = "privacy"}>《隐私政策》</a>
+                                                                                         ^
+2063:             </span>
+2064:           </label>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2062:14 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2060:             <span>我已阅读并同意
+2061:               <a class="legal-link" onclick={() => legalDlg = "user"}>《用户协议》</a>和
+2062:               <a class="legal-link" onclick={() => legalDlg = "privacy"}>《隐私政策》</a>
+                                                                                         ^
+2063:             </span>
+2064:           </label>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2062:14 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+2060:             <span>我已阅读并同意
+2061:               <a class="legal-link" onclick={() => legalDlg = "user"}>《用户协议》</a>和
+2062:               <a class="legal-link" onclick={() => legalDlg = "privacy"}>《隐私政策》</a>
+                                                                                         ^
+2063:             </span>
+2064:           </label>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2071:18 Visible, non-interactive element `<a>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2069:           </button>
+2070:           <div class="auth-switch">
+2071:             已有账号? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; }}>直接登录</a>
+                                                                                                        ^
+2072:           </div>
+2073: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:2071:18 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2069:           </button>
+2070:           <div class="auth-switch">
+2071:             已有账号? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; }}>直接登录</a>
+                                                                                                        ^
+2072:           </div>
+2073: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:2071:18 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+2069:           </button>
+2070:           <div class="auth-switch">
+2071:             已有账号? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; }}>直接登录</a>
+                                                                                                        ^
+2072:           </div>
+2073: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:2078:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2076:           <h2 class="auth-title">重置密码</h2>
+2077:           <div class="auth-field">
+2078:             <label>手机号</label>
+                                    ^
+2079:             <input type="tel" placeholder="请输入手机号" bind:value={authPhoneInput} maxlength="11" />
+2080:           </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2082:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2080:           </div>
+2081:           <div class="auth-field sms">
+2082:             <label>验证码</label>
+                                    ^
+2083:             <div class="sms-row">
+2084:               <input type="text" placeholder="6 位验证码" bind:value={authSmsCode} maxlength="6" />
+01:10:09 [vite-plugin-svelte] src/App.svelte:2091:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2089:           </div>
+2090:           <div class="auth-field">
+2091:             <label>新密码 (至少 6 位, 含字母数字)</label>
+                                                    ^
+2092:             <input type="password" placeholder="请输入新密码" bind:value={authPwdInput} />
+2093:           </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2095:12 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+2093:           </div>
+2094:           <div class="auth-field">
+2095:             <label>确认新密码</label>
+                                      ^
+2096:             <input type="password" placeholder="请再次输入新密码" bind:value={authPwdInput2} />
+2097:           </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2104:19 Visible, non-interactive element `<a>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2102:           </button>
+2103:           <div class="auth-switch">
+2104:             想起密码了? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2 = ""; authSmsCode = ""; }}>返回登录</a>
+                                                                                                                                                                  ^
+2105:           </div>
+2106:         {/if}
+01:10:09 [vite-plugin-svelte] src/App.svelte:2104:19 `<a>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2102:           </button>
+2103:           <div class="auth-switch">
+2104:             想起密码了? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2 = ""; authSmsCode = ""; }}>返回登录</a>
+                                                                                                                                                                  ^
+2105:           </div>
+2106:         {/if}
+01:10:09 [vite-plugin-svelte] src/App.svelte:2104:19 `<a>` element should have an href attribute
+https://svelte.dev/e/a11y_missing_attribute
+2102:           </button>
+2103:           <div class="auth-switch">
+2104:             想起密码了? <a onclick={() => { authView = "login"; authErr = ""; authNote = ""; authPwdInput = ""; authPwdInput2 = ""; authSmsCode = ""; }}>返回登录</a>
+                                                                                                                                                                  ^
+2105:           </div>
+2106:         {/if}
+01:10:09 [vite-plugin-svelte] src/App.svelte:2117:4 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2115:   <!-- 批 A v4: 套餐购买弹窗 -->
+2116:   {#if showQrDialog && orderResult}
+2117:     <div class="qr-overlay" onclick={closeQrDialog}>
+                ^
+2118:       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
+2119:         <h2>扫码支付</h2>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2117:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2115:   <!-- 批 A v4: 套餐购买弹窗 -->
+2116:   {#if showQrDialog && orderResult}
+2117:     <div class="qr-overlay" onclick={closeQrDialog}>
+                ^
+2118:       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
+2119:         <h2>扫码支付</h2>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2118:6 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2116:   {#if showQrDialog && orderResult}
+2117:     <div class="qr-overlay" onclick={closeQrDialog}>
+2118:       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
+                  ^
+2119:         <h2>扫码支付</h2>
+2120:         <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.label || plans.find(p => p.id === selectedPlan)?.name}</p>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2118:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2116:   {#if showQrDialog && orderResult}
+2117:     <div class="qr-overlay" onclick={closeQrDialog}>
+2118:       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
+                  ^
+2119:         <h2>扫码支付</h2>
+2120:         <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.label || plans.find(p => p.id === selectedPlan)?.name}</p>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2270:8 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2268: 
+2269:       {#if quotaDetailOpen}
+2270:         <div class="quota-panel-mask" onclick={() => (quotaDetailOpen = false)}>
+                    ^
+2271:           <div class="quota-panel" onclick={(e) => e.stopPropagation()}>
+2272:             <div class="quota-panel-head">
+01:10:09 [vite-plugin-svelte] src/App.svelte:2270:8 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2268: 
+2269:       {#if quotaDetailOpen}
+2270:         <div class="quota-panel-mask" onclick={() => (quotaDetailOpen = false)}>
+                    ^
+2271:           <div class="quota-panel" onclick={(e) => e.stopPropagation()}>
+2272:             <div class="quota-panel-head">
+01:10:09 [vite-plugin-svelte] src/App.svelte:2271:10 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2269:       {#if quotaDetailOpen}
+2270:         <div class="quota-panel-mask" onclick={() => (quotaDetailOpen = false)}>
+2271:           <div class="quota-panel" onclick={(e) => e.stopPropagation()}>
+                      ^
+2272:             <div class="quota-panel-head">
+2273:               <span>额度详情</span>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2271:10 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2269:       {#if quotaDetailOpen}
+2270:         <div class="quota-panel-mask" onclick={() => (quotaDetailOpen = false)}>
+2271:           <div class="quota-panel" onclick={(e) => e.stopPropagation()}>
+                      ^
+2272:             <div class="quota-panel-head">
+2273:               <span>额度详情</span>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2384:12 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+2382:           <div class="section-title">联系人画像 <span class="profile-count">({profiles.length})</span></div>
+2383:           {#each profiles.slice(0, 8) as p (p.chat_id)}
+2384:             <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profile || ""; profileNote = ""; }}>
+                        ^
+2385:               <div class="profile-info">
+2386:                 <span class="profile-name">{p.chat_id.replace(/^wechat:/, '')}</span>
+01:10:09 [vite-plugin-svelte] src/App.svelte:2384:12 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+2382:           <div class="section-title">联系人画像 <span class="profile-count">({profiles.length})</span></div>
+2383:           {#each profiles.slice(0, 8) as p (p.chat_id)}
+2384:             <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profile || ""; profileNote = ""; }}>
+                        ^
+2385:               <div class="profile-info">
+2386:                 <span class="profile-name">{p.chat_id.replace(/^wechat:/, '')}</span>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3283:4 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3281:   {#if profileEditing}
+3282:     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+3283:     <div class="close-overlay" onclick={() => profileEditing = null}>
+                ^
+3284:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+3285:         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3283:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3281:   {#if profileEditing}
+3282:     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+3283:     <div class="close-overlay" onclick={() => profileEditing = null}>
+                ^
+3284:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+3285:         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3284:6 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3282:     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+3283:     <div class="close-overlay" onclick={() => profileEditing = null}>
+3284:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+                  ^
+3285:         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+3286:         <div class="close-text" style="text-align: left;">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3284:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3282:     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
+3283:     <div class="close-overlay" onclick={() => profileEditing = null}>
+3284:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
+                  ^
+3285:         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+3286:         <div class="close-text" style="text-align: left;">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3304:4 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3302:   <!-- v3.1: 人设编辑器弹窗 -->
+3303:   {#if personaEditing}
+3304:     <div class="close-overlay" onclick={() => personaEditing = null}>
+                ^
+3305:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+3306:         <div class="close-title">{personaEditing._copy ? '复制人设 (另存为自定义)' : '编辑自定义人设'}</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3304:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3302:   <!-- v3.1: 人设编辑器弹窗 -->
+3303:   {#if personaEditing}
+3304:     <div class="close-overlay" onclick={() => personaEditing = null}>
+                ^
+3305:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+3306:         <div class="close-title">{personaEditing._copy ? '复制人设 (另存为自定义)' : '编辑自定义人设'}</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3305:6 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3303:   {#if personaEditing}
+3304:     <div class="close-overlay" onclick={() => personaEditing = null}>
+3305:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+                  ^
+3306:         <div class="close-title">{personaEditing._copy ? '复制人设 (另存为自定义)' : '编辑自定义人设'}</div>
+3307:         <div style="display: flex; flex-direction: column; gap: 10px;">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3305:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3303:   {#if personaEditing}
+3304:     <div class="close-overlay" onclick={() => personaEditing = null}>
+3305:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+                  ^
+3306:         <div class="close-title">{personaEditing._copy ? '复制人设 (另存为自定义)' : '编辑自定义人设'}</div>
+3307:         <div style="display: flex; flex-direction: column; gap: 10px;">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3312:14 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+3310:           <div class="identity-grid">
+3311:             <div class="identity-field">
+3312:               <label>姓名/称呼</label>
+                                        ^
+3313:               <input bind:value={personaEditing.nickname} placeholder="如: 小薇 / 王哥" />
+3314:             </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3316:14 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+3314:             </div>
+3315:             <div class="identity-field">
+3316:               <label>性别</label>
+                                     ^
+3317:               <select bind:value={personaEditing.gender}>
+3318:                 <option value="">不透露</option>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3324:14 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+3322:             </div>
+3323:             <div class="identity-field">
+3324:               <label>生日</label>
+                                     ^
+3325:               <input bind:value={personaEditing.birthday} placeholder="如: 3月15日" />
+3326:             </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3328:14 A form label must be associated with a control
+https://svelte.dev/e/a11y_label_has_associated_control
+3326:             </div>
+3327:             <div class="identity-field">
+3328:               <label>籍贯</label>
+                                     ^
+3329:               <input bind:value={personaEditing.hometown} placeholder="如: 四川成都" />
+3330:             </div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3353:4 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3351:   <!-- A19 方案卡: 人设弹层 (编辑此人设 / 换风格 / 恢复默认) -->
+3352:   {#if packPersonaDlg}
+3353:     <div class="close-overlay" onclick={() => packPersonaDlg = null}>
+                ^
+3354:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(680px, 90vw);">
+3355:         <div class="close-title">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3353:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3351:   <!-- A19 方案卡: 人设弹层 (编辑此人设 / 换风格 / 恢复默认) -->
+3352:   {#if packPersonaDlg}
+3353:     <div class="close-overlay" onclick={() => packPersonaDlg = null}>
+                ^
+3354:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(680px, 90vw);">
+3355:         <div class="close-title">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3354:6 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3352:   {#if packPersonaDlg}
+3353:     <div class="close-overlay" onclick={() => packPersonaDlg = null}>
+3354:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(680px, 90vw);">
+                  ^
+3355:         <div class="close-title">
+3356:           方案人设 — {packPersonaDlg.kind === "generic" ? "通用基础方案" : (kbPacks.find(p => p.industry === packPersonaDlg.industry)?.name || "")}
+01:10:09 [vite-plugin-svelte] src/App.svelte:3354:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3352:   {#if packPersonaDlg}
+3353:     <div class="close-overlay" onclick={() => packPersonaDlg = null}>
+3354:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(680px, 90vw);">
+                  ^
+3355:         <div class="close-title">
+3356:           方案人设 — {packPersonaDlg.kind === "generic" ? "通用基础方案" : (kbPacks.find(p => p.industry === packPersonaDlg.industry)?.name || "")}
+01:10:09 [vite-plugin-svelte] src/App.svelte:3424:4 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3422:   <!-- v5.6.1 (老板 9/7 ②): 发送素材场景说明 — AI 按资料内容总结, 用户弹窗核实修改确认 -->
+3423:   {#if sendConfirmItems}
+3424:     <div class="close-overlay" onclick={() => (sendConfirmItems = null)}>
+                ^
+3425:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(640px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
+3426:         <div class="close-title">这是什么资料? 什么时候发给客户?</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3424:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3422:   <!-- v5.6.1 (老板 9/7 ②): 发送素材场景说明 — AI 按资料内容总结, 用户弹窗核实修改确认 -->
+3423:   {#if sendConfirmItems}
+3424:     <div class="close-overlay" onclick={() => (sendConfirmItems = null)}>
+                ^
+3425:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(640px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
+3426:         <div class="close-title">这是什么资料? 什么时候发给客户?</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3425:6 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3423:   {#if sendConfirmItems}
+3424:     <div class="close-overlay" onclick={() => (sendConfirmItems = null)}>
+3425:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(640px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
+                  ^
+3426:         <div class="close-title">这是什么资料? 什么时候发给客户?</div>
+3427:         <div class="hint" style="margin-bottom: 10px;">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3425:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3423:   {#if sendConfirmItems}
+3424:     <div class="close-overlay" onclick={() => (sendConfirmItems = null)}>
+3425:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(640px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
+                  ^
+3426:         <div class="close-title">这是什么资料? 什么时候发给客户?</div>
+3427:         <div class="hint" style="margin-bottom: 10px;">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3457:4 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3455:   <!-- A21 方案话术编辑: 独立大弹窗 (与内容区同宽), 条目三行清晰布局, 不再嵌在页面里 -->
+3456:   {#if packEditor}
+3457:     <div class="close-overlay" onclick={() => packEditor = null}>
+                ^
+3458:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(920px, 94vw);">
+3459:         <div class="close-title">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3457:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3455:   <!-- A21 方案话术编辑: 独立大弹窗 (与内容区同宽), 条目三行清晰布局, 不再嵌在页面里 -->
+3456:   {#if packEditor}
+3457:     <div class="close-overlay" onclick={() => packEditor = null}>
+                ^
+3458:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(920px, 94vw);">
+3459:         <div class="close-title">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3458:6 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3456:   {#if packEditor}
+3457:     <div class="close-overlay" onclick={() => packEditor = null}>
+3458:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(920px, 94vw);">
+                  ^
+3459:         <div class="close-title">
+3460:           「{packEditor.name}」方案话术（知识库 · 方案预装，{packEditor.entries.length} 条）
+01:10:09 [vite-plugin-svelte] src/App.svelte:3458:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3456:   {#if packEditor}
+3457:     <div class="close-overlay" onclick={() => packEditor = null}>
+3458:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(920px, 94vw);">
+                  ^
+3459:         <div class="close-title">
+3460:           「{packEditor.name}」方案话术（知识库 · 方案预装，{packEditor.entries.length} 条）
+01:10:09 [vite-plugin-svelte] src/App.svelte:3489:4 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3487:   <!-- 帮助弹窗 (完整版: 8 章节小白用户说明) -->
+3488:   {#if showHelp}
+3489:     <div class="help-overlay" onclick={() => showHelp = false}>
+                ^
+3490:       <div class="help-dialog" onclick={(e) => e.stopPropagation()}>
+3491:         <div class="help-header">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3489:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3487:   <!-- 帮助弹窗 (完整版: 8 章节小白用户说明) -->
+3488:   {#if showHelp}
+3489:     <div class="help-overlay" onclick={() => showHelp = false}>
+                ^
+3490:       <div class="help-dialog" onclick={(e) => e.stopPropagation()}>
+3491:         <div class="help-header">
+01:10:09 [vite-plugin-svelte] src/App.svelte:3490:6 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3488:   {#if showHelp}
+3489:     <div class="help-overlay" onclick={() => showHelp = false}>
+3490:       <div class="help-dialog" onclick={(e) => e.stopPropagation()}>
+                  ^
+3491:         <div class="help-header">
+3492:           <div class="help-title">微客AI助手 - 使用帮助</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3490:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3488:   {#if showHelp}
+3489:     <div class="help-overlay" onclick={() => showHelp = false}>
+3490:       <div class="help-dialog" onclick={(e) => e.stopPropagation()}>
+                  ^
+3491:         <div class="help-header">
+3492:           <div class="help-title">微客AI助手 - 使用帮助</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3926:4 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3924:   <!-- A23: 用户协议/隐私政策文档弹窗 -->
+3925:   {#if legalDlg}
+3926:     <div class="close-overlay" onclick={() => legalDlg = null}>
+                ^
+3927:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+3928:         <div class="close-title">{legalDlg === "user" ? "用户协议" : "隐私政策"}</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3926:4 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3924:   <!-- A23: 用户协议/隐私政策文档弹窗 -->
+3925:   {#if legalDlg}
+3926:     <div class="close-overlay" onclick={() => legalDlg = null}>
+                ^
+3927:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+3928:         <div class="close-title">{legalDlg === "user" ? "用户协议" : "隐私政策"}</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3927:6 Visible, non-interactive element `<div>` with a click event must be accompanied by a keyboard event handler. Consider whether an interactive element such as `<button type="button">` or `<a>` might be more appropriate
+https://svelte.dev/e/a11y_click_events_have_key_events
+3925:   {#if legalDlg}
+3926:     <div class="close-overlay" onclick={() => legalDlg = null}>
+3927:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+                  ^
+3928:         <div class="close-title">{legalDlg === "user" ? "用户协议" : "隐私政策"}</div>
+3929:         <div style="max-height: 65vh; overflow-y: auto; font-size: 13px; line-height: 1.9; white-space: pre-wrap; color: var(--text-2);">{legalDlg === "user" ? USER_AGREEMENT : PRIVACY_POLICY}</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:3927:6 `<div>` with a click handler must have an ARIA role
+https://svelte.dev/e/a11y_no_static_element_interactions
+3925:   {#if legalDlg}
+3926:     <div class="close-overlay" onclick={() => legalDlg = null}>
+3927:       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(860px, 94vw);">
+                  ^
+3928:         <div class="close-title">{legalDlg === "user" ? "用户协议" : "隐私政策"}</div>
+3929:         <div style="max-height: 65vh; overflow-y: auto; font-size: 13px; line-height: 1.9; white-space: pre-wrap; color: var(--text-2);">{legalDlg === "user" ? USER_AGREEMENT : PRIVACY_POLICY}</div>
+01:10:09 [vite-plugin-svelte] src/App.svelte:4087:0 Unused CSS selector ".license-banner-text strong"
+https://svelte.dev/e/css_unused_selector
+4085: }
+4086: .license-banner-text { flex: 1; line-height: 1.5; }
+4087: .license-banner-text strong { color: var(--warn); }
+                                 ^
+4088: .license-banner-btn {
+4089:   flex-shrink: 0;
+01:10:09 [vite-plugin-svelte] src/App.svelte:4100:0 Unused CSS selector ".account-badge .badge-icon"
+https://svelte.dev/e/css_unused_selector
+4098: 
+4099: .account-badge.active { border-color: var(--success); color: var(--success); }
+4100: .account-badge .badge-icon { font-size: 10px; }
+                                ^
+4101: .account-badge .badge-action {
+4102:   padding: 2px 8px; font-size: 11px;
+01:10:09 [vite-plugin-svelte] src/App.svelte:4101:0 Unused CSS selector ".account-badge .badge-action"
+https://svelte.dev/e/css_unused_selector
+4099: .account-badge.active { border-color: var(--success); color: var(--success); }
+4100: .account-badge .badge-icon { font-size: 10px; }
+4101: .account-badge .badge-action {
+                                  ^
+4102:   padding: 2px 8px; font-size: 11px;
+4103:   background: var(--accent); color: #fff; border: none;
+01:10:09 [vite-plugin-svelte] src/App.svelte:4542:2 Unused CSS selector ".status-bar .dot"
+https://svelte.dev/e/css_unused_selector
+4540:   .status-bar-item { display: inline-flex; align-items: center; gap: 5px; }
+4541:   .status-bar-sep { color: var(--text-3, var(--border-strong)); font-weight: 300; }
+4542:   .status-bar .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+                        ^
+4543:   .status-bar .dot.ok { background: var(--success); }
+4544:   .status-bar .dot.off { background: var(--danger); }
+01:10:09 [vite-plugin-svelte] src/App.svelte:4543:2 Unused CSS selector ".status-bar .dot.ok"
+https://svelte.dev/e/css_unused_selector
+4541:   .status-bar-sep { color: var(--text-3, var(--border-strong)); font-weight: 300; }
+4542:   .status-bar .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+4543:   .status-bar .dot.ok { background: var(--success); }
+                           ^
+4544:   .status-bar .dot.off { background: var(--danger); }
+4545: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:4544:2 Unused CSS selector ".status-bar .dot.off"
+https://svelte.dev/e/css_unused_selector
+4542:   .status-bar .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+4543:   .status-bar .dot.ok { background: var(--success); }
+4544:   .status-bar .dot.off { background: var(--danger); }
+                            ^
+4545: 
+4546:   /* v5.3.3 规则系统样式 */
+01:10:09 [vite-plugin-svelte] src/App.svelte:4714:2 Unused CSS selector "kbd"
+https://svelte.dev/e/css_unused_selector
+4712: 
+4713:   /* v5.3 kbd */
+4714:   kbd {
+           ^
+4715:     display: inline-block; padding: 1px 6px; border: 1px solid var(--border);
+4716:     border-radius: 4px; font-family: ui-monospace, monospace; font-size: 11px;
+01:10:09 [vite-plugin-svelte] src/App.svelte:4745:2 Unused CSS selector ".kb-item.locked .kb-tag"
+https://svelte.dev/e/css_unused_selector
+4743:   .kb-item { background: var(--card); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 8px; position: relative; }
+4744:   .kb-item.locked { opacity: 0.78; border-left: 2px solid var(--text-3); }
+4745:   .kb-item.locked .kb-tag { background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
+                               ^
+4746:   .kb-item .btn { margin-left: 4px; }
+4747:   .kb-q { font-weight: 500; font-size: 13px; }
+01:10:09 [vite-plugin-svelte] src/App.svelte:4888:2 Unused CSS selector ".kb-toggle input"
+https://svelte.dev/e/css_unused_selector
+4886:   }
+4887:   .kb-toggle:hover { background: var(--surface-2); }
+4888:   .kb-toggle input { margin: 0; width: 14px; height: 14px; cursor: pointer; }
+                        ^
+4889:   .empty-sm { color: var(--text-3); font-size: 12px; padding: 8px 0; text-align: center; }
+4890: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:4919:2 Unused CSS selector ".bottom-nav button"
+https://svelte.dev/e/css_unused_selector
+4917:     display: flex; background: var(--card); border-top: 1px solid var(--border); padding: 6px 0 8px;
+4918:   }
+4919:   .bottom-nav button {
+                          ^
+4920:     flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
+4921:     background: none; border: none; cursor: pointer; font-family: var(--font);
+01:10:09 [vite-plugin-svelte] src/App.svelte:4924:2 Unused CSS selector ".bottom-nav button.active"
+https://svelte.dev/e/css_unused_selector
+4922:     font-size: 11px; color: var(--text-3); padding: 6px 0;
+4923:   }
+4924:   .bottom-nav button.active { color: var(--wx-green); }
+                                 ^
+4925:   .bottom-nav button:hover { color: var(--text-2); }
+4926: 
+01:10:09 [vite-plugin-svelte] src/App.svelte:4925:2 Unused CSS selector ".bottom-nav button:hover"
+https://svelte.dev/e/css_unused_selector
+4923:   }
+4924:   .bottom-nav button.active { color: var(--wx-green); }
+4925:   .bottom-nav button:hover { color: var(--text-2); }
+                                ^
+4926: 
+4927:   /* X 关闭确认弹窗 (老板 8/25 12:33+ 拍板) */
+01:10:09 [vite-plugin-svelte] src/App.svelte:5048:2 Unused CSS selector ".help-body kbd"
+https://svelte.dev/e/css_unused_selector
+5046:   }
+5047:   .help-body li { margin: 4px 0; }
+5048:   .help-body kbd {
+                      ^
+5049:     background: var(--bg-input, #f3f4f6);
+5050:     border: 1px solid var(--border-color, #e5e7eb);
+01:10:09 [vite-plugin-svelte] src/App.svelte:5290:2 Unused CSS selector ".license-banner-text strong"
+https://svelte.dev/e/css_unused_selector
+5288:   .ok-text { color: var(--success) !important; }
+5289:   .license-banner { background: var(--warn-dim); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); color: var(--warn); }
+5290:   .license-banner-text strong { color: var(--warn); }
+                                   ^
+5291: 
+5292:   /* 计划卡 */
+01:10:09 [vite-plugin-svelte] src/App.svelte:5331:4 Unused CSS selector ".p-status.run .dot"
+https://svelte.dev/e/css_unused_selector
+5329:   /* reduced-motion 兜底 (P0 动效红线) */
+5330:   @media (prefers-reduced-motion: reduce) {
+5331:     .p-status.run .dot, .p-flow-h .live .dot, .status-dot.kind-working, .dot.kind-working {
+                            ^
+5332:       animation: none !important;
+5333:     }
+01:10:09 [vite-plugin-svelte] src/App.svelte:5331:24 Unused CSS selector ".p-flow-h .live .dot"
+https://svelte.dev/e/css_unused_selector
+5329:   /* reduced-motion 兜底 (P0 动效红线) */
+5330:   @media (prefers-reduced-motion: reduce) {
+5331:     .p-status.run .dot, .p-flow-h .live .dot, .status-dot.kind-working, .dot.kind-working {
+                                                  ^
+5332:       animation: none !important;
+5333:     }
+[32m✓[39m 120 modules transformed.
+rendering chunks...
+computing gzip size...
+[2mdist/[22m[32mindex.html                 [39m[1m[2m  0.47 kB[22m[1m[22m[2m │ gzip:  0.32 kB[22m
+[2mdist/[22m[32massets/logo-CZi96U90.png   [39m[1m[2m 83.13 kB[22m[1m[22m
+[2mdist/[22m[35massets/index-J5sSdLp6.css  [39m[1m[2m 59.74 kB[22m[1m[22m[2m │ gzip: 10.15 kB[22m
+[2mdist/[22m[36massets/index-DQ-hikxG.js   [39m[1m[2m221.11 kB[22m[1m[22m[2m │ gzip: 70.40 kB[22m
+[32m✓ built in 4.08s[39m
+   Compiling wechat-ai-bot v5.8.6 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+warning: unused import: `std::ffi::c_void`
+ --> src\engine_trigger.rs:6:5
+  |
+6 | use std::ffi::c_void;
+  |     ^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Write`
+  --> src\tsf_client.rs:22:21
+   |
+22 | use std::io::{Read, Write};
+   |                     ^^^^^
+
+warning: unused import: `SetForegroundWindow`
+  --> src\capture.rs:17:40
+   |
+17 |     GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
+   |                                        ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::ffi::OsStr`
+  --> src\input.rs:10:5
+   |
+10 | use std::ffi::OsStr;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `std::os::windows::ffi::OsStrExt`
+  --> src\input.rs:11:5
+   |
+11 | use std::os::windows::ffi::OsStrExt;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `keybd_event`
+  --> src\input.rs:14:5
+   |
+14 |     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN,...
+   |     ^^^^^^^^^^^
+
+warning: unused imports: `BITMAPINFOHEADER`, `DIB_RGB_COLORS`, and `DeleteObject`
+  --> src\input.rs:34:5
+   |
+34 |     BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject,
+   |     ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^
+
+warning: unused imports: `ColorType`, `ImageFormat`, and `ImageReader`
+  --> src\input.rs:37:13
+   |
+37 | use image::{ImageReader, ImageFormat, ColorType};
+   |             ^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused imports: `Error` and `Ref`
+ --> src\ole_dragdrop.rs:9:71
+  |
+9 | use windows::core::{IUnknown, IUnknownImpl, IUnknown_Vtbl, Interface, Ref, HRESULT, Error};
+  |                                                                       ^^^           ^^^^^
+
+warning: unused import: `HANDLE`
+  --> src\ole_dragdrop.rs:10:62
+   |
+10 | use windows::Win32::Foundation::{HWND, HGLOBAL, POINT, RECT, HANDLE, BOOL};
+   |                                                              ^^^^^^
+
+warning: unused import: `IAdviseSink`
+  --> src\ole_dragdrop.rs:13:38
+   |
+13 |     TYMED_HGLOBAL, DVASPECT_CONTENT, IAdviseSink,
+   |                                      ^^^^^^^^^^^
+
+warning: unused import: `OleUninitialize`
+  --> src\ole_dragdrop.rs:16:32
+   |
+16 |     DoDragDrop, OleInitialize, OleUninitialize, DROPEFFECT_COPY, DROPEFFECT_NONE,
+   |                                ^^^^^^^^^^^^^^^
+
+warning: unused import: `OptionalExtension`
+  --> src\kb_embedding.rs:12:36
+   |
+12 | use rusqlite::{params, Connection, OptionalExtension};
+   |                                    ^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::collections::HashSet`
+  --> src\kb_embedding.rs:14:5
+   |
+14 | use std::collections::HashSet;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+  --> src\main_loop.rs:10:5
+   |
+10 | use std::time::Duration;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `KbMatchResult`
+  --> src\reply_pipeline.rs:21:45
+   |
+21 | use crate::kb_matcher::{KbEntry, KbMatcher, KbMatchResult};
+   |                                             ^^^^^^^^^^^^^
+
+warning: unused import: `Duration`
+  --> src\roi_cache.rs:15:17
+   |
+15 | use std::time::{Duration, SystemTime, UNIX_EPOCH};
+   |                 ^^^^^^^^
+
+warning: unused import: `IsWindowVisible`
+  --> src\watcher.rs:19:25
+   |
+19 |     IsIconic, IsWindow, IsWindowVisible,
+   |                         ^^^^^^^^^^^^^^^
+
+warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:777:60
+    |
+777 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+    |                                                            ^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:777:17
+    |
+777 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+    |                 ^^^^
+
+warning: unused import: `Read`
+  --> src\tsf_client.rs:22:15
+   |
+22 | use std::io::{Read, Write};
+   |               ^^^^
+
+warning: unused import: `IUnknownImpl`
+ --> src\ole_dragdrop.rs:9:31
+  |
+9 | use windows::core::{IUnknown, IUnknownImpl, IUnknown_Vtbl, Interface, Ref, HRESULT, Error};
+  |                               ^^^^^^^^^^^^
+
+warning: unused variable: `e`
+   --> src\ai.rs:829:13
+    |
+829 |         Err(e) => {
+    |             ^ help: if this is intentional, prefix it with an underscore: `_e`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `has_any_creds`
+   --> src\auth.rs:384:24
+    |
+384 |         let (auth_url, has_any_creds) = {
+    |                        ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_any_creds`
+
+warning: variable `count` is assigned to, but never used
+   --> src\image_detect.rs:125:17
+    |
+125 |             let mut count = 0i32;
+    |                 ^^^^^^^^^
+    |
+    = note: consider using `_count` instead
+
+warning: value assigned to `count` is never read
+   --> src\image_detect.rs:127:17
+    |
+127 |                 count += 1;
+    |                 ^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src\ime_register.rs:162:13
+    |
+162 |         let mut val = wide(&dll.to_string_lossy());
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `name`
+  --> src\context.rs:50:26
+   |
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |                          ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unused variable: `w`
+  --> src\cropper.rs:32:10
+   |
+32 |     let (w, h) = src.dimensions();
+   |          ^ help: if this is intentional, prefix it with an underscore: `_w`
+
+warning: unused variable: `h`
+  --> src\cropper.rs:32:13
+   |
+32 |     let (w, h) = src.dimensions();
+   |             ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unused variable: `handle`
+  --> src\input.rs:78:13
+   |
+78 |         let handle = HANDLE(hmem.0);
+   |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_handle`
+
+warning: unused variable: `cx`
+   --> src\ole_dragdrop.rs:418:13
+    |
+418 |         let cx = (rect.left + rect.right) / 2;
+    |             ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: unused variable: `cy`
+   --> src\ole_dragdrop.rs:419:13
+    |
+419 |         let cy = (rect.top + rect.bottom) * 3 / 4;
+    |             ^^ help: if this is intentional, prefix it with an underscore: `_cy`
+
+warning: value assigned to `stg` is never read
+   --> src\ole_dragdrop.rs:709:23
+    |
+709 |         let mut stg = STGMEDIUM::default();
+    |                       ^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+719 |                 Ok(s) => { stg = s; Some(stg) }
+    |                            ------- `stg` is overwritten here before the previous value is read
+
+warning: unused variable: `v`
+   --> src\pipeline.rs:117:14
+    |
+117 |         let (v, x, y) = pt;
+    |              ^ help: if this is intentional, prefix it with an underscore: `_v`
+
+warning: unused variable: `new_count`
+   --> src\reply_pipeline.rs:494:17
+    |
+494 |             let new_count = new_lines.len();
+    |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_count`
+
+warning: unused variable: `h`
+   --> src\unread_jumper.rs:302:37
+    |
+302 | fn gray_as_rgb(gray: &[u8], w: i32, h: i32, rx: i32, ry: i32, rw: i32, rh: i32) -> RgbImage {
+    |                                     ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unnecessary `unsafe` block
+   --> src\core_trigger.rs:314:29
+    |
+292 |     unsafe {
+    |     ------ because it's nested under this `unsafe` block
+...
+314 |             let pid = match unsafe { ctl2.GetProcessId() } {
+    |                             ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `cls_name`
+   --> src\watcher.rs:119:13
+    |
+119 |         let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+    |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cls_name`
+
+warning: value assigned to `cap` is never read
+    --> src\watcher.rs:1775:29
+     |
+1775 | ...                   cap = recapped;
+     |                       ^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `cap` is never read
+    --> src\watcher.rs:1781:29
+     |
+1781 | ...                   cap = recapped;
+     |                       ^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: variable `fallback_x` is assigned to, but never used
+   --> src\taskbar_actuator.rs:581:9
+    |
+581 |     let mut fallback_x = 0usize;
+    |         ^^^^^^^^^^^^^^
+    |
+    = note: consider using `_fallback_x` instead
+
+warning: variable `fallback_y` is assigned to, but never used
+   --> src\taskbar_actuator.rs:582:9
+    |
+582 |     let mut fallback_y = 0usize;
+    |         ^^^^^^^^^^^^^^
+    |
+    = note: consider using `_fallback_y` instead
+
+warning: value assigned to `fallback_x` is never read
+   --> src\taskbar_actuator.rs:640:17
+    |
+640 |                 fallback_x = cx;
+    |                 ^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: value assigned to `fallback_y` is never read
+   --> src\taskbar_actuator.rs:641:17
+    |
+641 |                 fallback_y = cy;
+    |                 ^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: method `get_by_id` is never used
+   --> src\ai.rs:197:12
+    |
+186 | impl PersonaStore {
+    | ----------------- method in this implementation
+...
+197 |     pub fn get_by_id(&self, id: &str) -> Option<&PersonaPreset> {
+    |            ^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `user` and `account` are never read
+   --> src\auth.rs:236:5
+    |
+229 | struct LoginResp {
+    |        --------- fields in this struct
+...
+236 |     user: Option<LoginUser>,
+    |     ^^^^
+237 |     #[serde(default)]
+238 |     account: Option<Value>,
+    |     ^^^^^^^
+    |
+    = note: `LoginResp` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `id` and `phone` are never read
+   --> src\auth.rs:243:5
+    |
+242 | struct LoginUser {
+    |        --------- fields in this struct
+243 |     id: i64,
+    |     ^^
+244 |     #[serde(default)]
+245 |     phone: Option<String>,
+    |     ^^^^^
+    |
+    = note: `LoginUser` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `write_field_to_config_int` is never used
+   --> src\auth.rs:755:4
+    |
+755 | fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type alias `EngineGetLastPeak` is never used
+  --> src\engine_trigger.rs:27:6
+   |
+27 | type EngineGetLastPeak = unsafe extern "C" fn() -> f32;
+   |      ^^^^^^^^^^^^^^^^^
+
+warning: function `chat_id_from_filename` is never used
+  --> src\context.rs:50:4
+   |
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `clear` and `list_chats` are never used
+   --> src\context.rs:134:12
+    |
+ 57 | impl ContextStore {
+    | ----------------- methods in this implementation
+...
+134 |     pub fn clear(&self, chat_id: &str) {
+    |            ^^^^^
+...
+143 |     pub fn list_chats(&self) -> Vec<String> {
+    |            ^^^^^^^^^^
+
+warning: constant `RESIZE_SCALE` is never used
+  --> src\cropper.rs:15:11
+   |
+15 | pub const RESIZE_SCALE: f64 = 0.8;
+   |           ^^^^^^^^^^^^
+
+warning: function `crop_and_resize` is never used
+  --> src\cropper.rs:25:8
+   |
+25 | pub fn crop_and_resize(
+   |        ^^^^^^^^^^^^^^^
+
+warning: function `uuid_like` is never used
+  --> src\cropper.rs:68:4
+   |
+68 | fn uuid_like() -> String {
+   |    ^^^^^^^^^
+
+warning: function `ensure_in_foreground` is never used
+  --> src\foreground.rs:36:8
+   |
+36 | pub fn ensure_in_foreground(hwnd: HWND) -> bool {
+   |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `id`, `source`, and `created_at` are never read
+  --> src\history_store.rs:30:9
+   |
+29 | pub struct HistoryItem {
+   |            ----------- fields in this struct
+30 |     pub id: i64,
+   |         ^^
+...
+33 |     pub source: String,
+   |         ^^^^^^
+34 |     pub created_at: String,
+   |         ^^^^^^^^^^
+   |
+   = note: `HistoryItem` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `recent` is never used
+   --> src\history_store.rs:376:12
+    |
+ 42 | impl HistoryStore {
+    | ----------------- method in this implementation
+...
+376 |     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
+    |            ^^^^^^
+
+warning: function `set_clipboard_text` is never used
+  --> src\input.rs:63:8
+   |
+63 | pub fn set_clipboard_text(text: &str, hwnd: HWND) -> Result<(), String> {
+   |        ^^^^^^^^^^^^^^^^^^
+
+warning: function `paste_and_send` is never used
+   --> src\input.rs:349:8
+    |
+349 | pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^
+
+warning: function `set_clipboard_bitmap` is never used
+   --> src\input.rs:472:8
+    |
+472 | pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `MOUSEEVENTF_MOVE` is never used
+   --> src\input.rs:807:7
+    |
+807 | const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `MOUSEEVENTF_ABSOLUTE` is never used
+   --> src\input.rs:808:7
+    |
+808 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+    |       ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `remove` is never used
+   --> src\kb_embedding.rs:262:8
+    |
+262 | pub fn remove(source_ref: &str) {
+    |        ^^^^^^
+
+warning: function `cloud_snap` is never used
+   --> src\limits.rs:203:8
+    |
+203 | pub fn cloud_snap() -> Option<serde_json::Value> {
+    |        ^^^^^^^^^^
+
+warning: function `reply_warn` is never used
+   --> src\limits.rs:323:8
+    |
+323 | pub fn reply_warn() -> bool {
+    |        ^^^^^^^^^^
+
+warning: function `block_ack_done` is never used
+   --> src\limits.rs:351:8
+    |
+351 | pub fn block_ack_done() -> bool {
+    |        ^^^^^^^^^^^^^^
+
+warning: function `load_voice_icon_template` is never used
+  --> src\main_loop.rs:15:4
+   |
+15 | fn load_voice_icon_template() -> Option<image::GrayImage> {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `media_get` is never used
+   --> src\media.rs:547:8
+    |
+547 | pub fn media_get(source_ref: &str) -> Option<MediaItem> {
+    |        ^^^^^^^^^
+
+warning: function `find_voice_icon` is never used
+  --> src\pipeline.rs:10:8
+   |
+10 | pub fn find_voice_icon(template: &GrayImage, full_img: &GrayImage) -> Option<(i32, i32)> {
+   |        ^^^^^^^^^^^^^^^
+
+warning: constant `MIN_SAMPLES` is never used
+  --> src\pipeline.rs:68:11
+   |
+68 |     const MIN_SAMPLES: usize = 2; // 1 个点算 noise
+   |           ^^^^^^^^^^^
+
+warning: constant `BLOCK_H` is never used
+   --> src\pipeline.rs:224:11
+    |
+224 |     const BLOCK_H: u32 = 36;        // 每块高度 (一行气泡高度)
+    |           ^^^^^^^
+
+warning: constant `MAX_SCAN_UP` is never used
+   --> src\pipeline.rs:233:11
+    |
+233 |     const MAX_SCAN_UP: u32 = 280;
+    |           ^^^^^^^^^^^
+
+warning: fields `kb_matcher` and `kb_ctx_builder` are never read
+   --> src\reply_pipeline.rs:196:5
+    |
+195 | pub struct ReplyPipeline {
+    |            ------------- fields in this struct
+196 |     kb_matcher: KbMatcher,
+    |     ^^^^^^^^^^
+197 |     kb_ctx_builder: KbContextBuilder,
+    |     ^^^^^^^^^^^^^^
+
+warning: associated items `set_whitelist` and `from_whitelist` are never used
+   --> src\reply_pipeline.rs:232:12
+    |
+217 | impl ReplyPipeline {
+    | ------------------ associated items in this implementation
+...
+232 |     pub fn set_whitelist(&mut self, list: Vec<AutoReplyEntry>) {
+    |            ^^^^^^^^^^^^^
+...
+266 |     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
+    |            ^^^^^^^^^^^^^^
+
+warning: method `invalidate` is never used
+  --> src\roi_cache.rs:73:12
+   |
+38 | impl RoiCache {
+   | ------------- method in this implementation
+...
+73 |     pub fn invalidate(&self) {
+   |            ^^^^^^^^^^
+
+warning: fields `rect`, `input_box_bottom_y`, `contacts_radius`, `window_w`, `window_h`, and `confidence` are never read
+  --> src\roi_detector.rs:74:9
+   |
+73 | pub struct RoiInfo {
+   |            ------- fields in this struct
+74 |     pub rect: (i32, i32, i32, i32),
+   |         ^^^^
+...
+79 |     pub input_box_bottom_y: i32,
+   |         ^^^^^^^^^^^^^^^^^^
+80 |     /// 历史字段 (不再使用, 保留兼容)
+81 |     pub contacts_radius: f64,
+   |         ^^^^^^^^^^^^^^^
+82 |     pub window_w: i32,
+   |         ^^^^^^^^
+83 |     pub window_h: i32,
+   |         ^^^^^^^^
+84 |     pub confidence: f64,
+   |         ^^^^^^^^^^
+   |
+   = note: `RoiInfo` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `install_here` is never used
+   --> src\crashlog.rs:213:8
+    |
+213 | pub fn install_here() {
+    |        ^^^^^^^^^^^^
+
+warning: function `begin_run_here` is never used
+   --> src\crashlog.rs:217:8
+    |
+217 | pub fn begin_run_here() -> Option<String> {
+    |        ^^^^^^^^^^^^^^
+
+warning: function `surface_previous_here` is never used
+   --> src\crashlog.rs:221:8
+    |
+221 | pub fn surface_previous_here() -> Option<String> {
+    |        ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `record_dedup_skip` is never used
+   --> src\stats.rs:157:8
+    |
+157 | pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dedup_skips += 1; }
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: methods `history_snapshot` and `clear_history` are never used
+   --> src\status.rs:155:12
+    |
+ 95 | impl StatusBus {
+    | -------------- methods in this implementation
+...
+155 |     pub fn history_snapshot(&self) -> Vec<BotStatusEvent> {
+    |            ^^^^^^^^^^^^^^^^
+...
+160 |     pub fn clear_history(&self) {
+    |            ^^^^^^^^^^^^^
+
+warning: function `now_unix` is never used
+   --> src\status.rs:165:4
+    |
+165 | fn now_unix() -> i64 {
+    |    ^^^^^^^^
+
+warning: enum `TriggerMode` is never used
+  --> src\trigger.rs:13:10
+   |
+13 | pub enum TriggerMode {
+   |          ^^^^^^^^^^^
+
+warning: constant `MODE` is never used
+  --> src\trigger.rs:21:11
+   |
+21 | pub const MODE: TriggerMode = TriggerMode::MessagePeak;
+   |           ^^^^
+
+warning: function `start_new_version` is never used
+   --> src\updater.rs:286:8
+    |
+286 | pub fn start_new_version(exe_path: &str) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `http_client` is never used
+  --> src\vision.rs:32:4
+   |
+32 | fn http_client() -> reqwest::blocking::Client {
+   |    ^^^^^^^^^^^
+
+warning: fields `weixin_pids` and `meter` are never read
+  --> src\core_trigger.rs:66:5
+   |
+64 | struct TriggerState {
+   |        ------------ fields in this struct
+65 |     stop: Arc<AtomicBool>,
+66 |     weixin_pids: Arc<Mutex<HashSet<u32>>>,
+   |     ^^^^^^^^^^^
+67 |     meter: Arc<Mutex<Option<SendMeter>>>,
+   |     ^^^^^
+
+warning: constant `WECHAT_CLASS_QT` is never used
+  --> src\watcher.rs:26:7
+   |
+26 | const WECHAT_CLASS_QT: &str = "Qt51514QWindowIcon";
+   |       ^^^^^^^^^^^^^^^
+
+warning: constant `WECHAT_CLASS_OLD` is never used
+  --> src\watcher.rs:28:7
+   |
+28 | const WECHAT_CLASS_OLD: &str = "WeChatMainWndForPC";
+   |       ^^^^^^^^^^^^^^^^
+
+warning: fields `last_peer_latest` and `last_error` are never read
+  --> src\watcher.rs:44:5
+   |
+42 | pub struct WatcherState {
+   |            ------------ fields in this struct
+43 |     /// 上次对方最新一条 (防抖, 对标 alpha9 _lastPeerLatest L52)
+44 |     last_peer_latest: Mutex<String>,
+   |     ^^^^^^^^^^^^^^^^
+...
+52 |     pub last_error: Mutex<String>,
+   |         ^^^^^^^^^^
+
+warning: method `set_error` is never used
+  --> src\watcher.rs:91:12
+   |
+77 | impl WatcherState {
+   | ----------------- method in this implementation
+...
+91 |     pub fn set_error(&self, e: String) {
+   |            ^^^^^^^^^
+
+warning: field `0` is never read
+   --> src\watcher.rs:189:14
+    |
+189 |     LoggedIn(HWND),
+    |     -------- ^^^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+189 -     LoggedIn(HWND),
+189 +     LoggedIn(()),
+    |
+
+warning: function `read_config_bool` is never used
+    --> src\watcher.rs:2321:4
+     |
+2321 | fn read_config_bool(key: &str) -> Option<bool> {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: constant `CLICK_DELAY_MS` is never used
+  --> src\taskbar_actuator.rs:52:7
+   |
+52 | const CLICK_DELAY_MS: u64 = 100;
+   |       ^^^^^^^^^^^^^^
+
+warning: function `tpl_path` is never used
+  --> src\taskbar_actuator.rs:95:4
+   |
+95 | fn tpl_path(name: &str) -> PathBuf {
+   |    ^^^^^^^^
+
+warning: enum `ClickResult` is never used
+   --> src\taskbar_actuator.rs:143:10
+    |
+143 | pub enum ClickResult {
+    |          ^^^^^^^^^^^
+
+warning: function `click_wechat_taskbar_icon` is never used
+   --> src\taskbar_actuator.rs:651:8
+    |
+651 | pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type alias `InjectTextFn` is never used
+  --> src\ime.rs:14:6
+   |
+14 | type InjectTextFn = unsafe extern "C" fn(*const u16, u32) -> i32;
+   |      ^^^^^^^^^^^^
+
+warning: type alias `GetVersionFn` is never used
+  --> src\ime.rs:15:6
+   |
+15 | type GetVersionFn = unsafe extern "C" fn() -> *const i8;
+   |      ^^^^^^^^^^^^
+
+warning: struct `ImeHandle` is never constructed
+  --> src\ime.rs:17:8
+   |
+17 | struct ImeHandle {
+   |        ^^^^^^^^^
+
+warning: static `IME` is never used
+  --> src\ime.rs:23:8
+   |
+23 | static IME: OnceLock<Result<ImeHandle, String>> = OnceLock::new();
+   |        ^^^
+
+warning: function `load_ime` is never used
+  --> src\ime.rs:29:4
+   |
+29 | fn load_ime() -> Result<&'static ImeHandle, &'static str> {
+   |    ^^^^^^^^
+
+warning: function `inject_text_via_ime` is never used
+  --> src\ime.rs:70:8
+   |
+70 | pub fn inject_text_via_ime(text: &str) -> bool {
+   |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `lookup_auto_reply` is never used
+  --> src\whitelist.rs:97:8
+   |
+97 | pub fn lookup_auto_reply(chat_title: &str) -> (bool, String) {
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: function `get_persona` is never used
+   --> src\whitelist.rs:114:8
+    |
+114 | pub fn get_persona() -> String {
+    |        ^^^^^^^^^^^
+
+warning: function `wl_save_entries` is never used
+   --> src\whitelist.rs:185:8
+    |
+185 | pub fn wl_save_entries(path: String, entries: Vec<AutoReplyEntry>) -> Result<(), String> {
+    |        ^^^^^^^^^^^^^^^
+
+warning: unused `BOOL` that must be used
+  --> src\capture.rs:82:13
+   |
+82 |             DeleteObject(bitmap);
+   |             ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+   |
+82 |             let _ = DeleteObject(bitmap);
+   |             +++++++
+
+warning: unused `BOOL` that must be used
+  --> src\capture.rs:83:13
+   |
+83 |             DeleteDC(mem_dc);
+   |             ^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+83 |             let _ = DeleteDC(mem_dc);
+   |             +++++++
+
+warning: unused `BOOL` that must be used
+   --> src\capture.rs:117:9
+    |
+117 |         DeleteObject(bitmap);
+    |         ^^^^^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+117 |         let _ = DeleteObject(bitmap);
+    |         +++++++
+
+warning: unused `BOOL` that must be used
+   --> src\capture.rs:118:9
+    |
+118 |         DeleteDC(mem_dc);
+    |         ^^^^^^^^^^^^^^^^
+    |
+help: use `let _ = ...` to ignore the resulting value
+    |
+118 |         let _ = DeleteDC(mem_dc);
+    |         +++++++
+
+warning: `wechat-ai-bot` (lib) generated 111 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 31 suggestions)
+    Finished `release` profile [optimized] target(s) in 17m 51s
+       Built application at: D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\wechat-ai-bot.exe
+        Info Patching D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\wechat-ai-bot.exe with bundle type information: nsis
+        Info Target: x64
+     Running makensis to produce D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\微客AI助手_5.8.6_x64-setup.exe
+    Finished 1 bundle at:
+        D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\微客AI助手_5.8.6_x64-setup.exe
+
