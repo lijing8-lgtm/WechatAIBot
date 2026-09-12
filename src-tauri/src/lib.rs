@@ -60,6 +60,7 @@ mod ime;
 pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
+mod legacy_cleanup; // v5.8.4 (老板 9/12): 清历史残留快捷方式 + 托盘图标任务栏常显
 #[cfg(test)]
 mod regression_tests; // v5.6.1 P0-2 (目标模式): mock 回归链路, scripts/run-tests.ps1 闸门
 mod soak; // v5.6.1 P0-3 (老板目标模式): 测试挂机模式 (WEIKEAI_SOAK=1 门, 生产零影响)
@@ -476,13 +477,15 @@ fn persona_set_active(id: String) -> Result<String, String> {
 }
 
 /// v3.1 老板 8/28 拍"完整全部执行并检验": 用户自定义人设保存
-#[tauri::command]
+/// v5.8.4: 改 async — 走线程池 (写盘 + 抢 AI 状态锁, 不再占界面线程)
+#[tauri::command(async)]
 fn persona_save_custom(preset: ai::PersonaPreset) -> Result<ai::PersonaPreset, String> {
     ai::AI_CLIENT.save_custom_persona(preset)
 }
 
 /// v3.1 老板 8/28 拍"完整全部执行并检验": 删除用户自定义人设
-#[tauri::command]
+/// v5.8.4: 改 async — 走线程池
+#[tauri::command(async)]
 fn persona_delete_custom(id: String) -> Result<(), String> {
     // A17: 套包镜像人设随包文件管理, 禁止从人设页删除
     if id.starts_with("pack_") {
@@ -595,10 +598,12 @@ fn kb_manual_remove(q: String) -> Result<usize, String> {
 }
 
 // A13(老板 9/2 拍板 A): 行业 KB 套包命令 (前端契约: apply→number, unload→null, list→PackMeta[], active→string|null)
-#[tauri::command]
+// v5.8.4: 改 async — 这条要读写套包/persona 多个 JSON 文件, 不能占界面线程
+#[tauri::command(async)]
 fn kb_pack_apply(industry: String) -> Result<usize, String> { kb_pack::apply(industry) }
 
-#[tauri::command]
+// v5.8.4: 改 async — 写盘
+#[tauri::command(async)]
 fn kb_pack_unload() -> Result<(), String> { kb_pack::unload() }
 
 #[tauri::command]
@@ -671,17 +676,18 @@ fn kb_pack_entry_delete(industry: String, q: String) -> Result<usize, String> {
 }
 
 // A19(老板 9/3 拍板 方案卡模型): 人设是方案的属性 — 换风格/恢复默认/通用方案人设/状态查询
-#[tauri::command]
+// v5.8.4: 三条人设命令全改 async — 都写 persona.json/pack_state.json, 不再占界面线程
+#[tauri::command(async)]
 fn kb_pack_set_persona(industry: String, preset_id: String) -> Result<(), String> {
     kb_pack::set_persona(industry, preset_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn kb_pack_reset_persona(industry: String) -> Result<(), String> {
     kb_pack::reset_persona(industry)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn kb_pack_set_generic_persona(preset_id: String) -> Result<(), String> {
     kb_pack::set_generic_persona(preset_id)
 }
@@ -771,7 +777,8 @@ fn open_feedback_mailto(app: tauri::AppHandle) -> Result<(), String> {
     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
 }
 
-#[tauri::command]
+// v5.8.4: 改 async — 走线程池, 不再占界面线程 (这条含读盘兜底)
+#[tauri::command(async)]
 fn wl_get() -> Vec<String> {
     // v5.2.1 兜底: 拿到空时自动从 data/whitelist.json 加载 (防 setup 线程时序竞争)
     let cur = whitelist::get_whitelist();
@@ -785,7 +792,10 @@ fn wl_get() -> Vec<String> {
     cur
 }
 
-#[tauri::command]
+// v5.8.4 (老板 9/12 报"改人设/白名单时软件卡死"): 这条命令改 async。
+//   根因: 默认 #[tauri::command] 走 Tauri 的 body_blocking, 在 IPC 回调里**同线程直接调用**
+//   → 占住界面线程 (窗口停止泵消息 = 白屏卡死)。这条命令要写盘 + 抢 PIPELINE 锁, 必须挪出界面线程。
+#[tauri::command(async)]
 fn wl_save(list: Vec<String>) -> Result<String, String> {
     let path = screenshot::data_path("whitelist.json");
     let p = path.to_string_lossy().to_string();
@@ -809,8 +819,23 @@ fn wl_save(list: Vec<String>) -> Result<String, String> {
                     persona: e.persona,
                 })
                 .collect();
-        crate::main_loop::PIPELINE.lock().set_whitelist(entries);
-        crate::runtime_log::info("[wl_save] 白名单已热重载到 PIPELINE");
+        // v5.8.4 (老板 9/12 "改设置软件卡死"根因): 这里**绝不能**用无超时的 .lock()。
+        //   PIPELINE 被 process_once 整轮攥着 (main_loop.rs:156 → handle_new_message),
+        //   而一轮回复含截图/OCR/AI/发送 + 键鼠空闲闸, 最长 3 分钟。
+        //   旧写法 .lock() 会死等 → 保存动作被挂住 (界面同步命令 = 窗口卡死)。
+        //   现在只等 200ms: 拿不到就跳过这次缓存刷新 —— 名单已写盘且模块级 WHITELIST 已生效,
+        //   reply_pipeline 缓存的那份下一次开轮时会自己从模块读, 不影响"保存即生效"。
+        match crate::main_loop::PIPELINE.try_lock_for(std::time::Duration::from_millis(200)) {
+            Some(mut pipe) => {
+                pipe.set_whitelist(entries);
+                crate::runtime_log::warn("[wl_save] 白名单已热重载到 PIPELINE");
+            }
+            None => {
+                crate::runtime_log::warn(
+                    "[wl_save] 回复轮进行中, 跳过本次 PIPELINE 缓存刷新 (名单已写盘 + 模块级已生效, 下一轮自动读到)",
+                );
+            }
+        }
     }
     Ok(p)
 }
@@ -818,12 +843,14 @@ fn wl_save(list: Vec<String>) -> Result<String, String> {
 // = P12-A/B (老板 8/30 18:59 拍板 A+B+C): 业务规则 commands =
 //   数据结构对齐前端 App.svelte 里 localStorage 的 rules (keyword + strict_whitelist + time_window)
 //   修复: 后端 reply_pipeline 步骤 0.6 直接读 RULES 内存, 命中关键词跳过 LLM 节省 token
-#[tauri::command]
+// v5.8.4: 改 async — 走线程池 (读盘 + 热重载内存)
+#[tauri::command(async)]
 fn rules_get() -> rules::RulesConfig {
     rules::rules_get()
 }
 
-#[tauri::command]
+// v5.8.4: 改 async — 走线程池 (写盘 + 热重载内存)
+#[tauri::command(async)]
 fn rules_save(rules_cfg: rules::RulesConfig) -> Result<String, String> {
     let path = screenshot::data_path("rules.json");
     let p = path.to_string_lossy().to_string();
@@ -2132,6 +2159,11 @@ pub fn run() {
             //   旧版由前端手动点按钮触发, v5.2 极简砍了按钮 → 必须后端自动
             std::thread::spawn(|| {
                 eprintln!("[init] v5.2.1 后台初始化开始");
+
+                // v5.8.4 (老板 9/12 "任务栏图标不对"+历史残留快捷方式): 一次性维护
+                //   清掉指向旧安装位/诊断位/测试位的开始菜单快捷方式 + 托盘图标提为任务栏常显
+                //   放在后台线程第一件事, 不挡启动; 幂等; 失败只记 WARN
+                crate::legacy_cleanup::run_once();
 
                 // v5.4.4 (老板 8/29 14:10+ 铁令): 删除"启动后 6s 自动 row1 click"调试代码
                 //   无新消息也点击微信窗口会把微信弹到前台 (违反"没有新消息触发不允许激活微信")
