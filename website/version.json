@@ -1,7 +1,7 @@
 {
-    "version": "5.8.2",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.2-setup.zip",
-    "sha256": "1e8abb91277eefac5714779b8ad58a23cef56ac9360f2d66ea10ce1639b03b89",
-    "changelog": "v5.8.2 更新：修复回复时可能影响电脑上其他软件运行的问题，机器人只在回复微信的那一刻短暂接管输入、回复完立即恢复你自己的输入法；修复同一条客户消息被重复回复的问题，一个提问只回一次；语音消息回复更准确。",
+    "version": "5.8.3",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.3-setup.zip",
+    "sha256": "e8c34a139d60ff3725d0bf53de7740ce18c5f2d61b8e1f8e0c001c2c55a1c560",
+    "changelog": "v5.8.3 更新：修复个别情况下收到新消息不回复的问题（现在同一条消息只回一次，新消息一定会回）；回复改为内置输入法通道发送，更贴近真人打字；修复回复时可能影响电脑上其他软件运行的问题。",
     "mandatory": false
 }

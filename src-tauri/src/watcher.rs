@@ -60,6 +60,10 @@ pub struct WatcherState {
     ///   被回答两遍, 第二遍还命中 KB 缓存 → 回声闸换说法未果 → 放行复读)。
     ///   这里按"客户消息身份"去重 (归一化文本, 180s 窗)。
     answered_inbound: Mutex<std::collections::HashMap<i64, ChatAnswered>>,
+    /// v5.8.3 (老板 9/12 "发信息了没回复" 复盘): 上次**真的回复那一刻**的消息区画面哈希 (按窗口)。
+    ///   画面逐字节没变 = 没有新消息 → 直接跳过 (不烧 OCR 也不重复回答);
+    ///   与"按客户文字去重"相比, 这条不会吞掉内容相同但确实是新发来的消息。
+    last_replied_frame: Mutex<std::collections::HashMap<i64, (String, std::time::Instant)>>,
 }
 
 /// v5.8.1: 单个微信窗口的"已回复客户消息"账本
@@ -81,6 +85,7 @@ impl WatcherState {
             last_error: Mutex::new(String::new()),
             voice_done: Mutex::new(std::collections::HashMap::new()),
             answered_inbound: Mutex::new(std::collections::HashMap::new()),
+            last_replied_frame: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -589,7 +594,8 @@ fn is_timestamp_like(t: &str) -> bool {
         || (t.starts_with('周') && t.chars().count() <= 3)
 }
 
-/// v5.8.1: 归一化客户消息文本 (去空白 + 去标点) — 去重比对用, 避免 OCR 标点抖动漏判
+/// v5.8.1: 归一化客户消息文本 (去空白 + 去标点) — 去重比对用 (v5.8.3 起仅供单测/复用)
+#[allow(dead_code)]
 fn normalize_inbound(t: &str) -> String {
     t.chars()
         .filter(|c| {
@@ -602,7 +608,9 @@ fn normalize_inbound(t: &str) -> String {
         .collect()
 }
 
-/// v5.8.1: 这条客户消息在 window 内是否已经回复过 (纯函数, 可单测)
+/// v5.8.1: 这条客户消息在 window 内是否已经回复过 (纯函数, 可单测; v5.8.3 起生产链路改用画面哈希判定,
+///   本函数保留给单测/后续复用)
+#[allow(dead_code)]
 ///   太短 (<2 字) 不判 — "在" / "好" 这类容易被不同轮次正常重复使用
 fn inbound_already_answered(
     prev: &[(String, std::time::Instant)],
@@ -913,6 +921,27 @@ fn process_one_round(
     ));
     // 老板 8/28 07:12+ E3: 正在识别对方消息 (chat 此刻还未取到, 先空)
     STATUS.publish(BotStage::ScreenReading, "", "正在识别对方消息...");
+    // v5.8.3 (老板 9/12 "发信息了没回复" 复盘): **画面没变 = 没有新消息 → 直接跳过, 连 OCR 都不做**。
+    //   9/12 14:11~14:13 铁证: 提示音触发器每 ~13s 空跑一轮, 每轮照做 3 次截图 + 3 次 OCR
+    //   (画面逐字节没变), 白烧 CPU 还让人以为"卡死/没反应"。
+    //   判据: 消息 ROI 像素 md5 与"上次真的回复那一刻"一致 (ROI 已排除输入框/时间戳等自变区域),
+    //   600s 内有效; 一旦来了新消息 → 画面变 → 哈希变 → 照常走完整链路 (不会吞新消息)。
+    let frame_hash = format!("{:x}", md5::compute(&roi_bgr));
+    if let Some((prev_hash, when)) = WATCHER
+        .last_replied_frame
+        .lock()
+        .unwrap()
+        .get(&(hwnd.0 as i64))
+        .cloned()
+    {
+        if prev_hash == frame_hash && when.elapsed() < std::time::Duration::from_secs(600) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] v5.8.3 画面与上次回复时逐像素一致 (无新消息) → 跳过本轮, 省掉本次 OCR ({}s 前回过)",
+                when.elapsed().as_secs()
+            ));
+            return Err("画面未变化 (无新消息), 跳过".to_string());
+        }
+    }
     let mut blocks = crate::ocr::ocr_run(&roi_bgr, roi_w, ocr_h)?;
     // 把 ROI 内坐标转回窗口内坐标 (x: roi.left 起)
     // P8: y 需**分段还原** — 裁图时跳过了中间历史消息段:
@@ -1819,44 +1848,31 @@ fn process_one_round(
         }
     }
 
-    // 防线 4 (v5.8.1, 老板 9/12 报 "回答有些碎 + 有重复回答前面的问题"): 同一条**客户消息**已回复过 → 跳过
-    //   现有防线都在比对"机器人自己说过的话"; 客户同一句被两次 fire 反复读到时会各回一次 —
-    //   9/12 10:51:46 与 10:51:58 铁证: 同一句被回答两遍, 第二遍还命中 KB 缓存 → 回声闸换说法
-    //   (LLM 返回原文, 换不动) → 按老板钉的"宁可复读不可沉默"放行 → 客户看到重复回答。
-    //   修源头: 按客户消息身份去重 (归一化文本, 180s)。
-    //   语音占位文案每轮都相同、不代表消息身份 → 单独走 12s 紧窗 (13s 内刚回过这个会话就不再发"没听清")。
+    // 防线 4 (v5.8.1, 老板 9/12 报 "回答有些碎 + 有重复回答前面的问题"): 语音占位文案紧窗去重
+    //   v5.8.3 修正: 原按"客户文字 180s 去重"过粗 —— 9/12 14:11~14:13 实测把老板
+    //   后续**同文本的新消息**也一并吞了 (peer_latest='OKOK,好的，好的。' 连跳 6 轮, 老板以为没回复)。
+    //   现改为"画面没变才算重复"(见上一步 OCR 前的逐像素判定), 这里只保留语音占位这一条:
+    //   占位文案每轮都相同、不代表消息身份, 13s 内刚回过本会话就不再重复发"没听清"。
     {
         let trimmed_peer = peer_latest.trim();
         let is_voice_placeholder = trimmed_peer == VOICE_UNCONVERTED_PLACEHOLDER;
-        let (texts, last_send) = {
-            let st = WATCHER.answered_inbound.lock().unwrap();
-            st.get(&(hwnd.0 as i64))
-                .map(|s| (s.texts.clone(), s.last_send))
-                .unwrap_or_default()
-        };
-        let now = std::time::Instant::now();
         if is_voice_placeholder {
+            let last_send = WATCHER
+                .answered_inbound
+                .lock()
+                .unwrap()
+                .get(&(hwnd.0 as i64))
+                .and_then(|s| s.last_send);
             if let Some(ls) = last_send {
-                let age = now.saturating_duration_since(ls);
+                let age = std::time::Instant::now().saturating_duration_since(ls);
                 if age < std::time::Duration::from_secs(12) {
                     crate::runtime_log::warn(&format!(
-                        "[watcher] v5.8.1 占位回复去重: chat='{}' {}s 前刚回复过本会话 → 不再重复发'语音没听清'占位",
+                        "[watcher] v5.8.3 占位回复去重: chat='{}' {}s 前刚回复过本会话 → 不再重复发'语音没听清'占位",
                         chat_title, age.as_secs()
                     ));
                     return Err("刚回复过本会话, 跳过重复占位回复".to_string());
                 }
             }
-        } else if inbound_already_answered(
-            &texts,
-            trimmed_peer,
-            now,
-            std::time::Duration::from_secs(180),
-        ) {
-            crate::runtime_log::warn(&format!(
-                "[watcher] v5.8.1 重复客户消息剔除: chat='{}' peer_latest='{}' 180s 内已回复过 → 跳过本轮 (防重复回答)",
-                chat_title, trimmed_peer
-            ));
-            return Err(format!("同一客户消息已回复过, 跳过: {}", trimmed_peer));
         }
     }
 
@@ -2061,9 +2077,15 @@ fn process_one_round(
         ));
     }
 
-    // v5.8.1: 记账 — 本轮已回复这条客户消息 (供"重复客户消息剔除"防线比对) + 最近发送时刻
+    // v5.8.1: 记账 — 本轮已回复这条客户消息 (供占位紧窗判定用) + 最近发送时刻
     //   (放在文字气泡循环之后 = 真的发出去了才记, 发送被拦截/失败时不会误记账)
     remember_answered_inbound(hwnd, peer_latest.trim());
+    // v5.8.3: 记账"回复这一刻的消息区画面" — 之后画面逐字节不变 = 没有新消息 → 下一轮早退省 OCR
+    WATCHER
+        .last_replied_frame
+        .lock()
+        .unwrap()
+        .insert(hwnd.0 as i64, (frame_hash.clone(), std::time::Instant::now()));
 
     // 9.5) 发送素材文件/图片 (老板 8/27 17:14+ 拍板: 素材 = AI 按需发给用户的文件)
     //   v5.6.1 P0-1: 文字气泡发完后会话仍可能被切走, 素材同样要过会话校验 (每个素材前查一次)
