@@ -524,7 +524,12 @@ impl ReplyPipeline {
         //     只有 17 字符, LLM 拿不到任何指令约束 → 答非所问 (例: "你在哪里?" → "我在为您服务")
         //   修: 加载 persona.json 的 `active` 预设作 fallback, 给 LLM 完整约束
         let chat_id_key = format!("wechat:{}", chat_title);
-        let profile = crate::profile::profile_get(&chat_id_key);
+        let mut profile = crate::profile::profile_get(&chat_id_key);
+        // 3.0 客户重新接话 → 冷却立即解除 (拟人: 对方都主动提了, 没有捂着不跟的道理)。
+        //   零调用: topic_matches_text 对用户文本命中冷却条目即清冷却。
+        if lift_cooldown_if_customer_rementions(&chat_id_key, &final_user_text) {
+            profile = crate::profile::profile_get(&chat_id_key);
+        }
         // 3.1 滤旧账 (9/13 拟人记账): 台账已办结话题的历史回复不再给 LLM 当教材 —
         //   账本说这事完了, "咱打字说下装架子的地址时间型号呗"这类旧话术就不许再翻出来教它复读
         let rag_items = filter_rag_against_ledger(rag_items, &profile.ledger);
@@ -1108,6 +1113,37 @@ fn filter_rag_against_ledger(
     kept
 }
 
+/// 客户重新接话 → 冷却解除 (9/13 拟人记账): 用户文本命中冷却中的条目就清掉冷却。
+///   返回是否有解除发生 (调用方据此重取 profile)。
+fn lift_cooldown_if_customer_rementions(chat_id_key: &str, user_text: &str) -> bool {
+    if user_text.trim().is_empty() {
+        return false;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let profile = crate::profile::profile_get(chat_id_key);
+    let cooling: Vec<String> = profile
+        .ledger
+        .iter()
+        .filter(|e| e.in_cooldown(now))
+        .map(|e| e.topic.clone())
+        .collect();
+    let mut lifted = false;
+    for topic in cooling {
+        if crate::profile::topic_matches_text(&topic, user_text) {
+            crate::profile::ledger_set_cooldown(chat_id_key, &topic, 0);
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 冷却解除: 对方重新提起了 '{}', 恢复正常跟进",
+                topic
+            ));
+            lifted = true;
+        }
+    }
+    lifted
+}
+
 /// 事不过三 (9/13 拟人记账): 进行中事项, 最近 3 条自己的回复全在提且本轮还在提
 ///   → 客户一直没接这个话, 冷却 2 小时先放下 (到点自动恢复跟进)。
 ///   判定 = 纯字符串计数 (context assistant 消息 + topic 2-gram), 零 LLM 调用;
@@ -1380,6 +1416,28 @@ mod tests {
         let e = p.ledger.iter().find(|e| e.topic == "装监控").unwrap();
         assert_eq!(e.cooldown_until, 0, "中间有轮没提话题 (客户在聊别的) → 不触发");
         crate::context::CONTEXT.clear(cid);
+        let _ = crate::profile::profile_delete(cid);
+    }
+
+    /// 9/13 老板拍板修正: 冷却中的事客户自己重新提起 → 冷却立即解除
+    #[test]
+    fn customer_remention_lifts_cooldown() {
+        let cid = "gate-test-chat-3";
+        crate::profile::ledger_upsert(
+            cid,
+            ledger_item("装监控", crate::profile::LEDGER_ACTIVE),
+        );
+        crate::profile::ledger_set_cooldown(cid, "装监控", i64::MAX);
+        // 客户没提 → 维持冷却
+        assert!(!lift_cooldown_if_customer_rementions(cid, "今天天气不错哈"));
+        assert!(
+            crate::profile::profile_get(cid).ledger[0].in_cooldown(0),
+            "无关消息不得解除冷却"
+        );
+        // 客户重新提起 → 立即解除
+        assert!(lift_cooldown_if_customer_rementions(cid, "那个监控我还是想装一下"));
+        let e = &crate::profile::profile_get(cid).ledger[0];
+        assert_eq!(e.cooldown_until, 0, "对方都开口了, 冷却必须解除");
         let _ = crate::profile::profile_delete(cid);
     }
 

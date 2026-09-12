@@ -1149,30 +1149,24 @@ pub fn build_prompt_v2(
         }
         sys.push_str(&profile_block);
     }
-    // 客户事项台账 (9/13 拟人记账"开口前先看账"): 跟画像一样寒暄轮跳过 (寒暄轮不推销)。
-    //   台账一事一变、变更频率极低 → 放 system 恒定段, 前缀缓存损失可忽略。
+    // 客户手头的事 (9/13 拟人记账, 老板拍板修正): **只注进行中且未被冷却的条目** —
+    //   已办结/冷却中的事项直接从提示词移除: 事情不存在了不需要提醒它不存在,
+    //   "别提X"式的注入反而把话题字样带进 LLM 注意力 (别想大象效应)。
+    //   历史条目仍留在台账数据里: 滤旧账 (reply_pipeline 3.1) 靠它掐断旧话术复活路径,
+    //   画像页可查。寒暄轮跳过 (记事规则恒在, 不受影响)。
     if !ledger.is_empty() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        sys.push_str("\n\n## 客户事项台账 (开口前先看账)\n");
-        for e in ledger {
-            if e.is_closed() {
-                sys.push_str(&format!(
-                    "- {}：这件事已经结束了，对方明确说过不需要了 → 绝对不要主动再提；对方自己提起就自然接话\n",
-                    e.topic
-                ));
-            } else if e.in_cooldown(now) {
-                sys.push_str(&format!(
-                    "- {}：你已经问过对方几次了，对方一直没接这个话 → 先放下别提，正常聊别的\n",
-                    e.topic
-                ));
-            } else {
-                sys.push_str(&format!(
-                    "- {}：还在进行中，可以自然跟进，但对方没接话就不要反复追\n",
-                    e.topic
-                ));
+        let open: Vec<&crate::profile::LedgerEntry> = ledger
+            .iter()
+            .filter(|e| !e.is_closed() && !e.in_cooldown(now))
+            .collect();
+        if !open.is_empty() {
+            sys.push_str("\n\n## 客户手头的事 (心里有数就行, 对方没接话就不要反复追)\n");
+            for e in open {
+                sys.push_str(&format!("- {}\n", e.topic));
             }
         }
     }
@@ -1186,7 +1180,8 @@ pub fn build_prompt_v2(
     // 记事规则 (9/13 拟人记账"回话即记账"): 无条件恒进 system — 寒暄轮恰恰是
     //   "对了装好了不需要了"这类办结确认的高发轮, 不能因寒暄路由漏记。
     //   客户看到的只有剥离后的正文 (reply_pipeline 步骤5.0), 记号正常对话不会出现。
-    sys.push_str("\n\n## 记事规则 (仅状态变化时用)\n对方这条消息让某件事的状态变了 (提出新需求/推进/办结/取消/明确说不需要) 时, 在回复最后一行单独输出一行, 格式:\n⟦记⟧事项|状态|对方原话\n状态只能写: 进行中/已办结/已拒绝\n例: 对方说\"我自己装好了，不需要了\" → 正常回复完, 最后一行写 ⟦记⟧架子安装|已办结|我自己装好了，不需要了\n其余任何情况都绝对不要输出⟦记⟧那行, 正常回复就好。\n");
+    //   例子用中性事由, 避免具体业务词常驻 system。
+    sys.push_str("\n\n## 记事规则 (仅状态变化时用)\n对方这条消息让某件事的状态变了 (提出新需求/推进/办结/取消/明确说不需要) 时, 在回复最后一行单独输出一行, 格式:\n⟦记⟧事项|状态|对方原话\n状态只能写: 进行中/已办结/已拒绝\n例: 对方说\"我自己装好了，不需要了\" → 正常回复完, 最后一行写 ⟦记⟧换灯泡|已办结|我自己装好了，不需要了\n其余任何情况都绝对不要输出⟦记⟧那行, 正常回复就好。\n");
 
     // ── user: 当轮消息 + KB 参考 + 近况 + RAG — 全部放尾部动态段 ──
     // A3(老板 9/3 拍板 A+B): 删 "用户:" 前缀与末尾 "回复:" 脚手架 (机器味补全提示),
@@ -1342,8 +1337,9 @@ mod phase2_tests {
     }
 
     #[test]
-    fn test_build_prompt_v2_ledger_closed_forbids_reask() {
-        // 9/13 拟人记账: 已办结事项 → system 明令不再提; 冷却中 → 先放下
+    fn test_build_prompt_v2_ledger_injects_only_open_items() {
+        // 9/13 老板拍板: 已办结/冷却中的事项直接从提示词移除 —
+        //   不提醒"它不存在" ("别提X"反而把话题字样带进注意力); 只注进行中条目
         let kb_ctx = KbContext::empty();
         let ledger = vec![
             crate::profile::LedgerEntry {
@@ -1358,14 +1354,25 @@ mod phase2_tests {
                 status: crate::profile::LEDGER_ACTIVE.to_string(),
                 note: String::new(),
                 updated_at: 1,
-                cooldown_until: i64::MAX, // 冷却中
+                cooldown_until: i64::MAX, // 冷却中 → 同样不注
+            },
+            crate::profile::LedgerEntry {
+                topic: "换纱窗".to_string(),
+                status: crate::profile::LEDGER_ACTIVE.to_string(),
+                note: String::new(),
+                updated_at: 1,
+                cooldown_until: 0,
             },
         ];
         let (sys, _) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, None, &ledger);
-        assert!(sys.contains("客户事项台账"));
-        assert!(sys.contains("绝对不要主动再提"));
-        assert!(sys.contains("先放下别提"));
-        assert!(!sys.contains("还在进行中"), "冷却中的条目不得显示为可跟进");
+        assert!(sys.contains("换纱窗"), "进行中事项应注入 (可自然跟进)");
+        assert!(!sys.contains("架子安装"), "已办结事项必须从提示词整个移除");
+        assert!(!sys.contains("约师傅"), "冷却中事项同样移除 (先放下 = 不让它知道)");
+        assert!(!sys.contains("绝对不要主动再提"), "禁止式注入已废 (别想大象)");
+        assert!(!sys.contains("先放下别提"));
+        // 记事规则恒在 (寒暄轮也要记账), 且例子不含真实业务词
+        assert!(sys.contains("记事规则"));
+        assert!(!sys.contains("架子安装"));
     }
 
     #[test]
