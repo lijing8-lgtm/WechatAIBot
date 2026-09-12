@@ -3,18 +3,52 @@
 // 数据: data/profiles/{sanitized_chat_id}.json
 //   {
 //     "chat_id": "wechat:李沐恬",
-//     "ai_profile": "AI 自动生成的画像 (GLM-4-Flash 总结)",
+//     "ai_profile": "AI 自动生成的画像 (服务端统一模型总结, 9/13 实锤 qwen3.7-flash)",
 //     "user_profile": "老板手动补充的画像",
+//     "ledger": [ {"topic":"架子安装","status":"已办结","note":"客户原话","updated_at":0,"cooldown_until":0} ],
 //     "updated_at": 0,
 //     "message_count": 0
 //   }
 // AI 生成时机: 每次主循环 AI 回复后异步调 LLM 总结 (不阻塞主流程)
+// 台账 (9/13 老板拍板"拟人化记账"四件套): 回话即记账 — 主回复 LLM 顺手输出 ⟦记⟧ 行,
+//   发送前 extract_ledger_line 剥离入账; 已办结事项永不再主动提; "事不过三"冷却防死缠。
+//   全程零新增 LLM 调用。
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 const PROFILES_DIR: &str = "data/profiles";
+
+pub const LEDGER_ACTIVE: &str = "进行中";
+pub const LEDGER_DONE: &str = "已办结";
+pub const LEDGER_REJECTED: &str = "已拒绝";
+
+/// 记事行记号: 正常对话绝不会出现的符号对, 宽松剥离双保险的关键
+pub const LEDGER_MARK: &str = "⟦记⟧";
+
+/// 客户事项台账条目 — 拟人"办事账本": 这事办到哪一步了
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LedgerEntry {
+    pub topic: String,
+    pub status: String, // LEDGER_ACTIVE / LEDGER_DONE / LEDGER_REJECTED
+    #[serde(default)]
+    pub note: String, // 客户原话依据
+    #[serde(default)]
+    pub updated_at: i64,
+    /// 事不过三冷却 (unix 秒): 连追 3 轮客户没接 → 先放下, 到点自动恢复跟进
+    #[serde(default)]
+    pub cooldown_until: i64,
+}
+
+impl LedgerEntry {
+    pub fn is_closed(&self) -> bool {
+        self.status == LEDGER_DONE || self.status == LEDGER_REJECTED
+    }
+    pub fn in_cooldown(&self, now: i64) -> bool {
+        now < self.cooldown_until
+    }
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Profile {
@@ -23,6 +57,9 @@ pub struct Profile {
     pub ai_profile: String,
     #[serde(default)]
     pub user_profile: String,
+    /// 9/13 拟人记账: 客户办事台账 (旧文件无此字段 → default 空_vec, 兼容)
+    #[serde(default)]
+    pub ledger: Vec<LedgerEntry>,
     #[serde(default)]
     pub updated_at: i64,
     #[serde(default)]
@@ -140,6 +177,137 @@ pub fn profile_touch(chat_id: &str) {
     profile_save(&out);
 }
 
+// ── 拟人记账 (9/13 老板拍板): 回话即记账, 零新增 LLM 调用 ──
+
+/// 记事行剥离: 从 LLM 回复里摘掉 ⟦记⟧ 事项|状态|原话 行 (客户永远看不到),
+/// 返回 (干净回复, 解析出的台账变更)。
+/// 宽松匹配防变体泄漏: 只要任何行含 ⟦记⟧ 就整行剥掉 — 剥了解析失败也只是不入账, 绝不穿帮。
+pub fn extract_ledger_line(reply: &str) -> (String, Option<LedgerEntry>) {
+    let mut mark_line_idx: Option<usize> = None;
+    for (i, line) in reply.lines().enumerate() {
+        if line.contains(LEDGER_MARK) {
+            mark_line_idx = Some(i);
+        }
+    }
+    let idx = match mark_line_idx {
+        Some(i) => i,
+        None => return (reply.to_string(), None),
+    };
+    let marked = reply.lines().nth(idx).unwrap_or("");
+    // 解析 (宽松: 支持中英文竖线, 缺原话段不失败)
+    let entry = marked
+        .rsplit(LEDGER_MARK)
+        .next()
+        .map(|body| {
+            let body = body.trim().replace('｜', "|");
+            let parts: Vec<&str> = body.splitn(3, '|').map(|s| s.trim()).collect();
+            if parts.len() < 2 || parts[0].is_empty() {
+                // 连 "事项|状态" 结构都拼不出来 → 不入账 (防乱记账本); 行照样剥 (防泄漏)
+                None
+            } else {
+                let raw_status = parts.get(1).copied().unwrap_or("");
+                Some(LedgerEntry {
+                    topic: parts[0].to_string(),
+                    status: normalize_status(raw_status),
+                    note: parts.get(2).copied().unwrap_or("").trim_matches(['"', '“', '”', '「', '」']).to_string(),
+                    updated_at: now_unix(),
+                    cooldown_until: 0,
+                })
+            }
+        })
+        .flatten();
+    // 干净回复 = 删掉该行, 去尾部空白行
+    let clean: String = reply
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| *i != idx)
+        .map(|(_, l)| l)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_string();
+    (clean, entry)
+}
+
+/// 状态归一 (容错 LLM 变体写法): 认不出的字样一律保守归"进行中" (不会误触发禁提)
+pub fn normalize_status(raw: &str) -> String {
+    if raw.contains("办结") || raw.contains("完成") || raw.contains("弄好") || raw.contains("装好") || raw.contains("搞定") {
+        LEDGER_DONE.to_string()
+    } else if raw.contains("拒") || raw.contains("不需") || raw.contains("不用") || raw.contains("取消") || raw.contains("不要") {
+        LEDGER_REJECTED.to_string()
+    } else {
+        LEDGER_ACTIVE.to_string()
+    }
+}
+
+/// 话题是否涉及文本 (召回优先): 全串命中, 或 topic 的一半以上字符出现在文本里。
+///   词序变体现实存在 ("架子安装" vs "说下装架子的地址"), 2-gram 全命中接不住;
+///   误放 = 该示例仍进 few-shot / gate 少计一轮 (退回现状, 无害), 误杀 = 少条示例 (无害)。
+pub fn topic_matches_text(topic: &str, text: &str) -> bool {
+    let topic = topic.replace([' ', '\u{3000}', ',', '，'], "");
+    let chars: Vec<char> = topic.chars().collect();
+    if chars.is_empty() {
+        return false;
+    }
+    if text.contains(&topic) {
+        return true;
+    }
+    if chars.len() < 2 {
+        return false; // 单字话题太宽, 只认全串
+    }
+    let hit = chars.iter().filter(|c| text.contains(**c)).count();
+    hit * 2 >= chars.len()
+}
+
+/// 同话题判定: 全等或互含 ("架子安装" 与 "架子" 是一件事)
+fn same_topic(a: &str, b: &str) -> bool {
+    a == b || a.contains(b) || b.contains(a)
+}
+
+/// 台账落账: 同话题覆盖 (状态推进), 新话题追加。办结/拒绝清冷却, 进行中保留原冷却。
+pub fn ledger_upsert(chat_id: &str, entry: LedgerEntry) {
+    let mut m = PROFILES.write();
+    let p = m.entry(chat_id.to_string()).or_insert_with(|| Profile {
+        chat_id: chat_id.to_string(),
+        ..Default::default()
+    });
+    let mut merged = entry;
+    if let Some(old) = p.ledger.iter_mut().find(|e| same_topic(&e.topic, &merged.topic)) {
+        merged.cooldown_until = if merged.is_closed() { 0 } else { old.cooldown_until };
+        *old = merged.clone();
+    } else {
+        p.ledger.push(merged.clone());
+    }
+    p.updated_at = now_unix();
+    let out = p.clone();
+    drop(m);
+    profile_save(&out);
+}
+
+/// 事不过三: 给进行中话题设冷却 (默认 2 小时), 到点自动恢复跟进
+pub fn ledger_set_cooldown(chat_id: &str, topic: &str, until: i64) {
+    let mut m = PROFILES.write();
+    let p = m.entry(chat_id.to_string()).or_insert_with(|| Profile {
+        chat_id: chat_id.to_string(),
+        ..Default::default()
+    });
+    let mut hit = false;
+    for e in p.ledger.iter_mut() {
+        if same_topic(&e.topic, topic) && !e.is_closed() {
+            e.cooldown_until = until;
+            hit = true;
+        }
+    }
+    if hit {
+        p.updated_at = now_unix();
+    }
+    let out = hit.then(|| p.clone());
+    drop(m);
+    if let Some(out) = out {
+        profile_save(&out);
+    }
+}
+
 /// AI 自动生成画像 (异步线程, 不阻塞主流程)
 /// 用最近对话上下文 (context.rs 已有 chat_id 的最近 8 轮) 让 LLM 总结客户画像
 pub fn profile_generate_ai(chat_id: &str) {
@@ -156,11 +324,14 @@ pub fn profile_generate_ai(chat_id: &str) {
             .collect::<Vec<_>>()
             .join("\n");
 
-        // 2. LLM 总结 (限 300 字, 中文)
+        // 2. LLM 总结 (限 300 字, 中文) + 台账兜底核对 (9/13 拟人记账: 主回复漏记的
+        //    状态变化在这里从最近对话补记; 看不出来就不记, 零硬凑)
         let prompt = format!(
-            "你是客户画像分析师。根据以下对话, 总结客户的画像 (性格/兴趣/需求/偏好), 输出 50-150 字中文, 直接输出, 不要 JSON:\n\n{}",
-            history_text.chars().take(1500).collect::<String>()
+            "你是客户画像分析师。根据以下对话, 总结客户的画像 (性格/兴趣/需求/偏好), 输出 50-150 字中文, 直接输出, 不要 JSON。\
+另外: 若对话里能明确看出某件事已办结/被拒绝/有新需求, 在末尾单独一行输出 {m}事项|状态|依据 (状态只写: 进行中/已办结/已拒绝); 看不出来就绝对不要输出该行:\n\n",
+            m = LEDGER_MARK
         );
+        let prompt = format!("{}{}", prompt, history_text.chars().take(1500).collect::<String>());
 
         let reply = match crate::ai::AI_CLIENT.ai_call(crate::ai::AiRequest {
             query: prompt,
@@ -175,10 +346,18 @@ pub fn profile_generate_ai(chat_id: &str) {
             Err(_) => return,
         };
 
-        // 3. 写回画像
+        // 3. 剥记事行 + 写回画像 (客户原话依据不允许混进画像文本)
+        let (clean_profile, ledger_entry) = extract_ledger_line(&reply);
+        if let Some(entry) = ledger_entry {
+            crate::runtime_log::warn(&format!(
+                "[profile] 画像兜底记账: '{}' → {} (依据: {})",
+                entry.topic, entry.status, entry.note
+            ));
+            ledger_upsert(&chat_id, entry);
+        }
         let mut m = PROFILES.write();
         if let Some(p) = m.get_mut(&chat_id) {
-            p.ai_profile = reply.chars().take(300).collect();
+            p.ai_profile = clean_profile.chars().take(300).collect();
             p.updated_at = now_unix();
             let out = p.clone();
             drop(m);
@@ -231,6 +410,13 @@ mod tests {
             chat_id: "x".into(),
             ai_profile: "a".into(),
             user_profile: "u".into(),
+            ledger: vec![LedgerEntry {
+                topic: "架子安装".into(),
+                status: LEDGER_DONE.into(),
+                note: "我自己装好了".into(),
+                updated_at: 1,
+                cooldown_until: 0,
+            }],
             updated_at: 123,
             message_count: 5,
         };
@@ -238,5 +424,95 @@ mod tests {
         let p2: Profile = serde_json::from_str(&s).unwrap();
         assert_eq!(p2.ai_profile, "a");
         assert_eq!(p2.message_count, 5);
+        assert_eq!(p2.ledger.len(), 1);
+        assert!(p2.ledger[0].is_closed());
+    }
+
+    #[test]
+    fn profile_old_json_without_ledger_compat() {
+        // 旧版画像文件没有 ledger 字段 → 必须照常反序列化 (默认空账本)
+        let old = r#"{"chat_id":"wechat:x","ai_profile":"熟客","user_profile":"","updated_at":1,"message_count":3}"#;
+        let p: Profile = serde_json::from_str(old).unwrap();
+        assert!(p.ledger.is_empty());
+        assert_eq!(p.ai_profile, "熟客");
+    }
+
+    #[test]
+    fn extract_ledger_strips_and_parses() {
+        let reply = "哦这样啊 那不打扰啦\n⟦记⟧架子安装|已办结|\"我自己装好了，不需要了\"";
+        let (clean, entry) = extract_ledger_line(reply);
+        assert_eq!(clean, "哦这样啊 那不打扰啦");
+        let e = entry.expect("应解析出台账变更");
+        assert_eq!(e.topic, "架子安装");
+        assert_eq!(e.status, LEDGER_DONE);
+        assert_eq!(e.note, "我自己装好了，不需要了");
+    }
+
+    #[test]
+    fn extract_ledger_no_line_noop() {
+        let (clean, entry) = extract_ledger_line("好的哈 有问题随时找我");
+        assert_eq!(clean, "好的哈 有问题随时找我");
+        assert!(entry.is_none());
+    }
+
+    #[test]
+    fn extract_ledger_variant_mark_still_stripped() {
+        // 变体格式 (中文竖线/缺原话段) — 剥离必须无条件生效 (防泄漏优先), 解析尽力
+        let (clean, _) = extract_ledger_line("那行,先这样哈\n⟦记⟧换灯泡｜已办结");
+        assert_eq!(clean, "那行,先这样哈");
+        // 彻底解析失败的行也要剥掉
+        let (clean2, entry2) = extract_ledger_line("嗯嗯\n⟦记⟧不知道写了啥");
+        assert_eq!(clean2, "嗯嗯");
+        assert!(entry2.is_none());
+    }
+
+    #[test]
+    fn extract_ledger_unknown_status_conservative() {
+        let (_, entry) = extract_ledger_line("好嘞\n⟦记⟧修水管|客户说要等等|他说的");
+        let e = entry.unwrap();
+        // "客户说要等等" 认不出 → 保守归"进行中", 绝不误触发禁提
+        assert_eq!(e.status, LEDGER_ACTIVE);
+        assert!(!e.is_closed());
+    }
+
+    #[test]
+    fn topic_matches_text_two_gram() {
+        // 词序变体 (9/11 实锤话术): "装架子" 必须接得住 "架子安装"
+        assert!(topic_matches_text("架子安装", "咱打字说下装架子的地址时间和型号呗"));
+        assert!(topic_matches_text("架子安装", "架子安装.mp4 发您了"));
+        assert!(topic_matches_text("装监控", "监控的事儿您考虑得怎么样啦"));
+        assert!(!topic_matches_text("架子安装", "今天天气不错哈"));
+        assert!(!topic_matches_text("安装", "今天天气不错哈"));
+    }
+
+    #[test]
+    fn ledger_upsert_and_cooldown_flow() {
+        let cid = "ledger-flow-test";
+        ledger_upsert(cid, LedgerEntry {
+            topic: "架子安装".into(),
+            status: LEDGER_ACTIVE.into(),
+            note: "客户问怎么装".into(),
+            updated_at: 1,
+            cooldown_until: 0,
+        });
+        ledger_set_cooldown(cid, "架子", 999);
+        let p = profile_get(cid);
+        assert_eq!(p.ledger.len(), 1);
+        assert_eq!(p.ledger[0].cooldown_until, 999, "互含话题应命中同一条");
+        assert!(p.ledger[0].in_cooldown(500));
+        assert!(!p.ledger[0].in_cooldown(1000));
+        // 办结覆盖 → 冷却清零
+        ledger_upsert(cid, LedgerEntry {
+            topic: "架子安装".into(),
+            status: LEDGER_DONE.into(),
+            note: "装好了".into(),
+            updated_at: 2,
+            cooldown_until: 0,
+        });
+        let p2 = profile_get(cid);
+        assert_eq!(p2.ledger.len(), 1, "同话题应覆盖不新增");
+        assert!(p2.ledger[0].is_closed());
+        assert_eq!(p2.ledger[0].cooldown_until, 0);
+        let _ = std::fs::remove_file(profile_path(cid));
     }
 }

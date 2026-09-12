@@ -1,6 +1,7 @@
 // 批 A v3: 多模态走 /license-server/api/llm/chat (跟 dingdong 解耦)
 // 老板 8/24 14:22+ 拍"自建云端" 真实是 wechatbot 自建 (WechatAIBot.Server :5000, 5 智谱 key 池)
 // 老板 8/19 10:38+ 拍 vision 自动: body 含 image_url → glm-4v-flash, 否则 glm-4-flash
+// (模型选型后已收归服务端统一, 9/13 实锤 UPSTREAM_MODEL=qwen3.7-flash)
 // 客户端不直连智谱, 走云端 /license-server/api/llm/chat (OpenAI 兼容), vision 由后端自动切换
 // audio: 8/19 10:38+ 老板拍 vision; audio 暂没拍, 留 P1 (智谱 audio 端点不同, 不在 LlmProxy 自动检测范围)
 use base64::{engine::general_purpose, Engine as _};

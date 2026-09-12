@@ -525,6 +525,9 @@ impl ReplyPipeline {
         //   修: 加载 persona.json 的 `active` 预设作 fallback, 给 LLM 完整约束
         let chat_id_key = format!("wechat:{}", chat_title);
         let profile = crate::profile::profile_get(&chat_id_key);
+        // 3.1 滤旧账 (9/13 拟人记账): 台账已办结话题的历史回复不再给 LLM 当教材 —
+        //   账本说这事完了, "咱打字说下装架子的地址时间型号呗"这类旧话术就不许再翻出来教它复读
+        let rag_items = filter_rag_against_ledger(rag_items, &profile.ledger);
         let persona_text = if persona.is_empty() {
             // A12-1A(老板 9/2 18:13 拍板): 同一 chat 首次 WARN, 后续降 debug
             //   release 日志只剩 WARN/ERROR, 17:00~17:04 实锤 4 分钟 18 条同内容刷屏淹真信号
@@ -563,6 +566,7 @@ impl ReplyPipeline {
         //   空值先落局部变量, 不能在三元里造临时值再借用)
         let empty_ctx = KbContext::empty();
         let empty_rag: Vec<HistoryItem> = Vec::new();
+        let empty_ledger: Vec<crate::profile::LedgerEntry> = Vec::new();
         let (system_prompt, user_prompt) = ai::build_prompt_v2(
             &persona_text,
             &final_user_text,
@@ -575,6 +579,9 @@ impl ReplyPipeline {
                 Some((profile.ai_profile.as_str(), profile.user_profile.as_str()))
             },
             if smalltalk { None } else { metadata.as_ref() },
+            // 客户事项台账 (9/13 拟人记账): 跟画像一起寒暄轮跳过 (寒暄不推销);
+            //   记事规则在 build_prompt_v2 内恒进 system, 不受此分支影响
+            if smalltalk { &empty_ledger } else { &profile.ledger },
         );
         // v5.34 (老板 9/1 11:09+ 拍 C): 检测 user_text 是时间戳/数字 (OCR 误识别聊天最新行)
         //   旧版: user_text='11:03' → LLM 看不到任何上下文 → 永远套开场白 "您好, 有什么可以帮您?"
@@ -721,6 +728,15 @@ impl ReplyPipeline {
             }
         };
 
+        // 5.0 记账行剥离 (9/13 拟人记账"回话即记账"): 必须先于截断 — 记事行在回复末尾,
+        //   被 300 字截断切半就匹配不到了。剥出的正文客户才看得到, 台账变更留给步骤 7 落账。
+        let (llm_resp, ledger_entry) = crate::profile::extract_ledger_line(&llm_resp);
+        if let Some(e) = &ledger_entry {
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 步骤5.0 记账: '{}' → {} (依据: {})",
+                e.topic, e.status, e.note
+            ));
+        }
         // 5. 300 字符截断 (对标 alpha9 L229-232)
         stage_mark(5); // A45 看门狗埋点: 回复后处理/落盘段
         let reply_text = truncate_chars(&llm_resp, MAX_REPLY_CHARS);
@@ -792,6 +808,13 @@ impl ReplyPipeline {
         }
         self.dedup.mark_replied("wechat_user", Some(user_text));
         let chat_id_key = format!("wechat:{}", chat_title);
+        // 7.1 记账落库 (9/13 拟人记账): 步骤 5.0 剥出的台账变更持久化 — 下一轮起
+        //   build_prompt_v2 把台账注进 system, 已办结事项永不再主动提
+        if let Some(entry) = ledger_entry {
+            crate::profile::ledger_upsert(&chat_id_key, entry);
+        }
+        // 7.2 事不过三 (9/13 拟人记账): 进行中事项连追 3 轮客户没接 → 冷却 2 小时先放下
+        maybe_trip_followup_gate(&chat_id_key, &reply_text);
         crate::profile::profile_touch(&chat_id_key);
         // 阈值触发 AI 画像 (5/10/20 轮) — 对标 WePulse 自动生成
         let updated_profile = crate::profile::profile_get(&chat_id_key);
@@ -1051,6 +1074,91 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// 滤旧账 (9/13 拟人记账): 台账已办结话题的 RAG 历史示例不再给 LLM 当教材。
+///   9/11 实锤: "咱打字说下装架子的地址时间型号呗" 连续 3 轮被检索进 few-shot,
+///   "学语气"变成复读机燃料。账本说这事完了, 旧话术就不许再翻出来。
+fn filter_rag_against_ledger(
+    items: Vec<HistoryItem>,
+    ledger: &[crate::profile::LedgerEntry],
+) -> Vec<HistoryItem> {
+    let closed: Vec<&String> = ledger
+        .iter()
+        .filter(|e| e.is_closed())
+        .map(|e| &e.topic)
+        .collect();
+    if closed.is_empty() {
+        return items;
+    }
+    let before = items.len();
+    let kept: Vec<HistoryItem> = items
+        .into_iter()
+        .filter(|it| {
+            !closed
+                .iter()
+                .any(|t| crate::profile::topic_matches_text(t, &it.bot_reply))
+        })
+        .collect();
+    if kept.len() != before {
+        crate::runtime_log::warn(&format!(
+            "[pipeline] 滤旧账: 台账已办结话题命中, RAG 示例 {} → {} 条",
+            before,
+            kept.len()
+        ));
+    }
+    kept
+}
+
+/// 事不过三 (9/13 拟人记账): 进行中事项, 最近 3 条自己的回复全在提且本轮还在提
+///   → 客户一直没接这个话, 冷却 2 小时先放下 (到点自动恢复跟进)。
+///   判定 = 纯字符串计数 (context assistant 消息 + topic 2-gram), 零 LLM 调用;
+///   客户哪天重新提起, 状态自然翻新, 冷却被覆盖解除。
+fn maybe_trip_followup_gate(chat_id_key: &str, reply_text: &str) {
+    const FOLLOWUP_COOLDOWN_SECS: i64 = 2 * 3600;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let profile = crate::profile::profile_get(chat_id_key);
+    let active: Vec<String> = profile
+        .ledger
+        .iter()
+        .filter(|e| !e.is_closed() && !e.in_cooldown(now))
+        .map(|e| e.topic.clone())
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+    // 正常路径 context 由 ai.rs 在步骤 4 写入, 这里已含本轮 assistant 回复
+    let mine: Vec<String> = crate::context::CONTEXT
+        .get(chat_id_key)
+        .iter()
+        .rev()
+        .filter(|m| m.role == "assistant")
+        .take(3)
+        .map(|m| m.content.clone())
+        .collect();
+    if mine.len() < 3 {
+        return;
+    }
+    for topic in active {
+        let streak = mine
+            .iter()
+            .all(|m| crate::profile::topic_matches_text(&topic, m));
+        let this_round = crate::profile::topic_matches_text(&topic, reply_text);
+        if streak && this_round {
+            crate::profile::ledger_set_cooldown(
+                chat_id_key,
+                &topic,
+                now + FOLLOWUP_COOLDOWN_SECS,
+            );
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 事不过三: '{}' 连追 3 轮对方没接 → 冷却 2 小时先放下",
+                topic
+            ));
+        }
+    }
+}
+
 /// KB 命中原因名 (用于 reason 输出)
 fn kb_reason_name(ctx: &KbContext) -> String {
     match ctx.top_match.as_ref() {
@@ -1160,6 +1268,119 @@ mod tests {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         HistoryStore::new(p).unwrap()
+    }
+
+    fn ledger_item(topic: &str, status: &str) -> crate::profile::LedgerEntry {
+        crate::profile::LedgerEntry {
+            topic: topic.to_string(),
+            status: status.to_string(),
+            note: String::new(),
+            updated_at: 0,
+            cooldown_until: 0,
+        }
+    }
+
+    /// 9/13 滤旧账: 已办结话题的旧话术 (2-gram 命中) 必须被剔出 few-shot
+    #[test]
+    fn filter_rag_drops_closed_topic_replies() {
+        let rag = vec![
+            HistoryItem {
+                id: 1,
+                user_msg: "[图片消息]".to_string(),
+                bot_reply: "咱还是打字说下装架子的地址时间和型号呗".to_string(),
+                source: "auto".to_string(),
+                created_at: "2026-09-11T15:07:00Z".to_string(),
+            },
+            HistoryItem {
+                id: 2,
+                user_msg: "发货时间?".to_string(),
+                bot_reply: "3天内发".to_string(),
+                source: "auto".to_string(),
+                created_at: "2026-09-11T16:00:00Z".to_string(),
+            },
+        ];
+        let ledger = vec![ledger_item("架子安装", crate::profile::LEDGER_DONE)];
+        let kept = filter_rag_against_ledger(rag, &ledger);
+        assert_eq!(kept.len(), 1, "已办结话题的旧话术应被滤掉");
+        assert_eq!(kept[0].bot_reply, "3天内发");
+        // 话题还在"进行中" → 不过滤 (进行中可以跟进)
+        let active_ledger = vec![ledger_item("架子安装", crate::profile::LEDGER_ACTIVE)];
+        let rag2 = vec![HistoryItem {
+            id: 1,
+            user_msg: "[图片消息]".to_string(),
+            bot_reply: "咱还是打字说下装架子的地址时间和型号呗".to_string(),
+            source: "auto".to_string(),
+            created_at: "2026-09-11T15:07:00Z".to_string(),
+        }];
+        assert_eq!(filter_rag_against_ledger(rag2, &active_ledger).len(), 1);
+        // 空账本 → 原样透传
+        assert_eq!(filter_rag_against_ledger(Vec::new(), &[]).len(), 0);
+    }
+
+    /// 9/13 事不过三: 连追 3 轮客户没接 → 冷却生效; 客户没接话轮次不足 → 不触发
+    #[test]
+    fn followup_gate_trips_after_three_unanswered_pushes() {
+        let cid = "gate-test-chat";
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        crate::profile::ledger_upsert(
+            cid,
+            ledger_item("装监控", crate::profile::LEDGER_ACTIVE),
+        );
+        crate::context::CONTEXT.clear(cid);
+        let push = |t: &str| {
+            crate::context::CONTEXT.push(
+                cid,
+                crate::context::ChatMessage {
+                    role: "assistant".to_string(),
+                    content: t.to_string(),
+                },
+            )
+        };
+        push("装监控可以联系我哈");
+        push("要装监控的话发我个地址呗");
+        push("监控的事儿您考虑得怎么样啦");
+        // 2 条历史 + 本轮 (函数从 context 尾部取 3 条 assistant) — 此处已有 3 条 → 再触发即 4 条中取尾 3, 全命中
+        maybe_trip_followup_gate(cid, "装监控记得发地址哈");
+        let p = crate::profile::profile_get(cid);
+        let e = p.ledger.iter().find(|e| e.topic == "装监控").unwrap();
+        assert!(
+            e.in_cooldown(now),
+            "连追 3 轮 + 本轮还在追 → 应进入冷却"
+        );
+        crate::context::CONTEXT.clear(cid);
+        let _ = crate::profile::profile_delete(cid);
+    }
+
+    /// 客户中途正常接话 (assistant 回复不再含话题) → 不触发冷却
+    #[test]
+    fn followup_gate_respects_customer_engagement() {
+        let cid = "gate-test-chat-2";
+        crate::profile::ledger_upsert(
+            cid,
+            ledger_item("装监控", crate::profile::LEDGER_ACTIVE),
+        );
+        crate::context::CONTEXT.clear(cid);
+        let push = |role: &str, t: &str| {
+            crate::context::CONTEXT.push(
+                cid,
+                crate::context::ChatMessage {
+                    role: role.to_string(),
+                    content: t.to_string(),
+                },
+            )
+        };
+        push("assistant", "装监控可以联系我哈");
+        push("assistant", "好的 那您忙");
+        push("assistant", "装监控随时找我");
+        maybe_trip_followup_gate(cid, "装监控记得发地址哈");
+        let p = crate::profile::profile_get(cid);
+        let e = p.ledger.iter().find(|e| e.topic == "装监控").unwrap();
+        assert_eq!(e.cooldown_until, 0, "中间有轮没提话题 (客户在聊别的) → 不触发");
+        crate::context::CONTEXT.clear(cid);
+        let _ = crate::profile::profile_delete(cid);
     }
 
     #[test]

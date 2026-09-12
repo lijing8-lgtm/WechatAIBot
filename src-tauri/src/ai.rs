@@ -450,6 +450,7 @@ impl AiClient {
 
     /// 调 /license-server/api/llm/chat (OpenAI 兼容), 失败 fallback KB answer
     /// 老板 8/19 10:38+ 拍 vision 自动: body 含 image_url → glm-4v-flash, 否则 glm-4-flash (后端自动检测)
+    ///   (模型选型后已收归服务端统一, 9/13 实锤 UPSTREAM_MODEL=qwen3.7-flash, 客户端零 model 字段)
     pub fn ai_call(&self, req: AiRequest) -> Result<String, String> {
         Ok(self.ai_call_media(req)?.text)
     }
@@ -1119,9 +1120,10 @@ fn format_rag_item(idx: usize, item: &HistoryItem) -> String {
 /// A10(老板 9/2 14:42 拍板 "不直出KB"): Direct 已废, KB 一律走 InPrompt, 由 LLM 总结改写
 /// v3.1 老板 8/28 拍"完整全部执行并检验": 加 profile 参数让 AI 越聊越懂客户
 /// P13-D (老板 8/30 22:21 拍板): 加 metadata 参数让 LLM 知道该客户已交互多少次
+/// 9/13 拟人记账 (老板拍板四件套): 加 ledger 参数 — 开口前先看账 + 记事规则恒进 system
 ///
 /// A30 缓存友好排序(老板 9/3 拍板): system 只留**同一会话内稳定**的内容
-///   (persona + 长期画像 — 画像只在阈值触发生成时才变), 每轮都变的
+///   (persona + 长期画像 + 台账 + 记事规则 — 只随记账低频变), 每轮都变的
 ///   KB 命中块 / 近况 metadata 全部挪进 user 段. 这样云端前缀缓存能吃
 ///   system + 旧 history 的完整公共前缀, 只有最后一条 user 是新 token.
 ///   (ai_call_media 之后追加的 style_rules/media_hint 也是"按联系人/按店铺恒定"
@@ -1133,6 +1135,7 @@ pub fn build_prompt_v2(
     rag_items: &[HistoryItem],
     profile: Option<(&str, &str)>,  // v3.1: (ai_profile, user_profile) — 任一非空才注入
     metadata: Option<&ChatMetadata>, // P13-D: 今日/总交互次数 + 上次回复时间
+    ledger: &[crate::profile::LedgerEntry], // 9/13: 客户事项台账 (寒暄轮传空 — 寒暄不推销)
 ) -> (String, String) {
     // ── system: 人设 + (可选) 客户长期画像 — 会话内稳定段 ──
     let mut sys = String::from(persona);
@@ -1146,6 +1149,33 @@ pub fn build_prompt_v2(
         }
         sys.push_str(&profile_block);
     }
+    // 客户事项台账 (9/13 拟人记账"开口前先看账"): 跟画像一样寒暄轮跳过 (寒暄轮不推销)。
+    //   台账一事一变、变更频率极低 → 放 system 恒定段, 前缀缓存损失可忽略。
+    if !ledger.is_empty() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        sys.push_str("\n\n## 客户事项台账 (开口前先看账)\n");
+        for e in ledger {
+            if e.is_closed() {
+                sys.push_str(&format!(
+                    "- {}：这件事已经结束了，对方明确说过不需要了 → 绝对不要主动再提；对方自己提起就自然接话\n",
+                    e.topic
+                ));
+            } else if e.in_cooldown(now) {
+                sys.push_str(&format!(
+                    "- {}：你已经问过对方几次了，对方一直没接这个话 → 先放下别提，正常聊别的\n",
+                    e.topic
+                ));
+            } else {
+                sys.push_str(&format!(
+                    "- {}：还在进行中，可以自然跟进，但对方没接话就不要反复追\n",
+                    e.topic
+                ));
+            }
+        }
+    }
     // 官方表情文字指令 (老板 9/11 拍板): 白名单=真机探测表 (data/emoji_whitelist.json),
     //   空 → 不注入 (功能整体关闭)。放 system 恒定段 — 探测表只随探测更新, 不逐轮变,
     //   不破坏 A30 "system 会话内恒定" 的前缀缓存不变量。
@@ -1153,6 +1183,10 @@ pub fn build_prompt_v2(
     if !emoji_block.is_empty() {
         sys.push_str(&emoji_block);
     }
+    // 记事规则 (9/13 拟人记账"回话即记账"): 无条件恒进 system — 寒暄轮恰恰是
+    //   "对了装好了不需要了"这类办结确认的高发轮, 不能因寒暄路由漏记。
+    //   客户看到的只有剥离后的正文 (reply_pipeline 步骤5.0), 记号正常对话不会出现。
+    sys.push_str("\n\n## 记事规则 (仅状态变化时用)\n对方这条消息让某件事的状态变了 (提出新需求/推进/办结/取消/明确说不需要) 时, 在回复最后一行单独输出一行, 格式:\n⟦记⟧事项|状态|对方原话\n状态只能写: 进行中/已办结/已拒绝\n例: 对方说\"我自己装好了，不需要了\" → 正常回复完, 最后一行写 ⟦记⟧架子安装|已办结|我自己装好了，不需要了\n其余任何情况都绝对不要输出⟦记⟧那行, 正常回复就好。\n");
 
     // ── user: 当轮消息 + KB 参考 + 近况 + RAG — 全部放尾部动态段 ──
     // A3(老板 9/3 拍板 A+B): 删 "用户:" 前缀与末尾 "回复:" 脚手架 (机器味补全提示),
@@ -1219,9 +1253,12 @@ mod phase2_tests {
     #[test]
     fn test_build_prompt_v2_no_kb_no_rag() {
         // A3(老板 9/3): 断言按新格式 —— 无 "用户:" 前缀、无末尾 "回复:" 脚手架
+        // 9/13 记事规则恒进 system (寒暄轮也要记账) → system 以 persona 开头 + 恒定规则尾
         let kb_ctx = KbContext::empty();
-        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None);
-        assert_eq!(sys, "你是小助手");
+        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None, &[]);
+        assert!(sys.starts_with("你是小助手"));
+        assert!(sys.contains("记事规则"), "记事规则必须恒在 (寒暄轮办结确认高发)");
+        assert!(!sys.contains("客户事项台账"), "空台账不注入台账块");
         assert!(user.starts_with("你好"));
         assert!(!user.contains("用户:"));
         assert!(!user.contains("回复:"));
@@ -1234,7 +1271,7 @@ mod phase2_tests {
         let mut kb_ctx = KbContext::empty();
         kb_ctx.mode = KbMode::InPrompt;
         kb_ctx.prompt_block = Some("知识库参考:\n1. Q: 价格\n   参考回答: 99元".to_string());
-        let (sys, user) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[], None, None);
+        let (sys, user) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[], None, None, &[]);
         assert!(!sys.contains("知识库参考"), "A30: KB 块不得再进 system");
         assert!(user.contains("知识库参考"));
         assert!(user.contains("99元"));
@@ -1250,7 +1287,7 @@ mod phase2_tests {
             source: "manual".to_string(),
             created_at: "2026-08-25T00:00:00Z".to_string(),
         }];
-        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag, None, None);
+        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag, None, None, &[]);
         assert!(user.contains("你之前处理过类似对话"));
         assert!(user.contains("发货时间"));
         assert!(user.contains("3天内"));
@@ -1269,13 +1306,13 @@ mod phase2_tests {
             &[],
             Some(("客户关注产品外观", "已下单未付款")),
             None,
+            &[],
         );
         assert!(sys.contains("客户长期画像"));
         assert!(sys.contains("AI 总结: 客户关注产品外观"));
         assert!(sys.contains("人工补充: 已下单未付款"));
     }
 
-    /// P13-D: metadata 注入验证 (今日/总条数 + 上次回复时间)
     #[test]
     fn test_build_prompt_v2_with_metadata() {
         // A30(老板 9/3 拍板): 近况块挪 user 段 (today_count 每轮变, 放 system 毁前缀缓存)
@@ -1285,7 +1322,7 @@ mod phase2_tests {
             total_count: 12,
             last_reply_at: "2026-08-30T10:00:00Z".to_string(),
         };
-        let (sys, user) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, Some(&m));
+        let (sys, user) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, Some(&m), &[]);
         assert!(!sys.contains("这个客户的近况"), "A30: 近况块不得再进 system");
         // A3(老板 9/3): 遥测数字行改拟人提示; today_count=3 → 别重复开场白; total=12 → 熟客
         assert!(user.contains("这个客户的近况"));
@@ -1302,6 +1339,33 @@ mod phase2_tests {
         kb_ctx.mode = KbMode::InPrompt;
         kb_ctx.prompt_block = Some("知识库参考: 99元".to_string());
         assert!(kb_ctx.has_prompt_context());
+    }
+
+    #[test]
+    fn test_build_prompt_v2_ledger_closed_forbids_reask() {
+        // 9/13 拟人记账: 已办结事项 → system 明令不再提; 冷却中 → 先放下
+        let kb_ctx = KbContext::empty();
+        let ledger = vec![
+            crate::profile::LedgerEntry {
+                topic: "架子安装".to_string(),
+                status: crate::profile::LEDGER_DONE.to_string(),
+                note: "我自己装好了".to_string(),
+                updated_at: 1,
+                cooldown_until: 0,
+            },
+            crate::profile::LedgerEntry {
+                topic: "约师傅".to_string(),
+                status: crate::profile::LEDGER_ACTIVE.to_string(),
+                note: String::new(),
+                updated_at: 1,
+                cooldown_until: i64::MAX, // 冷却中
+            },
+        ];
+        let (sys, _) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, None, &ledger);
+        assert!(sys.contains("客户事项台账"));
+        assert!(sys.contains("绝对不要主动再提"));
+        assert!(sys.contains("先放下别提"));
+        assert!(!sys.contains("还在进行中"), "冷却中的条目不得显示为可跟进");
     }
 
     #[test]
