@@ -1,7 +1,7 @@
 {
-    "version": "5.8.10",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.10-setup.zip",
-    "sha256": "3aee0ba44f0d1f3df74c08bff5656c20dcd6c73bdacf377abc00f03e04380705",
-    "changelog": "v5.8.10 更新：窗口尺寸适配更贴合屏幕，任务栏识别更稳定，回复更自然。",
+    "version": "5.8.11",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.11-setup.zip",
+    "sha256": "667ec2765a3c940b182328b5bda49ef28c98ff178f0766422b6c6fae46b60599",
+    "changelog": "v5.8.11 更新：新增上手引导，第一次使用更清楚；窗口适配与回复稳定性继续优化。",
     "mandatory": false
 }

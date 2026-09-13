@@ -1697,7 +1697,7 @@ fn set_login_mode_impl(window: &tauri::WebviewWindow, login: bool) {
         let g = read_window_geom();
         let (w, h) = match g {
             Some(g) => (g.w.max(660), g.h.max(480)),
-            None => (736, 739),
+            None => (DEFAULT_WIN_W as u32, DEFAULT_WIN_H as u32),
         };
         let _ = window.set_size(tauri::PhysicalSize::new(w, h));
     }
@@ -1764,6 +1764,15 @@ fn express_query(number: String, phone: Option<String>) -> Result<crate::express
 /// A6(老板 9/2 09:51 拍板 #1): 打开软件窗口必须居中 —
 ///   旧版恢复上次 x/y, 老板上次拖到右边 (1108,198) 被记住 → 每次打开都贴边
 ///   改: 只恢复尺寸, 位置每次启动都居中 (拖动仍记忆尺寸, 不再记忆位置)
+/// v5.8.11 (老板 9/13 "默认窗口弄一个最优尺寸, 不要那么大, 接近我现在的小窗"):
+///   全新安装(无 window_geom 记忆)时的默认主窗尺寸 —— **逻辑像素**, 单一真源。
+///   老板机器实测: 屏幕 1920x1080 / 缩放 100% (DPI 96), 他日常用的窗口是 676x778
+///   (100% 缩放下物理=逻辑), 故取整为 700x780: 与他现在的窗口接近, 三张统计卡仍一行放得下,
+///   且与登录小窗 640x760 几乎无缝 (登录后几乎不跳)。
+///   旧默认是 tauri.conf 的 1180x860 —— 在高 DPI 或小屏客户机上几乎铺满屏幕, 客户第一眼就是"又宽又大"。
+pub const DEFAULT_WIN_W: f64 = 700.0;
+pub const DEFAULT_WIN_H: f64 = 780.0;
+
 fn apply_saved_geom(window: &tauri::WebviewWindow) {
     // v5.8.10 (老板 9/13 客户反馈"装好后窗口尺寸不对, 又宽又大"):
     //   全新安装没有 window_geom → 旧代码什么都不做 → 窗口保持 tauri.conf 的 1180x860 **逻辑**像素。
@@ -1775,8 +1784,8 @@ fn apply_saved_geom(window: &tauri::WebviewWindow) {
             let scale = m.scale_factor();
             let sw = m.size().width as f64 / scale;
             let sh = m.size().height as f64 / scale;
-            let w = 1180f64.min(sw * 0.90).max(660.0);
-            let h = 860f64.min(sh * 0.82).max(480.0);
+            let w = DEFAULT_WIN_W.min(sw * 0.90).max(660.0);
+            let h = DEFAULT_WIN_H.min(sh * 0.82).max(480.0);
             let _ = window.set_size(tauri::LogicalSize::new(w, h));
             // warn 级 (release 也能看到): 客户机上第一手证据就是这行
             crate::runtime_log::warn(&format!(

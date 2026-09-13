@@ -235,6 +235,24 @@
   let factNote = $state("");
   let whitelist = $state([]);
   let whitelistInput = $state("");
+
+  // ═══ v5.8.11 (老板 9/13 拍板"做"): 首启三步引导 + 空名单静默失效告警 ═══
+  //   为什么必须有: 「只回复名单里的人」默认开着, 而名单初始为空 → 新客户装完直接点"开始运行"
+  //   会**一个客户都不回** (全部按"不在自动回复名单"跳过), 界面上不报错, 观感就是"软件是坏的"。
+  //   所以 ①空名单告警常驻 (不可忽略) ②三步卡片做完即自动消失, 也可手动"不再提示"。
+  let onboardHidden = $state(localStorage.getItem("onboard_hidden") === "1");
+  function onboardState() {
+    const wlOk = Array.isArray(whitelist) && whitelist.length > 0;
+    const personaOk = !!activePersona || (Array.isArray(kbPacks) && kbPacks.some((p) => p.active));
+    const kbOk =
+      ((Array.isArray(kbGeneral) ? kbGeneral.length : 0) +
+        (Array.isArray(kbAuto) ? kbAuto.length : 0)) > 0;
+    return { wlOk, personaOk, kbOk, done: wlOk && personaOk && kbOk };
+  }
+  function hideOnboard() {
+    onboardHidden = true;
+    try { localStorage.setItem("onboard_hidden", "1"); } catch (_) {}
+  }
   // A40: 词库坐标检索 (embedding) — 资料页状态显示 + 测试问题面板
   let embedIndexedCount = $state(null);  // null=加载中
   // 9/9 老板拍板: 规则页"测试输入演练"卡删除, dryRun* 状态与 runDryRun 一并清理
@@ -2442,6 +2460,39 @@
               <a href="#plans" onclick={(e) => { e.preventDefault(); page = "plans"; quotaDetailOpen = false; }}>升级套餐</a>
             </div>
           </div>
+        </div>
+      {/if}
+
+      <!-- v5.8.11: 空名单 + 严格模式 = 一个都不回 (静默失效) —— 这条常驻, 不可忽略 -->
+      {#if rules.strict_whitelist && (!whitelist || whitelist.length === 0)}
+        <div class="onboard-warn">
+          <span><b>⚠ 现在不会有任何回复：</b>「只回复名单里的人」开着，但名单还是空的，所有客户都会被跳过。</span>
+          <button class="onboard-link" onclick={() => (page = "whitelist")}>去加客户名单 →</button>
+        </div>
+      {/if}
+
+      <!-- v5.8.11: 首启三步引导 (三步都完成 / 点"不再提示"后消失) -->
+      {#if !onboardHidden && !onboardState().done}
+        <div class="onboard-card">
+          <div class="onboard-head">
+            <span>三步就能开始用</span>
+            <button class="onboard-x" onclick={hideOnboard} title="不再提示">✕</button>
+          </div>
+          <div class="onboard-steps">
+            <button class="onboard-step" class:done={onboardState().wlOk} onclick={() => (page = "whitelist")}>
+              <i>{onboardState().wlOk ? "✓" : "1"}</i>
+              <span><b>加客户名单</b><em>名单为空时一个都不回；加完确认「只回复名单里的人」是开着的</em></span>
+            </button>
+            <button class="onboard-step" class:done={onboardState().personaOk} onclick={() => (page = "kb")}>
+              <i>{onboardState().personaOk ? "✓" : "2"}</i>
+              <span><b>选行业方案 / 人设</b><em>一句话换好话术和语气；没有合适行业就用通用基础方案</em></span>
+            </button>
+            <button class="onboard-step" class:done={onboardState().kbOk} onclick={() => (page = "kb")}>
+              <i>{onboardState().kbOk ? "✓" : "3"}</i>
+              <span><b>传资料（可以跳过）</b><em>价目表 / 手册 / 客服 FAQ 传上去就会学，报价按原文答</em></span>
+            </button>
+          </div>
+          <div class="onboard-foot">不确定怎么弄？左侧「设置」页里有逐步图文说明。</div>
         </div>
       {/if}
 
@@ -4911,6 +4962,45 @@
 
   /* A41: 首页今日累计数字卡片 */
   .today-cards { display: flex; gap: 8px; margin: 10px 0; }
+  /* v5.8.11 首启引导 + 空名单告警 */
+  .onboard-warn {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: rgba(245, 166, 35, .12);
+    border: 1px solid rgba(245, 166, 35, .45);
+    color: var(--fg, #1f2937);
+    border-radius: var(--radius-sm, 8px);
+    padding: 10px 12px; margin-bottom: 10px; font-size: 13px; line-height: 1.6;
+  }
+  .onboard-warn b { color: #b45309; }
+  .onboard-link {
+    background: none; border: none; color: var(--accent, #007AFF);
+    font-weight: 600; cursor: pointer; padding: 0; font-size: 13px;
+  }
+  .onboard-card {
+    background: var(--bg-card, #fff); border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius-sm, 8px); padding: 12px 14px; margin-bottom: 10px;
+  }
+  .onboard-head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 14px; margin-bottom: 8px; }
+  .onboard-x { background: none; border: none; cursor: pointer; color: #9ca3af; font-size: 14px; padding: 0 2px; }
+  .onboard-steps { display: grid; gap: 8px; }
+  .onboard-step {
+    display: flex; gap: 10px; align-items: flex-start; text-align: left; width: 100%;
+    background: transparent; border: 1px dashed var(--border, #e5e7eb);
+    border-radius: var(--radius-sm, 8px); padding: 8px 10px; cursor: pointer;
+    color: var(--fg, #1f2937);
+  }
+  .onboard-step:hover { border-style: solid; }
+  .onboard-step i {
+    flex: 0 0 20px; height: 20px; border-radius: 50%; font-style: normal; font-size: 12px;
+    display: grid; place-items: center; background: var(--accent, #007AFF); color: #fff; font-weight: 700;
+  }
+  .onboard-step.done i { background: #1dd1a1; }
+  .onboard-step span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .onboard-step b { font-size: 13.5px; }
+  .onboard-step em { font-style: normal; font-size: 12.5px; color: var(--fg-mute, #6b7280); line-height: 1.5; }
+  .onboard-step.done b { opacity: .65; }
+  .onboard-foot { margin-top: 8px; font-size: 12.5px; color: var(--fg-mute, #6b7280); }
+
   .tcard {
     flex: 1;
     background: var(--bg-card);
