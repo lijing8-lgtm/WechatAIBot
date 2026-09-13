@@ -9,6 +9,8 @@ const files = [
   "articles/weixin-auto-reply-ban-risk/index.html",
   "articles/weikeai-getting-started/index.html",
   "index.html",
+  "features/index.html",
+  "faq/index.html",
 ];
 let fail = 0;
 const TAGS = ["div","a","p","table","tr","td","th","h1","h2","h3","script","footer","article","nav","header","section","span","ul","li"];
