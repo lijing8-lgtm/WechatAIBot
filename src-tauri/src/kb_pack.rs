@@ -757,6 +757,65 @@ mod tests {
         assert!(edu.persona.is_none(), "edu 不应带内嵌 persona (builtin 接管)");
     }
 
+    // v5.8.10: 通用基础方案的人设 (= 微客AI 销售顾问) 纳入出厂定稿闸。
+    //   它是 pack_state.generic_persona 的默认落点, 且 load_base() 每次启动都会把它 upsert 进
+    //   persona.json → 这个文件一改, 所有没选行业方案的客户机立刻跟着变。
+    //   同时锁死产品知识条目: 报价/试用/退款/激活/安全 五个必答, 且价目必须是封版价。
+    #[test]
+    fn base_common_is_sales_consultant_with_finalized_product_kb() {
+        let base = parse_pack(include_str!("../../data/packs/base_common.json"))
+            .expect("base_common.json 解析失败");
+        let bp = base.persona.expect("base_common 必须带内嵌 persona (通用基础方案的人设)");
+        assert_eq!(bp.id, "pack_common", "人设 id 漂移: activate_generic_persona 按此 id 回落");
+        assert_eq!(bp.name, "微客AI·销售顾问");
+        assert!(bp.system_prompt.contains("销售顾问"), "人设必须是销售顾问");
+        let chars = bp.system_prompt.chars().filter(|c| !c.is_whitespace()).count();
+        assert!((200..=330).contains(&chars), "prompt 去空格 {} 字越界 (出厂区间 200~330)", chars);
+        assert!(bp.examples.len() >= 3, "examples 少于 3 条");
+
+        let qs: Vec<&str> = base.entries.iter().map(|e| e.q.as_str()).collect();
+        for need in [
+            "多少钱 / 价格表",
+            "有免费试用吗",
+            "能退款吗",
+            "付款后多久生效 / 怎么激活",
+            "会不会封号",
+        ] {
+            assert!(qs.contains(&need), "缺产品知识条目: {}", need);
+        }
+        let price = base.entries.iter().find(|e| e.q == "多少钱 / 价格表").unwrap();
+        for want in ["68", "238", "488", "408", "1,428", "2,980", "19.8"] {
+            assert!(price.a.contains(want), "价目缺 {} → 可能报旧价", want);
+        }
+        for bad in ["¥28", "¥98", "¥298"] {
+            assert!(!price.a.contains(bad), "价目出现已作废旧价 {}", bad);
+        }
+    }
+
+    // v5.8.10: 出厂人设 data/persona.json 是所有客户机的迁移源 (persona_migrate_v561 会整批覆盖)。
+    //   销售人设里写错价 = 直接把错价报给潜在客户, 所以价格在这里锁死。
+    //   (已修历史事故: microai_sales 的示例曾写着 ¥28/¥98/¥298 的旧价。)
+    #[test]
+    fn factory_sales_persona_quotes_finalized_prices() {
+        let store: crate::ai::PersonaStore =
+            serde_json::from_str(include_str!("../../data/persona.json")).expect("persona.json 解析失败");
+        let ms = store
+            .presets
+            .iter()
+            .find(|p| p.id == "microai_sales")
+            .expect("缺 microai_sales 出厂人设");
+        let mut text = ms.system_prompt.clone();
+        for e in &ms.examples {
+            text.push_str(&format!(" {} {} {}", e.scene, e.q, e.a));
+        }
+        for want in ["68", "238", "488"] {
+            assert!(text.contains(want), "销售人设未提到封版价 {}", want);
+        }
+        for bad in ["¥28", "¥98", "¥298"] {
+            assert!(!text.contains(bad), "销售人设出现已作废旧价 {} (会直接报给客户)", bad);
+        }
+    }
+
     const GOOD: &str = r#"{
         "pack_version": 1, "industry": "testind", "name": "测试包", "icon": "x",
         "description": "d", "author": "a", "updated_at": 1788359174, "persona": null,

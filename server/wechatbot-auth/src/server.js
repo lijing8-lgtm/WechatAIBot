@@ -23,6 +23,13 @@ const PORT = parseInt(process.env.PORT || "4460");
 const JWT_SECRET = process.env.JWT_SECRET; if (!JWT_SECRET) throw new Error("JWT_SECRET env required (发布安全: 不再提供默认值)");
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "24h";
 const YUNPIAN_API_KEY = process.env.YUNPIAN_API_KEY || "";
+// 短信通道缺失时是否允许"开发直通"(把验证码打到日志, 不真发短信)。
+//   生产必须显式 SMS_DEV_MODE=1 才允许 —— 否则宁可不发, 也不能假报"已发送"。
+const SMS_DEV_MODE = process.env.SMS_DEV_MODE === "1";
+if (!YUNPIAN_API_KEY && !SMS_DEV_MODE) {
+  console.error("[FATAL-CONFIG] YUNPIAN_API_KEY 为空: 所有注册/改密验证码都发不出去。请配置 .env 或显式 SMS_DEV_MODE=1(仅开发)。");
+}
+const crypto = require("crypto");
 
 // ========================================================================
 // 短信验证码（内存版, 生产换 Redis）
@@ -31,8 +38,9 @@ const smsCodes = new Map(); // phone -> { code, expiresAt, purpose, sentAt }
 const SMS_EXPIRES_SEC = 5 * 60;
 const RATE_LIMIT_SEC = 60;
 
+// 验证码必须用 CSPRNG (Math.random 不是密码学安全随机, 状态可被反推)
 function genCode() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 function setCode(phone, purpose) {
@@ -50,6 +58,18 @@ function setCode(phone, purpose) {
   return { ok: true, code };
 }
 
+// 验证码尝试次数上限 (旧实现零限次: 5 分钟窗口内可以无限猜 6 位码)
+const SMS_MAX_ATTEMPTS = 5;
+
+// 定长常量时间比较 (避免按字符提前返回的时序泄漏)
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a || ""));
+  const bb = Buffer.from(String(b || ""));
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+// 只校验, 不消费 (保留给需要"先校验后落库"的调用方用)
 function verifyCode(phone, code, purpose) {
   const r = smsCodes.get(phone);
   if (!r) return { ok: false, message: "请先发送验证码" };
@@ -57,15 +77,39 @@ function verifyCode(phone, code, purpose) {
     smsCodes.delete(phone);
     return { ok: false, message: "验证码已过期" };
   }
-  if (r.code !== code) return { ok: false, message: "验证码错误" };
   if (purpose && r.purpose !== purpose) return { ok: false, message: "验证码用途不匹配" };
+  if (!safeEqual(r.code, code)) {
+    r.attempts = (r.attempts || 0) + 1;
+    if (r.attempts >= SMS_MAX_ATTEMPTS) {
+      smsCodes.delete(phone); // 猜错太多次: 直接作废, 必须重新获取
+      console.warn(`[SMS] phone=${phone} 尝试超限(${SMS_MAX_ATTEMPTS}), 验证码已作废`);
+      return { ok: false, message: "验证码错误次数过多, 请重新获取验证码" };
+    }
+    return { ok: false, message: "验证码错误" };
+  }
   return { ok: true };
+}
+
+// 校验 + 一次性消费 (同步完成, 中间没有 await)。
+//   旧实现是"verifyCode → 若干次 await(查库/bcrypt) → smsCodes.delete",
+//   两个并发请求可以同时通过校验 = 同一验证码用两次 (TOCTOU)。
+//   现在校验通过就**立刻删除**, 之后的 await 期间码已不存在。
+function consumeCode(phone, code, purpose) {
+  const v = verifyCode(phone, code, purpose);
+  if (v.ok) smsCodes.delete(phone);
+  return v;
 }
 
 async function sendSms(phone, code) {
   if (!YUNPIAN_API_KEY) {
-    console.log(`[SMS-DEV] phone=${phone} code=${code}`);
-    return { dev: true, code };
+    // 旧实现: 无 key 时把验证码打进日志, 接口照样回 "验证码已发送" →
+    //   用户永远收不到码(注册全废), 而验证码还明文躺在日志里。
+    //   现在只有显式 SMS_DEV_MODE=1 (仅开发) 才允许直通, 生产直接报错。
+    if (!SMS_DEV_MODE) {
+      throw new Error("短信通道未配置(YUNPIAN_API_KEY 为空)");
+    }
+    console.log(`[SMS-DEV] phone=${String(phone).slice(0, 3)}****${String(phone).slice(-4)} code=${code} (SMS_DEV_MODE=1, 仅开发)`);
+    return { dev: true };
   }
   const url = "https://sms.yunpian.com/v2/sms/single_send.json";
   const body = new URLSearchParams({
@@ -115,7 +159,7 @@ function authMiddleware(req, res, next) {
   const token = auth.replace(/^Bearer\s+/i, "").trim();
   if (!token) return res.status(401).json(err(401, "未登录"));
   try {
-    req.user = jwt.verify(token, JWT_SECRET);
+    req.user = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
     next();
   } catch (e) {
     return res.status(401).json(err(401, "令牌无效或已过期"));
@@ -204,9 +248,20 @@ const _phoneRegisterAt = new Map();
 const IP_REGISTER_MAX_PER_HOUR = 5;
 const PHONE_REGISTER_COOLDOWN_SEC = 24 * 3600;
 
+// 只有"请求确实来自本机(nginx 反代)"时才采信 X-Forwarded-For。
+//   旧实现无条件信任 XFF → 任何人每次请求换一个 XFF 就能绕过 IP 风控
+//   (_ipRegisterCount 按 IP 计数形同虚设 → 免费短信被刷 = 真金白银的短信任性消费)。
 function getClientIp(req) {
-  return (req.headers["x-forwarded-for"] || req.headers["x-real-ip"] || req.socket.remoteAddress || "")
-    .toString().split(",")[0].trim() || "unknown";
+  const remote = (req.socket && req.socket.remoteAddress) || "";
+  const isLoopback =
+    remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+  if (isLoopback) {
+    const xff = (req.headers["x-forwarded-for"] || "").toString().split(",")[0].trim();
+    if (xff) return xff;
+    const xri = (req.headers["x-real-ip"] || "").toString().trim();
+    if (xri) return xri;
+  }
+  return remote || "unknown";
 }
 
 function checkIpRegisterQuota(ip) {
@@ -220,13 +275,40 @@ function checkIpRegisterQuota(ip) {
   return e.count <= IP_REGISTER_MAX_PER_HOUR;
 }
 
-function checkPhoneCooldown(phone) {
+// 只读判断: 该号码是否在 24h 注册冷静期内。**绝不写状态**。
+//   旧实现 (checkPhoneCooldown) 在判断的同时就把时间戳写下去, 而调用点在校验验证码之前:
+//     ① 用户验证码输错一次 → 被"该手机号 24h 内已注册"锁死 24 小时;
+//     ② 任何人拿别人手机号随便 POST 一次 → 把该号码的注册入口烧掉 24h (批量封号式 DoS)。
+function isPhoneInRegisterCooldown(phone) {
   const last = _phoneRegisterAt.get(phone);
-  const now = Math.floor(Date.now() / 1000);
-  if (last && (now - last) < PHONE_REGISTER_COOLDOWN_SEC) return false;
-  _phoneRegisterAt.set(phone, now);
-  return true;
+  if (!last) return false;
+  return (Math.floor(Date.now() / 1000) - last) < PHONE_REGISTER_COOLDOWN_SEC;
 }
+// 冷静期唯一写入口: 只在**注册真的成功**之后调用
+function markPhoneRegistered(phone) {
+  _phoneRegisterAt.set(phone, Math.floor(Date.now() / 1000));
+}
+
+// 内存限流表定期清理。
+//   旧实现只在"下次访问同一个 key"时才可能删, 且 ip/phone 两个 Map 从不删 →
+//   每个见过的 IP/手机号都永久驻留 (3.4GB 小机器上被刷就 OOM, OOM 期间全员发不出短信)。
+const _sweepTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of smsCodes.entries()) {
+    if (!v || v.expiresAt < now) smsCodes.delete(k);
+  }
+  for (const [k, v] of _ipRegisterCount.entries()) {
+    if (!v || now > v.resetAt) _ipRegisterCount.delete(k);
+  }
+  for (const [k, v] of _loginFails.entries()) {
+    if (!v || now > v.resetAt) _loginFails.delete(k);
+  }
+  const cutoff = Math.floor(now / 1000) - PHONE_REGISTER_COOLDOWN_SEC;
+  for (const [k, ts] of _phoneRegisterAt.entries()) {
+    if (ts < cutoff) _phoneRegisterAt.delete(k);
+  }
+}, 10 * 60 * 1000);
+if (_sweepTimer.unref) _sweepTimer.unref();
 
 app.post("/api/auth/send-sms", async (req, res) => {
   try {
@@ -289,13 +371,14 @@ app.post("/api/auth/register", async (req, res) => {
     }
 
     // A39 反 AI: 同 phone 24h 内只能 register 一次
-    if (!checkPhoneCooldown(phone)) {
+    //   v5.8.10: 这里只**判断**, 不写冷静期 (旧码在此就把号码锁 24h → 验证码输错也锁, 还能被恶意烧号)
+    if (isPhoneInRegisterCooldown(phone)) {
       console.log("[REGISTER] phone=" + phone + " 24h 内已注册过, 拒");
-      return res.status(429).json(err(429, "该手机号 24h 内已注册, 请明天再试或直接登录"));
+      return res.status(429).json(err(429, "该手机号 24h 内已注册, 请直接登录或换号注册"));
     }
 
-    // 校验验证码
-    const v = verifyCode(phone, smsCode, "register");
+    // 校验验证码 (校验通过即消费, 同码不可复用)
+    const v = consumeCode(phone, smsCode, "register");
     if (!v.ok) return res.status(400).json(err(400, v.message));
 
     // 检查手机号是否已注册
@@ -309,11 +392,23 @@ app.post("/api/auth/register", async (req, res) => {
 
     // 写库
     const hash = await bcrypt.hash(password, 10);
-    const [result] = await pool.query(
-      "INSERT INTO Users (PhoneOrEmail, PasswordHash, CreatedAt) VALUES (?, ?, NOW(6))",
-      [phone, hash]
-    );
+    let result;
+    try {
+      [result] = await pool.query(
+        "INSERT INTO Users (PhoneOrEmail, PasswordHash, CreatedAt) VALUES (?, ?, NOW(6))",
+        [phone, hash]
+      );
+    } catch (e) {
+      // 并发注册同号时, 靠唯一索引兜底 (旧码只先 SELECT 再 INSERT, 两个并发请求会各插一行,
+      // 之后 SELECT ... LIMIT 1 随机命中其中一个账号 = 客户"登进去看不到自己的套餐")
+      if (e && (e.code === "ER_DUP_ENTRY" || String(e.message).includes("Duplicate entry"))) {
+        return res.status(409).json(err(409, "该手机号已注册, 请直接登录"));
+      }
+      throw e;
+    }
     const userId = result.insertId;
+    // 注册成功才登记 24h 冷静期 (唯一写入口)
+    markPhoneRegistered(phone);
 
     // M2(9/4): 体验版自动开通 — 注册即发 7 天/500 条试用 license (Plan='trial')
     try {
@@ -355,6 +450,47 @@ app.post("/api/auth/register", async (req, res) => {
 // ===========================================================================
 // 3. 登录 (手机号 + 密码)
 // ===========================================================================
+// 登录防爆破 (旧实现: /api/auth/login **没有任何限流**, 可无限次猜密码;
+//   每次还都跑一遍 bcrypt, 顺带把 CPU 打满)。
+//   双计数: 同手机号 10 次 / 15 分钟; 同 IP 60 次 / 15 分钟 (宽一些, 避免公司 NAT 误伤)。
+const LOGIN_FAIL_MAX_PHONE = parseInt(process.env.LOGIN_FAIL_MAX_PHONE || "10", 10);
+const LOGIN_FAIL_MAX_IP = parseInt(process.env.LOGIN_FAIL_MAX_IP || "60", 10);
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const _loginFails = new Map(); // "p:<phone>" / "i:<ip>" -> {count, resetAt}
+
+function _bumpLoginFail(key, max, now) {
+  let e = _loginFails.get(key);
+  if (!e || now > e.resetAt) {
+    e = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+    _loginFails.set(key, e);
+  }
+  e.count += 1;
+  return e.count;
+}
+function loginBlocked(phone, ip) {
+  const now = Date.now();
+  const p = _loginFails.get("p:" + phone);
+  if (p && now < p.resetAt && p.count >= LOGIN_FAIL_MAX_PHONE) return true;
+  const i = _loginFails.get("i:" + ip);
+  if (i && now < i.resetAt && i.count >= LOGIN_FAIL_MAX_IP) return true;
+  return false;
+}
+function noteLoginFail(phone, ip) {
+  const now = Date.now();
+  const pc = _bumpLoginFail("p:" + phone, LOGIN_FAIL_MAX_PHONE, now);
+  const ic = _bumpLoginFail("i:" + ip, LOGIN_FAIL_MAX_IP, now);
+  if (pc === LOGIN_FAIL_MAX_PHONE || ic === LOGIN_FAIL_MAX_IP) {
+    console.warn(`[LOGIN] 触发登录限流 phone=${phone} ip=${ip} (phoneFails=${pc} ipFails=${ic})`);
+  }
+}
+function clearLoginFails(phone, ip) {
+  _loginFails.delete("p:" + phone);
+  _loginFails.delete("i:" + ip);
+}
+
+// 用户不存在时也走一次同代价的 bcrypt, 抹平"存在/不存在"的响应时间差 (防用户名枚举)
+const LOGIN_DUMMY_HASH = bcrypt.hashSync("dummy-password-for-timing", 10);
+
 app.post("/api/auth/login", async (req, res) => {
   try {
     const { phone, password } = req.body || {};
@@ -364,22 +500,33 @@ app.post("/api/auth/login", async (req, res) => {
     if (!/^1[3-9]\d{9}$/.test(phone)) {
       return res.status(400).json(err(400, "手机号格式不正确"));
     }
+    const req_ip = getClientIp(req);
+    if (loginBlocked(phone, req_ip)) {
+      return res.status(429).json(err(429, "登录尝试过于频繁, 请 15 分钟后再试"));
+    }
 
     const [rows] = await pool.query(
       "SELECT Id, PhoneOrEmail, PasswordHash FROM Users WHERE PhoneOrEmail = ? LIMIT 1",
       [phone]
     );
     if (!rows || rows.length === 0) {
+      await bcrypt.compare(password, LOGIN_DUMMY_HASH); // 同代价, 防枚举
+      noteLoginFail(phone, req_ip);
       return res.status(401).json(err(401, "手机号或密码错误"));
     }
     const row = rows[0];
     if (!row.PasswordHash) {
-      return res.status(401).json(err(401, "账号未设置密码, 无法登录"));
+      // 统一话术: 不再用"账号未设置密码"这种可区分账号是否存在/状态的提示
+      await bcrypt.compare(password, LOGIN_DUMMY_HASH);
+      noteLoginFail(phone, req_ip);
+      return res.status(401).json(err(401, "手机号或密码错误"));
     }
     const passOk = await bcrypt.compare(password, row.PasswordHash);
     if (!passOk) {
+      noteLoginFail(phone, req_ip);
       return res.status(401).json(err(401, "手机号或密码错误"));
     }
+    clearLoginFails(phone, req_ip);
 
     // 颁发 JWT
     const token = jwt.sign(
@@ -429,8 +576,8 @@ app.post("/api/auth/change-password", authMiddleware, async (req, res) => {
     }
     const phone = rows[0].PhoneOrEmail;
 
-    // 校验验证码
-    const v = verifyCode(phone, smsCode, "change_password");
+    // 校验验证码 (校验通过即消费)
+    const v = consumeCode(phone, smsCode, "change_password");
     if (!v.ok) return res.status(400).json(err(400, v.message));
 
     const hash = await bcrypt.hash(newPassword, 10);
@@ -480,9 +627,12 @@ app.get("/api/auth/verify", authMiddleware, async (req, res) => {
 });
 
 // 全局错误处理
-app.use((err, req, res, next) => {
-  console.error("[UNHANDLED]", err);
-  res.status(500).json(err(500, "服务异常: " + err.message));
+// v5.8.10: 参数名不能叫 err —— 它会把模块级的响应助手 `err()` 遮蔽掉,
+//   于是 err(500, ...) 变成"把 Error 对象当函数调用" → TypeError,
+//   真正的错误信息与状态码全丢, Express 退回默认处理器 (可能把堆栈吐给客户端)。
+app.use((e, req, res, next) => {
+  console.error("[UNHANDLED]", e);
+  res.status(500).json({ code: 500, message: "服务异常" });
 });
 
 app.listen(PORT, () => {

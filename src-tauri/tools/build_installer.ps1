@@ -51,6 +51,19 @@ if (-not (Test-Path $Ime32Dll) -or -not (Test-Path $Ime64Dll)) {
   throw ('IME DLL 缺失: ' + $Ime32Dll + ' 或 ' + $Ime64Dll + ' - v5.5.2 必须打包这两个 DLL (老板 9/5 拍板)')
 }
 
+# v5.8.10 (9/13 出包前加的闸): 模板是"能不能点开微信"的硬依赖 —— watcher 找不到
+#   data/templates/wechat_taskbar*.png 就直接跳过, 无法激活微信窗口 (本机实测报错过)。
+#   NSIS 的 File /r 只增不删, 所以老客户机因为留着上一版的文件而"看起来正常",
+#   真正全新安装的客户机会直接不可用; 而 staging 若空了, 打出来的包就是废包。
+#   这里在打包前把它变成硬错误, 不许静默通过。
+$TplNeed = @('wechat_taskbar.png', 'wechat_taskbar_unread.png', 'wechat_chat_tab_circle.png')
+$TplDir = Join-Path $DataDir 'templates'
+foreach ($t in $TplNeed) {
+  if (-not (Test-Path (Join-Path $TplDir $t))) {
+    throw ('模板缺失: ' + (Join-Path $TplDir $t) + ' — data/templates 是点击微信/未读识别的硬依赖, 缺了装上也不能用, 拒绝打包.')
+  }
+}
+Write-Host ('[1.5/4] 模板齐全: ' + $TplNeed.Count + ' 项')
 if (-not (Test-Path $Makensis)) {
   throw ('makensis.exe not found: ' + $Makensis)
 }
@@ -89,6 +102,13 @@ Get-ChildItem (Join-Path $StagingDir 'data') -File | Where-Object {
   Remove-Item $_.FullName -Force
 }
 
+# v5.8.10: staging 落地后再验一次模板 (防 Copy-Item 静默漏拷)
+$StageTpl = Join-Path (Join-Path $StagingDir 'data') 'templates'
+foreach ($t in $TplNeed) {
+  if (-not (Test-Path (Join-Path $StageTpl $t))) {
+    throw ('staging 模板缺失: ' + (Join-Path $StageTpl $t) + ' — 拒绝打包.')
+  }
+}
 # 老板 9/6 上市审计必修2: 脏凭证闸 — data\ 会被打进安装包发给客户,
 #   任何 phone/password/auth_jwt/license_key 混进模板 = 凭证外发事故, 打包直接失败
 $StageCfg = Join-Path $StagingDir 'data\config.json'

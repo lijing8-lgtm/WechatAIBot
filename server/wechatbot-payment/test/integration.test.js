@@ -11,6 +11,9 @@ process.env.MYSQL_PASSWORD = "x";
 process.env.PORT = "4475";
 process.env.HUPIJIAO_APP_KEY = "testkey";
 process.env.NOTIFY_URL = "http://127.0.0.1:4475/api/payment/notify";
+// v5.8.10: 加油包入账要调 ai 服务的内网端点 → 测试里给 token 并把该端点一并 mock
+process.env.INTERNAL_TOKEN = "itest-internal";
+process.env.AI_INTERNAL_URL = "http://127.0.0.1:6000";
 
 // ---------- mock mysql2 (server.js 顶层 createPool 即拿这份) ----------
 const NOW = Date.now();
@@ -180,7 +183,12 @@ mysql.createPool = () => ({ getConnection: async () => conn, query: async (sql, 
 // mock 虎皮椒 (axios) — 零真实下单
 const axios = require("axios");
 const capturedFees = [];
+const bonusCalls = [];
 axios.post = async (url, body) => {
+  if (url.includes("/internal/quota-bonus")) {
+    bonusCalls.push(body);
+    return { status: 200, data: { success: true, results: [{ user_id: body.user_ids[0], bonus: body.amount }] } };
+  }
   if (url.includes("do.html")) {
     const p = Object.fromEntries(new URLSearchParams(body));
     capturedFees.push({ tradeNo: p.trade_order_id, fee: p.total_fee });
@@ -337,6 +345,52 @@ setTimeout(async () => {
     const r = await req("GET", "/api/payment/quote?plan=yearly", null, TOKEN);
     assert.strictEqual(r.status, 200);
     assert.ok(r.text.includes("std_yearly") || r.text.includes('"plan":"std_yearly"'), r.text.slice(0, 150));
+  });
+
+  // 11) 加油包: 回调必须把 +700 真正记进云端账本, 且重试只入账一次
+  //     旧码只把订单标 PAID 就完事(注释写"客户端轮询自行入账") → 客户端本地 +700,
+  //     真正砍流的云端仍在 2800 处拦断 = 客户花了 ¥19.8 却依旧被限流。
+  await t("加油包回调 → 云端账本入账恰好一次 (重试回调不重复加)", async () => {
+    const tn = "WAI-PACK-1";
+    DB.Orders.push({
+      Id: ++AUTOID, HupijiaoTradeNo: tn, LocalTradeNo: tn, LicenseId: null,
+      Plan: "pack700", Amount: 19.8, Status: "PENDING",
+      CreatedAt: Date.now(), PaidAt: null, Hwid: "uid:1",
+    });
+    bonusCalls.length = 0;
+    // 捕获入账失败日志: 只断言"调用发生了"不够, 还要断言服务端把这次入账判成了成功
+    const errs = [];
+    const realErr = console.error;
+    console.error = (...a) => { errs.push(String(a.join(" "))); };
+    const r1 = await req("POST", "/api/payment/notify", signNotify({ trade_order_id: tn, status: "OD", total_fee: "19.80" }));
+    assert.strictEqual(String(r1.text).trim(), "success", r1.text);
+    const order = DB.Orders.find((o) => o.HupijiaoTradeNo === tn);
+    assert.strictEqual(order.Status, "PAID", "订单应被标 PAID");
+    assert.strictEqual(bonusCalls.length, 1, "应恰好调用一次云端入账, 实际 " + bonusCalls.length);
+    assert.strictEqual(bonusCalls[0].amount, 700, "加油包额度应是 700 条");
+    assert.deepStrictEqual(bonusCalls[0].user_ids, [1], "应记在订单所属 user 上");
+    console.error = realErr;
+    assert.deepStrictEqual(errs.filter((x) => x.includes("需人工补")), [], "入账被判定为失败: " + errs.join(" | "));
+
+    // 虎皮椒会重试回调直到收到 success → 额度绝不能被加第二次
+    const r2 = await req("POST", "/api/payment/notify", signNotify({ trade_order_id: tn, status: "OD", total_fee: "19.80" }));
+    assert.strictEqual(String(r2.text).trim(), "success", r2.text);
+    assert.strictEqual(bonusCalls.length, 1, "重试回调不得重复入账, 实际 " + bonusCalls.length);
+  });
+
+  // 12) 回调金额与订单不符 → 拒单 (纵深防御)
+  await t("回调金额与订单不一致 → 拒单, 不标 PAID 不入账", async () => {
+    const tn = "WAI-AMT-1";
+    DB.Orders.push({
+      Id: ++AUTOID, HupijiaoTradeNo: tn, LocalTradeNo: tn, LicenseId: null,
+      Plan: "pack700", Amount: 19.8, Status: "PENDING",
+      CreatedAt: Date.now(), PaidAt: null, Hwid: "uid:1",
+    });
+    bonusCalls.length = 0;
+    const r = await req("POST", "/api/payment/notify", signNotify({ trade_order_id: tn, status: "OD", total_fee: "0.01" }));
+    assert.strictEqual(String(r.text).trim(), "fail", r.text);
+    assert.strictEqual(DB.Orders.find((o) => o.HupijiaoTradeNo === tn).Status, "PENDING", "金额不符不得标 PAID");
+    assert.strictEqual(bonusCalls.length, 0, "金额不符不得入账");
   });
 
   console.log(`\n${passed} 项通过${process.exitCode ? " (有失败)" : ", 全绿"}`);

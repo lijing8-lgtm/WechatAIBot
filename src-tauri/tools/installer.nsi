@@ -11,7 +11,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.8.9"
+!define APP_VERSION "5.8.10"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -26,7 +26,11 @@ Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUTPUT_EXE}"
 ; v5.6.0 (9/6): InstallDir 改 LOCALAPPDATA (HKCU 写不需 admin, 客户机无管理员也能装)
 ;   配套 RequestExecutionLevel=user, HKLM 注册表键全部改 HKCU
-InstallDir "$LOCALAPPDATA\WechatAIBot-Rust"
+; v5.8.10 (9/13 出包前发现): 默认目录原来写的是 LOCALAPPDATA\WechatAIBot-Rust, 那是**旧安装位**;
+;   而 5.7.x 起客户机实际装在 LOCALAPPDATA\微客AI助手。安装时先读下面的 InstallDirRegKey,
+;   取不到值才用默认 —— 一旦老键被清理过(本机就是), 就会把新版装进旧位,
+;   真正的装机位纹丝不动, 表现为"装完还是老版本", 还凭空多出第二个安装目录。
+InstallDir "$LOCALAPPDATA\微客AI助手"
 InstallDirRegKey HKCU "Software\微客AI助手" "InstallDir"
 RequestExecutionLevel user
 ShowInstDetails show
@@ -41,12 +45,25 @@ ShowUninstDetails show
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "${APP_NAME} 安装完成"
-; v5.6.0 (9/6): 装完自动启动 (ExecShell), FINISH 提示同步说明
-!define MUI_FINISHPAGE_TEXT "已安装到 $INSTDIR$\r$\n应用正在自动启动...$\r$\n如未弹出, 双击桌面「${APP_NAME}」图标$\r$\n如需卸载, 控制面板 → 程序与功能 → ${APP_NAME}"
+; v5.8.10 (老板 9/13 客户反馈"安装后软件没有自动打开登录页面"):
+;   旧做法是在安装 Section 里就 ExecShell 起应用 → 应用窗口先出来, 紧接着本完成页盖上去并抢走前台
+;   (Windows 不允许后台进程抢前台) → 用户只看到"安装完成", 以为软件没打开, 还得自己回桌面点图标。
+;   旧文案里那句"如未弹出, 双击桌面图标"就是在给这个现象打补丁。
+;   现在改成: 完成页给一个"立即启动"勾选项(默认勾选), **点掉完成页之后**才拉起应用 → 窗口自然在最前面。
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "立即启动 ${APP_NAME}"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchAppAfterFinish
+!define MUI_FINISHPAGE_TEXT "已安装到 $INSTDIR$\r$\n点完成按钮后将自动启动 ${APP_NAME}$\r$\n如需卸载, 控制面板 → 程序与功能 → ${APP_NAME}"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+Function LaunchAppAfterFinish
+  ; v5.8.10: 由完成页调用 (用户点"完成"之后执行) → 这时安装器窗口已关闭,
+  ;   应用启动即可正常拿到前台, 不会再被"安装完成"页盖住。
+  ExecShell "" "$INSTDIR\${APP_EXE}" "--update"
+FunctionEnd
 
 ; ==== 安装 Section ====
 Section "${APP_NAME} (必须)" SecMain
@@ -184,8 +201,14 @@ Section "${APP_NAME} (必须)" SecMain
   ; v5.7.0 (9/7 老板拍板): 带 --update 标志启动, 让新进程检测到"刚被升级过", 清掉 pending_update.json
   ;   区分普通启动 vs 升级回调: 普通 = 用户双击图标, 升级 = NSIS 装完后自动拉起
   ;   ⚠ ExecShell 起的进程是本安装器子进程, 安装器退出后仍在 (session 级), 但为 α″ 支柱① 一致性,
-  ;   改为直接登记 Run 键 + 由计划任务/Run 负责登录自启, 装完这一次仍显式启动一次:
-  ExecShell "" "$INSTDIR\${APP_EXE}" "--update"
+  ;   改为直接登记 Run 键 + 由计划任务/Run 负责登录自启。
+  ; v5.8.10: 交互安装改由"完成页点掉之后再启动"(见 MUI_FINISHPAGE_RUN_FUNCTION);
+  ;   这里只保留**静默安装**(热更链路 setup.exe /S)的立即拉起 —— 静默装没有完成页,
+  ;   不在这里拉起的话, 客户点完"立即更新"软件就再也不会自己回来了。
+  ;   注: updater.rs 传的 /R 与 /ARGS 本 nsi 并不解析 (NSIS 无 /R 语义), 真正生效的是这段。
+  ${If} ${Silent}
+    ExecShell "" "$INSTDIR\${APP_EXE}" "--update"
+  ${EndIf}
 
   ; === α″ 支柱① (9/10 老板拍板): 登录自启登记 ===
   ;   bot 绝不能是任何终端的子进程 (ZCode 重启杀 bot 根因)。

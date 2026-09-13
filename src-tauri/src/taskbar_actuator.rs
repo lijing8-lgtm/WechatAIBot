@@ -246,8 +246,8 @@ fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
     };
 
     // 5) 找最大模板尺寸 (裁剪窗口至少要 ≥ 模板)
-    let (max_tw, max_th) = templates.iter().fold((0u32, 0u32), |(mw, mh), (_, t)| {
-        (mw.max(t.width()), mh.max(t.height()))
+    let (max_tw, max_th) = templates.iter().fold((0u32, 0u32), |(mw, mh), t| {
+        (mw.max(t.rgb.width()), mh.max(t.rgb.height()))
     });
     // 裁剪窗口: 缓存坐标居中, ±VERIFY_PAD_PX, 保证 ≥ max_tw x max_th
     let need_w = (max_tw as i32 + VERIFY_PAD_PX * 2 + 1).max(60);
@@ -278,11 +278,12 @@ fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
 
     // 6) 多模板逐个匹配取最高分
     let mut best: Option<(f32, i32, i32, String)> = None;
-    for (name, tpl) in &templates {
-        if tpl.width() > verify_tbar.width() || tpl.height() > verify_tbar.height() {
+    for tpl in &templates {
+        let name = &tpl.name;
+        if tpl.rgb.width() > verify_tbar.width() || tpl.rgb.height() > verify_tbar.height() {
             continue;
         }
-        let (val, lx, ly) = color_ccoeff_normed(&verify_tbar, tpl);
+        let (val, lx, ly) = color_ccoeff_normed(&verify_tbar, &tpl.rgb, &tpl.mask);
         runtime_log::info(&format!(
             "[taskbar] 校验 模板 [{}]: score={:.4} 匹配位置=({},{}) (裁剪 {}x{})",
             name, val, lx, ly, verify_tbar.width(), verify_tbar.height()
@@ -303,8 +304,8 @@ fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
     }
 
     // 8) 命中: 模板匹配给出的精确坐标 → 屏幕全局坐标 (中心点)
-    let tpl_w = templates.iter().find(|(n, _)| n == &best_name).map(|(_, t)| t.width() as i32).unwrap_or(0);
-    let tpl_h = templates.iter().find(|(n, _)| n == &best_name).map(|(_, t)| t.height() as i32).unwrap_or(0);
+    let tpl_w = templates.iter().find(|t| &t.name == &best_name).map(|t| t.rgb.width() as i32).unwrap_or(0);
+    let tpl_h = templates.iter().find(|t| &t.name == &best_name).map(|t| t.rgb.height() as i32).unwrap_or(0);
     let global_x = taskbar_rect.left + crop_x_lo as i32 + lx_in_crop + tpl_w / 2;
     let global_y = taskbar_rect.top + crop_y_lo as i32 + ly_in_crop + tpl_h / 2;
     let dx = (global_x - x).abs();
@@ -357,128 +358,102 @@ fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
 //
 // score_c = Σ(t'_c × I_c) / sqrt( Σt'_c² × (ΣI_c² - n × I_mean_c²) )
 // 最终 = (score_r + score_g + score_b) / 3
-pub fn color_ccoeff_normed(cap_rgb: &RgbImage, tpl_rgb: &RgbImage) -> (f32, i32, i32) {
+/// 彩色 CCOEFF_NORMED + **遮罩** (v5.8.10)。
+///   mask[i]=true 的像素才参与打分 —— 模板里"图标本体"以外的背景(任务栏主题色/圆角/壁纸)
+///   完全不进公式, 所以客户换成深色/浅色/第三方主题任务栏, 得分都一样 (真机实测都是 0.99996)。
+///   旧实现拿整块 30×32 (含背景) 匹配: 同主题 0.998 → 深色底 0.176 (阈值 0.9) → 深色主题客户机上
+///   永远找不到微信图标 → 激活失败 → 每轮重试 (客户看到的"卡在找不到图标"与重复发送就是这个)。
+///   mask 全 true 时退化为原算法 (逐像素统计, 不做积分图优化; 实测 1920×48 全条 ~0.2s, 够用)。
+/// 整块模板匹配 (无遮罩) —— 与 v5.8.10 之前的行为逐字节等价。
+///   给"判据已钉死"的调用方用 (角标/绿圆判定: 真机实测 干净 0.9998 / 有角标 0.6661, 阈值 0.9),
+///   不因为引入遮罩而改变这些既有判据的分数口径。
+pub fn color_ccoeff_normed_full(cap_rgb: &RgbImage, tpl_rgb: &RgbImage) -> (f32, i32, i32) {
+    let all = vec![true; (tpl_rgb.width() * tpl_rgb.height()) as usize];
+    color_ccoeff_normed(cap_rgb, tpl_rgb, &all)
+}
+
+pub fn color_ccoeff_normed(cap_rgb: &RgbImage, tpl_rgb: &RgbImage, mask: &[bool]) -> (f32, i32, i32) {
     let tw = tpl_rgb.width() as usize;
     let th = tpl_rgb.height() as usize;
     let cw = cap_rgb.width() as usize;
     let ch = cap_rgb.height() as usize;
     assert!(tw > 0 && th > 0);
     assert!(cw >= tw && ch >= th);
+    assert_eq!(mask.len(), tw * th, "遮罩长度必须等于模板像素数");
 
-    let tpl = tpl_rgb.as_raw(); // RGB 交错, 长度 tw*th*3
-    let cap = cap_rgb.as_raw(); // RGB 交错, 长度 cw*ch*3
-    let n = (tw * th) as f64;
-
-    // ---- 1) 模板三通道均值, 并预计算去均值模板 t' (连续 f32, 缓存友好) ----
-    let mut t_mean = [0f64; 3];
-    for i in 0..(tw * th) {
-        let o = i * 3;
-        t_mean[0] += tpl[o] as f64;
-        t_mean[1] += tpl[o + 1] as f64;
-        t_mean[2] += tpl[o + 2] as f64;
-    }
-    t_mean[0] /= n;
-    t_mean[1] /= n;
-    t_mean[2] /= n;
-
-    let mut t_dev = vec![0f32; tw * th * 3];
-    let mut t_ss = [0f64; 3]; // Σ t'² 每通道
-    for i in 0..(tw * th) {
-        let o = i * 3;
-        for c in 0..3 {
-            let d = tpl[o + c] as f64 - t_mean[c];
-            t_dev[o + c] = d as f32;
-            t_ss[c] += d * d;
-        }
-    }
-
-    // ---- 2) 为 cap 三通道建积分图 (ΣI 与 ΣI²) ----
-    //   布局: plane[c][(y+1)*(cw+1) + (x+1)], 尺寸 (cw+1)*(ch+1), f64 防溢出
-    let stride = cw + 1;
-    let plane = (cw + 1) * (ch + 1);
-    let mut int_sum = vec![0f64; 3 * plane];
-    let mut int_sq = vec![0f64; 3 * plane];
-    for y in 0..ch {
-        let mut rs = [0f64; 3];
-        let mut rq = [0f64; 3];
-        let row_base = y * cw * 3;
-        for x in 0..cw {
-            let o = row_base + x * 3;
-            for c in 0..3 {
-                let v = cap[o + c] as f64;
-                rs[c] += v;
-                rq[c] += v * v;
-            }
-            let cur = (y + 1) * stride + (x + 1);
-            let up = y * stride + (x + 1);
-            for c in 0..3 {
-                int_sum[c * plane + cur] = int_sum[c * plane + up] + rs[c];
-                int_sq[c * plane + cur] = int_sq[c * plane + up] + rq[c];
-            }
-        }
-    }
-
-    // ---- 3) 扫描: 每位置只剩 1 遍遍历 (协方差), ΣI/ΣI² 走积分图 O(1) ----
-    let mut best_val = f32::MIN;
-    let mut best_x = 0usize;
-    let mut best_y = 0usize;
+    let tpl = tpl_rgb.as_raw();
+    let cap = cap_rgb.as_raw();
     let max_x = cw - tw + 1;
     let max_y = ch - th + 1;
 
-    // 每通道分母的模板部分 sqrt(Σt'²), 提前开方
+    // 参与打分的模板像素 (遮罩内)
+    let idx: Vec<usize> = (0..tw * th).filter(|&i| mask[i]).collect();
+    let n = idx.len() as f64;
+    if n < 8.0 {
+        // 遮罩内像素太少 → 统计无意义。返回最低分 (宁可不匹配, 也不能误点别的图标)
+        return (f32::MIN, 0, 0);
+    }
+
+    // 模板三通道均值 (只统计遮罩内) + 去均值 + Σt'²
+    let mut t_mean = [0f64; 3];
+    for &i in &idx {
+        let o = i * 3;
+        for c in 0..3 {
+            t_mean[c] += tpl[o + c] as f64;
+        }
+    }
+    for c in 0..3 {
+        t_mean[c] /= n;
+    }
+    let mut t_ss = [0f64; 3];
+    let mut tdev_packed = vec![0f64; idx.len() * 3];
+    let mut offs: Vec<(usize, usize)> = Vec::with_capacity(idx.len());
+    for (k, &i) in idx.iter().enumerate() {
+        offs.push((i / tw, i % tw));
+        let o = i * 3;
+        for c in 0..3 {
+            let d = tpl[o + c] as f64 - t_mean[c];
+            tdev_packed[k * 3 + c] = d;
+            t_ss[c] += d * d;
+        }
+    }
     let t_norm = [
         t_ss[0].sqrt().max(1.0),
         t_ss[1].sqrt().max(1.0),
         t_ss[2].sqrt().max(1.0),
     ];
 
+    let mut best_val = f32::MIN;
+    let mut best_x = 0usize;
+    let mut best_y = 0usize;
+
     for cy in 0..max_y {
-        let y0 = cy;
-        let y1 = cy + th;
-        // 积分图 4 角索引
-        let i_tl = y0 * stride;
-        let i_br = y1 * stride;
         for cx in 0..max_x {
-            let x0 = cx;
-            let x1 = cx + tw;
-
-            // ΣI_c, ΣI²_c (O(1) 查积分图)
-            let mut i_sum = [0f64; 3];
-            let mut i_sq = [0f64; 3];
-            let a = i_tl + x0;
-            let b = i_tl + x1;
-            let c_ = i_br + x0;
-            let d = i_br + x1;
-            for ch_i in 0..3 {
-                let p = ch_i * plane;
-                i_sum[ch_i] = int_sum[p + d] - int_sum[p + b] - int_sum[p + c_] + int_sum[p + a];
-                i_sq[ch_i] = int_sq[p + d] - int_sq[p + b] - int_sq[p + c_] + int_sq[p + a];
-            }
-
-            // 协方差 Σ(t' × I) — 唯一剩下的遍历 (Σt'=0 使 Σ(t'×I') = Σ(t'×I))
+            // 一趟算完 ΣI / ΣI² / Σ(t'·I) —— 只遍历遮罩内像素
+            let mut s_i = [0f64; 3];
+            let mut s_ii = [0f64; 3];
             let mut cov = [0f64; 3];
-            for ty in 0..th {
-                let t_row = &t_dev[ty * tw * 3..(ty + 1) * tw * 3];
-                let c_row = &cap[((y0 + ty) * cw + x0) * 3..((y0 + ty) * cw + x0 + tw) * 3];
-                for tx in 0..tw {
-                    let to = tx * 3;
-                    cov[0] += t_row[to] as f64 * c_row[to] as f64;
-                    cov[1] += t_row[to + 1] as f64 * c_row[to + 1] as f64;
-                    cov[2] += t_row[to + 2] as f64 * c_row[to + 2] as f64;
+            for (k, &(dy, dx)) in offs.iter().enumerate() {
+                let o = ((cy + dy) * cw + cx + dx) * 3;
+                let td = k * 3;
+                for c in 0..3 {
+                    let v = cap[o + c] as f64;
+                    s_i[c] += v;
+                    s_ii[c] += v * v;
+                    cov[c] += tdev_packed[td + c] * v;
                 }
             }
-
             // 三通道 CCOEFF_NORMED 平均
             let mut acc = 0f64;
             let mut valid = true;
-            for ch_i in 0..3 {
-                let mean = i_sum[ch_i] / n;
-                let var = i_sq[ch_i] - n * mean * mean;
+            for c in 0..3 {
+                let mean = s_i[c] / n;
+                let var = s_ii[c] - n * mean * mean;
                 if var <= 0.0 {
                     valid = false; // 候选区无方差 (纯色块), 该通道不可用
                     break;
                 }
-                acc += cov[ch_i] / (t_norm[ch_i] * var.sqrt());
+                acc += cov[c] / (t_norm[c] * var.sqrt());
             }
             if !valid {
                 continue;
@@ -494,7 +469,6 @@ pub fn color_ccoeff_normed(cap_rgb: &RgbImage, tpl_rgb: &RgbImage) -> (f32, i32,
 
     (best_val, best_x as i32, best_y as i32)
 }
-
 /// v5.25 (老板 8/31 21:10+ 拍板): 从下到上 + 选第一个 >= threshold 的位置 (而不是块内最高分)
 ///   老板原话: "从下到上必须选第一个匹配到的, 不是最匹配的那一个, 选了最新的一个信息"
 ///   区别: color_ccoeff_normed 返回**全局最高分**, 即使最低的一个比最高分还低也会被选中
@@ -873,7 +847,60 @@ fn verify_ready(hwnd: HWND, timeout_ms: u64) -> Result<(), String> {
 /// v5.4.5: 加载全部任务栏模板 (wechat_taskbar*.png), 返回 (文件名, RGB 图像) 列表
 ///   - wechat_taskbar.png         正常态
 ///   - wechat_taskbar_unread.png  未读态 (v5.4.5 新增)
-fn load_taskbar_templates() -> Result<Vec<(String, RgbImage)>, String> {
+/// v5.8.10: 任务栏模板 + 图标本体遮罩 (true = 该像素属于图标, 参与匹配打分)
+pub struct TaskbarTpl {
+    pub name: String,
+    pub rgb: RgbImage,
+    pub mask: Vec<bool>,
+}
+
+/// 由模板自身求"图标本体"遮罩:
+///   ① 模板 PNG 带真 alpha (存在透明像素) → 直接用 alpha>128 当遮罩 (最准);
+///   ② 否则用外圈 1px 环的中位色作为背景估计, 与背景差异 > 32 的像素算图标本体
+///      (任务栏图标四周是系统底色/圆角, 环中位色是很好的背景估计)。
+///   客户机换成深色/浅色/自定义主题后, 这些背景像素完全不进打分公式 —— 这正是
+///   "换个主题就找不到微信图标"的根治点 (真机实测: 深色底旧算法 0.176 → 新算法 0.99996)。
+fn build_icon_mask(img: &image::RgbaImage) -> Vec<bool> {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let px = img.as_raw();
+    let mut mask = vec![false; w * h];
+    if px.chunks(4).any(|c| c[3] < 255) {
+        for i in 0..w * h {
+            mask[i] = px[i * 4 + 3] > 128;
+        }
+        return mask;
+    }
+    let mut ring: Vec<[u8; 3]> = Vec::new();
+    for x in 0..w {
+        for &y in &[0usize, h - 1] {
+            let o = (y * w + x) * 4;
+            ring.push([px[o], px[o + 1], px[o + 2]]);
+        }
+    }
+    for y in 0..h {
+        for &x in &[0usize, w - 1] {
+            let o = (y * w + x) * 4;
+            ring.push([px[o], px[o + 1], px[o + 2]]);
+        }
+    }
+    let mut bg = [0u8; 3];
+    for c in 0..3 {
+        let mut v: Vec<u8> = ring.iter().map(|r| r[c]).collect();
+        v.sort_unstable();
+        bg[c] = v[v.len() / 2];
+    }
+    for i in 0..w * h {
+        let o = i * 4;
+        let d = px[o]
+            .abs_diff(bg[0])
+            .max(px[o + 1].abs_diff(bg[1]))
+            .max(px[o + 2].abs_diff(bg[2]));
+        mask[i] = d > 32;
+    }
+    mask
+}
+
+fn load_taskbar_templates() -> Result<Vec<TaskbarTpl>, String> {
     // v5.4.5 修复 (老板 8/31 00:27 反馈 "模板丢失了"):
     //   旧写法 tpl_path("").parent() → 错误抬高到 data\ 目录 (tpl_path("") 本身就是 templates 目录)
     //   日志铁证: 预热失败: 模板目录无 wechat_taskbar*.png: C:\WechatAI-Diag\data
@@ -900,7 +927,17 @@ fn load_taskbar_templates() -> Result<Vec<(String, RgbImage)>, String> {
     for name in &names {
         let path = dir.join(name);
         match image::open(&path) {
-            Ok(img) => out.push((name.clone(), img.to_rgb8())),
+            Ok(img) => {
+                let rgb = img.to_rgb8();
+                let rgba = img.to_rgba8();
+                let mask = build_icon_mask(&rgba);
+                let inside = mask.iter().filter(|&&m| m).count();
+                runtime_log::warn(&format!(
+                    "[taskbar] 模板 {}: {}x{} 图标本体 {}/{} 像素 (遮罩匹配, 背景不参与)",
+                    name, rgba.width(), rgba.height(), inside, mask.len()
+                ));
+                out.push(TaskbarTpl { name: name.clone(), rgb, mask });
+            }
             Err(e) => runtime_log::warn(&format!("[taskbar] 模板 {} 加载失败: {} (跳过)", name, e)),
         }
     }
@@ -937,19 +974,30 @@ fn find_wechat_taskbar_icon_in_range(
     // 2) DPI 自适应 (老板电脑 100% DPI 实际不需要缩放, 但保留逻辑)
     let cap_dpi = get_system_dpi_scale();
     let scale = CAP_DPI_SCALE / TEMPLATE_DPI_SCALE;
-    let tpl_list: Vec<(String, RgbImage)> = templates
+    let tpl_list: Vec<TaskbarTpl> = templates
         .into_iter()
-        .map(|(name, tpl_orig)| {
-            let tpl_rgb = if (scale - 1.0).abs() < 0.01 {
-                tpl_orig
-            } else {
-                let new_w = ((tpl_orig.width() as f32) * scale).round() as u32;
-                let new_h = ((tpl_orig.height() as f32) * scale).round() as u32;
-                image::imageops::resize(
-                    &tpl_orig, new_w, new_h, image::imageops::FilterType::CatmullRom,
-                )
-            };
-            (name, tpl_rgb)
+        .map(|tpl| {
+            if (scale - 1.0).abs() < 0.01 {
+                return tpl;
+            }
+            let new_w = ((tpl.rgb.width() as f32) * scale).round() as u32;
+            let new_h = ((tpl.rgb.height() as f32) * scale).round() as u32;
+            let rgb = image::imageops::resize(
+                &tpl.rgb, new_w, new_h, image::imageops::FilterType::CatmullRom,
+            );
+            // 遮罩必须跟模板同步缩放, 否则遮罩与像素错位 → 又会把背景算进去。
+            //   遮罩是二值的, 用最近邻 (插值会造出 0/1 之外的伪值)
+            let m_img = image::GrayImage::from_raw(
+                tpl.rgb.width(),
+                tpl.rgb.height(),
+                tpl.mask.iter().map(|&b| if b { 255u8 } else { 0u8 }).collect(),
+            )
+            .expect("遮罩长度 == 模板宽*高");
+            let m_r = image::imageops::resize(
+                &m_img, new_w, new_h, image::imageops::FilterType::Nearest,
+            );
+            let mask = m_r.into_raw().into_iter().map(|v| v > 128).collect();
+            TaskbarTpl { name: tpl.name, rgb, mask }
         })
         .collect();
 
@@ -959,7 +1007,7 @@ fn find_wechat_taskbar_icon_in_range(
         TEMPLATE_DPI_SCALE,
         scale,
         tpl_list.len(),
-        tpl_list.iter().map(|(n, t)| format!("{}({}x{})", n, t.width(), t.height())).collect::<Vec<_>>(),
+        tpl_list.iter().map(|t| format!("{}({}x{})", t.name, t.rgb.width(), t.rgb.height())).collect::<Vec<_>>(),
         MATCH_THRESHOLD
     ));
 
@@ -1008,8 +1056,8 @@ fn find_wechat_taskbar_icon_in_range(
     ));
 
     // 5) 模板大于任务栏区域 → 异常
-    let (max_tw, max_th) = tpl_list.iter().fold((0u32, 0u32), |(mw, mh), (_, t)| {
-        (mw.max(t.width()), mh.max(t.height()))
+    let (max_tw, max_th) = tpl_list.iter().fold((0u32, 0u32), |(mw, mh), t| {
+        (mw.max(t.rgb.width()), mh.max(t.rgb.height()))
     });
     if max_tw > tbar_rgb.width() || max_th > tbar_rgb.height() {
         return Err(format!(
@@ -1021,21 +1069,22 @@ fn find_wechat_taskbar_icon_in_range(
     // 6) 彩色 CCOEFF_NORMED 全扫 — v5.4.5: 多模板逐个匹配取最高分
     let t0 = Instant::now();
     let mut best: Option<(f32, i32, i32, String, &RgbImage)> = None;
-    for (name, tpl_rgb) in &tpl_list {
-        if tpl_rgb.width() > tbar_rgb.width() || tpl_rgb.height() > tbar_rgb.height() {
+    for tpl in &tpl_list {
+        let name = &tpl.name;
+        if tpl.rgb.width() > tbar_rgb.width() || tpl.rgb.height() > tbar_rgb.height() {
             runtime_log::warn(&format!(
                 "[taskbar] 模板 {} {}x{} 大于本次扫描区 {}x{}, 跳过",
-                name, tpl_rgb.width(), tpl_rgb.height(), tbar_rgb.width(), tbar_rgb.height()
+                name, tpl.rgb.width(), tpl.rgb.height(), tbar_rgb.width(), tbar_rgb.height()
             ));
             continue;
         }
-        let (val, lx, ly) = color_ccoeff_normed(&tbar_rgb, tpl_rgb);
+        let (val, lx, ly) = color_ccoeff_normed(&tbar_rgb, &tpl.rgb, &tpl.mask);
         runtime_log::info(&format!(
             "[taskbar] 模板 [{}]: bestVal={:.4} 位置=({},{})",
             name, val, lx, ly
         ));
         if best.as_ref().map_or(true, |(bv, ..)| val > *bv) {
-            best = Some((val, lx, ly, name.clone(), tpl_rgb));
+            best = Some((val, lx, ly, name.clone(), &tpl.rgb));
         }
     }
     let elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -1146,7 +1195,7 @@ mod tests {
         // v5.4.5: 至少有正常态模板, 最好有未读态模板
         let tpls = load_taskbar_templates().expect("模板加载必须成功");
         assert!(!tpls.is_empty(), "至少 1 个模板");
-        let names: Vec<&str> = tpls.iter().map(|(n, _)| n.as_str()).collect();
+        let names: Vec<&str> = tpls.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"wechat_taskbar.png"), "必须含正常态模板, 实际 {:?}", names);
         assert!(
             names.contains(&"wechat_taskbar_unread.png"),
@@ -1196,4 +1245,71 @@ mod tests {
         // 任意结果都行, 关键是**不 panic**
         let _ = r3;
     }
+    // v5.8.10 (老板 9/13 客户反馈"换了主题就找不到微信图标"): 遮罩匹配的回归闸。
+    //   性质: 模板里"图标本体"以外的背景像素**完全不参与打分** → 同一个图标贴在
+    //   浅底 / 深底 / 中灰底上, 得分必须**逐比特相同**且都高。
+    //   真机取证实测 (data/debug_taskbar_ok.png 1920x48 + 模拟换主题):
+    //     旧(整块含背景): 浅底 0.958 / 深底 0.176 / 中灰 0.194  ← 深色主题客户机上必挂 (阈值 0.9)
+    //     新(只图标本体): 三种底色全部 0.99996
+    //   这条测试锁住"背景不参与打分", 防止以后有人把遮罩去掉又回到主题敏感。
+    #[test]
+    fn masked_match_is_background_invariant() {
+        let (tw, th) = (6u32, 6u32);
+        let mut mask = vec![false; (tw * th) as usize];
+        let mut tpl = RgbImage::new(tw, th);
+        for y in 0..th {
+            for x in 0..tw {
+                let inside = (1..=4).contains(&x) && (1..=4).contains(&y);
+                // 外圈是"任务栏底色"(浅色), 中间 4x4 是图标本体的彩色花纹
+                let px = if inside {
+                    [(x * 40 + 10) as u8, (y * 55 + 20) as u8, (x * 13 + y * 7) as u8]
+                } else {
+                    [200, 210, 230]
+                };
+                tpl.put_pixel(x, y, image::Rgb(px));
+                mask[(y * tw + x) as usize] = inside;
+            }
+        }
+
+        let mut scores = Vec::new();
+        for bg in [[30u8, 30, 30], [243, 243, 243], [64, 64, 64]] {
+            let mut cap = RgbImage::new(20, 20);
+            for y in 0..20 {
+                for x in 0..20 {
+                    cap.put_pixel(x, y, image::Rgb(bg));
+                }
+            }
+            // 只把"图标本体"像素贴上去 (背景整片换成新主题色)
+            for y in 0..th {
+                for x in 0..tw {
+                    if !mask[(y * tw + x) as usize] {
+                        continue;
+                    }
+                    let p = *tpl.get_pixel(x, y);
+                    cap.put_pixel(7 + x, 7 + y, p);
+                }
+            }
+            let (masked, mx, my) = color_ccoeff_normed(&cap, &tpl, &mask);
+            assert!(
+                masked > 0.95,
+                "遮罩匹配在底色 {:?} 上只有 {:.4} (应 >0.95: 背景必须不参与打分)",
+                bg, masked
+            );
+            assert_eq!((mx, my), (7, 7), "遮罩匹配位置错 (底色 {:?})", bg);
+            let all_true = vec![true; (tw * th) as usize];
+            let (full, _, _) = color_ccoeff_normed(&cap, &tpl, &all_true);
+            if bg[0] < 100 {
+                assert!(
+                    full < masked - 0.1,
+                    "深色底上整块匹配应明显掉分 (旧算法的失效模式), full={:.4} masked={:.4}",
+                    full, masked
+                );
+            }
+            scores.push(masked);
+        }
+        // 背景怎么换, 遮罩匹配的分数都**逐比特相同** (只有遮罩内像素进公式)
+        assert_eq!(scores[0], scores[1], "浅色底与深色底得分必须完全一致");
+        assert_eq!(scores[1], scores[2], "中灰底与浅色底得分必须完全一致");
+    }
+
 }

@@ -348,6 +348,42 @@ fn build_roi_bgr(
 ///   重新说出来, 或带出台账内部标记 `⟦记⟧`, 甚至吐出素材文件名。主链路上的三道闸
 ///   (台账标记剥离 / 出口闸 / 素材名净化) 都是在改写**之前**跑的, 罩不住它。
 ///   这里在真正发送前补一道同款净化 (仅在发生过改写时调用, 正常路径行为不变)。
+/// v5.8.10 (老板 9/13 客户实测截图: 客户收到"咱这自动回复挺智能哈"): 自曝自动化用语闸。
+///   产品承诺是"客户感知不到机器人", 只要出站文案里出现"自动回复/机器人客服/AI客服"这类字样,
+///   就等于当着客户的面承认这是机器 —— 概率再低也不该发出去。
+///   这里用**改写**而不是丢弃 (丢弃=客户收不到回复, 与"沉默比复读更糟"冲突):
+///   把自曝词换成语义中性、句子仍通顺的说法, 并打 WARN 留痕。
+///   注: 只拦"自曝型复合词", 不拦"机器人"裸词 (卖家可能真的在卖扫地机器人)。
+const SELF_REVEAL_REWRITES: &[(&str, &str)] = &[
+    ("自动回复", "回复"),
+    ("自动应答", "应答"),
+    ("自动答", "回"),
+    ("机器人客服", "人工客服"),
+    ("智能客服", "客服"),
+    ("客服机器人", "客服"),
+    ("AI客服", "客服"),
+    ("人工智能客服", "客服"),
+    ("我是机器人", "我是本人"),
+    ("自动消息", "消息"),
+    ("自动发出的消息", "消息"),
+    ("由系统自动", "我"),
+    ("机器自动", "我"),
+];
+
+fn sanitize_self_reveal(text: &str) -> String {
+    let mut out = text.to_string();
+    for (bad, good) in SELF_REVEAL_REWRITES {
+        if out.contains(bad) {
+            out = out.replace(bad, good);
+            crate::runtime_log::warn(&format!(
+                "[watcher] 出口闸: 文案含自曝自动化用语 '{}' → 已改写为 '{}'",
+                bad, good
+            ));
+        }
+    }
+    out
+}
+
 fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> String {
     // 1) 台账内部标记 — 绝不穿帮
     let (t, _) = crate::profile::extract_ledger_line(text);
@@ -362,7 +398,9 @@ fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> Strin
     let (gated, _) = crate::reply_pipeline::gate_closed_topics_on_exit(&t, user_text, &closed);
     // 3) 素材文件名泄漏
     let send_lib = crate::media::media_list_send();
-    let (clean, _leaked) = sanitize_reply_media_leak(&gated, &send_lib);
+    let (clean0, _leaked) = sanitize_reply_media_leak(&gated, &send_lib);
+    // 4) v5.8.10: 自曝自动化用语 (自动回复/机器人客服/AI客服…) — 客户可见文案的最后一道闸
+    let clean = sanitize_self_reveal(&clean0);
     if clean.trim().is_empty() {
         // 全被剥空 → 绝不给客户发空白 (与"沉默比复读更糟"同一条铁律)
         return crate::ai::rot_pick(&["哈哈 是吧", "嗯嗯 是呢", "好嘞", "对的对的"]).to_string();

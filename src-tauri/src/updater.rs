@@ -26,22 +26,22 @@ const UPDATE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 const UPDATE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// 直连客户端 (忽略系统/环境代理)。更新源在国内, 直连才快 (实测 20MB/s vs 代理 50KB/s)。
-fn http_client_direct() -> reqwest::blocking::Client {
+fn http_client_direct() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .no_proxy()
         .connect_timeout(UPDATE_CONNECT_TIMEOUT)
         .timeout(UPDATE_TOTAL_TIMEOUT)
         .build()
-        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+        .map_err(|e| format!("构造直连 HTTP 客户端失败: {e}"))
 }
 
 /// 默认客户端 (吃系统代理) — 直连不通时的回退 (照顾必须走代理的客户网络)。
-fn http_client_default() -> reqwest::blocking::Client {
+fn http_client_default() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .connect_timeout(UPDATE_CONNECT_TIMEOUT)
         .timeout(UPDATE_TOTAL_TIMEOUT)
         .build()
-        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+        .map_err(|e| format!("构造 HTTP 客户端失败: {e}"))
 }
 
 /// v5.7.0 (老板 9/7 拍板): 默认版本 URL (前端不用传, 直接走白名单)
@@ -98,11 +98,11 @@ pub fn check_update(version_url: &str) -> Result<VersionInfo, String> {
     //   "接受连接后挂住", 该线程就永久卡死 (反复检查会持续吃掉阻塞线程池)。
     //   改用与下载同款的超时客户端 (直连优先, 失败回退系统代理, 照顾必须走代理的客户网络),
     //   并校验重定向后的最终 host。
-    let resp = match http_client_direct().get(version_url).send() {
+    let resp = match http_client_direct()?.get(version_url).send() {
         Ok(r) => r,
         Err(e) => {
             crate::runtime_log::warn(&format!("[updater] 版本检查直连失败 ({e}), 回退系统代理通道"));
-            http_client_default()
+            http_client_default()?
                 .get(version_url)
                 .send()
                 .map_err(|e| format!("HTTP GET: {}", e))?
@@ -162,14 +162,14 @@ pub fn download_and_verify(info: &VersionInfo) -> Result<PathBuf, String> {
     //   同 URL 同机器: 走代理 43~51 KB/s vs 直连 20~26 MB/s (慢约 400~500 倍),
     //   35MB 要下十几分钟; 而这条命令当时还跑在界面线程 → 点更新 = 窗口卡死十几分钟。
     //   我们的更新源是国内阿里云北京, 直连才对; 但保留代理回退, 照顾必须走代理的客户网络。
-    let mut resp = match http_client_direct().get(&info.url).send() {
+    let mut resp = match http_client_direct()?.get(&info.url).send() {
         Ok(r) => {
             crate::runtime_log::warn("[updater] 下载通道: 直连 (绕过系统代理)");
             r
         }
         Err(e) => {
             crate::runtime_log::warn(&format!("[updater] 直连失败 ({e}), 回退系统代理通道重试"));
-            http_client_default()
+            http_client_default()?
                 .get(&info.url)
                 .send()
                 .map_err(|e| format!("HTTP GET download: {}", e))?

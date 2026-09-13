@@ -415,7 +415,7 @@ fn license_refresh() -> serde_json::Value {
 // 批 A v4: 虎皮椒支付 (走 wechatbot-payment 4470)
 // ===========================================================================
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pay_get_plans() -> Result<serde_json::Value, String> {
     payment::get_plans()
 }
@@ -426,12 +426,12 @@ fn pay_create_order(plan: String) -> Result<serde_json::Value, String> {
 }
 
 /// M3: 升级/续费报价 (套餐页显示抵扣/顺延金额)
-#[tauri::command]
+#[tauri::command(async)]
 fn pay_get_quote(plan: String) -> Result<serde_json::Value, String> {
     payment::get_quote(&plan)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pay_get_license() -> Result<serde_json::Value, String> {
     payment::get_license()
 }
@@ -1765,6 +1765,26 @@ fn express_query(number: String, phone: Option<String>) -> Result<crate::express
 ///   旧版恢复上次 x/y, 老板上次拖到右边 (1108,198) 被记住 → 每次打开都贴边
 ///   改: 只恢复尺寸, 位置每次启动都居中 (拖动仍记忆尺寸, 不再记忆位置)
 fn apply_saved_geom(window: &tauri::WebviewWindow) {
+    // v5.8.10 (老板 9/13 客户反馈"装好后窗口尺寸不对, 又宽又大"):
+    //   全新安装没有 window_geom → 旧代码什么都不做 → 窗口保持 tauri.conf 的 1180x860 **逻辑**像素。
+    //   客户若用 1366x768 笔记本 (或 125%/150% 缩放), 这个默认尺寸直接超过屏幕可用区, 观感"又宽又大"。
+    //   这里: 没有记忆尺寸时, 按当前显示器缩小到 90% 宽 / 82% 高 以内 (大屏上算法结果仍是原默认值,
+    //   小屏上自动收窄; 用户自己拖过之后就走记忆尺寸, 不被反复覆盖)。
+    if read_window_geom().is_none() {
+        if let Ok(Some(m)) = window.current_monitor() {
+            let scale = m.scale_factor();
+            let sw = m.size().width as f64 / scale;
+            let sh = m.size().height as f64 / scale;
+            let w = 1180f64.min(sw * 0.90).max(660.0);
+            let h = 860f64.min(sh * 0.82).max(480.0);
+            let _ = window.set_size(tauri::LogicalSize::new(w, h));
+            // warn 级 (release 也能看到): 客户机上第一手证据就是这行
+            crate::runtime_log::warn(&format!(
+                "[window] 首启无记忆尺寸: 屏幕 {:.0}x{:.0}(scale={:.2}) → 窗口钳位为 {:.0}x{:.0}",
+                sw, sh, scale, w, h
+            ));
+        }
+    }
     if let Some(g) = read_window_geom() {
         if let Ok(monitors) = window.available_monitors() {
             if monitors.into_iter().any(|m| {
@@ -1799,6 +1819,12 @@ pub fn run() {
         crate::soak::run_headless();
         return;
     }
+    // v5.8.10 (老板 9/13 客户反馈"装了软件之后 Win+A / 截屏快捷键失灵"):
+    //   先把上次运行可能残留的"粘键"清掉 —— 我们抢前台时注入过 Alt, 而 panic=abort 下
+    //   一旦在按下/松开之间崩掉, 修饰键会永久停在按下态, 用户系统级快捷键随之失灵。
+    //   放在最前面: 越早清越好, 且必须在任何键鼠注入之前。
+    crate::input::release_all_modifiers();
+    crate::runtime_log::warn("[input] 启动自检: 已补发全部修饰键 KEYUP (清残留粘键)");
     // v5.7.7: config.json 已移出安装包资源(防升级覆盖用户登录/设置); 全新安装缺失则种子写入默认。
     //   必须在任何 auth/AI 读盘前 (persona_migrate 之前)。
     crate::ai::ensure_config_seed();

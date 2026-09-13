@@ -415,7 +415,25 @@ impl AuthClient {
             .as_ref()
             .ok_or_else(|| "登录通道不可用 (HTTP 客户端构造失败)".to_string())?
             .get(&url).bearer_auth(&token).send().map_err(|e| format!("verify send: {}", e))?;
+        let status = resp.status();
         let text = resp.text().map_err(|e| format!("verify read: {}", e))?;
+        // v5.8.10: 必须判 HTTP 状态。
+        //   旧码把任何响应正文都当成功返回, 于是令牌过期(401)时正文是 {"code":401,...} 没有 account,
+        //   上层 account_plan_cached 拿到空 plan → 回落 "std"、active 回落 true →
+        //   **付费客户被静默降级成标准版, 而且不提示重新登录**。
+        //   这里 401/403 直接作废本地令牌 (下次 ensure_token 会用已存的手机号+密码自动重新登录),
+        //   错误原样抛给上层 → 上层保留上次缓存, 不用脏数据覆盖。
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            self.invalidate();
+            return Err(format!("登录已过期 (HTTP {}), 请重新登录", status.as_u16()));
+        }
+        if !status.is_success() {
+            return Err(format!(
+                "云端返回 HTTP {} body={}",
+                status.as_u16(),
+                &text.chars().take(200).collect::<String>()
+            ));
+        }
         let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("verify parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
         Ok(parsed)
     }
@@ -1014,6 +1032,10 @@ pub fn license_status() -> Value {
 /// 修复 2026-08-26 老板拍板: 拆分嵌套锁
 pub fn auth_logout_full() -> Result<(), String> {
     AUTH_CLIENT.invalidate();
+    // v5.8.10: 连带清运行时缓存 — 旧码只清凭据, PLAN_CACHE/LICENSE_CACHE 还留着上一个账号的
+    //   (plan, active) 与 60s 时间戳 → 退出登录后本机仍按上一个账号的付费档位走。
+    *PLAN_CACHE.lock() = None;
+    *LICENSE_CACHE.lock() = None;
     let _ = write_field_to_config("phone", "");
     let _ = write_field_to_config("auth_jwt", "");
     let _ = write_field_to_config("auth_jwt_at", "0");

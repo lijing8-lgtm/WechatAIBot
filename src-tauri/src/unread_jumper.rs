@@ -225,7 +225,7 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
             return false;
         }
     };
-    let (score_color, _, _) = crate::taskbar_actuator::color_ccoeff_normed(&roi_img, &tpl_color);
+    let (score_color, _, _) = crate::taskbar_actuator::color_ccoeff_normed_full(&roi_img, &tpl_color);
     // v5.8.0 (老板 9/12 "角标问题又复现" 根治): 彩色 + 灰度 双判据取最大
     //   9/12 09:04 真机铁证: 画面干净、绿圆完好, 彩色 CCOEFF_NORMED 只给 0.3363 → 判"有角标"
     //     → 每轮都点 row1, 会话乱跳 (老板可见症状)。
@@ -236,7 +236,7 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
     //   正确性依据 (仓库真机像素 fixture, 见本文件单测):
     //     干净绿圆 灰度最佳分 0.9998 ≥ 0.9 ✓ / 有角标 "1" 灰度最佳分 0.6661 < 0.9 ✓
     //   取 max 只会新增"无角标"结论(消除误判乱跳), 不会新增"有角标"结论 → 不会吞掉真未读。
-    let (score_gray, _, _) = crate::taskbar_actuator::color_ccoeff_normed(
+    let (score_gray, _, _) = crate::taskbar_actuator::color_ccoeff_normed_full(
         &gray_as_rgb(&cap.gray, w, h, rx, ry, rw, rh),
         &gray_tpl_as_rgb(),
     );
@@ -396,7 +396,7 @@ mod tests {
     fn best_score_of(roi_gray: &[u8]) -> f32 {
         let roi = gray_to_rgb(roi_gray, 60, 60);
         let tpl = gray_to_rgb(FIXTURE_TPL, 24, 24);
-        let (best, _, _) = crate::taskbar_actuator::color_ccoeff_normed(&roi, &tpl);
+        let (best, _, _) = crate::taskbar_actuator::color_ccoeff_normed_full(&roi, &tpl);
         best
     }
 
@@ -438,7 +438,7 @@ mod tests {
     fn gray_branch_score(roi_gray: &[u8], tpl_gray: &[u8], tw: u32, th: u32) -> f32 {
         let roi = gray_to_rgb(roi_gray, 60, 60);
         let tpl = gray_to_rgb(tpl_gray, tw, th);
-        crate::taskbar_actuator::color_ccoeff_normed(&roi, &tpl).0
+        crate::taskbar_actuator::color_ccoeff_normed_full(&roi, &tpl).0
     }
 
     #[test]
@@ -473,7 +473,7 @@ mod tests {
             .map(|t| t.to_rgb8())
             .unwrap_or_else(|_| gray_to_rgb(FIXTURE_TPL, 24, 24));
 
-        let color = crate::taskbar_actuator::color_ccoeff_normed(&roi_color, &tpl_color).0;
+        let color = crate::taskbar_actuator::color_ccoeff_normed_full(&roi_color, &tpl_color).0;
         let gray = gray_branch_score(roi_gray, FIXTURE_TPL, 24, 24);
         let prod = color.max(gray);
 

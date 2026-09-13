@@ -45,6 +45,13 @@ const UPSTREAM_CHAT_PATH = process.env.UPSTREAM_CHAT_PATH || "/chat/completions"
 const UPSTREAM_MODEL = process.env.UPSTREAM_MODEL || "qwen3.7-flash";
 const UPSTREAM_TIMEOUT_MS = parseInt(process.env.UPSTREAM_TIMEOUT_MS || "60000");
 const KEY_COOLDOWN_MS = parseInt(process.env.KEY_COOLDOWN_MS || "30000");
+// 请求体上限 (旧码全部无上限: 一条 quota 可以换来任意大的上游账单)
+//   注: 客户端 json 提取用 4096 max_tokens, 所以上限必须 >= 4096
+const MAX_CHAT_MESSAGES = parseInt(process.env.MAX_CHAT_MESSAGES || "120", 10);
+const MAX_CHAT_CHARS = parseInt(process.env.MAX_CHAT_CHARS || "60000", 10);
+const MAX_OUTPUT_TOKENS = parseInt(process.env.MAX_OUTPUT_TOKENS || "4096", 10);
+const DEFAULT_MAX_TOKENS = parseInt(process.env.DEFAULT_MAX_TOKENS || "128", 10);
+const MAX_EMBED_BATCH = parseInt(process.env.MAX_EMBED_BATCH || "32", 10);
 
 // 解析 6 DashScope key (逗号分隔)
 const DASHSCOPE_KEYS = (process.env.DASHSCOPE_KEYS || "").split(",")
@@ -59,13 +66,35 @@ const keyPool = {
     cooldownUntil: 0,
     failures: 0,
   })),
+  rr: 0, // 轮转游标
   pickNext: function () {
     const now = Date.now();
     const available = this.keys.filter((k) => k.cooldownUntil <= now);
-    if (available.length === 0) return null;
-    // 简单轮询: 选 failures 最少的 (sticky 失败避免)
-    available.sort((a, b) => a.failures - b.failures);
+    if (available.length === 0) {
+      // 全部冷却中: 旧码返回 null → 请求直接 503, 全体客户(含付费)一起等 30s。
+      //   改为挑"最快出冷却"的那把尽力试一次, 拿可用性换一点点冷却纪律。
+      const soonest = this.keys.slice().sort((a, b) => a.cooldownUntil - b.cooldownUntil)[0];
+      if (soonest) console.warn(`[KEY] 全部冷却中, 兜底使用 key#${soonest.id} (尽力重试)`);
+      return soonest || null;
+    }
+    // 先按失败次数, 再按轮转顺序打散。
+    //   旧码只按 failures 排序 → 并发请求全都选到同一个"失败最少"的 key#0, 另外 5 把闲着。
+    const L = this.keys.length;
+    available.sort((a, b) => {
+      if (a.failures !== b.failures) return a.failures - b.failures;
+      return ((a.id - this.rr + L) % L) - ((b.id - this.rr + L) % L);
+    });
+    this.rr = (this.rr + 1) % L;
     return available[0];
+  },
+  // 永久隔离一把失效的 key (401/403): cooldownUntil=Infinity → pickNext 永远跳过它
+  quarantine: function (id, why) {
+    const k = this.keys.find((k) => k.id === id);
+    if (!k) return;
+    k.cooldownUntil = Number.POSITIVE_INFINITY;
+    k.failures += 1;
+    const alive = this.keys.filter((x) => x.cooldownUntil <= Date.now()).length;
+    console.error(`[KEY] key#${id} 永久隔离 (${why}), 剩余可用 ${alive}/${this.keys.length}`);
   },
   markSuccess: function (id) {
     const k = this.keys.find((k) => k.id === id);
@@ -91,6 +120,12 @@ const keyPool = {
 console.log(
   `[INIT] wechatbot-ai qwen-pool loaded: ${keyPool.keys.length} keys, model=${UPSTREAM_MODEL}`
 );
+// 空 key 池 = 每个 /api/ai/chat 都会 503。旧码照样启动 (表现为"服务在跑但全都不回复"),
+//   与解密失败时的 process.exit(1) 口径一致: 配置错误要立刻暴露, 不要装作健康。
+if (keyPool.keys.length === 0) {
+  console.error("[FATAL] DASHSCOPE_KEYS 为空 (且无法解密): 所有 AI 请求都会失败, 拒绝启动。请检查 .env 的 DASHSCOPE_KEYS / DASHSCOPE_KEYS_CIPHER。");
+  process.exit(1);
+}
 
 // ========================================================================
 // 通用响应
@@ -156,9 +191,11 @@ async function callUpstreamAI(messages, options = {}) {
       lastErr = `status=${r.status} body=${preview}`;
       console.warn(`[QWEN] key#${k.id} failed: ${lastErr}, trying next`);
       keyPool.markFailed(k.id, r.status);
-      // 401/403 永久失效, 直接退出
+      // 401/403 = 这把 key 失效。旧码直接 throw → **6 把里坏 1 把就整服务不可用**,
+      //   明明还有 5 把健康。现在只隔离这一把, 继续试下一把。
       if (r.status === 401 || r.status === 403) {
-        throw new Error(`key#${k.id} permanently failed: ${lastErr}`);
+        keyPool.quarantine(k.id, `status=${r.status}`);
+        continue;
       }
     } catch (e) {
       lastErr = e.message;
@@ -180,7 +217,10 @@ const app = express();
 
 // A38 发布安全: 每 user 每分钟 N 次请求 (防单 JWT 洪水调用)
 const _rlBuckets = new Map(); // userId -> {count, resetAt}
-const RL_PER_MIN = parseInt(process.env.RATE_LIMIT_PER_MIN || "30");
+// 环境变量写坏时 parseInt → NaN, 而 NaN 的比较恒为 false = **限流被静默关掉**
+const RL_PER_MIN = Number.isFinite(parseInt(process.env.RATE_LIMIT_PER_MIN || "30", 10))
+  ? parseInt(process.env.RATE_LIMIT_PER_MIN || "30", 10)
+  : 30;
 function rateLimit(req, res, next) {
   if (!req.user || !req.user.user_id) return next();
   const uid = req.user.user_id;
@@ -199,33 +239,64 @@ function rateLimit(req, res, next) {
 
 app.use(express.json({ limit: "4mb" })); // image_url base64 可能较大
 
+// 内存表定期清理 (_userCache / _rlBuckets 原本只增不减 → 用户数上来就是 O(用户数) 常驻内存)
+const _sweep = setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of _userCache.entries()) {
+    if (!v || now - v.cachedAt > 3600 * 1000) _userCache.delete(k);
+  }
+  for (const [k, v] of _rlBuckets.entries()) {
+    if (!v || now > v.resetAt) _rlBuckets.delete(k);
+  }
+}, 10 * 60 * 1000);
+if (_sweep.unref) _sweep.unref();
+
 // CORS
 
 // A38: user plan/active 60s 内存缓存, 避免每请求查 auth 服务
 const _userCache = new Map(); // userId -> {plan, active, cachedAt}
 const AUTH_URL = process.env.AUTH_URL || 'http://127.0.0.1:4460';
+// 取用户档位。三条铁律:
+//   ① auth 说"查不出来"时, 绝不凭空造一个付费档位 (旧码 fallback = {plan:'std', active:true},
+//      任何人只要赶上 auth 抖动/被打挂, 就能拿到 2800 条/月的免费额度);
+//   ② 也绝不把"查不出来"当成"没付费" (旧码 auth 的 active:false 会被直接采纳,
+//      而 auth 在查库失败时也返回 active:false → 一次 DB 抖动会把所有付费客户降级);
+//   ③ 优先沿用"上一次确实查到过"的档位 → 付费客户不会因为一次网络抖动被限流。
 async function getUserPlanActive(userId, token) {
   const now = Date.now();
   const cached = _userCache.get(userId);
   if (cached && now - cached.cachedAt < 60000) return cached;
+  let determinate = false;
   try {
     // 用调用方的 JWT 调 auth /api/auth/verify 拿 active/plan (需要同一个 JWT_SECRET)
     const r = await axios.get(`${AUTH_URL}/api/auth/verify`,
-    
       { headers: { Authorization: `Bearer ${token}` }, timeout: 5000, validateStatus: () => true });
     if (r.status >= 200 && r.status < 300 && r.data && r.data.data) {
       const acct = r.data.data.account || {};
-      const entry = { plan: acct.plan || 'std', active: acct.active !== false, cachedAt: now };
-      _userCache.set(userId, entry);
-      return entry;
+      // auth 把"查库失败"也包成 200 + active:false (status=unknown) —— 那不是"客户没付费"
+      const unknown = acct.status === "unknown" || acct.reason === "query_failed";
+      if (!unknown) {
+        const entry = { plan: acct.plan || "none", active: acct.active === true, good: true, cachedAt: now };
+        _userCache.set(userId, entry);
+        return entry;
+      }
+      console.warn(`[QUOTA] auth 未能判定 uid=${userId} (status=${acct.status}) → 走降级路径`);
+    } else {
+      console.warn(`[QUOTA] auth 非 2xx uid=${userId} status=${r.status}`);
     }
   } catch (e) {
     console.warn('[QUOTA] getUserPlanActive FAIL:', e.message);
   }
-  // 兜底: 不阻塞请求, 视为 std 活跃
-  const fallback = { plan: 'std', active: true, cachedAt: now };
-  _userCache.set(userId, fallback);
-  return fallback;
+  const kept = cached
+    ? { plan: cached.plan, active: cached.active, good: false, cachedAt: now }
+    : { plan: 'none', active: false, good: false, cachedAt: now };
+  if (cached) {
+    console.warn(`[QUOTA] uid=${userId} 降级: 沿用上次已知档位 plan=${kept.plan} active=${kept.active}`);
+  } else {
+    console.warn(`[QUOTA] uid=${userId} 降级: 无历史档位可沿用 → 按未激活处理`);
+  }
+  _userCache.set(userId, kept);
+  return kept;
 }
 
 app.use((req, res, next) => {
@@ -250,12 +321,16 @@ res.setHeader("Access-Control-Allow-Credentials", "true");
 
 // 健康检查
 app.get("/health", (req, res) => {
+  const _degraded = typeof quota.isDegraded === "function" ? quota.isDegraded() : false;
   // 安全审计 P2-2 (9/8): /health 公开响应不再泄露 key 池容量指纹;
   // 完整 key 池状态移至 /internal/health (环回 + INTERNAL_TOKEN)
   res.json({
     status: "ok",
     service: "wechatbot-ai",
     model: UPSTREAM_MODEL,
+    // 额度账本状态: 状态文件读不出来时为 "degraded" (计数已丢, 需人工恢复)。
+    //   不含任何 key 池指纹, 可以公开。
+    quota_state: _degraded ? "degraded" : "ok",
     uptime: process.uptime(),
     time: new Date().toISOString(),
   });
@@ -267,11 +342,18 @@ app.get("/health", (req, res) => {
 
 // A38: quota 状态查询 (前端仪表盘用, 不消耗)
 app.get("/api/ai/quota", authMiddleware, async (req, res) => {
-  const userId = req.user.user_id;
-  const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
-  const planActive = await getUserPlanActive(userId, token);
-  const info = quota.peek(userId, planActive.plan, planActive.active);
-  res.json({ success: true, user_id: userId, plan: planActive.plan, active: planActive.active, ...info });
+  // Express 4 不会接住 async 处理函数抛出的异常 (变成 unhandledRejection, 新版 Node 会直接结束进程),
+  //   而这里要查 auth 服务 → 必须自己兜住。
+  try {
+    const userId = req.user.user_id;
+    const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
+    const planActive = await getUserPlanActive(userId, token);
+    const info = quota.peek(userId, planActive.plan, planActive.active);
+    res.json({ success: true, user_id: userId, plan: planActive.plan, active: planActive.active, ...info });
+  } catch (e) {
+    console.error("[QUOTA-API] ERROR", e);
+    res.status(500).json({ success: false, error: "quota_query_failed" });
+  }
 });
 
 // A40(9/4): text-embedding-v3 (512 维). 老板 9/5 拍板 v5.5.5-poc3 切换 qwen3.7-text-embedding-flash (0.063 元/百万向量, 比 v4 多语言+AIRBench-zh 提升)
@@ -286,6 +368,21 @@ app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
     const arr = Array.isArray(texts) ? texts : [texts];
     if (arr.some(t => typeof t !== "string" || t.length === 0 || t.length > 2048)) {
       return res.status(400).json({ success: false, error: "texts 每个 1-2048 字" });
+    }
+    // 批量上限: 旧码数组长度不设限 → 一个请求可以塞进成千上万条文本, 直接烧付费 key 池
+    if (arr.length > MAX_EMBED_BATCH) {
+      return res.status(400).json({ success: false, error: `texts 最多 ${MAX_EMBED_BATCH} 条/次` });
+    }
+    // 订阅闸: embedding 不消耗回复条数 (它是索引类调用, 不该挤占客户的回复额度),
+    //   但必须要求有效订阅 —— 旧码这里既没有 quota 也没有 active 校验, 未付费账号
+    //   可以用付费 key 池无限量刷 embedding。
+    {
+      const uid = req.user.user_id;
+      const tok = req.headers.authorization.replace(/^Bearer\s+/i, '');
+      const pa = await getUserPlanActive(uid, tok);
+      if (!pa.active) {
+        return res.status(403).json({ success: false, error: "plan_inactive", message: "套餐未激活或已到期, 续费后即可使用" });
+      }
     }
     const dimension = parseInt((req.body || {}).dimension || "512");
     if (![512, 768, 1024].includes(dimension)) {
@@ -580,7 +677,28 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
 });
 
 app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
-  // A38 发布安全: quota 闸 (按 user_id 月度限额, 与客户端 limits.rs 四档对齐)
+  // ===== 1) 先校验请求体, 再扣费 =====
+  //   旧码是"先 quota.consume 再校验 message" → 参数写错(400)、图片超限(400)都照样扣一条, 且不退还。
+  const { message } = req.body || {};
+  if (!message || !Array.isArray(message.messages) || message.messages.length === 0) {
+    return res.status(400).json(err(400, "message.messages 必填"));
+  }
+  if (message.messages.length > MAX_CHAT_MESSAGES) {
+    return res.status(400).json(err(400, `message.messages 过多 (最多 ${MAX_CHAT_MESSAGES} 条)`));
+  }
+  const _totalChars = message.messages.reduce(
+    (n, m) => n + (m && typeof m.content === "string" ? m.content.length : 0), 0);
+  if (_totalChars > MAX_CHAT_CHARS) {
+    return res.status(400).json(err(400, `单次请求文本过长 (最多 ${MAX_CHAT_CHARS} 字)`));
+  }
+  // max_tokens 由服务端封顶: 旧码原样透传客户端传的值 → 一条 quota 可以换来模型上限那么大的账单
+  const _reqMax = parseInt(message.max_tokens, 10);
+  const _maxTokens = Math.min(
+    Math.max(Number.isFinite(_reqMax) && _reqMax > 0 ? _reqMax : DEFAULT_MAX_TOKENS, 64),
+    MAX_OUTPUT_TOKENS
+  );
+
+  // ===== 2) 额度闸 (按 user_id 月度限额, 与客户端 limits.rs 四档对齐) =====
   const userId = req.user.user_id;
   // 拿 active/plan: 内存 60s 缓存, 命中即放, 未命中查 auth 服务
   const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
@@ -601,15 +719,10 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
   }
 
   try {
-    const { message } = req.body || {};
-    if (!message || !Array.isArray(message.messages)) {
-      return res.status(400).json(err(400, "message.messages 必填"));
-    }
-
     // 透传给 dashscope (messages 含 image_url content array 自动支持多模态)
     const upstream = await callUpstreamAI(message.messages, {
       model: UPSTREAM_MODEL,  // A2(boss 9/2): ignore client model, server decides
-      max_tokens: message.max_tokens,
+      max_tokens: _maxTokens, // 服务端封顶 (见上)
       temperature: message.temperature,
     });
 
@@ -640,15 +753,22 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
     });
   } catch (e) {
     console.error(`[WECHATBOT-AI] ERROR: ${e.message}`);
+    // ===== 3) 我方原因导致"这次没产出回复" → 把刚扣的那一条退回去 =====
+    //   否则客户每次遇到上游抖动都被白扣一条, 撞墙时还会看到"额度已用完"这种无法理解的提示。
+    try { quota.refund(userId); } catch (_) {}
     if (e.message.includes("all_keys_failed") || e.message.includes("cooling down") || e.message.includes("upstream_timeout")) {
       return res.status(503).json({
         success: false,
         error: e.message,
+        // 不把上游原始报错体原样回给客户 (可能含内部信息)
+        message: "AI 服务暂时不可用, 本次未消耗额度, 请稍后重试",
       });
     }
     res.status(502).json({
       success: false,
-      error: `上游 dashscope 错误: ${e.message}`,
+      error: "upstream_error",
+      message: "AI 服务暂时不可用, 本次未消耗额度, 请稍后重试",
+      detail: String(e.message).slice(0, 120),
     });
   }
 });
@@ -720,9 +840,11 @@ app.post("/internal/quota-bonus", (req, res) => {
 });
 
 // 全局错误处理
-app.use((err, req, res, next) => {
-  console.error("[UNHANDLED]", err);
-  res.status(500).json(err(500, err.message || "internal error"));
+// v5.8.10: 参数名不能叫 err —— 它会遮蔽模块级响应助手 err(), 于是 err(500, ...) 变成
+//   "把 Error 对象当函数调", TypeError 覆盖真实错误 (Express 退回默认处理器)。
+app.use((e, req, res, next) => {
+  console.error("[UNHANDLED]", e);
+  res.status(500).json({ code: 500, message: "internal error" });
 });
 
 app.listen(PORT, "0.0.0.0", () => {

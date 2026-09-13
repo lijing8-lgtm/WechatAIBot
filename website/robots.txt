@@ -1,5 +1,8 @@
+# 注意: 搜索引擎只认域名根目录的 robots.txt (/robots.txt)。
+#   本文件部署在 /microai/ 下只作留档; 要让规则生效, 需把同样内容放到 dingdang.asia 根目录。
 User-agent: *
 Allow: /
 Disallow: /microai/downloads/
 
-Sitemap: https://dingdang.asia/sitemap.xml
+# 本站 sitemap 在 /microai/ 下 (旧值指向根 sitemap.xml, 那里没有本站 URL)
+Sitemap: https://dingdang.asia/microai/sitemap.xml

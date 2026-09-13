@@ -30,6 +30,10 @@ const HUPIJIAO_APP_KEY = process.env.HUPIJIAO_APP_KEY || "fa46dfda4058c4155fd5ec
 const HUPIJIAO_GATEWAY = "https://api.xunhupay.com/payment/do.html";
 const HUPIJIAO_QUERY = "https://api.xunhupay.com/payment/query.html";
 const NOTIFY_URL = process.env.NOTIFY_URL || "https://dingdang.asia/wechatbot/payment/notify";
+// 加油包计入云端账本 (ai 服务的内网端点, 与 dingdang 侧同一套 INTERNAL_TOKEN)
+const AI_INTERNAL_URL = process.env.AI_INTERNAL_URL || "http://127.0.0.1:6000";
+const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || "";
+const PACK700_BONUS = parseInt(process.env.PACK700_BONUS || "700", 10);
 
 // ========================================================================
 // 三档套餐 (老板 8/25 拍板 A)
@@ -88,7 +92,7 @@ function authMiddleware(req, res, next) {
   const token = auth.replace(/^Bearer\s+/i, "").trim();
   if (!token) return res.status(401).json(err(401, "未登录"));
   try {
-    req.user = jwt.verify(token, JWT_SECRET);
+    req.user = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
     next();
   } catch (e) {
     return res.status(401).json(err(401, "令牌无效或已过期"));
@@ -124,7 +128,9 @@ async function hupijiaoCreateOrder(plan, tradeNo) {
     appid: HUPIJIAO_APP_ID,
     trade_order_id: tradeNo,
     total_fee: plan.price.toFixed(2),
-    title: `微客AI助手 - ${plan.name}`,
+    // PLANS 里只有 tier/label, **没有 name** → 旧码下单标题是"微客AI助手 - undefined",
+    //   这行字会直接出现在客户的微信支付页面上。
+    title: `微客AI助手 - ${plan.tier || plan.label || plan.id}`,
     time: Math.floor(Date.now() / 1000).toString(),
     notify_url: NOTIFY_URL,
     nonce_str: generateNonceStr(24),
@@ -170,6 +176,37 @@ async function hupijiaoQuery(tradeNo) {  const params = {
     timeout: 15000,
   });
   return r.data;
+}
+
+// 把"客户花钱买的加油包"真正记进云端账本。
+//   ai 服务才是做硬闸的那一方 (客户端本地 bonus 只影响本地显示)。
+//   旧码只把订单标 PAID, 注释写"客户端轮询自行入账" → 客户端本地 +700, 云端仍在 2800 处砍断,
+//   客户花了 ¥19.8 却依旧被限流 = 付了钱没拿到东西。
+async function creditPackToCloud(userId, amount, tradeNo) {
+  if (!INTERNAL_TOKEN) {
+    console.error(`[NOTIFY] INTERNAL_TOKEN 未配置 → 加油包未计入云端账本 tradeNo=${tradeNo} userId=${userId} 需人工补 ${amount} 条`);
+    return false;
+  }
+  try {
+    const r = await axios.post(
+      `${AI_INTERNAL_URL}/internal/quota-bonus`,
+      { user_ids: [userId], amount },
+      {
+        headers: { Authorization: `Bearer ${INTERNAL_TOKEN}`, "Content-Type": "application/json" },
+        timeout: 8000,
+        validateStatus: () => true,
+      }
+    );
+    if (r.status >= 200 && r.status < 300 && r.data && r.data.success) {
+      console.log(`[NOTIFY] 加油包已计入云端账本 userId=${userId} +${amount} tradeNo=${tradeNo}`);
+      return true;
+    }
+    console.error(`[NOTIFY] 加油包入账失败 HTTP ${r.status} tradeNo=${tradeNo} body=${JSON.stringify(r.data).slice(0, 200)} → 需人工补 ${amount} 条`);
+    return false;
+  } catch (e) {
+    console.error(`[NOTIFY] 加油包入账异常 tradeNo=${tradeNo}: ${e.message} → 需人工补 ${amount} 条`);
+    return false;
+  }
 }
 
 // ========================================================================
@@ -455,6 +492,25 @@ app.post("/api/payment/notify", async (req, res) => {
       return res.send("success");
     }
 
+    // 2.5) 金额核对 (纵深防御): hash 已经证明回调来自虎皮椒, 这里再核一次"回调金额 == 下单金额"。
+    //   注意: 只有回调里**确实带了金额字段**且与订单不一致时才拒 ——
+    //   有的渠道回调不带 total_fee, 不能因为字段缺失就误杀真实付款。
+    {
+      const paidRaw = data.total_fee !== undefined ? data.total_fee : data.money;
+      if (paidRaw !== undefined && paidRaw !== null && paidRaw !== "") {
+        const paid = parseFloat(paidRaw);
+        const [amtRows] = await pool.query(
+          "SELECT Amount FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1",
+          [tradeNo]
+        );
+        const expect = amtRows[0] ? parseFloat(amtRows[0].Amount) : NaN;
+        if (Number.isFinite(paid) && Number.isFinite(expect) && Math.abs(paid - expect) > 0.01) {
+          console.error(`[NOTIFY] 金额不一致 tradeNo=${tradeNo} 回调=${paid} 订单=${expect} → 拒, 待人工核对`);
+          return res.send("fail");
+        }
+      }
+    }
+
     // 3) 查订单
     const [orderRows] = await pool.query(
       "SELECT Id, Plan, Status FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1",
@@ -471,8 +527,7 @@ app.post("/api/payment/notify", async (req, res) => {
     }
 
     // 4) 反查 user_id (从 Orders.Hwid "uid:NNN" 提取)
-    const userIdMatch = (orderRows[0]?.Hwid || "").match(/^uid:(\d+)$/);
-    // 注: orderRows[0] 我们 SELECT 没 Hwid, 再查一次
+    //   (上面那条 SELECT 没取 Hwid, 这里单独查一次; 旧码还留了一行对 orderRows.Hwid 的死代码)
     const [hwidRows] = await pool.query("SELECT Hwid FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1", [tradeNo]);
     const userIdStr = (hwidRows[0]?.Hwid || "").replace(/^uid:/, "");
     const userId = parseInt(userIdStr, 10);
@@ -481,13 +536,20 @@ app.post("/api/payment/notify", async (req, res) => {
       return res.send("fail");
     }
 
-    // 5) 激活 License (M2: 加油包特例 — 不动 Licenses, 只标订单已支付)
+    // 5) 激活 License (M2: 加油包特例 — 不动 Licenses, 只标订单已支付 + 计入云端账本)
     if (order.Plan === "pack700") {
-      await pool.query(
+      // 条件更新 + affectedRows 判断 = 幂等闸: 虎皮椒会重试回调, 只有把订单从 PENDING 改成 PAID
+      // 的那一次才去加额度, 所以 +700 只会发生一次 (否则重试会把额度加多次)。
+      const [upd] = await pool.query(
         "UPDATE Orders SET Status = 'PAID', PaidAt = NOW(6) WHERE HupijiaoTradeNo = ? AND Status = 'PENDING'",
         [tradeNo]
       );
-      console.log(`[NOTIFY] 加油包到账 tradeNo=${tradeNo} userId=${userId} (+700 条, 客户端轮询 orders 自行入账)`);
+      if (upd.affectedRows === 0) {
+        console.log(`[NOTIFY] 加油包幂等跳过 (订单非 PENDING) tradeNo=${tradeNo}`);
+        return res.send("success");
+      }
+      // 真正把 +700 记进云端账本 (唯一做硬闸的地方)。
+      await creditPackToCloud(userId, PACK700_BONUS, tradeNo);
       return res.send("success");
     }
     const r = await activateLicense(userId, order.Plan, tradeNo);
@@ -537,9 +599,11 @@ app.get("/api/payment/license", authMiddleware, async (req, res) => {
 });
 
 // 全局错误处理
-app.use((err, req, res, next) => {
-  console.error("[UNHANDLED]", err);
-  res.status(500).json(err(500, "服务异常: " + err.message));
+// v5.8.10: 参数名不能叫 err —— 它会遮蔽模块级响应助手 err(), 于是 err(500, ...) 变成
+//   "把 Error 对象当函数调" → TypeError 覆盖真实错误 (Express 退回默认处理器)。
+app.use((e, req, res, next) => {
+  console.error("[UNHANDLED]", e);
+  res.status(500).json({ code: 500, message: "服务异常" });
 });
 
 app.listen(PORT, () => {

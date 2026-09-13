@@ -1149,3 +1149,37 @@ mod tests {
         assert!(ForegroundScope::arm_at_point(-9999, -9999).is_err());
     }
 }
+
+/// v5.8.10 (老板 9/13 客户反馈"装了软件之后 Win+A / 截屏快捷键失灵"):
+///   启动时**无条件**把全部修饰键补一次 KEYUP, 清掉上一次运行可能残留的"粘键"。
+///   为什么真会发生: 我们抢前台时注入过 Alt (foreground.rs 的 Alt trick, 历史上 tao set_focus 也注入过),
+///   而 release 构建是 panic = "abort" —— 只要在"按下"与"松开"之间 panic 或被强杀,
+///   这个修饰键就永久停在按下态 (系统级), 用户所有 Alt+A / Win+A 组合键随之失灵。
+///   对没有按下的键发 KEYUP 是空操作 → 代价为零、风险为零。
+pub fn release_all_modifiers() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP};
+    // SHIFT / CONTROL / MENU 的通用码 + 左右专用码 (+ 扩展位), 以及左右 Win
+    let keys: [(u8, bool); 9] = [
+        (0x10, false), // VK_SHIFT
+        (0xA0, false), // VK_LSHIFT
+        (0xA1, true),  // VK_RSHIFT (扩展位)
+        (0x11, false), // VK_CONTROL
+        (0xA2, false), // VK_LCONTROL
+        (0xA3, true),  // VK_RCONTROL (扩展位)
+        (0x12, false), // VK_MENU
+        (0xA4, false), // VK_LMENU
+        (0xA5, true),  // VK_RMENU (扩展位) —— 就是"千问录音"那次被误触的右 Alt
+    ];
+    for (vk, ext) in keys {
+        unsafe {
+            if ext {
+                keybd_event(vk, 0, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY, 0);
+            }
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+    unsafe {
+        keybd_event(0x5B, 0, KEYEVENTF_KEYUP, 0); // 左 Win
+        keybd_event(0x5C, 0, KEYEVENTF_KEYUP, 0); // 右 Win
+    }
+}

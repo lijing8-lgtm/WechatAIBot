@@ -832,10 +832,18 @@
     }
   }
   // 进套餐页: 套餐没拉到(启动时瞬态失败会永远卡"加载中") → 自动补拉; 同时刷新报价
+  // 本次进入套餐页是否已对过账 (普通 let, 不进响应式依赖, 防止 $effect 自激)
+  let packReconciledForPage = false;
   $effect(() => {
     if (page === "plans") {
       if (plans.length === 0) loadPlans();
       if (authed && selectedPlan) refreshQuote();
+      if (authed && !packReconciledForPage) {
+        packReconciledForPage = true;
+        reconcilePacks();
+      }
+    } else {
+      packReconciledForPage = false;
     }
   });
   let orderResult = $state(null);           // {trade_no, url_qrcode, url}
@@ -851,6 +859,19 @@
   let qrTimer = null;
   const QR_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 虎皮椒 QR 常见有效期 2h, 到点主动判过期
 
+  // 套餐 id → 人话。服务端返回的是 std_monthly / pro_yearly / unl_quarterly 这类 id,
+  //   旧码只认裸 monthly/quarterly/yearly → 所有真实付费客户在账号页都显示"未购买"。
+  function planDisplayName(raw) {
+    const s = String(raw || "").toLowerCase();
+    if (!s) return "未购买";
+    if (s.includes("trial")) return "体验版";
+    const tier = s.includes("unl") ? "无限版" : s.includes("pro") ? "专业版" : s.includes("std") ? "标准版" : "";
+    const period = s.includes("yearly") ? "年卡" : s.includes("quarterly") ? "季卡" : s.includes("monthly") ? "月卡" : "";
+    if (tier && period) return tier + " · " + period;
+    if (tier) return tier;
+    return raw;
+  }
+
   async function refreshAccount() {
     try {
       const r = await invoke("auth_account");
@@ -863,8 +884,15 @@
       authPhone = authPhoneInput;
       licenseActive = !!acct?.active;
     } catch (e) {
-      // 没登录 = 未鉴权
-      authed = false;
+      // 只有"确实未登录 / 令牌失效"才踢回登录页。
+      //   旧码任何异常(网络抖动、云端 5xx)都 authed=false → 支付弹窗每 5s 轮询,
+      //   一次网络抖动就把正在付款的客户踢回登录页。
+      const es = String(e);
+      if (/未登录|登录已过期|令牌|unauthorized|401/i.test(es)) {
+        authed = false;
+      } else {
+        authNote = "网络异常, 状态刷新失败, 稍后自动重试";
+      }
     }
   }
 
@@ -951,6 +979,8 @@
       invoke("set_login_mode", { login: false }).catch(e => console.error("[set_login_mode]", e));
       // 后台异步刷套餐状态 (失败不影响主流程)
       refreshAccount().catch(e => console.error("[post-login refreshAccount]", e));
+      // 登录后对账一次加油包: 服务端回调只标单, 入账方只有客户端
+      reconcilePacks();
       // v5.3.1 老板 8/26 拍板: 记住账号密码 30天 (后台, 不阻塞跳转)
       invoke("auth_save_credentials", { phone: authPhoneInput, password: rememberLogin ? authPwdInput : null })
         .catch(e => console.error("[post-login save_credentials]", e));
@@ -968,6 +998,14 @@
       authed = false;
       account = null;
       authPhone = "";
+      // 清掉支付弹窗残留 (订单态与到账基线属于上一个账号, 带到下一个账号会误判到账)
+      orderResult = null;
+      payOrderedPlanId = "";
+      payBaselinePlan = "";
+      payBaselineExpires = "";
+      payBaselineActive = false;
+      payOrderStatus = "UNKNOWN";
+      closeQrDialog();
       authPhoneInput = "";
       authPwdInput = "";
       authSmsCode = "";
@@ -1021,26 +1059,72 @@
     }
   }
 
+  // 到账基线快照: 在下单那一刻记录 (plan/到期时间/active)。
+  //   续费与升级的客户付款前后 active 恒为 true, 所以 active 不能当"已到账"的判据;
+  //   唯一可靠的信号是 plan 或到期时间相对下单基线发生了变化。
+  let payBaselinePlan = "";
+  let payBaselineExpires = "";
+  let payBaselineActive = false;
+  let payOrderedPlanId = "";
+
+  // 支付弹窗要展示的"本单"套餐 (label + 牌价): 优先用服务端回传的 orderResult.plan,
+  //   缺失时才退回按 selectedPlan 在套餐表里找。
+  function qrOrderedPlan() {
+    const p = orderResult?.plan;
+    if (p && (p.label || p.name || p.price != null)) {
+      return { label: p.label || p.name || p.id || "", price: p.price };
+    }
+    const f = Array.isArray(plans) ? plans.find((x) => x.id === selectedPlan) : null;
+    return { label: f?.label || f?.name || "", price: f?.price };
+  }
+
+  // 加油包对账: 客户端是唯一的入账方 (服务端回调只把订单标 PAID)。
+  //   旧码只在支付弹窗的 5s 轮询里查 orders → 客户付完立刻关软件/断电, 这张单永远不到账。
+  //   所以登录成功与每次进套餐页都补一次对账 (pay_get_orders 内部按订单 Id 幂等)。
+  async function reconcilePacks() {
+    try {
+      await invoke("pay_get_orders");
+      await refreshQuota();
+    } catch (_) { /* 未登录/网络不通: 静默, 下次再对账 */ }
+  }
+
   // 老板 8/26 20:19+ 拍板: webhook 失效时让老板主动 reconcile
   async function forceCheckPaid() {
     if (!orderResult?.trade_no) return;
     payForcing = true;
     try {
-      // 1) 直接拉取 orders
+      // 1) 直接拉取 orders (顺带触发加油包入账)
+      let my = null;
       try {
         const ro = await invoke("pay_get_orders");
         const orders = ro?.data?.orders ?? ro?.orders ?? [];
-        const my = orders.find((o) => o.HupijiaoTradeNo === orderResult.trade_no);
+        my = orders.find((o) => o.HupijiaoTradeNo === orderResult.trade_no) || null;
         if (my) payOrderStatus = my.Status || "UNKNOWN";
       } catch (_) {}
-      // 2) 主动刷新 license 缓存
+      // 2) 加油包: 到账判据 = 本单 PAID。加油包不动 License, active 前后一样, 不能用 active 判。
+      if (payOrderedPlanId === "pack700") {
+        if (my && my.Status === "PAID") {
+          payOrderStatus = "ACTIVATED";
+          closeQrDialog();
+          authNote = "加油包已到账 +700 条";
+          await refreshQuota();
+        } else {
+          authNote = `订单 ${payOrderStatus}, 尚未到账. 支付成功后自动入账, 无需其他操作.`;
+        }
+        return;
+      }
+      // 3) 主动刷新 license 缓存 + 重新查询 account
       try { await invoke("license_refresh"); } catch (_) {}
-      // 3) 重新查询 account
       await refreshAccount();
-      if (account?.active) {
+      // 到账判据 = plan 或到期时间相对下单基线发生变化 (老逻辑只看 active → 续费客户一点就误报成功)
+      const changed = account?.plan !== payBaselinePlan || (account?.expires_at || "") !== payBaselineExpires;
+      if (account?.active && (changed || !payBaselineActive)) {
         payOrderStatus = "ACTIVATED";
         closeQrDialog();  // 审计必修1: 关弹窗必须连轮询定时器一起收 (否则孤儿轮询 3 请求/5s 永续空转)
-        authNote = "支付成功! 套餐已激活";
+        authNote = payBaselineActive
+          ? "支付成功! 套餐已续费/升级, 额度与有效期已刷新"
+          : "支付成功! 套餐已激活";
+        refreshQuote();
       } else {
         authNote = `订单 ${payOrderStatus}, 但云端尚未确认激活. 如微信账单已扣款请联系客服手动处理.`;
       }
@@ -1068,6 +1152,11 @@
       const baselineActive = account?.active === true;
       const baselinePlan = account?.plan || "";
       const baselineExpires = account?.expires_at || "";
+      // 同组基线提到组件级, 供"我已付款, 强制刷新激活"复用 (旧码那条路还在看 active, 会误报成功)
+      payOrderedPlanId = orderResult?.plan?.id || planId;
+      payBaselineActive = baselineActive;
+      payBaselinePlan = baselinePlan;
+      payBaselineExpires = baselineExpires;
       qrStale = false;  // 审计建议: 下单成功才清过期标记 (失败时旧二维码保持过期态, 不假装新鲜)
       showQrDialog = true;
       payOrderStatus = "PENDING";  // 初始显示, 等待轮询更新
@@ -1990,6 +2079,11 @@
     silentCalibrate();
     // 老板 8/26 12:59 拍板: 启动查一次套餐激活状态
     refreshLicense();
+    // 启动 15s 后对账一次加油包并刷新额度条。
+    //   客户付完款立刻关软件/断电时, 支付弹窗的 5s 轮询没机会看到 PAID,
+    //   而服务端回调只把订单标 PAID(不入账) → 这张单会被永久漏掉。
+    const tPack = setTimeout(() => { if (authed) reconcilePacks(); }, 15000);
+    startCleanups.push(() => clearTimeout(tPack));
     // 轮询微信检测 + 统计刷新 + 套餐状态 (60s 一次, 后端有缓存)
     const tWechat = setInterval(async () => {
       await refreshWechat();
@@ -2153,12 +2247,14 @@
     <div class="qr-overlay" onclick={closeQrDialog}>
       <div class="qr-card" onclick={(e) => e.stopPropagation()}>
         <h2>扫码支付</h2>
-        <p class="qr-plan">套餐: {plans.find(p => p.id === selectedPlan)?.label || plans.find(p => p.id === selectedPlan)?.name}</p>
-        <!-- M3: 实付金额 = 订单报价 (抵扣/补差后); 无报价回退牌价 -->
+        <p class="qr-plan">套餐: {qrOrderedPlan().label}</p>
+        <!-- M3: 实付金额 = 订单报价 (抵扣/补差后); 无报价回退本单牌价 -->
+        <!-- 弹窗的套餐与金额一律取本单 (服务端 create-order 回传的 plan), 不能用 selectedPlan 兜底:
+             加油包(pack700)下单不会改 selectedPlan, 旧码会把 ¥19.8 显示成当前高亮档位的价 (如 ¥1,428) -->
         {#if orderResult?.quote && orderResult.quote.credit > 0}
-          <p class="qr-price">金额: ¥{orderResult.quote.pay} <s class="qr-list-strike">¥{plans.find(p => p.id === selectedPlan)?.price}</s> ({orderResult.quote.action === "buyup" ? "已付抵本金" : "剩余价值抵扣"} ¥{orderResult.quote.credit})</p>
+          <p class="qr-price">金额: ¥{orderResult.quote.pay} <s class="qr-list-strike">¥{qrOrderedPlan().price}</s> ({orderResult.quote.action === "buyup" ? "已付抵本金" : "剩余价值抵扣"} ¥{orderResult.quote.credit})</p>
         {:else}
-          <p class="qr-price">金额: ¥{orderResult?.quote?.pay ?? plans.find(p => p.id === selectedPlan)?.price}</p>
+          <p class="qr-price">金额: ¥{orderResult?.quote?.pay ?? qrOrderedPlan().price}</p>
         {/if}
         {#if orderResult.url_qrcode && !qrStale}
           <img class="qr-img" src={orderResult.url_qrcode} alt="支付二维码" onerror={() => (qrStale = true)} />
@@ -2317,11 +2413,8 @@
               {:else if quotaDetailErr}
                 <div class="quota-panel-hint quota-panel-err">云端查询失败: {quotaDetailErr}</div>
               {:else if quotaDetail?.success}
-                <div class="quota-cloud-tier">{quotaDetail.tier}{quotaDetail.plan === "yearly" ? " · 年付" : ""}{quotaDetail.active ? "" : " · 未激活"}</div>
-                <div class="quota-row"><span>本周 AI 回复</span><b>{quotaDetail.week_used || 0} / {quotaDetail.weekly == null ? "不限" : quotaDetail.weekly} 条</b></div>
-                {#if quotaDetail.weekly != null}
-                  <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.week_used || 0, quotaDetail.weekly) + '%'}></i></div>
-                {/if}
+                <div class="quota-cloud-tier">{quotaDetail.tier}{String(quotaDetail.plan || "").includes("yearly") ? " · 年付" : ""}{quotaDetail.active ? "" : " · 未激活"}</div>
+                <!-- 云端账本是"月池 + 日池", 没有周池字段; 旧码读 week_used/weekly 恒空 → 每周都显示 "0 / 不限" -->
                 <div class="quota-row"><span>本月 AI 回复</span><b>{quotaDetail.month_used || 0} / {quotaDetail.monthly == null ? "不限" : quotaDetail.monthly} 条</b></div>
                 {#if quotaDetail.monthly != null}
                   <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.month_used || 0, quotaDetail.monthly) + '%'}></i></div>
@@ -2618,7 +2711,7 @@
       <div class="section-title">账号</div>
       <div class="account-detail">
         <div class="account-row"><span class="account-label">手机账号</span><span>{authPhone || (account?.phone ?? "—")}</span></div>
-        <div class="account-row"><span class="account-label">支付套餐</span><span>{account ? (account.plan === "yearly" ? "年卡" : account.plan === "quarterly" ? "季卡" : account.plan === "monthly" ? "月卡" : "未购买") : "—"}</span></div>
+        <div class="account-row"><span class="account-label">支付套餐</span><span>{account ? planDisplayName(account.plan) : "—"}</span></div>
         <div class="account-row"><span class="account-label">套餐状态</span><span class:ok-text={account?.active}>{account?.active ? "已激活" : "未激活"}</span></div>
         <div class="account-row"><span class="account-label">有效期至</span><span>{account?.expires_at ?? "—"}</span></div>
         <div class="account-row"><span class="account-label">剩余时长</span><span>{account?.days_left ?? "—"} 天</span></div>
