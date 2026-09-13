@@ -5,6 +5,9 @@ const files = [
   "articles/auto-reply-software-comparison/index.html",
   "articles/weixin-ai-kefu-price/index.html",
   "articles/siyu-auto-reply-guide/index.html",
+  "articles/weixin-kefu-reply-templates/index.html",
+  "articles/weixin-auto-reply-ban-risk/index.html",
+  "articles/weikeai-getting-started/index.html",
   "index.html",
 ];
 let fail = 0;
