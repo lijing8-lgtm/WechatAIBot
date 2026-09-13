@@ -1,6 +1,6 @@
 [package]
 name = "wechat-ai-bot"
-version = "5.8.12"
+version = "5.8.13"
 description = "Wechat AI Bot - 24h Rust + Tauri 2.0 + Svelte 5"
 authors = ["Mavis"]
 edition = "2021"
