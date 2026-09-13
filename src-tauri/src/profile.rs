@@ -108,12 +108,44 @@ pub fn profiles_load() -> Result<usize, String> {
 }
 
 fn profile_save(profile: &Profile) {
+    // v5.8.8 (9/13 P2 修复, 三处):
+    //   ① **原子写**: 原来 `fs::write` 截断式写, 被看门狗 process::exit / 断电 / AV 抖动
+    //      打断就留半截 JSON, 而 profiles_load 对解析失败的画像文件是**静默丢弃** → 画像凭空消失。
+    //   ② **不再无声**: 原 `let _ =` 吞掉一切, UI 显示已保存而磁盘上其实没有。
+    //   ③ **丢更新**: 调用方统一是「加锁 → 改内存条目 → 克隆 → 放锁 → save(克隆)」。
+    //      两个调用方交错时, 先改的那个可能**后**落盘, 用它那份旧快照覆盖掉后改的字段。
+    //      内存 map 本身就是各方的合并点 (每次改动都先落进 map), 所以这里按 chat_id
+    //      重新取**内存里的最新状态**落盘; 且持**读锁**期间取快照+写盘, 期间没有写者能改动它,
+    //      "先改后写"的覆盖顺序问题被彻底消除。
+    //      只持读锁且内容是几 KB 的原子写, 不会复现 A37 的"持锁长 IO 拖死界面"。
+    //      锁序: 调用方一律先放 PROFILES 写锁再调本函数 (已核对 6 个调用点),
+    //      这里只取 SAVE_GATE → PROFILES 读锁, 不存在反向获取, 无死锁环。
+    static SAVE_GATE: once_cell::sync::Lazy<std::sync::Mutex<()>> =
+        once_cell::sync::Lazy::new(|| std::sync::Mutex::new(()));
     let path = profile_path(&profile.chat_id);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(s) = serde_json::to_string_pretty(profile) {
-        let _ = std::fs::write(path, s);
+    let _gate = SAVE_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let latest = {
+        let m = PROFILES.read();
+        m.get(&profile.chat_id)
+            .cloned()
+            .unwrap_or_else(|| profile.clone())
+    };
+    match serde_json::to_string_pretty(&latest) {
+        Ok(s) => {
+            if let Err(e) = crate::atomic_write::write_atomic(&path, s.as_bytes()) {
+                crate::runtime_log::warn(&format!(
+                    "[profile] 画像写盘失败 (chat='{}'): {}",
+                    profile.chat_id, e
+                ));
+            }
+        }
+        Err(e) => crate::runtime_log::warn(&format!(
+            "[profile] 画像序列化失败 (chat='{}'): {}",
+            profile.chat_id, e
+        )),
     }
 }
 
@@ -183,19 +215,25 @@ pub fn profile_touch(chat_id: &str) {
 /// 返回 (干净回复, 解析出的台账变更)。
 /// 宽松匹配防变体泄漏: 只要任何行含 ⟦记⟧ 就整行剥掉 — 剥了解析失败也只是不入账, 绝不穿帮。
 pub fn extract_ledger_line(reply: &str) -> (String, Option<LedgerEntry>) {
-    let mut mark_line_idx: Option<usize> = None;
-    for (i, line) in reply.lines().enumerate() {
-        if line.contains(LEDGER_MARK) {
-            mark_line_idx = Some(i);
-        }
-    }
-    let idx = match mark_line_idx {
-        Some(i) => i,
+    // v5.8.8 (9/13 P1-6 修复): 原实现 `mark_line_idx` 被逐行覆盖, 只记住**最后**一行含 ⟦记⟧
+    //   的行, 清理时也只删那一行 → LLM 一轮吐两行 ⟦记⟧ (两个话题同轮推进) 时, 前一行带着
+    //   内部标记**原样发给客户**, 直接违反本模块铁律"内部标记绝不穿帮"
+    //   (注释 184 本来就写着"任何行含 ⟦记⟧ 就整行剥掉", 实现与它不符)。
+    //   现在: 命中行**全部**剥掉; 入账仍取最后一行 (保持"以最后一条为准"的原语义不变)。
+    let lines: Vec<&str> = reply.lines().collect();
+    let marked: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains(LEDGER_MARK))
+        .map(|(i, _)| i)
+        .collect();
+    let last_idx = match marked.last() {
+        Some(i) => *i,
         None => return (reply.to_string(), None),
     };
-    let marked = reply.lines().nth(idx).unwrap_or("");
+    let marked_line = lines.get(last_idx).copied().unwrap_or("");
     // 解析 (宽松: 支持中英文竖线, 缺原话段不失败)
-    let entry = marked
+    let entry = marked_line
         .rsplit(LEDGER_MARK)
         .next()
         .map(|body| {
@@ -216,12 +254,12 @@ pub fn extract_ledger_line(reply: &str) -> (String, Option<LedgerEntry>) {
             }
         })
         .flatten();
-    // 干净回复 = 删掉该行, 去尾部空白行
-    let clean: String = reply
-        .lines()
+    // 干净回复 = 删掉**所有**含标记的行, 去尾部空白行
+    let clean: String = lines
+        .iter()
         .enumerate()
-        .filter(|(i, _)| *i != idx)
-        .map(|(_, l)| l)
+        .filter(|(i, _)| !marked.contains(i))
+        .map(|(_, l)| *l)
         .collect::<Vec<_>>()
         .join("\n")
         .trim_end()
@@ -476,6 +514,22 @@ mod tests {
         let p: Profile = serde_json::from_str(old).unwrap();
         assert!(p.ledger.is_empty());
         assert_eq!(p.ai_profile, "熟客");
+    }
+
+    #[test]
+    fn extract_ledger_strips_all_marked_lines_not_only_last() {
+        // P1-6 回归: 一轮里出现**两行**台账标记时, 两行都必须剥掉。
+        //   原实现只有一个 `mark_line_idx` 被逐行覆盖 → 只删最后一行,
+        //   前一行会带着内部标记 ⟦记⟧ **原样发给客户** (违反"内部标记绝不穿帮")。
+        let reply = "好嘞 我记下了\n⟦记⟧发货时间|进行中|周三前\n收到哈\n⟦记⟧换灯泡|已办结";
+        let (clean, entry) = extract_ledger_line(reply);
+        assert!(!clean.contains("⟦记⟧"), "任何标记行都不许残留: {}", clean);
+        assert!(!clean.contains("发货时间|"), "第一行标记的内容也必须剥掉");
+        assert!(clean.contains("好嘞 我记下了") && clean.contains("收到哈"), "正文保留: {}", clean);
+        // 入账仍取**最后**一条 (保持原语义不变)
+        let e = entry.expect("应解析出台账变更");
+        assert_eq!(e.topic, "换灯泡");
+        assert_eq!(e.status, LEDGER_DONE);
     }
 
     #[test]

@@ -125,7 +125,9 @@ pub fn kb_general_save() -> Result<(), String> {
     let k = KB_GENERAL.read();
     let file = KbGeneralFile { entries: k.entries.clone() };
     let json = serde_json::to_string_pretty(&file).map_err(|e| format!("serialize: {}", e))?;
-    std::fs::write(&path, json).map_err(|e| format!("write {}: {}", path.display(), e))
+    // v5.8.8 (9/13 P2): 原子写
+    crate::atomic_write::write_atomic(&path, json.as_bytes())
+        .map_err(|e| format!("write {}: {}", path.display(), e))
 }
 
 /// 手动添加一条结构化 KB (q + a), 持久化 + 返回新条目
@@ -365,7 +367,8 @@ fn load_conflicts() -> Vec<serde_json::Value> {
 
 fn save_conflicts(list: &[serde_json::Value]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(list).map_err(|e| format!("serialize conflicts: {}", e))?;
-    std::fs::write(kb_conflicts_path(), json)
+    // v5.8.8 (9/13 P2): 原子写
+    crate::atomic_write::write_atomic(&kb_conflicts_path(), json.as_bytes())
         .map_err(|e| format!("write {}: {}", KB_CONFLICT_FILE, e))
 }
 

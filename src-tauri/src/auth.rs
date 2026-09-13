@@ -176,7 +176,7 @@ fn write_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
         }
     }
     let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-    std::fs::write(path, out)
+    crate::atomic_write::write_atomic(&path, out.as_bytes())
 }
 
 /// v5.42+ (老板 9/3 17:55+ 拍板): 写顶层 auth 子对象, 不复用 ai 写盘函数
@@ -193,7 +193,7 @@ fn write_auth_field_to_config(field: &str, value: &str) -> std::io::Result<()> {
     let auth_obj = ensure_auth_object_mut(&mut v)?;
     auth_obj.insert(field.to_string(), Value::String(value.to_string()));
     let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-    std::fs::write(path, out)
+    crate::atomic_write::write_atomic(&path, out.as_bytes())
 }
 
 fn write_auth_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
@@ -208,7 +208,7 @@ fn write_auth_field_to_config_int(field: &str, value: i64) -> std::io::Result<()
     let auth_obj = ensure_auth_object_mut(&mut v)?;
     auth_obj.insert(field.to_string(), Value::Number(value.into()));
     let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-    std::fs::write(path, out)
+    crate::atomic_write::write_atomic(&path, out.as_bytes())
 }
 
 /// 提取 auth 子对象 &mut, 缺失则建空对象 (避免调用方类型推断地狱)
@@ -260,7 +260,10 @@ pub struct AuthState {
 pub struct AuthClient {
     pub state: Arc<Mutex<AuthState>>,
     config: Arc<Mutex<Option<AuthConfig>>>,
-    client: reqwest::blocking::Client,
+    // v5.8.8 (9/13 审计 P2): Option —— 构造失败不再 `.expect()` 打死进程
+    //   (release panic="abort" 下, TLS 初始化失败 = 软件瞬间消失无弹窗)。
+    //   None 时登录/校验调用返回 Err, 界面能看到明确原因。
+    client: Option<reqwest::blocking::Client>,
 }
 
 impl AuthClient {
@@ -272,10 +275,20 @@ impl AuthClient {
             let _ = write_field_to_config("endpoint", &cfg.endpoint);
             let _ = write_field_to_config("auth_url", &cfg.auth_url);
         }
-        let client = reqwest::blocking::Client::builder()
+        // v5.8.8 (9/13 审计 P2): 原 `.expect("auth http client build")` → 改为 None + ERROR 日志
+        let client = match reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
-            .expect("auth http client build");
+        {
+            Ok(c) => Some(c),
+            Err(e) => {
+                crate::runtime_log::err(&format!(
+                    "[auth] HTTP 客户端构造失败 ({}), 登录/校验通道不可用 (软件继续运行)",
+                    e
+                ));
+                None
+            }
+        };
         Self {
             state: Arc::new(Mutex::new(AuthState::default())),
             config: Arc::new(Mutex::new(config)),
@@ -349,7 +362,11 @@ impl AuthClient {
             "phone": cfg.phone,
             "password": cfg.password,
         });
-        let resp = self.client.post(&url).json(&body).send().map_err(|e| format!("login send: {}", e))?;
+        let resp = self
+            .client
+            .as_ref()
+            .ok_or_else(|| "登录通道不可用 (HTTP 客户端构造失败)".to_string())?
+            .post(&url).json(&body).send().map_err(|e| format!("login send: {}", e))?;
         let status = resp.status();
         let text = resp.text().map_err(|e| format!("login read: {}", e))?;
         if !status.is_success() {
@@ -393,7 +410,11 @@ impl AuthClient {
         }; // cfg_lock drop here, 锁已释放
         let token = self.ensure_token()?;
         let url = format!("{}/api/auth/verify", auth_url.trim_end_matches('/'));
-        let resp = self.client.get(&url).bearer_auth(&token).send().map_err(|e| format!("verify send: {}", e))?;
+        let resp = self
+            .client
+            .as_ref()
+            .ok_or_else(|| "登录通道不可用 (HTTP 客户端构造失败)".to_string())?
+            .get(&url).bearer_auth(&token).send().map_err(|e| format!("verify send: {}", e))?;
         let text = resp.text().map_err(|e| format!("verify read: {}", e))?;
         let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("verify parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
         Ok(parsed)
@@ -766,7 +787,7 @@ fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
         }
     }
     let out = serde_json::to_string_pretty(&v).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-    std::fs::write(path, out)
+    crate::atomic_write::write_atomic(&path, out.as_bytes())
 }
 
 /// v5.3.1 老板 8/26 拍板: 用 config.json 里的 phone + password 自动登录 (remember_login)
@@ -996,12 +1017,23 @@ pub fn auth_logout_full() -> Result<(), String> {
     let _ = write_field_to_config("phone", "");
     let _ = write_field_to_config("auth_jwt", "");
     let _ = write_field_to_config("auth_jwt_at", "0");
+    // v5.8.8 (9/13 P1-10 修复): 补清"记住密码"的**落盘**项。
+    //   上面三行走的是 write_field_to_config, 它写的是 config.json 的 **ai** 子对象;
+    //   而 save_credentials 写的是 **auth** 子对象 (write_auth_field_to_config)。
+    //   于是 auth.password (dp1: DPAPI 密文) 与 auth.remember_until 在退出登录后**原样留在盘上**,
+    //   下次启动 from_config_json 读回 + remember_login 见 remember_until 未过期且密码非空
+    //   → **自动登录回去**。在共享/租借机器上"退出登录"形同虚设。
+    //   这里按 save_credentials 的同一组写入函数清, 保证读写同一处。
+    let _ = write_auth_field_to_config("password", "");
+    let _ = write_auth_field_to_config_int("remember_until", 0);
+    let _ = write_auth_field_to_config("phone", "");
     let new_cfg = {
         let cfg_lock = AUTH_CLIENT.config.lock();
         cfg_lock.as_ref().map(|c| {
             let mut cfg = c.clone();
             cfg.phone = "".to_string();
             cfg.password = "".to_string();
+            cfg.remember_until = 0;
             cfg.auth_jwt = "".to_string();
             cfg.auth_jwt_at = 0;
             cfg

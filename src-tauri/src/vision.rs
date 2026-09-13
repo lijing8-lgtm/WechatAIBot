@@ -29,15 +29,21 @@ fn endpoint_base() -> Result<String, String> {
         .ok_or_else(|| "config.json ai.endpoint missing (config.json 没 ai 节)".to_string())
 }
 
-fn http_client() -> reqwest::blocking::Client {
+fn http_client() -> Result<reqwest::blocking::Client, String> {
     http_client_timeout(30)
 }
 
-fn http_client_timeout(secs: u64) -> reqwest::blocking::Client {
+/// v5.8.8 (9/13 审计 P2): 改成返回 Result —— 原实现 `.expect("vision http client")`
+///   在 release `panic = "abort"` 下, 一次 TLS 后端初始化失败 = **整个进程瞬间消失无弹窗**;
+///   而视觉描述只是"锦上添花"的功能, 它不可用绝不该带走整个软件。
+fn http_client_timeout(secs: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(secs))
         .build()
-        .expect("vision http client")
+        .map_err(|e| {
+            crate::runtime_log::err(&format!("[vision] HTTP 客户端构造失败: {}", e));
+            format!("视觉通道不可用: {}", e)
+        })
 }
 
 /// 收图视觉: image_bytes + prompt → /license-server/api/llm/chat (后端自动 vision)
@@ -100,7 +106,7 @@ fn chat_image_url(
     let token = crate::auth::AUTH_CLIENT.ensure_token()
         .map_err(|e| format!("vision no token: {}", e))?;
     crate::runtime_log::debug(&format!("[vision] chat_image_url url={} bytes={} mime={} max_tokens={} timeout={}s", url, image_bytes.len(), mime, max_tokens, timeout_secs));
-    let resp = http_client_timeout(timeout_secs).post(&url)
+    let resp = http_client_timeout(timeout_secs)?.post(&url)
         .json(&body)
         .bearer_auth(&token)
         .send()

@@ -264,6 +264,112 @@ fn psapi_get_module_file_name(handle: windows::Win32::Foundation::HANDLE, buf: &
     }
 }
 
+/// ROI 拼接 (标题带 + 聊天区下半部分) —— **带尺寸校验的重截图安全版**。
+///
+/// v5.8.8 (9/13 全量漏洞审计 P0-1): 原实现 4 处重截图路径直接用**首帧**的 `w`/`roi`
+///   去索引**新帧** `bgr` (形如 `new_cap.bgr[row_start..row_end]`)。而合并等待 1.5~3s、
+///   语音转写等待 3~6s 期间用户缩放/拖动微信窗口, 或 `capture_window` 对最小化窗
+///   `SW_RESTORE` 把**最大化**窗还原成更小尺寸, 都会让新帧与首帧尺寸不同 →
+///   新帧缓冲比按旧 `w`/`roi.bottom` 算出的切片短 → 越界 → panic。
+///   release 是 `panic = "abort"`, 结果是**进程瞬间消失且无崩溃弹窗**。
+///   修: ① 尺寸与首帧不一致一律拒绝 (本轮 w/h/roi/块坐标全部失效, 不能半信半疑地用)
+///       ② 逐行校验 `row_end <= bgr.len()`, 并把行数校验到与本轮 `ocr_h` 严格相等
+///          (下游 `ocr_run(buf, roi_w, ocr_h)` 会按这个尺寸解缓冲, 行数不符会错位)
+///       ③ 失败返 Err → 调用方沿用首帧走原有降级路径 (与"重新截图失败"同一处置)
+fn build_roi_bgr(
+    bgr: &[u8],
+    cap_w: u32,
+    cap_h: u32,
+    exp_w: u32,
+    exp_h: u32,
+    roi_left: i32,
+    roi_w: i32,
+    ocr_top: i32,
+    title_band_h: i32,
+    split_y: i32,
+    roi_bottom: i32,
+) -> Result<Vec<u8>, String> {
+    if cap_w != exp_w || cap_h != exp_h {
+        return Err(format!(
+            "截图尺寸变了 {}x{} → {}x{}",
+            exp_w, exp_h, cap_w, cap_h
+        ));
+    }
+    if roi_w <= 0 || roi_left < 0 || ocr_top < 0 || title_band_h <= 0 {
+        return Err(format!(
+            "ROI 参数非法: left={} w={} top={} band={}",
+            roi_left, roi_w, ocr_top, title_band_h
+        ));
+    }
+    if roi_bottom <= split_y || split_y <= ocr_top {
+        return Err(format!(
+            "ROI 纵向区间非法: top={} split={} bottom={}",
+            ocr_top, split_y, roi_bottom
+        ));
+    }
+    if roi_bottom as u32 > cap_h {
+        return Err(format!("ROI 超出帧高: bottom={} 帧高={}", roi_bottom, cap_h));
+    }
+    // 段1: 标题带 (截到 roi.bottom, 与步骤4 同款) / 段2: 聊天区下半部分
+    let seg1_end = (ocr_top + title_band_h).min(roi_bottom);
+    let ocr_h = title_band_h + (roi_bottom - split_y);
+    let want_bytes = roi_w as i64 * ocr_h as i64 * 3;
+    let mut out: Vec<u8> = Vec::with_capacity(want_bytes as usize);
+    for y in (ocr_top..seg1_end).chain(split_y..roi_bottom) {
+        let row_start = (y as i64 * cap_w as i64 + roi_left as i64) * 3;
+        let row_end = row_start + roi_w as i64 * 3;
+        if row_start < 0 || row_end > bgr.len() as i64 {
+            return Err(format!(
+                "ROI 行越界: y={} 需 [{}..{}], 帧缓冲仅 {} 字节",
+                y,
+                row_start,
+                row_end,
+                bgr.len()
+            ));
+        }
+        out.extend_from_slice(&bgr[row_start as usize..row_end as usize]);
+    }
+    if out.len() as i64 != want_bytes {
+        return Err(format!(
+            "ROI 行数不符: 得到 {} 字节, 期望 {} ({}x{})",
+            out.len(),
+            want_bytes,
+            roi_w,
+            ocr_h
+        ));
+    }
+    Ok(out)
+}
+
+/// 改写后再净化 (v5.8.8, 9/13 审计 P2)。
+///
+///   回声闸 (换说法) 与复读闸 (换中性接话) 都会**改写即将发出的文本**, 而改写结果
+///   此前不再过任何闸 —— `rewrite_variant` 是又一次 LLM 调用, 完全可能把**已办结话题**
+///   重新说出来, 或带出台账内部标记 `⟦记⟧`, 甚至吐出素材文件名。主链路上的三道闸
+///   (台账标记剥离 / 出口闸 / 素材名净化) 都是在改写**之前**跑的, 罩不住它。
+///   这里在真正发送前补一道同款净化 (仅在发生过改写时调用, 正常路径行为不变)。
+fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> String {
+    // 1) 台账内部标记 — 绝不穿帮
+    let (t, _) = crate::profile::extract_ledger_line(text);
+    // 2) 已办结话题 — 与主链路出口闸同一条判据
+    let prof = crate::profile::profile_get(&format!("wechat:{}", chat_title));
+    let closed: Vec<String> = prof
+        .ledger
+        .iter()
+        .filter(|e| e.is_closed())
+        .map(|e| e.topic.clone())
+        .collect();
+    let (gated, _) = crate::reply_pipeline::gate_closed_topics_on_exit(&t, user_text, &closed);
+    // 3) 素材文件名泄漏
+    let send_lib = crate::media::media_list_send();
+    let (clean, _leaked) = sanitize_reply_media_leak(&gated, &send_lib);
+    if clean.trim().is_empty() {
+        // 全被剥空 → 绝不给客户发空白 (与"沉默比复读更糟"同一条铁律)
+        return crate::ai::rot_pick(&["哈哈 是吧", "嗯嗯 是呢", "好嘞", "对的对的"]).to_string();
+    }
+    clean
+}
+
 /// 采样气泡背景颜色 (4 角外 3x3, 对标 alpha9 SampleBubbleColor L467-507)
 /// 老板 8/15 13:14+ 截图确认: AI 消息气泡是绿底 (BGR ~155, 230, 165)
 /// 对方消息气泡是灰底 (BGR ~220, 220, 220)
@@ -1102,19 +1208,15 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     //   (')4"'/'刃2"') → v5.6.1 占位文案 → AI 回"语音没转出来" (9/11 夜 runtime.log 三轮铁证)。
                     //   修: 立即重新截图+OCR (与转文字成功后的重 OCR 同一套 ROI 拼接);
                     //   新帧里"最新一条"若仍是时长标记而 vy±56px 有已记录转写, 步骤5 直接改用转写。
-                    match crate::capture::capture_window(hwnd) {
-                        Ok(new_cap) => {
-                            let mut new_roi_bgr = Vec::with_capacity((roi_w * ocr_h * 3) as usize);
-                            for y in ocr_top..(ocr_top + TITLE_BAND_H).min(roi.bottom) {
-                                let row_start = ((y * w + roi.left) * 3) as usize;
-                                let row_end = row_start + (roi_w * 3) as usize;
-                                new_roi_bgr.extend_from_slice(&new_cap.bgr[row_start..row_end]);
-                            }
-                            for y in split_y..roi.bottom {
-                                let row_start = ((y * w + roi.left) * 3) as usize;
-                                let row_end = row_start + (roi_w * 3) as usize;
-                                new_roi_bgr.extend_from_slice(&new_cap.bgr[row_start..row_end]);
-                            }
+                    match crate::capture::capture_window(hwnd).and_then(|c| {
+                        // P0-1 修复: 截图 + 裁图合并成一条可失败链 — 尺寸变了走同一个 Err 降级
+                        build_roi_bgr(
+                            &c.bgr, c.width, c.height, w as u32, h as u32,
+                            roi.left, roi_w, ocr_top, TITLE_BAND_H, split_y, roi.bottom,
+                        )
+                        .map(|roi_bgr| (c, roi_bgr))
+                    }) {
+                        Ok((new_cap, new_roi_bgr)) => {
                             match crate::ocr::ocr_run(&new_roi_bgr, roi_w, ocr_h) {
                                 Ok(mut new_blocks) => {
                                     for b in new_blocks.iter_mut() {
@@ -1186,21 +1288,15 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                             retry + 1,
                             (retry + 1) * 3000
                         ));
-                        match crate::capture::capture_window(hwnd) {
-                            Ok(new_cap) => {
-                                // 重新算 roi_bgr (跟步骤 4 一样的 ROI 拼接)
-                                let mut new_roi_bgr = Vec::with_capacity((roi_w * ocr_h * 3) as usize);
-                                for y in ocr_top..(ocr_top + TITLE_BAND_H).min(roi.bottom) {
-                                    let row_start = ((y * w + roi.left) * 3) as usize;
-                                    let row_end = row_start + (roi_w * 3) as usize;
-                                    new_roi_bgr.extend_from_slice(&new_cap.bgr[row_start..row_end]);
-                                }
-                                for y in split_y..roi.bottom {
-                                    let row_start = ((y * w + roi.left) * 3) as usize;
-                                    let row_end = row_start + (roi_w * 3) as usize;
-                                    new_roi_bgr.extend_from_slice(&new_cap.bgr[row_start..row_end]);
-                                }
-
+                        match crate::capture::capture_window(hwnd).and_then(|c| {
+                            // P0-1 修复: 同 site1 — 尺寸变了落进"截图失败"降级 (本轮 retry 继续)
+                            build_roi_bgr(
+                                &c.bgr, c.width, c.height, w as u32, h as u32,
+                                roi.left, roi_w, ocr_top, TITLE_BAND_H, split_y, roi.bottom,
+                            )
+                            .map(|roi_bgr| (c, roi_bgr))
+                        }) {
+                            Ok((new_cap, new_roi_bgr)) => {
                                 match crate::ocr::ocr_run(&new_roi_bgr, roi_w, ocr_h) {
                                     Ok(mut new_blocks) => {
                                         // v5.7.9: 坐标还原到窗口系 — 此前转换路径漏了这一步,
@@ -1728,15 +1824,20 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                         break;
                     }
                 };
-                let mut new_roi_bgr: Vec<u8> = Vec::with_capacity((roi_w * ocr_h * 3) as usize);
-                for y in ocr_top..(ocr_top + TITLE_BAND_H).min(roi.bottom) {
-                    let rs = ((y * w + roi.left) * 3) as usize;
-                    new_roi_bgr.extend_from_slice(&recapped.bgr[rs..rs + (roi_w * 3) as usize]);
-                }
-                for y in split_y..roi.bottom {
-                    let rs = ((y * w + roi.left) * 3) as usize;
-                    new_roi_bgr.extend_from_slice(&recapped.bgr[rs..rs + (roi_w * 3) as usize]);
-                }
+                // P0-1 修复: 裁图带尺寸校验 — 尺寸变了 = 本轮几何 (w/h/roi/块坐标) 全失效,
+                //   不能半信半疑地继续, 停止合并、保持本轮结果照常回复 (与"重截图失败"同处置)
+                let new_roi_bgr = match build_roi_bgr(
+                    &recapped.bgr, recapped.width, recapped.height, w as u32, h as u32,
+                    roi.left, roi_w, ocr_top, TITLE_BAND_H, split_y, roi.bottom,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        crate::runtime_log::warn(&format!(
+                            "[watcher] 步骤6.5: 裁图失败 ({}), 停止合并, 按现有结果继续", e
+                        ));
+                        break 'merge;
+                    }
+                };
                 match crate::ocr::ocr_run(&new_roi_bgr, roi_w, ocr_h) {
                     Ok(mut nb) => {
                         for b in nb.iter_mut() {
@@ -1932,8 +2033,20 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     }
     if result.action == "dead_loop" {
         crate::stats::record_dead_loop();
-        STATUS.publish(BotStage::Skipped, chat_title.clone(), "检测到死循环, 已暂停自动回复".to_string());
-        return Err("检测到死循环, 已暂停自动回复".to_string());
+        // v5.8.8 (9/13 P0-3 修复): **不再 return Err**。
+        //   原实现: pipeline 步骤6 已经把 result.reply 换成拟人兜底文案
+        //   (rot_pick 三个变体轮换 "这会儿有点事 晚点仔细回你" 等), 这里却直接 Err 返回
+        //   → 那条文案永远发不出去 = 客户收到的是**沉默**, 兜底文案成了死代码。
+        //   与产品铁律直接冲突: "100% 每条必回 / 沉默比复读更糟"
+        //   (v5.38.6b 回声闸正是照这条从"拦截"改成"换说法")。
+        //   现在: 兜底承接文案照常下发 (它不是复读客户原话, 是"我缓一下再聊"这类过渡句),
+        //   同时保留 record_dead_loop 计数 + pipeline 内的 notify_boss_needed 告警
+        //   (客户连问同题没人解决极易转差评, 真人必须知道并接手)。通知行为未改动。
+        STATUS.publish(
+            BotStage::Skipped,
+            chat_title.clone(),
+            "客户连问同题, 已发承接回复并提醒你手动介入".to_string(),
+        );
     }
     if result.action == "kb_direct" {
         crate::stats::record_kb_hit();
@@ -2060,6 +2173,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             .load_recent_sent_bubbles_since(&chat_title, 300)
             .unwrap_or_default();
         let mut bubble = bubble.clone();
+        let mut bubble_rewritten = false; // v5.8.8: 改写过的文本要补一道出口净化 (见下)
         // v5.8.7 复读闸 (9/13 01:48 回声风暴实锤): 回复与对方本轮消息**归一化后完全一致**
         //   = 在原样复读对方 (OCR 回声把 AI 自己气泡当新消息, LLM 顺嘴复读) → 客户会看到
         //   自己的话被原样弹回来, 风暴滚雪球。换中性接话顶上 (绝不忘语)。
@@ -2073,6 +2187,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 bubble, neutral
             ));
             bubble = neutral;
+            bubble_rewritten = true;
         }
         if crate::history_store::HistoryStore::is_echo(&recent_bubbles, &bubble) {
             for attempt in 1..=2 {
@@ -2083,6 +2198,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                             attempt, bubble, v
                         ));
                         bubble = v;
+                        bubble_rewritten = true;
                         break;
                     }
                     other => {
@@ -2094,6 +2210,19 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                         ));
                     }
                 }
+            }
+        }
+        // v5.8.8 (9/13 审计 P2): 改写过的文本补一道出口净化 —— 上面两道改写闸都发生在
+        //   主链路三道闸(台账标记/出口闸/素材名)之后, rewrite_variant 又是新的一次 LLM 调用,
+        //   可能把已办结话题带回来说, 或带出内部标记。只在改写发生时生效, 正常路径零变化。
+        if bubble_rewritten {
+            let before = bubble.clone();
+            bubble = final_outlet_sanitize(&bubble, &chat_title, peer_latest.trim());
+            if bubble != before {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤9 改写后再净化: '{}' → '{}'",
+                    before, bubble
+                ));
             }
         }
         // α″: 每条气泡严格单次发送, 失败即中止+前台提示原因, 不再自动重试
@@ -2398,7 +2527,8 @@ fn pipeline_reason_zh(reason: &str) -> String {
         return "AI 调用失败, 已用兜底回复".to_string();
     }
     if r.contains("dead_loop") {
-        return "检测到死循环, 已暂停".to_string();
+        // v5.8.8 (9/13 P0-3): 不再是"暂停" —— 已改为发承接回复 + 提醒真人介入
+        return "客户连问同题, 已发承接回复".to_string();
     }
     // 兜底: 透传原 reason (避免英文术语直接外露, 至少去掉典型关键词)
     r.replace("skip", "跳过")
@@ -2980,6 +3110,17 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
 
     // 6) Enter 发送
     let enter_count = crate::input::send_enter()?;
+    // v5.8.8 (9/13 P1-8 修复): sent==0 = SendInput **一个事件都没送进去** —— 交互桌面不可用
+    //   (锁屏/UAC 安全桌面/会话切换)、被 UIPI 拦下、或用户把微信设成 Ctrl+Enter 发送
+    //   (此时 Enter 只换行)。这种情况下文字还留在输入框里, **客户什么都没收到**,
+    //   而旧代码只记一行 info 就返回 Ok, 上层照旧保存气泡 + 记"已回复" + 前端显示已回复
+    //   —— 正是"AI 说发了实际没发"的温床 (素材链路早就有 sent==0 硬闸, 文本链路漏了)。
+    //   现在返 Err: 前端事件流可见, 且不会把内容记成已发送 (宁可下一轮重试, 不可假成功)。
+    if enter_count == 0 {
+        let msg = "[send] 步骤6: Enter 注入 0 个事件 — 客户未收到, 中止本次发送 (不记已回复)".to_string();
+        crate::runtime_log::err(&msg);
+        return Err("回车未送达, 已中止本次发送".to_string());
+    }
     crate::runtime_log::info(&format!("[send] 步骤6: send_enter OK, sent={}", enter_count));
     std::thread::sleep(std::time::Duration::from_millis(200));
 
@@ -3110,6 +3251,28 @@ mod tests {
         );
         // 承接式回复: 含对方词但整体不同 → 不相等 → 复读闸不拦
         assert_ne!(normalize_for_echo("在的哈"), normalize_for_echo("在吗"));
+    }
+
+    #[test]
+    fn roi_build_rejects_changed_frame_size_instead_of_panicking() {
+        // P0-1 回归: 重截图尺寸与首帧不一致时必须返 Err, 绝不允许越界切片
+        //   (release panic="abort" → 越界 = 进程瞬间消失且无崩溃弹窗)
+        let bgr = vec![128u8; 400 * 300 * 3];
+        // 尺寸一致 + 合法 ROI → Ok, 且字节数严格等于 roi_w * ocr_h * 3 (ocr_h = 60 + (290-200))
+        let ok = build_roi_bgr(&bgr, 400, 300, 400, 300, 10, 100, 15, 60, 200, 290)
+            .expect("同尺寸 + 合法 ROI 应通过");
+        assert_eq!(ok.len(), 100 * 150 * 3, "行数/字节数必须与 ocr_h 严格一致");
+        // 新帧比首帧小 (用户缩小窗口 / SW_RESTORE 把最大化窗还原成更小尺寸) → Err 而非 panic
+        let small = vec![128u8; 200 * 150 * 3];
+        assert!(
+            build_roi_bgr(&small, 200, 150, 400, 300, 10, 100, 15, 60, 200, 290).is_err(),
+            "缩小后的帧必须被拒绝"
+        );
+        // 尺寸同但 ROI 超出帧高 → Err
+        assert!(build_roi_bgr(&bgr, 400, 300, 400, 300, 10, 100, 15, 60, 200, 999).is_err());
+        // 参数退化 (roi_w<=0 / split 早于 top) → Err
+        assert!(build_roi_bgr(&bgr, 400, 300, 400, 300, 10, 0, 15, 60, 200, 290).is_err());
+        assert!(build_roi_bgr(&bgr, 400, 300, 400, 300, 10, 100, 15, 60, 5, 290).is_err());
     }
 
     fn ocr_line(text: &str, y: i32) -> OcrLine {

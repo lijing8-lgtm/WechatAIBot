@@ -4,6 +4,7 @@
 // 批 B: 多模态 (收图 vision + 收语音 + 发图 + 发文件)
 // 批 C: 业务 UI (Svelte 5 7 tabs: dashboard/persona/kb/multimodal/whitelist/settings/log)
 mod ai;
+mod atomic_write;     // v5.8.8 (9/13 审计 P1-4): 本地状态文件原子写 (临时文件+rename), 防截断 JSON
 mod auth;
 pub mod engine_trigger;   // v5.4.4 老板 8/29 13:13+ 铁令: 文件名去 audio 字眼 (panic 路径 + 符号表暴露)
 mod express;          // 老板 9/8: 物流轨迹接入 (单号识别 + 云端 /api/express/query 代理, 客户端零密钥)
@@ -247,7 +248,8 @@ fn voice_convert(icon_x: i32, icon_y: i32) -> Result<String, String> {
 
 #[tauri::command]
 fn kb_load(path: String) -> Result<String, String> {
-    let n = kb::kb_load(&path)?;
+    let safe = guard_local_path(&path)?;
+    let n = kb::kb_load(safe.to_string_lossy().as_ref())?;
     Ok(format!("loaded {} entries", n))
 }
 
@@ -268,7 +270,7 @@ fn kb_search(query: String) -> Result<serde_json::Value, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ai_call(query: String) -> Result<String, String> {
     let hit = kb::kb_search(&query);
     let kb_answer = hit.as_ref().map(|e| e.a.clone());
@@ -292,7 +294,7 @@ fn chrono_now() -> i64 {
         .unwrap_or(0)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ai_login() -> Result<String, String> {
     auth::AUTH_CLIENT.login()
 }
@@ -308,7 +310,7 @@ fn ai_login_status() -> serde_json::Value {
 // 批 A v4: 手机号 + 密码注册/登录 (走 wechatbot-auth 4460, 老板 8/25 拍板)
 // ===========================================================================
 
-#[tauri::command]
+#[tauri::command(async)]
 fn auth_send_sms(phone: String, purpose: String) -> Result<serde_json::Value, String> {
     // v5.31 P1-11 修复: 入参长度校验 (手机号 + 用途都是已知短字符串)
     if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
@@ -316,7 +318,7 @@ fn auth_send_sms(phone: String, purpose: String) -> Result<serde_json::Value, St
     auth::send_sms(&phone, &purpose)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn auth_register(phone: String, sms_code: String, password: String, referral_code: Option<String>) -> Result<serde_json::Value, String> {
     // v5.31 P1-11 修复: 入参长度校验 (手机号 11 位 + 验证码 6 位 + 密码 + 推荐码)
     if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
@@ -329,7 +331,7 @@ fn auth_register(phone: String, sms_code: String, password: String, referral_cod
     auth::register(&phone, &sms_code, &password, referral_code.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn auth_login(phone: String, password: String) -> Result<serde_json::Value, String> {
     // v5.31 P1-11 修复: 入参长度校验
     if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
@@ -343,7 +345,7 @@ fn auth_login(phone: String, password: String) -> Result<serde_json::Value, Stri
     r
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn auth_reset_password(phone: String, sms_code: String, new_password: String) -> Result<serde_json::Value, String> {
     // v5.31 P1-11 修复: 入参长度校验
     if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
@@ -352,7 +354,7 @@ fn auth_reset_password(phone: String, sms_code: String, new_password: String) ->
     auth::reset_password(&phone, &sms_code, &new_password)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn auth_account() -> Result<serde_json::Value, String> {
     auth::AUTH_CLIENT.account_info()
 }
@@ -373,7 +375,7 @@ fn auth_save_credentials(phone: String, password: Option<String>) -> Result<(), 
     auth::save_credentials(&phone, password.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn auth_remember_login() -> Result<serde_json::Value, String> {
     let r = auth::remember_login();
     // P3 (老板 8/30 00:49 拍板 A): 记住登录路径也要预热 (同上)
@@ -403,7 +405,7 @@ fn license_status() -> serde_json::Value {
     auth::license_status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn license_refresh() -> serde_json::Value {
     let active = auth::license_refresh_cache();
     serde_json::json!({ "active": active })
@@ -418,7 +420,7 @@ fn pay_get_plans() -> Result<serde_json::Value, String> {
     payment::get_plans()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pay_create_order(plan: String) -> Result<serde_json::Value, String> {
     payment::create_order(&plan)
 }
@@ -434,7 +436,7 @@ fn pay_get_license() -> Result<serde_json::Value, String> {
     payment::get_license()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pay_get_orders() -> Result<serde_json::Value, String> {
     let v = payment::get_orders()?;
     // M2: 加油包到账确认 — PAID 的 pack700 订单 → 本月额度 +700 (按订单 Id 幂等)
@@ -495,20 +497,69 @@ fn persona_delete_custom(id: String) -> Result<(), String> {
 }
 
 // 批 B: 多模态 4 子项 (老板 8/24 12:54+ 拍"按 ABC 全部干完")
-#[tauri::command]
+#[tauri::command(async)]
 fn vision_describe(image_b64: String, prompt: String, max_tokens: u32) -> Result<String, String> {
     use base64::{engine::general_purpose, Engine as _};
+    // v5.8.8 (9/13 审计 P2): 解码前先卡长度 —— 原实现直接 decode 任意长度的字符串,
+    //   传进来几百 MB 就是一次巨量分配 + CPU 峰值 (OOM/卡顿)。
+    //   其它同类命令 (kb_search 256 / kb_embed_search 2048 / 各 auth 入参) 都已有上限, 这两条漏了。
+    //   上限 64MB base64 ≈ 48MB 图片, 远高于任何真实截图/照片。
+    const MAX_B64_LEN: usize = 64 * 1024 * 1024;
+    if image_b64.len() > MAX_B64_LEN {
+        return Err(format!("图片数据过大 ({} 字符, 上限 {})", image_b64.len(), MAX_B64_LEN));
+    }
     let bytes = general_purpose::STANDARD.decode(image_b64.as_bytes())
         .map_err(|e| format!("base64 decode: {}", e))?;
     crate::vision::describe_image(&bytes, &prompt, max_tokens)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn media_transcribe(media_b64: String, mime: String, prompt: String) -> Result<String, String> {
     use base64::{engine::general_purpose, Engine as _};
+    // v5.8.8 (9/13 审计 P2): 同 vision_describe, 解码前卡长度
+    const MAX_B64_LEN: usize = 64 * 1024 * 1024;
+    if media_b64.len() > MAX_B64_LEN {
+        return Err(format!("音频数据过大 ({} 字符, 上限 {})", media_b64.len(), MAX_B64_LEN));
+    }
     let bytes = general_purpose::STANDARD.decode(media_b64.as_bytes())
         .map_err(|e| format!("base64 decode: {}", e))?;
     crate::vision::transcribe_audio(&bytes, &mime, &prompt)
+}
+
+/// 本地文件路径参数收口 (P1-15, 9/13 全量漏洞审计)。
+///
+/// `kb_load` / `kb_auto_load` / `kb_auto_save` / `wl_load` / `bl_load` 这五个命令收的是
+/// **调用方给的任意路径**并直接读写 —— 它们都注册在 invoke_handler 上, 而前端其实一个都没调,
+/// 属于纯暴露面: webview 里任何能触发 invoke 的东西都能藉此读走进程可读的任意文件,
+/// 或在任意可写位置落一个 JSON (含覆盖 config.json 之类自伤)。
+/// 这里收口为"必须落在程序自己的目录内" (安装目录 / data 目录), 并拒 `..` 与越界绝对路径。
+/// 内部启动路径全部走 `screenshot::data_path(...)`, 因此不受影响。
+fn guard_local_path(path: &str) -> Result<std::path::PathBuf, String> {
+    if path.trim().is_empty() {
+        return Err("路径为空".into());
+    }
+    if path.contains("..") {
+        return Err("路径不允许包含 '..'".into());
+    }
+    let p = std::path::Path::new(path);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        crate::screenshot::exe_dir().join(p)
+    };
+    // 目标文件可能还不存在 (保存场景), 所以校验**父目录**必须落在程序目录内。
+    // 已经拒掉 `..`, 父目录即代表了最终位置。
+    // 两侧统一走 norm_for_compare (含去 Windows `\\?\` verbatim 前缀) —— 否则
+    // "canonicalize 成功的根 vs 没 canonicalize 的父目录" 会因前缀不同而永远比不相等,
+    // 把合法路径误判成越界 (v5.8.8 单测当场抓到过这个坑)。
+    let parent = abs.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let n_parent = crate::screenshot::norm_for_compare(parent);
+    let root = crate::screenshot::exe_dir();
+    let n_root = crate::screenshot::norm_for_compare(&root);
+    if !n_parent.starts_with(&n_root) {
+        return Err("路径必须位于程序目录内".into());
+    }
+    Ok(abs)
 }
 
 /// v5.6.1 P0-1 同类扫描修复: 直发命令末闸 — 前端 invoke 的图片/文件发送必须过
@@ -566,7 +617,8 @@ fn send_file(paths: Vec<String>) -> Result<String, String> {
 
 #[tauri::command]
 fn wl_load(path: String) -> Result<String, String> {
-    whitelist::wl_load(&path)?;
+    let safe = guard_local_path(&path)?;
+    whitelist::wl_load(safe.to_string_lossy().as_ref())?;
     Ok("whitelist loaded".to_string())
 }
 
@@ -839,7 +891,8 @@ fn rules_save(rules_cfg: rules::RulesConfig) -> Result<String, String> {
 // = v5.3 (老板 8/25 17:45+ 拍板): 黑名单 tauri commands =
 #[tauri::command]
 fn bl_load(path: String) -> Result<String, String> {
-    whitelist::bl_load(&path)?;
+    let safe = guard_local_path(&path)?;
+    whitelist::bl_load(safe.to_string_lossy().as_ref())?;
     Ok("blacklist loaded".to_string())
 }
 
@@ -1096,13 +1149,15 @@ fn kb_auto_count() -> usize {
 /// 加载自动 KB 文件
 #[tauri::command]
 fn kb_auto_load(path: String) -> Result<usize, String> {
-    crate::kb::kb_auto_load(&path)
+    let safe = guard_local_path(&path)?;
+    crate::kb::kb_auto_load(safe.to_string_lossy().as_ref())
 }
 
 /// 保存自动 KB 文件
 #[tauri::command]
 fn kb_auto_save(path: String) -> Result<(), String> {
-    crate::kb::kb_auto_save(&path)
+    let safe = guard_local_path(&path)?;
+    crate::kb::kb_auto_save(safe.to_string_lossy().as_ref())
 }
 
 // ============ A40: 词库坐标检索 (embedding) ============
@@ -1232,7 +1287,7 @@ fn kb_auto_clear() -> Result<usize, String> {
 // ====== Phase B: LLM 总结为结构化 KB ======
 
 /// 调 LLM 总结文本 → 结构化 KbEntry → 写入自动 KB
-#[tauri::command]
+#[tauri::command(async)]
 fn llm_summarize_to_kb(text: String, source: String, source_ref: String) -> Result<crate::kb::KbEntry, String> {
     crate::ai::llm_summarize_to_kb(&text, &source, &source_ref)
 }
@@ -1700,7 +1755,7 @@ fn set_login_mode(window: tauri::WebviewWindow, login: bool) -> Result<(), Strin
 }
 
 // 老板 9/8: 物流轨迹查询 (前端手动查件入口, 与主链路同一实现/同一云端代理)
-#[tauri::command]
+#[tauri::command(async)]
 fn express_query(number: String, phone: Option<String>) -> Result<crate::express::ExpressInfo, String> {
     crate::express::express_query_throttled(&number, phone.as_deref())
 }
@@ -2456,6 +2511,21 @@ pub fn run() {
 #[cfg(test)]
 mod send_gate_tests {
     use super::*;
+
+    #[test]
+    fn guard_local_path_confines_to_program_dir() {
+        // P1-15 回归: kb_load/kb_auto_*/wl_load/bl_load 这些吃"任意路径"的命令必须被收口。
+        //   原实现直接把调用方给的路径交给 fs::read/write → webview 侧可读任意文件、
+        //   在任意可写位置落 JSON。现在只允许程序目录内, 且拒 `..`。
+        // 前端真实调用的就是这条相对路径, 必须放行 (否则会把功能改坏)
+        assert!(guard_local_path("data/kb_general.json").is_ok(), "data/ 相对路径必须放行");
+        // 穿越
+        assert!(guard_local_path("data/../../../../Windows/System32/config/SAM").is_err(), ".. 必须拒");
+        // 目录外的绝对路径
+        assert!(guard_local_path(r"C:\Windows\System32\drivers\etc\hosts").is_err(), "程序目录外绝对路径必须拒");
+        // 空
+        assert!(guard_local_path("   ").is_err(), "空路径必须拒");
+    }
 
     #[test]
     fn test_gate_rejects_absolute_path_outside_data_dir() {

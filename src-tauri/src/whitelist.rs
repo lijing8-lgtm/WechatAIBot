@@ -173,7 +173,8 @@ pub fn wl_save(path: String, list: Vec<String>) -> Result<(), String> {
         }).collect(),
     };
     let s = serde_json::to_string_pretty(&cfg).map_err(|e| format!("serialize: {}", e))?;
-    std::fs::write(&path, s).map_err(|e| format!("write {}: {}", path, e))?;
+    crate::atomic_write::write_atomic(std::path::Path::new(&path), s.as_bytes())
+        .map_err(|e| format!("write {}: {}", path, e))?;
     let mut w = WHITELIST.write();
     *w = cfg;
     drop(w);
@@ -185,7 +186,8 @@ pub fn wl_save(path: String, list: Vec<String>) -> Result<(), String> {
 pub fn wl_save_entries(path: String, entries: Vec<AutoReplyEntry>) -> Result<(), String> {
     let cfg = WhitelistConfig { auto_reply: entries };
     let s = serde_json::to_string_pretty(&cfg).map_err(|e| format!("serialize: {}", e))?;
-    std::fs::write(&path, s).map_err(|e| format!("write {}: {}", path, e))?;
+    crate::atomic_write::write_atomic(std::path::Path::new(&path), s.as_bytes())
+        .map_err(|e| format!("write {}: {}", path, e))?;
     let mut w = WHITELIST.write();
     *w = cfg;
     drop(w);
@@ -263,7 +265,8 @@ pub fn bl_save(path: String, list: Vec<String>) -> Result<(), String> {
         }).collect(),
     };
     let s = serde_json::to_string_pretty(&cfg).map_err(|e| format!("serialize: {}", e))?;
-    std::fs::write(&path, s).map_err(|e| format!("write {}: {}", path, e))?;
+    crate::atomic_write::write_atomic(std::path::Path::new(&path), s.as_bytes())
+        .map_err(|e| format!("write {}: {}", path, e))?;
     let mut b = BLACKLIST.write();
     *b = cfg;
     Ok(())

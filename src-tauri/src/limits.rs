@@ -105,6 +105,12 @@ struct QuotaState {
     /// 已消费的加油包订单 id (防重复到账)
     #[serde(default)]
     last_pack_order: i64,
+    /// v5.8.8 (9/13 P1-4): **已入账的加油包订单号清单** —— 幂等的真正依据。
+    ///   last_pack_order 只是个单调水位, 一旦文件损坏/被删就会归零, 而 `id > last` 的判据
+    ///   在归零后会把每一笔历史 PAID 订单**重新加一遍** (客户删掉 quota_state.json 就白拿额度)。
+    ///   清单按订单号去重, 与水位无关, 损坏重建后也不会重复记账。
+    #[serde(default)]
+    applied_pack_ids: Vec<i64>,
 }
 
 static QUOTA: once_cell::sync::Lazy<RwLock<QuotaState>> =
@@ -224,29 +230,72 @@ fn load_mut<T>(f: impl FnOnce(&mut QuotaState) -> T) -> T {
 
 /// A37 (修卡死): 不在持锁状态下同步写盘; 先序列化, drop 写锁, 后台写盘
 /// 旧版 fs::write 卡住会让 QUOTA 写锁长持, limits_status 同步命令跑在 webview 主线程 → 整个 UI 循环 stall
+/// A37 (修卡死): 不在持锁状态下同步写盘; 先序列化, drop 写锁, 后台写盘
+/// 旧版 fs::write 卡住会让 QUOTA 写锁长持, limits_status 同步命令跑在 webview 主线程 → 整个 UI 循环 stall
+///
+/// v5.8.8 (9/13 P1-4 修复, 沿用 A37 的"不持锁写盘"约束):
+///   原实现每次 persist 都 spawn 一个 detached 线程做 `let _ = std::fs::write(&path, snap)`, 三个洞:
+///     ① **非原子**: truncate-in-place, 断电/杀进程/看门狗 process::exit 打断就留半截 JSON;
+///     ② **无顺序**: 两次 persist 的两个线程谁后落盘不确定 → **较旧的快照可能覆盖较新的**
+///        (刚加的额度被回滚回去);
+///     ③ **无声**: 写失败彻底静默 (let _ =), 出问题时没有任何线索。
+///   现在: 原子写 (临时文件 + rename) + 写盘闸串行化 + 序号判"我是否还是最新快照"
+///   (过期的直接放弃, 不覆盖新状态) + 失败打 WARN。
 fn persist(s: &QuotaState) {
     let path = crate::screenshot::data_path(QUOTA_PATH);
     let snap = match serde_json::to_string_pretty(s) {
         Ok(j) => j,
-        Err(_) => return,
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[limits] 额度状态序列化失败: {}", e));
+            return;
+        }
     };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // 后台线程写盘: 任何 AV/IO 抖动都不会阻塞持锁线程
+    // 序号: 判定"排队期间是否已经有更新的快照"
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // 写盘闸: 串行化真正的落盘, 保证"最终写在盘上的一定是最后那次调用"
+    static GATE: once_cell::sync::Lazy<std::sync::Mutex<()>> =
+        once_cell::sync::Lazy::new(|| std::sync::Mutex::new(()));
+    let my = SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+    // 后台线程写盘: 任何 AV/IO 抖动都不会阻塞持锁线程 (A37 约束不变)
     std::thread::spawn(move || {
-        let _ = std::fs::write(&path, snap);
+        if SEQ.load(Ordering::Acquire) != my {
+            return; // 已有更新快照排队 → 本次直接放弃, 绝不覆盖新状态
+        }
+        let _g = GATE.lock();
+        // 拿到闸后再确认一次 (等闸期间可能又来了新的)
+        if SEQ.load(Ordering::Acquire) != my {
+            return;
+        }
+        if let Err(e) = crate::atomic_write::write_atomic(&path, snap.as_bytes()) {
+            crate::runtime_log::warn(&format!("[limits] 额度状态写盘失败: {}", e));
+        }
     });
 }
 
 /// 启动时加载 (lib.rs init 调)
+///
+/// v5.8.8 (9/13 P1-4 修复): 解析失败原本**完全静默**地退回默认值 ——
+///   而默认值意味着 month_used/week_used/bonus 归零 = 免费额度, 且没有任何日志线索。
+///   现在: 明确的 ERROR (release 可见) + 把损坏文件留一份 .corrupt 备份便于事后核查。
+///   注意: 这里**不**试图"修复"计数 (无从推断), 但组合上 add_pack 的订单号清单,
+///   加油包重复到账这条路已被堵住。
 pub fn limits_load() {
     let path = crate::screenshot::data_path(QUOTA_PATH);
     let mut loaded = QuotaState::default();
-    if let Ok(s) = std::fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<QuotaState>(&s) {
-            loaded = parsed;
-        }
+    match std::fs::read_to_string(&path) {
+        Ok(s) => match serde_json::from_str::<QuotaState>(&s) {
+            Ok(parsed) => loaded = parsed,
+            Err(e) => {
+                let bak = path.with_extension("json.corrupt");
+                let _ = std::fs::copy(&path, &bak);
+                crate::runtime_log::err(&format!(
+                    "[limits] 额度状态解析失败: {} — 已备份到 {} 并退回默认值 (本月/本周用量将重新计算; 加油包按订单号清单仍不会重复到账)",
+                    e,
+                    bak.display()
+                ));
+            }
+        },
+        Err(_) => crate::runtime_log::info("[limits] 无额度状态文件, 空启动"),
     }
     *QUOTA.write() = loaded;
     roll_if_needed();
@@ -395,16 +444,44 @@ pub fn record_learn(is_image: bool, add_chars: u64) {
 }
 
 /// 加油包到账 (支付轮询确认 PAID 后调): 绕开周窗口, 直接加到本周+本月剩余
+/// 该订单号是否**应该**入账 (纯函数, 可单测)。
+///
+/// v5.8.8 (9/13 P1-4): 判据 = 订单号清单 + 合法 id, **与单调水位无关**。
+///   旧判据 `order_id > s.last_pack_order` 在 quota_state.json 损坏/被删
+///   (水位归零) 后会把每一笔历史 PAID 加油包重新加一遍 —— 客户删一个文件就白拿额度 (fail-open)。
+fn pack_should_credit(s: &QuotaState, order_id: i64) -> bool {
+    order_id > 0 && !s.applied_pack_ids.contains(&order_id)
+}
+
 pub fn add_pack(order_id: i64) -> bool {
     roll_if_needed();
     let mut added = false;
     load_mut(|s| {
+        // v5.8.8 (9/13 P1-4 修复): 幂等判据从"单调水位"改为**订单号清单** (见 pack_should_credit)。
+        //   清单与水位无关: 同一订单号第二次上报直接跳过, 损坏重建也不会重复记账。
+        if !pack_should_credit(s, order_id) {
+            if order_id > 0 {
+                crate::runtime_log::warn(&format!(
+                    "[limits] 加油包订单 {} 已入账/非法, 跳过 (防重复到账)",
+                    order_id
+                ));
+            }
+            return;
+        }
         if order_id > s.last_pack_order {
             s.last_pack_order = order_id;
-            s.bonus = s.bonus.saturating_add(PACK_SIZE);
-            added = true;
-            persist(s);
         }
+        s.applied_pack_ids.push(order_id);
+        // 清单仅用于去重, 不无限膨胀: 超过 500 条时压缩 (排序去重 + 丢掉最早的一半)
+        if s.applied_pack_ids.len() > 500 {
+            s.applied_pack_ids.sort_unstable();
+            s.applied_pack_ids.dedup();
+            let keep_from = s.applied_pack_ids.len() / 2;
+            s.applied_pack_ids.drain(0..keep_from);
+        }
+        s.bonus = s.bonus.saturating_add(PACK_SIZE);
+        added = true;
+        persist(s);
     });
     if added {
         // v5.5.4: 加油包到账立即重算拦截标志, 不等下一个 30 分钟 tick
@@ -569,5 +646,24 @@ mod tests {
         for p in ["std", "std_monthly", "std_yearly", "trial", "monthly", "yearly", ""] {
             assert!(!plan_allows_express(p), "标准/体验版应拒绝: {p}");
         }
+    }
+
+    #[test]
+    fn pack_credit_is_idempotent_by_order_id_even_after_counter_reset() {
+        // P1-4 回归: 额度文件损坏/被删 → last_pack_order 归零后, 旧判据 `id > last_pack_order`
+        //   会把每一笔历史 PAID 加油包**重新加一遍** (客户删一个 json 就白拿额度, fail-open)。
+        //   新判据只看订单号清单 → 水位归零也不会重复记账。
+        let mut s = super::QuotaState::default();
+        assert!(super::pack_should_credit(&s, 101), "首次应入账");
+        s.applied_pack_ids.push(101);
+        assert!(!super::pack_should_credit(&s, 101), "同订单号第二次不许入账");
+        // 关键场景: 模拟 quota_state.json 损坏后重建 (水位归零)
+        s.last_pack_order = 0;
+        assert!(!super::pack_should_credit(&s, 101), "水位归零后仍不许重复入账 ← 这正是原 bug");
+        // 旧判据在同样输入下确实会误判为"可入账", 这正是它被替换的原因 (防回退说明)
+        assert!(101 > s.last_pack_order, "旧判据此处会误判");
+        assert!(super::pack_should_credit(&s, 202), "新订单号应入账");
+        assert!(!super::pack_should_credit(&s, 0), "非法订单号不许入账");
+        assert!(!super::pack_should_credit(&s, -5), "负数订单号不许入账");
     }
 }

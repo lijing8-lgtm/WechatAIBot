@@ -89,7 +89,9 @@ pub fn pending_load() {
 fn pending_save() -> Result<(), String> {
     let g = PENDING.read();
     let json = serde_json::to_string_pretty(&*g).map_err(|e| e.to_string())?;
-    std::fs::write(pending_path(), json).map_err(|e| format!("写 kb_pending.json: {}", e))
+    // v5.8.8 (9/13 P2): 原子写 — 待核对卡是商家唯一的事实来源, 截断即全丢
+    crate::atomic_write::write_atomic(&pending_path(), json.as_bytes())
+        .map_err(|e| format!("写 kb_pending.json: {}", e))
 }
 
 // ============ 数字回比校验 (硬编码, 不走 LLM) ============
@@ -353,16 +355,33 @@ pub fn discard_card(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 逐字段修正 (商家改错别字/改值; value 改后重新数字回比)
+/// 逐字段修正 (商家改错别字/改值)
+///
+/// v5.8.8 (9/13 P1-13 修复, 两处):
+///   ① **改完不落盘**: 同文件的 `discard_card` 结尾有 `pending_save()`, 这里漏了 ——
+///      商家改完没点"对"就重启, 修正直接丢失, 界面又显示回原来的错值。
+///   ② **改完仍然无法采纳 (死结)**: 前端"对"按钮是 `disabled={factBusyId === c.id || !c.num_ok}`,
+///      后端 `confirm_card` 也硬拦 `!card.num_ok` 并提示"请先修正后再采纳" —— 但 edit_card
+///      从不把 num_ok 置回 true。于是数字存疑的卡**改多少次都盖不了章**, 唯一被指引的修复
+///      路径本身是死的 (商家只能卡在红字提示上)。
+///      按结构体自带的状态定义 ("待核对 / 已确认 / **已改后确认**"): 人改过 = 人已核对过这个值。
+///      数字回比是"防 LLM 抄错"的机器闸, 人手写进来的值不需要它把关。
 pub fn edit_card(id: &str, topic: Option<String>, attr: Option<String>, value: Option<String>) -> Result<FactCard, String> {
-    let mut g = PENDING.write();
-    let card = g.cards.iter_mut().find(|c| c.id == id).ok_or(format!("卡不存在: {}", id))?;
-    if let Some(t) = topic { if !t.trim().is_empty() { card.topic = t.trim().to_string(); } }
-    if let Some(a) = attr { if !a.trim().is_empty() { card.attr = a.trim().to_string(); } }
-    if let Some(v) = value { if !v.trim().is_empty() { card.value = v.trim().to_string(); } }
-    let out = card.clone();
-    drop(g);
-    crate::runtime_log::info(&format!("[fact_card] edit {} OK: {}|{} → {}", id, out.topic, out.attr, out.value));
+    let out = {
+        let mut g = PENDING.write();
+        let card = g.cards.iter_mut().find(|c| c.id == id).ok_or(format!("卡不存在: {}", id))?;
+        if let Some(t) = topic { if !t.trim().is_empty() { card.topic = t.trim().to_string(); } }
+        if let Some(a) = attr { if !a.trim().is_empty() { card.attr = a.trim().to_string(); } }
+        if let Some(v) = value { if !v.trim().is_empty() { card.value = v.trim().to_string(); } }
+        card.num_ok = true;
+        card.status = "已改后确认".to_string();
+        card.clone()
+    };
+    pending_save()?;
+    crate::runtime_log::info(&format!(
+        "[fact_card] edit {} OK (已落盘, num_ok→true): {}|{} → {}",
+        id, out.topic, out.attr, out.value
+    ));
     Ok(out)
 }
 

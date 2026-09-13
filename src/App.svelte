@@ -224,7 +224,10 @@
   // v5.6.0 (老板 9/6 拍板): 名单页三 tab (白名单/黑名单/群聊@), tab 顺序老板定
   let listsTab = $state("white");
   // v5.6.0 (老板 9/6 拍板): 关于页读真实版本号 (getVersion)
-  let appVersion = $state("5.6.0");
+  // v5.8.8 (9/13 审计 P2): 兜底值原为硬编码 "5.6.0" —— getVersion() 一旦失败, 关于页会
+  //   显示 5.6.0 (与实际 5.8.x 不符), 与云端版本的"已是最新"比较也会拿错值。
+  //   改成空串 = "版本未知": 显示侧与比较侧都按未知处理, 绝不冒充某个具体版本号。
+  let appVersion = $state("");
   // A29: 事实卡核对向导 (pending = 从上传资料提取、待商家逐条盖章的原子事实卡)
   let pendingCards = $state([]);
   let factBusyId = $state("");   // 正在确认/编辑的卡 id (按钮 busy)
@@ -661,12 +664,32 @@
   });
   let statsLoaded = $state(false);
 
+  // ── 启动副作用登记 (v5.8.8, 9/13 审计 P2) ──
+  //   原来的事件监听与三个 setInterval 都没有注销点 (grep unlisten = 0 命中):
+  //   webview 一旦重挂载, 监听器与轮询就会叠加 (重复 refresh / 重复 toast)。
+  //   这里把 unlisten 与 clearInterval 统一收进数组, 由启动 $effect 的清理函数一次性执行。
+  const startCleanups = [];
+  let bootStarted = false;
+
+  /// 登记式监听: 捕获 unlisten 供统一注销。
+  ///   同时把每个 listen 各自 try/catch —— 原实现是 5 个 await 顺序注册, 任何一个
+  ///   抛错都会让**后面几个永远不注册** (正是"前端没监听状态事件 = 假连接"那类事故的重演), 
+  ///   且 rejection 无人处理。现在单个失败只影响它自己。
+  async function listenTracked(event, handler) {
+    try {
+      const un = await listen(event, handler);
+      startCleanups.push(un);
+    } catch (e) {
+      console.error("[listen] 事件注册失败:", event, e);
+    }
+  }
+
   // 状态事件监听 (后端 emit "bot-status")
   async function initStatus() {
     // v5.6.0 (9/6 老板拍板): 关于页用真实版本号 (不再硬编码 v5.4.0)
     try { appVersion = await getVersion(); } catch (_) { /* keep fallback */ }
     // A42: 真人老板介入通道 — Toast 之外, 首页红标 + 计数 (点开软件一眼看到谁在等)
-    await listen("boss-needed", (e) => {
+    await listenTracked("boss-needed", (e) => {
       const ev = e.payload || {};
       bossNeededCount += 1;
       flow = [
@@ -675,7 +698,7 @@
         ...flow
       ].slice(0, 14);
     });
-    await listen("bot-status", (e) => {
+    await listenTracked("bot-status", (e) => {
       const ev = e.payload;
       statusKind = (ev.kind || "idle").toLowerCase();
       statusText = ev.text || "";
@@ -691,12 +714,12 @@
     });
 
     // 后端 X 点击 → 弹窗让用户选 (老板 8/25 12:33+ 拍板)
-    await listen("close-requested-ui", () => {
+    await listenTracked("close-requested-ui", () => {
       closeDialog = true;
     });
 
     // 后端自动启动消息识别成功 → 同步 running 状态 (老板 8/25 13:28+ 拍 A)
-    await listen("trigger-auto-started", () => {
+    await listenTracked("trigger-auto-started", () => {
       running = true;
       statusKind = "idle";
       statusText = "正在等待消息...";
@@ -711,7 +734,7 @@
     // v5.34.1 (老板 9/1 11:46+ 拍 A): 后端 KB init 完成后 emit "kb_ready"
     //   旧版: 前端 onMount loadKb() 早于后端 init → 拿到空 list → UI 永远显示 0
     //   修: 后端 init 完 emit → 前端 listen 自动 refreshKb() → UI 立刻显示 38+25
-    await listen("kb_ready", () => {
+    await listenTracked("kb_ready", () => {
       console.log("[v5.34.1] kb_ready 事件 → 自动 refreshKb()");
       refreshKb();
       // A40: KB 加载完触发后, 也刷新 embedding 索引数显示
@@ -1939,7 +1962,10 @@
   //   立即回复只保留按钮入口
 
   // ── 启动初始化 ──
+  //   v5.8.8: 只跑一次 (bootStarted 闸) + 返回清理函数 (注销监听 / 停掉轮询)
   $effect(() => {
+    if (bootStarted) return;
+    bootStarted = true;
     initStatus();
     loadPersonas();
     loadKb();
@@ -1953,7 +1979,8 @@
     refreshProfiles();  // v3.1: 加载联系人画像
     // v5.7.9 (老板 9/12 "联系人画像好像没有自动出来"): 画像列表此前仅启动加载一次,
     //   AI 运行时生成/刷新后界面永远看不到 → 30s 轮询刷新 (invoke 轻量, 只读内存 map)
-    setInterval(refreshProfiles, 30000);
+    const tProfiles = setInterval(refreshProfiles, 30000);
+    startCleanups.push(() => clearInterval(tProfiles));
     refreshStats();
     // 加载我的昵称
     invoke("get_my_nickname").then(n => { myNickname = n || ""; }).catch(() => {});
@@ -1964,14 +1991,15 @@
     // 老板 8/26 12:59 拍板: 启动查一次套餐激活状态
     refreshLicense();
     // 轮询微信检测 + 统计刷新 + 套餐状态 (60s 一次, 后端有缓存)
-    setInterval(async () => {
+    const tWechat = setInterval(async () => {
       await refreshWechat();
       await refreshStats();
       if (authed) refreshLicense();
     }, 5000);
+    startCleanups.push(() => clearInterval(tWechat));
     // 老板 8/26 14:48 拍板: 30 秒轮询自动校准 (替换原 5 秒 check_rect_changed→silentCalibrate)
     // 注意: calibrate_now 已对齐 .NET 不再激活微信窗口, 30s 校准仅静默刷新 rect, 不会强制置顶
-    setInterval(async () => {
+    const tCalib = setInterval(async () => {
       try {
         const changed = await invoke("check_rect_changed");
         if (changed) {
@@ -1981,7 +2009,15 @@
         console.error("[calibrate poll] FAIL:", e);
       }
     }, 30000);
+    startCleanups.push(() => clearInterval(tCalib));
     // v5.4.4: Ctrl+Enter 全局快捷键已删 (老板 16:48 拍板: 没有实际用处, 会误触 run_now)
+
+    // 卸载/重挂载时统一注销监听 + 停掉全部轮询 (v5.8.8 审计 P2)
+    return () => {
+      for (const fn of startCleanups.splice(0)) {
+        try { fn(); } catch (_) { /* 清理失败不影响卸载 */ }
+      }
+    };
   });
 </script>
 
@@ -3169,9 +3205,9 @@
             {:else if updater.state === "downloading"}
               正在下载安装包…
             {:else if updater.cachedInfo && updater.cachedInfo.version !== appVersion}
-              发现新版 v{updater.cachedInfo.version}（当前 v{appVersion}）
+              发现新版 v{updater.cachedInfo.version}（当前 v{appVersion || "未知"}）
             {:else if updater.lastCheckAt}
-              已是最新 v{appVersion}（{updater.lastCheckAt}）
+              已是最新{appVersion ? ` v${appVersion}` : ""}（{updater.lastCheckAt}）
             {:else}
               启动时自动检查云端更新
             {/if}
@@ -3914,7 +3950,7 @@
             <li><strong>《用户协议》《隐私政策》</strong>:在"设置"页可随时查看全文;注册时需勾选同意</li>
             <li><strong>问题反馈</strong>:设置页"收集日志"+"写邮件反馈",技术支持邮箱 22109906@qq.com</li>
           </ul>
-          <p>微客AI助手 v{appVersion} · 运营方: 上海由杉信息技术中心</p>
+          <p>微客AI助手 {appVersion ? `v${appVersion}` : "（版本读取中）"} · 运营方: 上海由杉信息技术中心</p>
           <p class="help-foot">如有问题,联系软件卖家或客服,或发邮件至 22109906@qq.com。</p>
         </div>
       </div>

@@ -21,7 +21,7 @@ extern "system" {
     fn GetTickCount() -> u32;
 }
 // 批 D4 v2: SetCursorPos 在 WindowsAndMessaging (不是 KeyboardAndMouse), 跟 user32 SetCursorPos 一致
-use windows::Win32::UI::WindowsAndMessaging::{SetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{SetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowTextW, GetWindowThreadProcessId, WindowFromPoint, GA_ROOT};
 // v5.38.5 (老板 9/9 拍板 P0-1): 素材发送前台闸 — paste 前核验微信仍在前台;
 //   旧缺口: 文字气泡与素材间隔数十秒, 期间老板 Alt+Tab 回 ZCode, Ctrl+V 把几 MB CF_BITMAP
@@ -43,16 +43,44 @@ use image::{ImageReader, ImageFormat, ColorType};
 ///   实际根因 = 系统 DPI 缩放变化 (100%→125%) 或窗口位置使 SetCursorPos 拿到的逻辑像素超出 WorkingArea
 ///   修: ensure_on_screen 改用 **GetSystemMetrics(SM_CXWORKAREA)** (DPI-aware 工作区, 含任务栏)
 ///   同时把越界坐标 **clamp** 到工作区内 (而不是直接 Err), 防止 SetCursorPos 静默失败
+/// 出界坐标收口 —— 越界一律拒绝执行 (不静默 clamp 到别处)。
+///
+/// v5.8.8 (9/13 P1-16 修复, 两个洞):
+///   ① **panic**: 原 `x.clamp(margin, w - margin)` 在 `GetSystemMetrics(SM_CXSCREEN)`
+///      失败或进程没有可附着的显示时返回 0 → `clamp(10, -10)` → `Ord::clamp` 断言
+///      `min <= max` 失败 → panic。release 是 `panic = "abort"`, 结果是**进程瞬间消失**。
+///      触发面很实在: RDP 断连 / 会话 0 / 计划任务早于桌面附着启动 (安装器确实装了登录计划任务)。
+///   ② **多屏**: 原用 SM_CXSCREEN/SM_CYSCREEN —— 那是**主屏**尺寸, 且 clamp 基点是原点。
+///      副屏坐标 (常为负值) 会被硬夹回主屏 → `click_at` 点在完全错误的位置;
+///      而前台闸只证明"微信在前台", 不证明"这个坐标还属于微信"。
+///      注释 A36 本来就写着要改用工作区尺寸, 实现一直没跟上。
+///   现改用**虚拟屏**边界 (所有显示器并集, 含负原点): 只夹真正出界的点,
+///   合法副屏坐标原样保留。虚拟屏尺寸退化时原样返回 (不 clamp、不 panic)。
 fn ensure_on_screen(x: i32, y: i32) -> (i32, i32) {
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    // A36: clamp 边界 (10 像素内边距, 避开窗口边缘误差 + DPI 缩放误差)
-    let margin = 10;
-    let cx = x.clamp(margin, w - margin);
-    let cy = y.clamp(margin, h - margin);
+    const MARGIN: i32 = 10;
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    if vw <= 2 * MARGIN || vh <= 2 * MARGIN {
+        crate::runtime_log::warn(&format!(
+            "[input] 虚拟屏尺寸异常 ({}x{} @{},{}), 跳过 clamp 原样使用 ({},{})",
+            vw, vh, vx, vy, x, y
+        ));
+        return (x, y);
+    }
+    let (lo_x, hi_x) = (vx + MARGIN, vx + vw - MARGIN);
+    let (lo_y, hi_y) = (vy + MARGIN, vy + vh - MARGIN);
+    let cx = x.clamp(lo_x, hi_x);
+    let cy = y.clamp(lo_y, hi_y);
     if cx != x || cy != y {
         crate::runtime_log::warn(&format!(
-            "[input] 坐标 ({},{}) 越界 (屏 {}x{}), clamp → ({},{})",
-            x, y, w, h, cx, cy
+            "[input] 坐标 ({},{}) 越界 (虚拟屏 {}x{} @{},{}), clamp → ({},{})",
+            x, y, vw, vh, vx, vy, cx, cy
         ));
     }
     (cx, cy)
@@ -70,9 +98,15 @@ pub fn set_clipboard_text(text: &str, hwnd: HWND) -> Result<(), String> {
         let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes_needed)
             .map_err(|e| format!("GlobalAlloc: {}", e))?;
         if hmem.is_invalid() { return Err("GlobalAlloc invalid".to_string()); }
-        // 1.3 GlobalLock + 复制
+        // v5.8.8 (9/13 P2 修复): 下面每条失败路径都必须 GlobalFree(hmem)。
+        //   原实现只在成功路径把所有权交给系统, 失败时既不调 SetClipboardData 也不释放 →
+        //   每失败一次漏一块可移动堆内存 (剪贴板被别的程序占用是常态, 会持续累积)。
+        //   注意: SetClipboardData **成功**后所有权归系统, 那条路上绝不能再 free。
         let ptr = GlobalLock(hmem);
-        if ptr.is_null() { return Err("GlobalLock null".to_string()); }
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            return Err("GlobalLock null".to_string());
+        }
         std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes_needed);
         let _ = GlobalUnlock(hmem);
         let handle = HANDLE(hmem.0);
@@ -81,14 +115,15 @@ pub fn set_clipboard_text(text: &str, hwnd: HWND) -> Result<(), String> {
         //   CF_UNICODETEXT / CF_HDROP / CF_BITMAP 在 set_clipboard_* 与 send_paste 间 230ms 内极易被覆盖
         if OpenClipboard(hwnd).is_err() {
             crate::runtime_log::err("[input] OpenClipboard failed (可能被其他 app 占用)");
+            let _ = GlobalFree(hmem);
             return Err("OpenClipboard failed".to_string());
         }
         let _ = EmptyClipboard();
         // CF_UNICODETEXT = 13
-        let handle = HANDLE(hmem.0);
         if SetClipboardData::<HANDLE>(13, handle).is_err() {
             crate::runtime_log::err("[input] SetClipboardData failed");
             let _ = CloseClipboard();
+            let _ = GlobalFree(hmem); // 系统没接管这块内存 → 自己释放
             return Err("SetClipboardData failed".to_string());
         }
         let _ = CloseClipboard();
@@ -870,6 +905,11 @@ pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
             );
             std::thread::sleep(std::time::Duration::from_millis(if i == 1 { 80 } else { 40 }));
         }
+        // v5.8.8 (9/13 P2 修复): 鼠标注入同样要登记 bot 活动时间戳 ——
+        //   原实现漏了 (click_at/right_click_at/send_paste/send_enter 都有)。
+        //   GetLastInputInfo 会把我们自己的双击当"人在操作", 于是下一轮的
+        //   "等用户停手"闸 (hold_for_human_activity) 被自己误触发, 白白空等最多 12s。
+        mark_bot_input_activity();
         Ok(())
     }
 }
@@ -877,6 +917,11 @@ pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
 /// SendInput VK_DOWN 1 次 (老板 8/17 18:21+ 拍板 A: 选 Qt context menu 第一项 = 语音转文字)
 /// 跟 send_enter 一样的 SendInput 真实键盘模式
 pub fn send_down() -> Result<u32, String> {
+    // v5.8.8 (9/13 P2 修复): 补前台闸。本函数是**全局键盘注入**, 而原实现完全没有闸 ——
+    //   调用方 convert_voice_to_text 只闸了右键和 Enter, 中间那次 Down 是裸的
+    //   (注释还写着"右键 + Down + Enter 全是全局注入, 必须登记作用域", 实现漏了 Down)。
+    //   调用方已 arm 作用域, 拿不到作用域/作用域不符一律拒绝。
+    guard_expected_foreground_strict()?;
     unsafe {
         let mut inputs: [INPUT; 2] = std::mem::zeroed();
         inputs[0].r#type = INPUT_KEYBOARD;

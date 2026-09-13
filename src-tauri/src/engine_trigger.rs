@@ -50,17 +50,25 @@ unsafe extern "C" fn peak_callback(peak: f32, duration_ms: i32) {
         "[trigger] 触发 #{} (采样={} 触发={}) v={:.3} t={}ms",
         fires, polls, fires, peak, duration_ms
     ));
-    let state = STATE.lock();
-    if let Some(tx) = &state.tx {
-        let _ = tx.send(TriggerEvent {
-            kind: "fire".to_string(),
-            peak,
-            duration_ms,
-            pid: LAST_PID.load(Ordering::Relaxed),
-            msg: format!("v={:.3} t={}ms", peak, duration_ms),
-        });
+    // v5.8.8 (9/13 P1-11 修复): 改用 **try_lock** —— 这个回调跑在引擎自己的线程上,
+    //   而 try_stop / try_start 会在**持有 STATE.lock() 的情况下**调用 DLL
+    //   (WAT_Stop / WAT_Start)。回调若在这里阻塞等锁, 而 DLL 的 stop 又等待回调线程收尾,
+    //   就是教科书式锁反转死锁: 停止路径永久挂住, 最终被看门狗强杀进程。
+    //   "丢一个触发事件"远好过"整条链路挂死": 拿不到锁就记一行日志直接返回 (不阻塞 DLL)。
+    if let Some(state) = STATE.try_lock() {
+        if let Some(tx) = &state.tx {
+            let _ = tx.send(TriggerEvent {
+                kind: "fire".to_string(),
+                peak,
+                duration_ms,
+                pid: LAST_PID.load(Ordering::Relaxed),
+                msg: format!("v={:.3} t={}ms", peak, duration_ms),
+            });
+        } else {
+            crate::runtime_log::warn("[trigger] 触发但无消费者");
+        }
     } else {
-        crate::runtime_log::warn("[trigger] 触发但无消费者");
+        crate::runtime_log::warn("[trigger] 触发时状态锁被占用 (DLL 正在 start/stop), 丢弃本轮触发");
     }
 }
 
@@ -92,13 +100,28 @@ pub fn try_start(tx: Sender<TriggerEvent>, target_pid: i32) -> Result<String, St
     state.lib = Some(lib);
     state.tx = Some(tx);
 
+    // v5.8.8 (9/13 审计): 符号解析失败必须**把状态清干净**再返回 —— 原实现用 `?` 直接退出,
+    //   而 state.lib 已经是 Some → 之后每次 try_start 都被 "already loaded" 永久拒绝,
+    //   触发器彻底死掉直到重启进程, 同时还漏着一个已加载的模块句柄。
+    macro_rules! sym_or_cleanup {
+        ($name:literal, $ty:ty, $what:literal) => {
+            match state.lib.as_ref().unwrap().get::<$ty>($name) {
+                Ok(s) => s,
+                Err(e) => {
+                    state.lib = None;
+                    state.tx = None;
+                    return Err(format!("{} not found: {}", $what, e));
+                }
+            }
+        };
+    }
+
     unsafe {
-        let start: Symbol<EngineStart> = state.lib.as_ref().unwrap().get(b"WAT_Start")
-            .map_err(|e| format!("入口1 not found: {}", e))?;
-        let set_cb: Symbol<EngineSetPeakCallback> = state.lib.as_ref().unwrap().get(b"WAT_SetPeakCallback")
-            .map_err(|e| format!("入口2 not found: {}", e))?;
-        let get_ver: Symbol<EngineGetVersion> = state.lib.as_ref().unwrap().get(b"WAT_GetVersion")
-            .map_err(|e| format!("入口3 not found: {}", e))?;
+        let start: Symbol<EngineStart> = sym_or_cleanup!(b"WAT_Start", EngineStart, "入口1");
+        let set_cb: Symbol<EngineSetPeakCallback> =
+            sym_or_cleanup!(b"WAT_SetPeakCallback", EngineSetPeakCallback, "入口2");
+        let get_ver: Symbol<EngineGetVersion> =
+            sym_or_cleanup!(b"WAT_GetVersion", EngineGetVersion, "入口3");
 
         // 设置 callback
         set_cb(Some(peak_callback));

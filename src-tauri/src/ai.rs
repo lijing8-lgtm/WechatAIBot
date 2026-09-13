@@ -213,10 +213,13 @@ struct AiState {
 #[derive(Clone)]
 pub struct AiClient {
     state: Arc<Mutex<AiState>>,
-    http: reqwest::blocking::Client,
+    // v5.8.8 (9/13 审计 P2): 由裸 Client 改为 Option —— 构造失败不再 `.expect()` 打死整个进程。
+    //   release 是 panic="abort", 一次 TLS 后端初始化失败 = 软件瞬间消失且无弹窗;
+    //   而这里的 None 只会让这一轮 AI 调用返回 Err, 主链路本来就有 mock 兜底可走。
+    http: Option<reqwest::blocking::Client>,
     /// A31(9/4): 结构化提取类长请求 (reply_style="json": fact_card 抽卡 / kb_summarize) 专用,
     ///   实测密集 15 行价目关思考后 ≈15s, 90s 留足余量; 普通微信回复保持 30s 快速失败+重试不变
-    http_slow: reqwest::blocking::Client,
+    http_slow: Option<reqwest::blocking::Client>,
 }
 
 impl AiClient {
@@ -224,16 +227,28 @@ impl AiClient {
         // v5.31 P1-1 修复: 分离 connect_timeout (10s) + 总 timeout (30s)
         //   旧版只设总 timeout, 慢网络下 connect 阶段可能耗 60s+ (reqwest 默认)
         //   connect 失败应立即重试 (不是拖 30s 才放弃)
-        let http = reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(10))  // TCP/TLS 握手 10s 超时
-            .timeout(Duration::from_secs(30))          // 总响应 30s 超时 (整体请求)
-            .build()
-            .expect("ai http client build");
-        let http_slow = reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(90))          // A31: 提取类长调用 (普通回复仍走上面 30s)
-            .build()
-            .expect("ai http slow client build");
+        // v5.8.8 (9/13 审计 P2): 原来是 `.expect("ai http client build")` ——
+        //   在 `panic = "abort"` 下这就是"TLS 后端初始化失败 → 整个软件瞬间消失且无弹窗"。
+        //   现在构造失败只记 ERROR 并存 None, 该轮调用返回 Err (主链路有 mock 兜底),
+        //   软件照常运行、其它功能不受影响。
+        let build = |connect: u64, total: u64, label: &'static str| {
+            match reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(connect))
+                .timeout(Duration::from_secs(total))
+                .build()
+            {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    crate::runtime_log::err(&format!(
+                        "[ai] {} HTTP 客户端构造失败 ({}), 该通道不可用 (软件继续运行)",
+                        label, e
+                    ));
+                    None
+                }
+            }
+        };
+        let http = build(10, 30, "普通回复");
+        let http_slow = build(10, 90, "结构化提取");
         Self { state: Arc::new(Mutex::new(AiState::default())), http, http_slow }
     }
 
@@ -573,7 +588,10 @@ impl AiClient {
         //   解析失败 (parse_and_fallback_media) 不重试 — 那是云端返回格式问题, 重试无意义
         let send_once = || -> Result<(reqwest::StatusCode, String), String> {
             // A31: 结构化提取 (reply_style=json) 走 90s 慢客户端; 普通回复 30s 快速失败+重试不变
-            let http = if req.reply_style == "json" { &self.http_slow } else { &self.http };
+            // v5.8.8: 客户端可能是 None (构造失败) → 该轮返回 Err, 由上层 mock 兜底
+            let http = if req.reply_style == "json" { &self.http_slow } else { &self.http }
+                .as_ref()
+                .ok_or_else(|| "AI 通道不可用 (HTTP 客户端构造失败)".to_string())?;
             let resp = http.post(&url)
                 .json(&body)
                 .bearer_auth(&token)
@@ -638,9 +656,18 @@ impl AiClient {
         let (text, media_refs) = extract_media_refs(&raw);
 
         // 5. 写入上下文 (user + assistant 两条, 不含标记)
+        // v5.8.8 (9/13 P1-7 修复): 这里此前推的是**净化前**原文 —— ai_call 在 pipeline 剥 ⟦记⟧、
+        //   跑出口闸**之前**就把 assistant 原文写进 CONTEXT (还会落盘并回灌后续 10 轮),
+        //   于是"内部标记"和"已办结话题"能从上下文复活: 画像净化/RAG 滤旧账/出口闸三处都罩了,
+        //   唯独上下文这条通道没罩 (注释写的"不含标记"是意图, 代码没做)。
+        //   现在: 入上下文前先剥台账标记行, 再按台账已办结话题剥分句。返回值 text 保持原样
+        //   (pipeline 还要靠那条标记入账, 不能在这里吞掉)。
         let chat_id = req.chat_id.clone();
+        let ctx_profile = crate::profile::profile_get(&chat_id);
+        let (text_no_ledger, _) = crate::profile::extract_ledger_line(&text);
+        let text_for_ctx = crate::profile::strip_closed_topics(&text_no_ledger, &ctx_profile.ledger);
         let user_msg = crate::context::ChatMessage { role: "user".into(), content: req.query.clone() };
-        let asst_msg = crate::context::ChatMessage { role: "assistant".into(), content: text.clone() };
+        let asst_msg = crate::context::ChatMessage { role: "assistant".into(), content: text_for_ctx };
         crate::context::CONTEXT.push(&chat_id, user_msg);
         crate::context::CONTEXT.push(&chat_id, asst_msg);
         Ok(AiReply { text, media_refs, degraded: false })
@@ -1146,13 +1173,17 @@ pub fn build_prompt_v2(
         //   修: 注入前按台账已办结话题剥相关分句 (确定性, 存量立即净化);
         //   生成端职责收窄只写性格偏好 (见 profile_generate_ai), 增量不再吃话题。
         let ai_clean = crate::profile::strip_closed_topics(ai_p, ledger);
-        if !ai_clean.is_empty() || !user_p.is_empty() {
+        // v5.8.8 (9/13 P1-5 修复): 人工补充 (user_profile) 此前**原样注入** —— 只净化了
+        //   "AI 总结"那一半, 手工填的"客户关注架子安装"照样常驻 system, 已办结话题继续穿帮。
+        //   两半走同一条净化 (人工补充同样是人写的自由文本, 没有理由信任它)。
+        let user_clean = crate::profile::strip_closed_topics(user_p, ledger);
+        if !ai_clean.is_empty() || !user_clean.is_empty() {
             let mut profile_block = String::from("\n\n## 客户长期画像\n");
             if !ai_clean.is_empty() {
                 profile_block.push_str(&format!("AI 总结: {}\n", ai_clean));
             }
-            if !user_p.is_empty() {
-                profile_block.push_str(&format!("人工补充: {}\n", user_p));
+            if !user_clean.is_empty() {
+                profile_block.push_str(&format!("人工补充: {}\n", user_clean));
             }
             sys.push_str(&profile_block);
         }

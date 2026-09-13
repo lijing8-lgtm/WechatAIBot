@@ -29,6 +29,36 @@ pub fn media_abs(rel: &str) -> PathBuf {
     crate::screenshot::rel_path(rel)
 }
 
+/// source_ref → **可安全删除**的绝对路径 (必须在安装根目录内, 且不含 `..`)。
+///
+/// v5.8.8 (9/13 P1-14 修复): `media_delete` 原实现直接把 source_ref 派生的相对路径交给
+///   `media_abs` → `exe_dir().join(rel)` 然后 `remove_file`, **没有做任何 `..` 或绝对路径校验**,
+///   而同一个文件里的 `is_sendable_ref` 反而是有 `rel.contains("..")` 这道闸的
+///   (同一个不变量, 一处有一处没有)。
+///   素材索引 (index.json) 是明文可编辑的, 一条构造出来的 `source_ref` (形如
+///   `image:data/media_send/../../../../Users/x/Desktop/a.txt`) 就能删掉安装盘上任意用户可写文件。
+///   另: Rust 的 `Path::join` 遇到**绝对路径**会整段替换基路径 ——
+///   所以绝对路径必须在校验阶段就拒掉, 不能指望 join 之后再检查。
+fn safe_media_abs(rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.contains("..") {
+        return None;
+    }
+    let p = std::path::Path::new(rel);
+    if p.is_absolute() || rel.starts_with('/') || rel.starts_with('\\') {
+        return None;
+    }
+    let abs = media_abs(rel);
+    let root = crate::screenshot::exe_dir();
+    // 规范化后仍须落在程序目录内 (相对段/大小写/软链在这步统一归一)。
+    //   两侧都走 norm_for_compare (含去 Windows verbatim 前缀), 形式一致才可比。
+    let n_abs = crate::screenshot::norm_for_compare(&abs);
+    let n_root = crate::screenshot::norm_for_compare(&root);
+    if !n_abs.starts_with(&n_root) {
+        return None;
+    }
+    Some(abs)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MediaItem {
     /// "image:data/media/images/foo.png" / "doc:data/media/files/bar.pdf"
@@ -588,6 +618,11 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
     std::fs::create_dir_all(&target_dir).map_err(|e| format!("create dir: {}", e))?;
     let target_path = target_dir.join(&filename);
     std::fs::copy(src, &target_path).map_err(|e| format!("copy: {}", e))?;
+    // v5.8.8 (9/13 审计 P2): 副本先落地, 之后才做文本抽取 + 学习额度闸 ——
+    //   中间任何 `?` 提前返回 (额度超限 / 抽取失败 / 卡暂存失败) 都会留下一个
+    //   **没有索引条目**的孤儿文件, 反复失败就无限占盘且用户永远看不到它。
+    //   RAII 守卫: 只有真正入册(索引落盘成功)才放行, 否则 Drop 时删掉这份副本。
+    let mut copy_guard = PendingCopyGuard::new(target_path.clone());
     let rel_path = format!("data/media/{}/{}", subdir, filename);
     let source_ref = format!("{}:{}", src_prefix, rel_path);
 
@@ -643,7 +678,38 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
     };
     MEDIA_INDEX.write().items.push(item.clone());
     media_save()?;
+    copy_guard.disarm(); // 已入册 → 副本保留 (上面任何一步失败都会自动删掉这份副本)
     Ok(item)
+}
+
+/// "复制了但没入册"的兜底清理守卫 (v5.8.8, 9/13 审计 P2)。
+///   素材流程是「先复制进 data/media/ → 再抽取文本 → 再过学习额度闸 → 再入册」,
+///   中途提前返回会留下无索引的孤儿文件。入册成功时 `disarm()`, 否则 Drop 删除。
+struct PendingCopyGuard {
+    path: std::path::PathBuf,
+    armed: bool,
+}
+
+impl PendingCopyGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingCopyGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            if std::fs::remove_file(&self.path).is_ok() {
+                crate::runtime_log::warn(&format!(
+                    "[media] 上传未入册, 已清理孤儿副本: {}",
+                    self.path.display()
+                ));
+            }
+        }
+    }
 }
 
 /// 删除素材 (文件 + 索引 + auto KB)
@@ -655,9 +721,17 @@ pub fn media_delete(source_ref: &str) -> Result<(), String> {
         SEND_INDEX.write().items.retain(|i| i.source_ref != source_ref);
         media_send_save()?;
         if !rel.is_empty() {
-            let abs = media_abs(&rel);
-            if abs.exists() {
-                let _ = std::fs::remove_file(abs);
+            // v5.8.8 (9/13 P1-14): 走带穿越校验的解析 — 原为裸 media_abs + remove_file
+            match safe_media_abs(&rel) {
+                Some(abs) => {
+                    if abs.exists() {
+                        let _ = std::fs::remove_file(abs);
+                    }
+                }
+                None => crate::runtime_log::warn(&format!(
+                    "[media] 拒绝删除 (发送库): source_ref 越界或含 .. — {}",
+                    source_ref
+                )),
             }
         }
         return Ok(());
@@ -673,9 +747,17 @@ pub fn media_delete(source_ref: &str) -> Result<(), String> {
     }
 
     // 删文件 (有就删, 没有就跳过 — 不报错)
+    // v5.8.8 (9/13 P1-14): 同发送库分支, 补路径穿越校验
     if let Some(rel) = source_ref.splitn(2, ':').nth(1) {
-        let path = media_abs(rel);
-        let _ = std::fs::remove_file(&path);
+        match safe_media_abs(rel) {
+            Some(path) => {
+                let _ = std::fs::remove_file(&path);
+            }
+            None => crate::runtime_log::warn(&format!(
+                "[media] 拒绝删除 (学习库): source_ref 越界或含 .. — {}",
+                source_ref
+            )),
+        }
     }
 
     // 从索引删 (如果有)
@@ -833,6 +915,23 @@ fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_media_abs_rejects_traversal_and_absolute() {
+        // P1-14 回归: 删除路径必须被收口 —— 原实现把 source_ref 派生的相对路径
+        //   直接 join 到安装目录后 remove_file, 没有 `..` / 绝对路径校验,
+        //   明文可改的 index.json 里一条构造值就能删掉任意可写文件。
+        assert!(safe_media_abs("../../../../Users/x/Desktop/a.txt").is_none(), ".. 必须拒");
+        assert!(safe_media_abs("data/media_send/../../../a.txt").is_none(), "中间 .. 必须拒");
+        // Rust 的 Path::join 遇绝对路径会**整段替换**基路径 → 绝对路径必须在校验阶段就拒
+        assert!(safe_media_abs("C:\\Windows\\System32\\drivers\\etc\\hosts").is_none(), "绝对路径必须拒");
+        assert!(safe_media_abs("/etc/passwd").is_none(), "根路径必须拒");
+        assert!(safe_media_abs("\\\\server\\share\\x.txt").is_none(), "UNC 必须拒");
+        assert!(safe_media_abs("").is_none(), "空路径必须拒");
+        // 正常相对路径放行 (父目录须在程序目录内 → 不存在的多级目录会因规范化兜底而失败,
+        //   这里只断言"不因穿越规则被拒"即可)
+        assert!(safe_media_abs("data/media_send/ok.png").is_some(), "正常相对路径应放行");
+    }
 
     #[test]
     fn test_learn_rejects_video() {

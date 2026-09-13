@@ -76,14 +76,12 @@ pub static PIPELINE: once_cell::sync::Lazy<parking_lot::Mutex<crate::reply_pipel
         ));
 
         // SQLite 历史 (data/history.db, 对标 alpha9 data/history.db)
-        let history = crate::history_store::HistoryStore::new(
+        // v5.8.8 (9/13 P0-2): 原为 new().unwrap_or_else(.. new(..).expect(..)) —— 内层
+        //   `.expect` 在 release panic="abort" 下同样是"进程瞬间消失且无弹窗"。
+        //   改走 open_resilient: 主库→备用库→临时库→退化实例, 全程零 panic。
+        let history = crate::history_store::HistoryStore::open_resilient(
             crate::screenshot::data_path("history.db"),
-        )
-        .unwrap_or_else(|e| {
-            crate::runtime_log::warn(&format!("[loop] HistoryStore 初始化失败: {}, 用空历史", e));
-            crate::history_store::HistoryStore::new(std::path::PathBuf::from("data/history.db"))
-                .expect("HistoryStore 必须可初始化")
-        });
+        );
 
         parking_lot::Mutex::new(crate::reply_pipeline::ReplyPipeline::new(history, entries))
     });

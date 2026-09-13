@@ -320,6 +320,26 @@ impl ReplyPipeline {
             );
             result.latency_ms = sw.elapsed().as_millis() as u64;
             crate::runtime_log::info(&format!("[pipeline] 步骤0 SKIP: {}", result.reason));
+            // v5.8.8 (9/13 审计): 让"一条都不回"在运维侧可见。
+            //   严格白名单默认开 (`rules.rs` default_true) 且名单为空时, **每一条客户消息**
+            //   都走这条 skip 路径, 而这里原本只有 info 级日志 (release 下 info 是空操作)
+            //   + 一条瞬时状态 —— 老板的铁律恰恰是"100% 每条必回", 这条静默丢弃必须有人知道。
+            //   每个会话只报一次, 防刷屏。
+            {
+                use std::collections::HashSet;
+                static WARNED_SKIP: once_cell::sync::Lazy<std::sync::Mutex<HashSet<String>>> =
+                    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(HashSet::new()));
+                let first = WARNED_SKIP
+                    .lock()
+                    .map(|mut s| s.insert(chat_title.to_string()))
+                    .unwrap_or(true);
+                if first {
+                    crate::runtime_log::warn(&format!(
+                        "[pipeline] 步骤0 白名单拦截 (本会话首次): chat='{}' — 严格白名单已开启且该会话不在名单内, 消息不会得到回复; 若期望回复请到「白名单」加入该联系人, 或关闭严格白名单",
+                        if chat_title.is_empty() { "(空)" } else { chat_title }
+                    ));
+                }
+            }
             return result;
         }
         if strict {
@@ -393,7 +413,8 @@ impl ReplyPipeline {
             );
             None
         } else {
-            crate::semantic_cache::get(user_text)
+            // v5.8.8 (9/13 P1-9): 传会话身份 — 缓存不再跨联系人取答案
+            crate::semantic_cache::get(&format!("wechat:{}", chat_title), user_text)
         };
         if let Some(cached) = cached_hit {
             let cached = strip_trailing_periods(&cached);
@@ -824,9 +845,11 @@ impl ReplyPipeline {
                 "刚在忙别的 我缓一下再接着聊",
                 "手头有点事 稍后回来细说",
             ]).to_string());
-            crate::runtime_log::warn("[pipeline] 步骤6: DEAD LOOP 检测, 暂停");
+            crate::runtime_log::warn("[pipeline] 步骤6: DEAD LOOP 检测, 发承接回复");
             // A42: 死循环 = 客户连问同题没人解决, 极易转差评 → 必须让真人老板知道
-            notify_boss_needed(chat_title, &format!("客户连问同题, 已暂缓回复: {}", user_text.chars().take(40).collect::<String>()), "dead_loop");
+            // v5.8.8 (9/13 P0-3): 文案从"已暂缓回复"改为"已发承接回复" —— 原实现下游
+            //   watcher 直接 Err 吞掉这条兜底 reply, 客户收沉默; 现改为照常下发承接句。
+            notify_boss_needed(chat_title, &format!("客户连问同题, 已发承接回复, 建议接手: {}", user_text.chars().take(40).collect::<String>()), "dead_loop");
             return result;
         }
         crate::runtime_log::info("[pipeline] 步骤6: 无 dead_loop");
@@ -881,6 +904,7 @@ impl ReplyPipeline {
             if let Some(top) = &kb_ctx.top_match {
                 if top.entry.stamped && top.score >= crate::semantic_cache::WRITE_MIN_SCORE {
                     crate::semantic_cache::put(
+                        &format!("wechat:{}", chat_title),
                         user_text,
                         &reply_text,
                         &top.entry.question,
@@ -1179,7 +1203,9 @@ fn lift_cooldown_if_customer_rementions(chat_id_key: &str, user_text: &str) -> b
 ///   客户本轮没提 → 回复里就不许出现。分句级剥除, 零 LLM 调用, 确定性 —
 ///   context 旧话术/RAG 残留/LLM 顺嘴, 无论燃料线从哪来, 出不了这道闸。
 ///   拟人原型: 账本划掉的事, 话到嘴边咽得住。客户自己提起 → 放行 (正常接话)。
-fn gate_closed_topics_on_exit(
+///   v5.8.8 (9/13 审计 P2): 放宽为 pub(crate) —— watcher 的"改写后再净化"也要用它
+///   (回声闸/复读闸会改写即将发出的文本, 改写结果此前不过任何闸)。
+pub(crate) fn gate_closed_topics_on_exit(
     reply: &str,
     user_text: &str,
     closed_topics: &[String],

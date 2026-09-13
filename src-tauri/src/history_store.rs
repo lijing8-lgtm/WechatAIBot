@@ -50,6 +50,63 @@ impl HistoryStore {
         Ok(store)
     }
 
+    /// **永不 panic** 的构造 (P0-2, 9/13 全量漏洞审计)。
+    ///
+    /// 背景: 启动期 `HISTORY` 静态与 `main_loop` 都用 `.expect()` 接 `HistoryStore::new`
+    ///   的错误, 而 release 是 `panic = "abort"` —— 只要 data/history.db 被独占、损坏或
+    ///   磁盘满, 进程就**瞬间消失且无崩溃弹窗**, 连日志都来不及写。
+    ///   "历史库用不了"绝不该等于"机器人打不开"。
+    ///
+    /// 降级链: 主库 → 同目录备用库 (主库文件本身损坏) → 系统临时目录 → 退化实例。
+    ///   退化实例的 db_path 指向一个必然打不开的路径, 各方法照常返 Err, 调用方原有
+    ///   "失败只记日志不中断"的处理继续生效 —— 全程零 panic。
+    pub fn open_resilient(primary: PathBuf) -> Self {
+        match Self::new(primary.clone()) {
+            Ok(s) => return s,
+            Err(e) => crate::runtime_log::err(&format!(
+                "[history_store] 主库初始化失败 ({}): {} — 尝试备用库",
+                primary.display(),
+                e
+            )),
+        }
+        let alt = crate::screenshot::data_path("history_recovered.db");
+        match Self::new(alt.clone()) {
+            Ok(s) => {
+                crate::runtime_log::err(&format!(
+                    "[history_store] 已降级到备用库: {} (主库不可用, 历史不连续但不中断)",
+                    alt.display()
+                ));
+                return s;
+            }
+            Err(e) => crate::runtime_log::err(&format!(
+                "[history_store] 备用库也失败 ({}): {} — 尝试临时目录",
+                alt.display(),
+                e
+            )),
+        }
+        let tmp = std::env::temp_dir().join("weikeai_history_fallback.db");
+        match Self::new(tmp.clone()) {
+            Ok(s) => {
+                crate::runtime_log::err(&format!(
+                    "[history_store] 已降级到临时库: {} (数据盘不可写, 历史仅本机临时保留)",
+                    tmp.display()
+                ));
+                s
+            }
+            Err(e) => {
+                crate::runtime_log::err(&format!(
+                    "[history_store] 临时库也失败 ({}): {} — 历史功能整体降级 (各方法返 Err, 不中断)",
+                    tmp.display(),
+                    e
+                ));
+                // 退化实例: 各方法都会在 connect() 处 Err, 不 panic
+                Self {
+                    db_path: std::path::PathBuf::from("\u{0}history-degraded"),
+                }
+            }
+        }
+    }
+
     fn init_schema(&self) -> Result<(), String> {
         let conn = self.connect()?;
         conn.execute_batch(CREATE_SCHEMA_SQL)
@@ -88,8 +145,28 @@ impl HistoryStore {
         Ok(())
     }
 
+    /// 打开连接 — 每个操作一条连接 (与 main_loop / HISTORY 静态 / kb_embedding 并存)。
+    ///
+    /// v5.8.8 (9/13 全量漏洞审计 P0-2): 补 `busy_timeout` + `journal_mode=WAL`。
+    ///   历史注释一直写着"复用 SQLite WAL 多连接安全", 但全仓库 grep 不到任何
+    ///   journal_mode / busy_timeout —— 实际跑在默认 rollback journal 且**无** busy_timeout,
+    ///   多连接一撞就是立刻返回 SQLITE_BUSY ("database is locked"), 而启动期 `HISTORY`
+    ///   静态用 `.expect()` 接这个 Error, panic="abort" 下 = 进程瞬间消失。
+    ///   busy_timeout 让并发写**等待**而不是立刻失败 (5s 远大于任何单次写的耗时)。
+    ///   两项都是"设不上也不致命": 失败仅降级为旧行为, 绝不因此中断。
     fn connect(&self) -> Result<Connection, String> {
-        Connection::open(&self.db_path).map_err(|e| format!("打开 history.db 失败: {}", e))
+        let conn = Connection::open(&self.db_path)
+            .map_err(|e| format!("打开 history.db 失败: {}", e))?;
+        if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
+            crate::runtime_log::warn(&format!("[history_store] busy_timeout 设置失败: {}", e));
+        }
+        if let Err(e) = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0)) {
+            crate::runtime_log::warn(&format!(
+                "[history_store] WAL 设置失败 (退化 rollback journal): {}",
+                e
+            ));
+        }
+        Ok(conn)
     }
 
     /// 保存历史 (对标 alpha9 SaveAsync L44-62)
@@ -521,9 +598,11 @@ impl HistoryStore {
 
 /// v5.17 (老板 8/31 18:10+ 拍板 B): 全局 HISTORY 实例 (watcher OCR 比对用)
 ///   跟 main_loop.rs 启动时创建的 history 是同一个 db 路径, 复用 SQLite WAL 多连接安全
+/// v5.8.8 (9/13 P0-2): 原为 `.expect("初始化 HISTORY 失败")` —— release panic="abort" 下
+///   一个被独占/损坏的 history.db 就能让进程瞬间消失且无弹窗。改走永不 panic 的
+///   `open_resilient`(主库→备用库→临时库→退化实例), 历史不可用不再等于机器人打不开。
 pub static HISTORY: once_cell::sync::Lazy<HistoryStore> = once_cell::sync::Lazy::new(|| {
-    HistoryStore::new(crate::screenshot::data_path("history.db"))
-        .expect("初始化 HISTORY 失败")
+    HistoryStore::open_resilient(crate::screenshot::data_path("history.db"))
 });
 
 /// P13-D: 聊天会话元信息 (供 LLM 拼 prompt 用)

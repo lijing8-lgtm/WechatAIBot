@@ -31,14 +31,28 @@ pub struct EmbedMatch {
     pub a: String,           // KB 原答案
 }
 
-static HTTP: OnceLock<reqwest::blocking::Client> = OnceLock::new();
-fn http() -> &'static reqwest::blocking::Client {
+static HTTP: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
+/// v5.8.8 (9/13 审计 P2): 客户端构造失败不再 `.expect("reqwest build")`。
+///   release 是 `panic = "abort"`, 一次 TLS 后端初始化失败就会让**整个进程瞬间消失**
+///   (而且这条路径挂在回复链路上)。改成返回 None, 调用方按"向量检索不可用"静默降级
+///   —— 本模块本来就有"无 Key / 服务端不可用 → 静默降级关键词路"的设计, 这里顺理成章。
+fn http() -> Option<&'static reqwest::blocking::Client> {
     HTTP.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        match reqwest::blocking::Client::builder()
             .timeout(Duration::from_millis(HTTP_TIMEOUT_MS))
             .build()
-            .expect("reqwest build")
+        {
+            Ok(c) => Some(c),
+            Err(e) => {
+                crate::runtime_log::err(&format!(
+                    "[kb_embedding] HTTP 客户端构造失败 ({}) — 向量检索整体降级为关键词路",
+                    e
+                ));
+                None
+            }
+        }
     })
+    .as_ref()
 }
 
 /// 内存: (text, dimension) -> Vec<f32> 单次请求缓存 (老板多次问同一问, 不重复打云端)
@@ -125,7 +139,8 @@ pub fn embed_remote(text: &str) -> Option<Vec<f32>> {
         "dimension": EMBED_DIM,
     });
 
-    let resp = http().post(&url)
+    // v5.8.8: http() 现在可能为 None (客户端构造失败) → 走既有的"不可用即降级"路径
+    let resp = http()?.post(&url)
         .bearer_auth(&token)
         .json(&body)
         .send()

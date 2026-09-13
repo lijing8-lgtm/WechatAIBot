@@ -247,10 +247,50 @@ pub fn ensure_registered_elevated() -> Result<RegOutcome, String> {
 }
 
 /// ShellExecuteW "runas" 拉起 regsvr32 /s (提权; 用户取消 UAC 时返回值 <=32)
+///
+/// v5.8.8 (9/13 P1-12 修复, 两处加固):
+///   ① **regsvr32.exe 改用绝对路径**: 原实现传的是裸 `"regsvr32.exe"`, 由 PATH / 当前工作目录
+///      解析。而本程序装在 `$LOCALAPPDATA\WechatAIBot-Rust` (NSIS RequestExecutionLevel=user),
+///      **同用户可写** —— 目录里 (或 CWD 里) 被放一个同名 exe, 我们就会**主动提权执行它**,
+///      用户只看到一次普通 UAC 弹窗。现在固定解析 `%SystemRoot%\System32\regsvr32.exe`
+///      并要求它确实存在。
+///   ② **提权尝试限流 (每进程 10 分钟一次)**: 这条链路在"TSF 管道不可达"时会被自愈反复触发,
+///      每次都弹 UAC。反复弹窗会把用户训练成不看内容就点"是", 等于把①的收益抵消掉。
+///      限流后失败出口仍走既有的"补回 HKCU COM 直写值"兜底 (那条路免提权必成),
+///      所以功能上最差也只是"没升级注册", 与现状一致。
+///
+/// ⚠ 残余风险 (需发布流程决策, 非代码可解): 该 DLL **未做代码签名**
+///   (实测 `Get-AuthenticodeSignature` = NotSigned), 又位于同用户可写目录 ——
+///   本机已能写该目录的攻击者, 仍可在用户批准 UAC 后让代码以管理员身份被加载。
+///   根治办法是给 DLL / 安装包做**代码签名** (需证书 + 发布流程改造); 加"本地哈希清单"没用,
+///   因为清单本身也躺在同一个可写目录里, 能被一起换掉。
+///   这里**不**引入"强制签名校验"的原因: 当前 DLL 未签名, 强制校验会直接打断 TSF 注册链路,
+///   属于"修一个隐患引入一个更大故障"。
 fn spawn_elevated_regsvr32(dll: &PathBuf) -> Result<(), String> {
+    // ② 限流
+    static LAST_ELEV: once_cell::sync::Lazy<std::sync::Mutex<Option<std::time::Instant>>> =
+        once_cell::sync::Lazy::new(|| std::sync::Mutex::new(None));
+    {
+        let mut g = LAST_ELEV.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = *g {
+            if t.elapsed() < std::time::Duration::from_secs(600) {
+                crate::runtime_log::warn(
+                    "[ime] 距上次提权注册不足 10 分钟, 本轮跳过 (防 UAC 反复弹窗)",
+                );
+                return Err("提权注册已限流 (10 分钟一次)".into());
+            }
+        }
+        *g = Some(std::time::Instant::now());
+    }
+    // ① 绝对路径, 杜绝 PATH / CWD 劫持
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let regsvr = PathBuf::from(sysroot).join("System32").join("regsvr32.exe");
+    if !regsvr.is_file() {
+        return Err(format!("系统 regsvr32 不存在: {}", regsvr.display()));
+    }
     unsafe {
         let verb: Vec<u16> = "runas\0".encode_utf16().collect();
-        let file: Vec<u16> = "regsvr32.exe\0".encode_utf16().collect();
+        let file: Vec<u16> = wide(&regsvr.to_string_lossy());
         let params: Vec<u16> = format!("/s \"{}\"\0", dll.display())
             .encode_utf16()
             .collect();

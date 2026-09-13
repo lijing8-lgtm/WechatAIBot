@@ -96,7 +96,8 @@ fn save() {
     let g = CACHE.read();
     match serde_json::to_string_pretty(&*g) {
         Ok(json) => {
-            if let Err(e) = std::fs::write(cache_path(), json) {
+            // v5.8.8 (9/13 P2): 原子写 — 截断的缓存文件会让 load() 整份丢弃 (7 天答案全没)
+            if let Err(e) = crate::atomic_write::write_atomic(&cache_path(), json.as_bytes()) {
                 crate::runtime_log::warn(&format!("[semantic_cache] 写盘失败: {}", e));
             }
         }
@@ -104,27 +105,56 @@ fn save() {
     }
 }
 
-/// 查缓存 (pipeline 步骤 1.5 调用)
-/// 返回 Some(answer) = 7 天内同店问过归一化相同的问题且有盖章卡支撑 → 直返
-pub fn get(user_text: &str) -> Option<String> {
-    let key = normalize_query(user_text);
-    if key.is_empty() {
+/// 缓存 key = 会话身份 + 归一化问题 (用 \u{1} 分隔, 正常文本里不会出现该控制符)
+///
+/// v5.8.8 (9/13 P1-9 修复): 原 key 只有 `normalize_query(user_text)` —— **不含会话身份**。
+///   缓存本身是全店共享的一份 reply_cache.json, 于是联系人 A 问"多少钱"产生的答案写进缓存后,
+///   联系人 B 问同样的话就**直接命中直返**(零 token), 完全绕过 B 自己的人设/关系/上下文
+///   (注释写"同店问过"暗示有范围, 实际是全局)。现把 chat_id 拼进 key, 会话之间不再互相取答案。
+///   兼容性: 旧条目 key 没有会话前缀, 天然不再命中 —— 由 load() 的 7 天过期回收,
+///   下面的 get 也会顺手把运行期遇到过的过期项摘掉。
+fn cache_key(chat_id: &str, norm_query: &str) -> String {
+    format!("{}\u{1}{}", chat_id, norm_query)
+}
+
+/// 查缓存 (pipeline 步骤 0.8 调用)
+/// 返回 Some(answer) = **同一会话**在 7 天内问过归一化相同的问题且有盖章卡支撑 → 直返
+pub fn get(chat_id: &str, user_text: &str) -> Option<String> {
+    let nq = normalize_query(user_text);
+    if nq.is_empty() {
         return None;
     }
+    let key = cache_key(chat_id, &nq);
     let now = now_unix();
-    let g = CACHE.read();
-    match g.entries.get(&key) {
-        Some(e) if now - e.created_at < TTL_SECS => Some(e.answer.clone()),
-        _ => None,
+    {
+        let g = CACHE.read();
+        match g.entries.get(&key) {
+            Some(e) if now - e.created_at < TTL_SECS => return Some(e.answer.clone()),
+            None => return None,
+            // 命中但已过期 → 落到下面顺手清掉
+            _ => {}
+        }
     }
+    // v5.8.8: 旧实现只在 load()/purge 时清过期项, 运行期过期的条目会一直躺在
+    //   reply_cache.json 里 (读到才判过期但从不删)。这里遇到就摘掉。
+    let removed = {
+        let mut g = CACHE.write();
+        g.entries.remove(&key).is_some()
+    };
+    if removed {
+        save();
+        crate::runtime_log::info(&format!("[semantic_cache] 过期清理: key='{}'", key));
+    }
+    None
 }
 
 /// 写缓存 (pipeline 步骤 7.5 调用; 资格判定在调用方: stamped + 分数 + 真实回复)
-pub fn put(user_text: &str, answer: &str, kb_q: &str, source_ref: &str) {
-    let key = normalize_query(user_text);
-    if key.is_empty() || answer.trim().is_empty() {
+pub fn put(chat_id: &str, user_text: &str, answer: &str, kb_q: &str, source_ref: &str) {
+    let nq = normalize_query(user_text);
+    if nq.is_empty() || answer.trim().is_empty() {
         return;
     }
+    let key = cache_key(chat_id, &nq);
     {
         let mut g = CACHE.write();
         g.entries.insert(

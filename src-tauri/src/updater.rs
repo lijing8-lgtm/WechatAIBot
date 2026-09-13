@@ -78,15 +78,42 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
     r > l // Vec 比较逐元素, 缺位当 0
 }
 
+/// 校验**跟随重定向之后**的最终 URL (v5.8.8, 9/13 审计)。
+///
+///   `validate_version_url` / `validate_download_url` 只看**初始** URL, 而 reqwest 默认
+///   跟随最多 10 次重定向 —— 白名单域名上一个 30x 就能把请求带到任意主机, host 白名单形同虚设。
+///   这里对响应携带的最终 URL 再校验一次。
+///   没有改成 `redirect::Policy::none()`: 正常的 http→https 跳转仍要允许,
+///   校验**终点**比禁止跳转更贴合实际需求。
+fn validate_final_url(resp: &reqwest::blocking::Response) -> Result<(), String> {
+    let final_url = resp.url().as_str().to_string();
+    validate_download_url(&final_url)
+        .map_err(|e| format!("重定向后的最终地址不合规 ({}): {}", final_url, e))
+}
+
 pub fn check_update(version_url: &str) -> Result<VersionInfo, String> {
-    let info: VersionInfo = {
-        validate_version_url(version_url)?;
-        let body = reqwest::blocking::get(version_url)
-            .map_err(|e| format!("HTTP GET: {}", e))?
-            .text()
-            .map_err(|e| format!("read body: {}", e))?;
-        serde_json::from_str(&body).map_err(|e| format!("parse version.json: {}", e))?
+    validate_version_url(version_url)?;
+    // v5.8.8 (9/13 审计 P2 修复): 原为裸 `reqwest::blocking::get` —— **完全没有 timeout**。
+    //   调用方既有启动期的 detached 线程, 也有 #[tauri::command(async)]; 更新源一旦
+    //   "接受连接后挂住", 该线程就永久卡死 (反复检查会持续吃掉阻塞线程池)。
+    //   改用与下载同款的超时客户端 (直连优先, 失败回退系统代理, 照顾必须走代理的客户网络),
+    //   并校验重定向后的最终 host。
+    let resp = match http_client_direct().get(version_url).send() {
+        Ok(r) => r,
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[updater] 版本检查直连失败 ({e}), 回退系统代理通道"));
+            http_client_default()
+                .get(version_url)
+                .send()
+                .map_err(|e| format!("HTTP GET: {}", e))?
+        }
     };
+    validate_final_url(&resp)?;
+    let body = resp.text().map_err(|e| format!("read body: {}", e))?;
+    let info: VersionInfo =
+        serde_json::from_str(&body).map_err(|e| format!("parse version.json: {}", e))?;
+    // version.json 里给的下载地址在此先校验一次 (下载前还会再校验, 这里让错误尽早暴露)
+    validate_download_url(&info.url)?;
     Ok(info)
 }
 
@@ -148,6 +175,10 @@ pub fn download_and_verify(info: &VersionInfo) -> Result<PathBuf, String> {
                 .map_err(|e| format!("HTTP GET download: {}", e))?
         }
     };
+    // v5.8.8 (9/13 审计 P2): 白名单只校验了初始 URL, 这里补上"重定向后最终 host"校验 ——
+    //   否则白名单域名上的一个 30x 就能把 35MB 安装包引到任意主机 (而 sha256 来自 version.json,
+    //   若 version.json 也被同一跳转换掉, 就等于供应链失守)。
+    validate_final_url(&resp)?;
     if !resp.status().is_success() {
         return Err(format!("download HTTP {}: {}", resp.status(), info.url));
     }
@@ -251,7 +282,10 @@ pub fn write_cached_update(
 ) -> Result<(), String> {
     let path = crate::screenshot::data_path(PENDING_UPDATE_FILE);
     let json = serde_json::to_string_pretty(info).map_err(|e| format!("serialize: {}", e))?;
-    std::fs::write(&path, json).map_err(|e| format!("write pending: {}", e))?;
+    // v5.8.8 (9/13 P2): 原子写 — 这个文件是启动自检的信任锚 (含 url + sha256),
+    //   截断会让下次启动整份读不出 (升级提示丢失), 而非原子写的中间态还可能被读到半截内容
+    crate::atomic_write::write_atomic(&path, json.as_bytes())
+        .map_err(|e| format!("write pending: {}", e))?;
     crate::runtime_log::info(&format!(
         "[updater] 缓存 pending update: {} (changelog={} 字)",
         info.version,

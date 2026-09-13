@@ -16,6 +16,28 @@ pub fn data_path(name: &str) -> PathBuf {
     exe_dir().join("data").join(name)
 }
 
+/// 去掉 Windows `canonicalize()` 会加上的 `\\?\` 逐字前缀。
+///   `std::fs::canonicalize` 在 Windows 上返回 verbatim 路径 (`\\?\D:\...`), 而普通的
+///   `Path::join` 结果是 `D:\...`; 两者 `starts_with` 比较会**永远不相等** ——
+///   在"父目录不存在所以没法 canonicalize"的场景下, 就会把合法路径误判成越界。
+///   v5.8.8: 这是 `safe_media_abs` 单测当场抓到的真实缺陷, 故统一抽到这里。
+pub fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => p,
+    }
+}
+
+/// 用于**路径包含关系比较**的规范化: 能 canonicalize 就用规范化结果, 否则用原路径,
+/// 两种情况都去 verbatim 前缀, 保证两侧形式一致可比。
+pub fn norm_for_compare(p: &std::path::Path) -> PathBuf {
+    match p.canonicalize() {
+        Ok(c) => strip_verbatim(c),
+        Err(_) => strip_verbatim(p.to_path_buf()),
+    }
+}
+
 /// 已经把 "data/" 前缀含在里面的相对路径 (素材库) → 绝对路径。
 /// v5.38.8: 素材库必须走这个函数, 不能走 data_path — 后者会再拼一层 "data"
 /// (SEND_ROOT 本身就是 "data/media_send"), 结果是素材被写进 data/data/... 而人和脚本
