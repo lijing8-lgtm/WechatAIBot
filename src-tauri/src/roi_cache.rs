@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use image::GrayImage;
 
 use crate::roi_detector::{detect, RoiInfo};
+use windows::Win32::Foundation::HWND;
 
 /// 30 分钟兜底失效 (老板拍板照搬 alpha9)
 const MAX_AGE_SECS: u64 = 30 * 60;
@@ -56,7 +57,10 @@ impl RoiCache {
         }
 
         // 缓存失效 / 第一次 — 跑 v11 detect
-        let info = detect(gray, self.contacts_template.as_deref())
+        // v5.8.9: 把窗口 DPI 缩放系数注入 (96 DPI = 1.0 → 与修复前完全一致;
+        //   125%/150% 时那组 100% DPI 实测常量才按比例放大, 根治硬编码 DPI 的错位)
+        let dpi_scale = crate::capture::dpi_scale_for_window(HWND(hwnd as *mut _));
+        let info = detect(gray, self.contacts_template.as_deref(), dpi_scale)
             .ok_or_else(|| "v11 ChatAreaAutoDetector.Detect 失败".to_string())?;
 
         *guard = Some(RoiEntry {

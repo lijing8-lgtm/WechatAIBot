@@ -114,6 +114,93 @@ impl HistoryStore {
         self.migrate_add_chat_title(&conn)
     }
 
+    /// 历史保留裁剪 (v5.8.9 根治"history 表无限增长 → 最终撑爆磁盘")。
+    ///
+    /// 为什么需要: `save()` 每来一条真实互动就插一行, 而**没有任何**保留策略 ——
+    ///   原代码只对哨兵类小表 (ocr_snapshot / last_reply / sent_bubble / sent_card)
+    ///   做了上限, 主 `history` 表是无限增长的。长期跑下去 history.db 会一直变大,
+    ///   最终写满客户磁盘 (那时连回复都写不进去)。
+    ///
+    /// 为什么裁剪是安全的: `history` 的所有消费方都是**短窗口** ——
+    ///   RAG 相似检索 (top5 相近问题)、回声闸 (近 300 秒)、dedup (上一条)、
+    ///   OCR 比对 (最近快照)。裁掉最旧的数据不会碰到其中任何一个;
+    ///   被裁掉的只是久远的聊天留档 (每日备份也另有 data/backup/ 一份)。
+    ///
+    /// 双闸 (任一超限即裁, 两者都 0 表示不裁):
+    ///   ① 行数上限: 用 id 单调递增的性质裁"最旧的行", 比按日期字符串比较更稳更快。
+    ///   ② 时间上限: 删掉早于 keep_days 天前的行。
+    /// 裁剪后尝试 VACUUM 回收磁盘 (失败不致命, 下次启动再收)。
+    pub fn prune_history(&self, keep_days: i64, keep_rows: i64) -> Result<(usize, usize), String> {
+        let conn = self.connect()?;
+        let mut removed_rows = 0usize;
+        let mut removed_old = 0usize;
+
+        if keep_rows > 0 {
+            let max_id: Option<i64> = conn
+                .query_row("SELECT MAX(id) FROM history", [], |r| r.get::<_, Option<i64>>(0))
+                .map_err(|e| format!("查询 history 最大 id 失败: {}", e))?;
+            if let Some(max_id) = max_id {
+                let floor = max_id - keep_rows;
+                if floor > 0 {
+                    removed_rows = conn
+                        .execute("DELETE FROM history WHERE id <= ?1", params![floor])
+                        .map_err(|e| format!("按行数裁剪 history 失败: {}", e))?;
+                }
+            }
+        }
+
+        if keep_days > 0 {
+            let before = (chrono::Utc::now() - chrono::Duration::days(keep_days)).to_rfc3339();
+            removed_old = conn
+                .execute("DELETE FROM history WHERE created_at < ?1", params![before])
+                .map_err(|e| format!("按时间裁剪 history 失败: {}", e))?;
+        }
+
+        if removed_rows + removed_old > 0 {
+            // VACUUM 需要独占库; 拿不到锁就放弃 (busy_timeout 会先等一会儿), 不影响功能
+            if let Err(e) = conn.execute_batch("VACUUM") {
+                crate::runtime_log::warn(&format!(
+                    "[history_store] VACUUM 失败 (不影响功能, 下次再收): {}",
+                    e
+                ));
+            }
+            crate::runtime_log::warn(&format!(
+                "[history_store] 历史保留裁剪: 按行上限删 {} 行, 按时限删 {} 行 (保留 {} 天 / {} 行)",
+                removed_rows, removed_old, keep_days, keep_rows
+            ));
+        }
+        Ok((removed_rows, removed_old))
+    }
+
+    /// 启动期维护: 按 config.json 的保留策略裁一次 (缺省 365 天 / 20 万行 ≈ 100MB 量级)。
+    /// 在后台线程调用, 不阻塞启动。
+    pub fn maintenance_prune(&self) {
+        let read_num = |key: &str, dflt: i64| -> i64 {
+            std::fs::read_to_string(crate::screenshot::data_path("config.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v.get(key).and_then(|x| x.as_i64()))
+                .unwrap_or(dflt)
+        };
+        let days = read_num("history_retention_days", 365);
+        let rows = read_num("history_max_rows", 200_000);
+        if days <= 0 && rows <= 0 {
+            crate::runtime_log::info("[history_store] 保留策略为 0 (不裁剪), 跳过维护");
+            return;
+        }
+        match self.prune_history(days, rows) {
+            // 用 WARN 而非 info: release 下 info 是**空操作**, 若这行走 info, 启动维护到底跑没跑
+            //   在 runtime.log 里完全看不出来 (本项目已吃过"成功路径两眼摸黑"的亏)。
+            //   每次启动一行, 不刷屏。
+            Ok((0, 0)) => crate::runtime_log::warn(&format!(
+                "[history_store] 历史保留检查完成: 无需裁剪 (保留 {} 天 / {} 行)",
+                days, rows
+            )),
+            Ok(_) => {}
+            Err(e) => crate::runtime_log::warn(&format!("[history_store] 历史裁剪失败: {}", e)),
+        }
+    }
+
     /// F1: 幂等迁移 — 旧库 history 表缺 chat_title 列时补上
     fn migrate_add_chat_title(&self, conn: &Connection) -> Result<(), String> {
         let mut has_col = false;
@@ -656,6 +743,37 @@ mod tests {
         s.save("李女士", "你好", "您好!", "manual").unwrap();
         let count = s.count().unwrap();
         assert_eq!(count, 1);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn prune_history_bounds_growth_and_keeps_newest() {
+        // v5.8.9 根治回归: history 表原本**无限增长** (只有哨兵小表有上限),
+        //   长期运行会撑满客户磁盘。这里验证保留策略真的把增长兜住, 且保留的是**最新**数据。
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        for i in 0..50 {
+            s.save("李女士", &format!("问{}", i), &format!("答{}", i), "auto")
+                .unwrap();
+        }
+        assert_eq!(s.count().unwrap(), 50);
+        // 行数上限 10 → 删掉最旧的 40, 剩 10
+        let (by_rows, by_days) = s.prune_history(0, 10).unwrap();
+        assert_eq!(by_rows, 40, "应按行数上限删掉 40 行");
+        assert_eq!(by_days, 0, "keep_days=0 表示不做时间裁剪");
+        assert_eq!(s.count().unwrap(), 10, "裁剪后应剩 10 行");
+        // 保留的必须是最新的 10 条 (id 单调 → 最新 = 后写入的)
+        let recent = s.recent(50).unwrap();
+        let msgs: Vec<String> = recent.iter().map(|r| r.user_msg.clone()).collect();
+        assert!(msgs.iter().any(|m| m == "问49"), "最新的那一条必须还在: {:?}", msgs);
+        assert!(!msgs.iter().any(|m| m == "问0"), "最旧的那条应已被裁剪");
+        // 上限大于总行数 → 不动
+        let (r2, _) = s.prune_history(0, 1000).unwrap();
+        assert_eq!(r2, 0, "上限大于行数时不应删除任何行");
+        assert_eq!(s.count().unwrap(), 10);
+        // 两个都设 0 = 完全不裁 (用户可显式关闭)
+        let (r3, d3) = s.prune_history(0, 0).unwrap();
+        assert_eq!((r3, d3), (0, 0), "都设 0 时必须一行都不删");
         std::fs::remove_file(path).ok();
     }
 

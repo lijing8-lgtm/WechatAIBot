@@ -83,6 +83,45 @@ pub struct RoiInfo {
     pub window_h: i32,
     pub confidence: f64,
     pub method: String,
+    /// v5.8.9: 本 ROI 计算所用的 DPI 缩放系数 (96 DPI = 1.0)。
+    ///   调用方在读取 `roi_detector` 里其它 100% DPI 常量 (如 CHAT_TITLE_X_LEFT) 时,
+    ///   必须用 `scaled(常量, roi.dpi_scale)` 换算, 否则在非 100% DPI 上会错位。
+    pub dpi_scale: f64,
+}
+
+/// 按 DPI 缩放一个"100% DPI 实测常量" (v5.8.9 根治 DPI 硬编码)。
+///   96 DPI (scale=1.0) → **原值返回**, 与修复前逐字节等价 (既有单测就是这条证据)。
+///   125% → ×1.25; 150% → ×1.5。四舍五入到整数像素。
+pub fn scaled(v: i32, scale: f64) -> i32 {
+    if (scale - 1.0).abs() < 1e-9 {
+        return v;
+    }
+    (v as f64 * scale).round() as i32
+}
+
+/// 当前会话的 DPI 缩放系数 (由 `detect()` 在算出 ROI 时写入)。
+///
+/// 为什么用进程级原子而不是层层传参: 本进程只监控一个微信窗口, 全局只有一个缩放系数
+/// 是成立的; 这样 watcher 里那几处**直接读常量**的地方可以零改签名地拿到它。
+/// 未设置时读作 1.0 → 与修复前行为完全一致 (含单测环境)。
+static CURRENT_DPI_SCALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_current_dpi_scale(s: f64) {
+    CURRENT_DPI_SCALE.store(s.to_bits(), std::sync::atomic::Ordering::Release);
+}
+
+pub fn current_dpi_scale() -> f64 {
+    let bits = CURRENT_DPI_SCALE.load(std::sync::atomic::Ordering::Acquire);
+    if bits == 0 {
+        1.0
+    } else {
+        f64::from_bits(bits)
+    }
+}
+
+/// 按**当前会话** DPI 缩放常量 —— watcher 里直接引用 ROI 常量的地方统一走这个
+pub fn scaled_cur(v: i32) -> i32 {
+    scaled(v, current_dpi_scale())
 }
 
 /// 老板 8/27 01:57+ 拍板: 纯算术 ROI detect (v5.3.9)
@@ -99,21 +138,28 @@ pub struct RoiInfo {
 /// - 失败冒泡到 watcher.rs, 整轮消息处理终止
 /// - 用户在 dashboard 看到警告: "微信窗口太小 (xxx), 请拉到 ≥500x500"
 ///
-/// **DPI 100%** (硬编码值是 100% DPI 实测, 其他 DPI 需重新校准)
-pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>) -> Option<RoiInfo> {
+/// **DPI**: 常量仍是 100% DPI 实测值, 但通过 `dpi_scale` 等比缩放 (v5.8.9)。
+///   96 DPI 时 scale=1.0 → 结果与修复前**完全一致**; 125%/150% 时才放大。
+///   缩放系数的唯一来源是 `capture::dpi_scale_for_window(hwnd)` (roi_cache 里注入)。
+pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>, dpi_scale: f64) -> Option<RoiInfo> {
     let (w, h) = (gray.width() as i32, gray.height() as i32);
+    // 记录本次会话的缩放系数, 供 watcher 里直接读常量的地方 (标题带 Y/X 等) 使用
+    set_current_dpi_scale(dpi_scale);
+    // 最小尺寸同样按 DPI 缩放: 125% 机器上"联系人列可见"所需的物理像素本来就更多
+    let min_w = scaled(MIN_WINDOW_WIDTH, dpi_scale);
+    let min_h = scaled(MIN_WINDOW_HEIGHT, dpi_scale);
 
     // 大窗口: 纯算术 (老板 8/27 01:57+ 拍板)
-    if w >= MIN_WINDOW_WIDTH && h >= MIN_WINDOW_HEIGHT {
-        let left = CHAT_LIST_WIDTH;
-        let top = NAV_BAR_HEIGHT;
-        let right = w - RIGHT_BORDER_WIDTH;
-        let input_box_bottom_y = h - BOTTOM_BORDER_HEIGHT;
-        let bottom = input_box_bottom_y - INPUT_BOX_HEIGHT;
+    if w >= min_w && h >= min_h {
+        let left = scaled(CHAT_LIST_WIDTH, dpi_scale);
+        let top = scaled(NAV_BAR_HEIGHT, dpi_scale);
+        let right = w - scaled(RIGHT_BORDER_WIDTH, dpi_scale);
+        let input_box_bottom_y = h - scaled(BOTTOM_BORDER_HEIGHT, dpi_scale);
+        let bottom = input_box_bottom_y - scaled(INPUT_BOX_HEIGHT, dpi_scale);
 
         crate::runtime_log::info(&format!(
-            "[roi] ✅ 纯算术 ROI (大窗口): window={}x{}, left={}, top={}, right={}, ibb={}, bottom={}",
-            w, h, left, top, right, input_box_bottom_y, bottom
+            "[roi] ✅ 纯算术 ROI (大窗口): window={}x{}, dpi_scale={:.3}, left={}, top={}, right={}, ibb={}, bottom={}",
+            w, h, dpi_scale, left, top, right, input_box_bottom_y, bottom
         ));
 
         return Some(RoiInfo {
@@ -128,13 +174,14 @@ pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>) -> Option<R
             window_h: h,
             confidence: 1.0,
             method: "v11_hardcoded".to_string(),
+            dpi_scale,
         });
     }
 
     // 小窗口: 不要 fallback (老板 8/27 02:07+ 拍板), 直接报错 + 信息流提示
     let msg = format!(
         "微信窗口太小 ({}x{}), 请把窗口拉大到 ≥{}x{} (侧边栏联系人列表要可见)",
-        w, h, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT
+        w, h, min_w, min_h
     );
     crate::runtime_log::err(&format!("[roi] ❌ {}", msg));
     // 老板 8/27 02:11+ + 02:13+ + 02:25+ 拍板:
@@ -164,11 +211,11 @@ mod tests {
 
     #[test]
     fn detects_hardcoded_roi() {
-        // 老板机器 1236x916 窗口
+        // 老板机器 1236x916 窗口 (100% DPI → dpi_scale = 1.0)
         // 公式: left=CHAT_LIST_WIDTH(280), top=NAV_BAR_HEIGHT(32), right=w-4,
         //       ibb=h-5, bottom=ibb-138
         let gray = image::GrayImage::new(1236, 916);
-        let roi = detect(&gray, None).expect("1236x916 >= 800x600");
+        let roi = detect(&gray, None, 1.0).expect("1236x916 >= 800x600");
         assert_eq!(roi.left, 280);
         assert_eq!(roi.top, 32);
         assert_eq!(roi.right, 1232); // 1236 - 4 (RIGHT_BORDER_WIDTH)
@@ -176,6 +223,33 @@ mod tests {
         assert_eq!(roi.bottom, 773); // 911 - 138
         assert_eq!(roi.method, "v11_hardcoded");
         assert_eq!(roi.confidence, 1.0);
+        assert_eq!(roi.dpi_scale, 1.0);
+    }
+
+    #[test]
+    fn dpi_125_scales_the_100pct_constants_proportionally() {
+        // v5.8.9 根治回归: 125% 缩放时, 100% DPI 实测常量必须等比放大 ——
+        //   修复前它们恒定不变, 于是 ROI 每条边界都错位 (A36 "坐标越界" 的真根)。
+        // 模拟 125% 下的物理像素窗口: 1236x916 的 1.25 倍
+        let gray = image::GrayImage::new(1545, 1145);
+        let roi = detect(&gray, None, 1.25).expect("125% 下应能算出 ROI");
+        assert_eq!(roi.left, 350, "280 * 1.25 = 350");
+        assert_eq!(roi.top, 40, "32 * 1.25 = 40");
+        assert_eq!(roi.right, 1545 - 5, "右边框 4 * 1.25 = 5");
+        assert_eq!(roi.input_box_bottom_y, 1145 - 6, "下边框 5 * 1.25 = 6.25 → 6");
+        assert_eq!(roi.bottom, roi.input_box_bottom_y - 173, "输入框 138 * 1.25 = 172.5 → 173");
+        assert_eq!(roi.dpi_scale, 1.25);
+    }
+
+    #[test]
+    fn scaled_is_identity_at_96dpi() {
+        // 零回归保证: 96 DPI 下所有常量原值返回 (既有行为一个像素都不变)
+        for v in [0, 1, 4, 5, 15, 32, 60, 70, 138, 190, 280, 285, 600, 800] {
+            assert_eq!(scaled(v, 1.0), v, "96 DPI 下 {} 必须原样返回", v);
+        }
+        assert_eq!(scaled(280, 1.25), 350);
+        assert_eq!(scaled(32, 1.5), 48);
+        assert_eq!(scaled(4, 1.5), 6);
     }
 
     #[test]
@@ -183,7 +257,7 @@ mod tests {
         // ROI 右边界 = 窗宽 - RIGHT_BORDER_WIDTH(4)。
         // 注意: CHAT_TITLE_X_RIGHT_OFFSET(110) 只是标题 OCR 的 X 过滤, 不参与 ROI 计算
         let gray = image::GrayImage::new(1064, 916);
-        let roi = detect(&gray, None).expect("1064x916 >= 800x600");
+        let roi = detect(&gray, None, 1.0).expect("1064x916 >= 800x600");
         assert_eq!(roi.right, 1060); // 1064 - 4
     }
 
@@ -194,7 +268,7 @@ mod tests {
         for (w, h) in [(400, 400), (799, 600), (800, 599), (100, 100)] {
             let gray = image::GrayImage::new(w, h);
             assert!(
-                detect(&gray, None).is_none(),
+                detect(&gray, None, 1.0).is_none(),
                 "expected None for {}x{} (老板 8/27 02:07+: 不要 fallback, 直接报错)",
                 w,
                 h
@@ -206,7 +280,7 @@ mod tests {
     fn accepts_min_window_size() {
         // 800x600 边界应该 OK (>= MIN_WINDOW_WIDTH/HEIGHT)
         let gray = image::GrayImage::new(800, 600);
-        let roi = detect(&gray, None).expect("800x600 >= MIN");
+        let roi = detect(&gray, None, 1.0).expect("800x600 >= MIN");
         assert_eq!(roi.left, 280);
         assert_eq!(roi.right, 796); // 800 - 4
         assert_eq!(roi.input_box_bottom_y, 595); // 600 - 5

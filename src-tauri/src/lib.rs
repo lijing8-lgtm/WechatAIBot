@@ -2380,6 +2380,16 @@ pub fn run() {
                 crate::limits::limits_load();
                 crate::runtime_log::info("[init] 限额状态 loaded");
 
+                // 4.7) v5.8.9 根治"history 表无限增长": 启动后台线程按保留策略裁一次
+                //      (缺省 365 天 / 20 万行; config.json 可覆盖, 都设 0 = 不裁)
+                //      放后台线程: VACUUM 可能耗时, 绝不拖慢启动
+                let _ = std::thread::Builder::new()
+                    .name("history-prune".into())
+                    .spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_secs(20)); // 让启动流程先跑完
+                        crate::history_store::HISTORY.maintenance_prune();
+                    });
+
                 // 5) 联系人画像加载 (v3.1 老板 8/28 拍"完整全部执行并检验")
                 match crate::profile::profiles_load() {
                     Ok(n) => {

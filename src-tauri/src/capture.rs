@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
 };
@@ -20,6 +21,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
 // Win32 constants (老板拍板照搬 alpha9)
 const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(0x00000002);
 const SW_RESTORE: SHOW_WINDOW_CMD = SHOW_WINDOW_CMD(9);
+
+/// 窗口所在显示器的 DPI 缩放系数 (**96 DPI → 1.0**)。
+///
+/// v5.8.9 (根治 ROI 硬编码 100% DPI): roi_detector 的那组常量是老板在 **100% DPI** 上
+///   逐像素实测的绝对值 (左侧 chat list 280 / nav 32 / 右边框 4 / 下边框 5 / 输入框 138)。
+///   而 PrintWindow 抓到的是**物理像素**: 125% 缩放时窗口物理尺寸整体放大 1.25 倍,
+///   常量却还是 100% 的值 → ROI 每条边界都错位 (A36 那次"坐标越界"正是这个根)。
+///   有了这个系数即可按 DPI 等比缩放常量; 96 DPI 下系数恰为 1.0 → **零行为变化**。
+///
+/// 取不到 (老系统 / 无效 hwnd / 无显示器) 一律退化 1.0, 与修复前行为完全一致。
+pub fn dpi_scale_for_window(hwnd: HWND) -> f64 {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        if dpi == 0 {
+            1.0
+        } else {
+            dpi as f64 / 96.0
+        }
+    }
+}
 
 /// 截屏结果 (复用现有 screenshot::ScreenCapture 结构, 便于调用方无侵入切换)
 pub struct WindowCapture {

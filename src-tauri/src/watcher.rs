@@ -477,9 +477,9 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
     //    v5.4.2 老板 8/27 22:33+ R9: 排除 nav bar 文字区 (cy < roi.top+NAV_BAR_TEXT_HEIGHT)
     //    三图实测 nav bar 文字延伸到 y=70, ROI.top=32 但 OCR 拿到 nav_blocks 里 '先生' y=41
     //    extract_peer_latest_line 不再误把 nav bar '李先生' 当聊天消息
-    let chat_left = crate::roi_detector::CHAT_LIST_WIDTH;
-    let nav_text_top = crate::roi_detector::NAV_BAR_HEIGHT; // 32
-    let nav_text_bot = crate::roi_detector::NAV_BAR_TEXT_BOTTOM; // 70
+    let chat_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
+    let nav_text_top = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_HEIGHT); // 32
+    let nav_text_bot = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_TEXT_BOTTOM); // 70
     let mut peer: Vec<(usize, bool)> = Vec::new(); // (block idx, is_own)
     for (i, b) in blocks.iter().enumerate() {
         // A5(老板 9/2 01:25): 排除系统时间戳块 ("01:24"/"昨天 12:34") —
@@ -1000,17 +1000,19 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   叠加 max_side_len=540 (最终 640×384 ≈ 24.6 万像素),
     //   相比旧配置 (673×619 → 768×704 ≈ 54 万像素) **像素减少约 55%**。
     crate::runtime_log::info("[watcher] 步骤4: ocr_run (标题带 + 聊天区下半部分, P8 拍板)");
-    let ocr_top = crate::roi_detector::CHAT_TITLE_Y_TOP; // 15 (v5.4.4 D)
+    let ocr_top = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP); // 15 (v5.4.4 D)
     let roi_w = roi.right - roi.left;
     let full_h = roi.bottom - ocr_top;                    // 619
-    const TITLE_BAND_H: i32 = 60;                         // 标题带 (y 15..75), 覆盖 y∈[15,60]
+    // v5.8.9: 标题带高度同样是 100% DPI 实测值 → 按当前会话 DPI 缩放 (96 DPI 下恒为 60)
+    let title_band_h: i32 = crate::roi_detector::scaled_cur(60);
+    const TITLE_BAND_H: i32 = 60; // 保留原常量供日志文案用
     let split_y = ocr_top + full_h / 2;                   // 下半部分起点 ≈ 324
     let bottom_h = roi.bottom - split_y;                  // ≈ 310
-    let ocr_h = TITLE_BAND_H + bottom_h;                  // ≈ 370
+    let ocr_h = title_band_h + bottom_h;                  // ≈ 370
 
     let mut roi_bgr = Vec::with_capacity((roi_w * ocr_h * 3) as usize);
     // 段1: 标题带 y ∈ [ocr_top, ocr_top + TITLE_BAND_H)
-    for y in ocr_top..(ocr_top + TITLE_BAND_H).min(roi.bottom) {
+    for y in ocr_top..(ocr_top + title_band_h).min(roi.bottom) {
         let row_start = ((y * w + roi.left) * 3) as usize;
         let row_end = row_start + (roi_w * 3) as usize;
         roi_bgr.extend_from_slice(&cap.bgr[row_start..row_end]);
@@ -1023,8 +1025,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     }
     crate::runtime_log::info(&format!(
         "[watcher] 步骤4: ROI 裁图完成 {}x{} = {} bytes (标题带 {} 行 + 下半 {} 行, 跳过中间 {} 行, 相比全区域省 {:.0}%)",
-        roi_w, ocr_h, roi_bgr.len(), TITLE_BAND_H, bottom_h,
-        (split_y - ocr_top - TITLE_BAND_H).max(0),
+        roi_w, ocr_h, roi_bgr.len(), title_band_h, bottom_h,
+        (split_y - ocr_top - title_band_h).max(0),
         (1.0 - ocr_h as f64 / full_h as f64) * 100.0
     ));
     // 老板 8/28 07:12+ E3: 正在识别对方消息 (chat 此刻还未取到, 先空)
@@ -1057,10 +1059,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   拼接图 y ∈ [TITLE_BAND_H, ...) → 原图 y = y - TITLE_BAND_H + split_y (下半部分)
     for b in blocks.iter_mut() {
         b.x += roi.left;
-        b.y = if b.y < TITLE_BAND_H {
+        b.y = if b.y < title_band_h {
             b.y + ocr_top
         } else {
-            b.y - TITLE_BAND_H + split_y
+            b.y - title_band_h + split_y
         };
     }
     // P6 (老板 8/30 13:18 拍板 A): 无文字**不再直接 Err**, 交由步骤5.5 视觉兜底
@@ -1089,14 +1091,14 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   新 v5.4.4: 步骤4 ROI 已上移含完整标题字形 (v5.4.4 D), det/rec 全上下文质量最高
     //     → 直接 filter y∈[15,60) && x∈[w*0.30,w*0.70), 零成本且用最高质量的识别结果
     //   X/Y 裁剪思想完全保留 (v3.1.4 老板拍板 B), 只是从"裁图再OCR"改为"OCR后按区域过滤"
-    let nav_top = crate::roi_detector::CHAT_TITLE_Y_TOP;
-    let nav_bot = crate::roi_detector::CHAT_TITLE_Y_BOTTOM;
+    let nav_top = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP);
+    let nav_bot = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_BOTTOM);
     // v5.29 (老板 8/31 22:11+ 拍板): X 范围改绝对值 (CHAT_TITLE_X_LEFT=285, x_right=w-2)
     //   之前 w*0.30/w*0.70 比例裁剪, 窗口变大后 x_left 也变大 (971→291, 1064→319),
     //   老板实测 1064 窗口 OCR 识别到 '超盒算NB-...' 在 x=291 但被 x_left=319 过滤
     //   → 标题块被错误排除, chat_title='' → pipeline 步骤 0 白名单查不到 → 显示跳过
-    let x_left = crate::roi_detector::CHAT_TITLE_X_LEFT;
-    let x_right = w - crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET;
+    let x_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_LEFT);
+    let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
     let nav_blocks: Vec<OcrLine> = blocks
         .iter()
         .filter(|b| b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right)
@@ -1212,7 +1214,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                         // P0-1 修复: 截图 + 裁图合并成一条可失败链 — 尺寸变了走同一个 Err 降级
                         build_roi_bgr(
                             &c.bgr, c.width, c.height, w as u32, h as u32,
-                            roi.left, roi_w, ocr_top, TITLE_BAND_H, split_y, roi.bottom,
+                            roi.left, roi_w, ocr_top, title_band_h, split_y, roi.bottom,
                         )
                         .map(|roi_bgr| (c, roi_bgr))
                     }) {
@@ -1221,10 +1223,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                                 Ok(mut new_blocks) => {
                                     for b in new_blocks.iter_mut() {
                                         b.x += roi.left;
-                                        b.y = if b.y < TITLE_BAND_H {
+                                        b.y = if b.y < title_band_h {
                                             b.y + ocr_top
                                         } else {
-                                            b.y - TITLE_BAND_H + split_y
+                                            b.y - title_band_h + split_y
                                         };
                                     }
                                     // 诊断日志 (warn 级, release 可见): vy 附近所有块 + 颜色判定 —
@@ -1292,7 +1294,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                             // P0-1 修复: 同 site1 — 尺寸变了落进"截图失败"降级 (本轮 retry 继续)
                             build_roi_bgr(
                                 &c.bgr, c.width, c.height, w as u32, h as u32,
-                                roi.left, roi_w, ocr_top, TITLE_BAND_H, split_y, roi.bottom,
+                                roi.left, roi_w, ocr_top, title_band_h, split_y, roi.bottom,
                             )
                             .map(|roi_bgr| (c, roi_bgr))
                         }) {
@@ -1304,10 +1306,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                                         //   extract 颜色采样与 y 过滤全错位, 靠偏移量小才没显性炸
                                         for b in new_blocks.iter_mut() {
                                             b.x += roi.left;
-                                            b.y = if b.y < TITLE_BAND_H {
+                                            b.y = if b.y < title_band_h {
                                                 b.y + ocr_top
                                             } else {
-                                                b.y - TITLE_BAND_H + split_y
+                                                b.y - title_band_h + split_y
                                             };
                                         }
                                         // 判断是否出现旧 blocks 没有的文字
@@ -1828,7 +1830,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 //   不能半信半疑地继续, 停止合并、保持本轮结果照常回复 (与"重截图失败"同处置)
                 let new_roi_bgr = match build_roi_bgr(
                     &recapped.bgr, recapped.width, recapped.height, w as u32, h as u32,
-                    roi.left, roi_w, ocr_top, TITLE_BAND_H, split_y, roi.bottom,
+                    roi.left, roi_w, ocr_top, title_band_h, split_y, roi.bottom,
                 ) {
                     Ok(v) => v,
                     Err(e) => {
@@ -1842,10 +1844,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     Ok(mut nb) => {
                         for b in nb.iter_mut() {
                             b.x += roi.left;
-                            b.y = if b.y < TITLE_BAND_H {
+                            b.y = if b.y < title_band_h {
                                 b.y + ocr_top
                             } else {
-                                b.y - TITLE_BAND_H + split_y
+                                b.y - title_band_h + split_y
                             };
                         }
                         // 会话锁定校验: 重识别标题, 与本轮锚点不符 (含识别为空) → 前端会话
@@ -2417,10 +2419,10 @@ fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
     //   (实测约 w-110 到 w 区间) 进入 OCR 结果, PaddleOCR 把「×」识别为「目」、「、」识别为「、」,
     //   末尾多字 bug (runtime.log L93 铁证: '家电生态圈10群(465)目、' → 真名 '家电生态圈10群(465)').
     //   CHAT_TITLE_X_RIGHT_OFFSET=110 是这个窗口宽度的容差, 跟 roi_detector 的 nav 区一致
-    let top = crate::roi_detector::CHAT_TITLE_Y_TOP;
-    let bot = crate::roi_detector::CHAT_TITLE_Y_BOTTOM;
-    let x_left = crate::roi_detector::CHAT_TITLE_X_LEFT;
-    let x_right = w - crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET;
+    let top = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP);
+    let bot = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_BOTTOM);
+    let x_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_LEFT);
+    let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
     let mut title_blocks: Vec<&OcrLine> = nav_blocks
         .iter()
         .filter(|b| b.y >= top && b.y < bot && b.x >= x_left && b.x < x_right)
@@ -2898,14 +2900,15 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
         Err(_) => return String::new(),
     };
     let w = cap.width as i32;
-    const BAND_H: i32 = 60; // 标题带高度 (跟 process_one_round 步骤4 的 TITLE_BAND_H 同值: y 15..75)
-    let band_top = crate::roi_detector::CHAT_TITLE_Y_TOP;
-    let band_bot = band_top + BAND_H;
+    // v5.8.9: 60 也是 100% DPI 实测值 → 按当前会话 DPI 缩放 (96 DPI 下恒为 60)
+    let band_h: i32 = crate::roi_detector::scaled_cur(60);
+    let band_top = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP);
+    let band_bot = band_top + band_h;
     let band_w = roi_right - roi_left;
     if band_w <= 0 {
         return String::new();
     }
-    let mut band = Vec::with_capacity((band_w * BAND_H * 3) as usize);
+    let mut band = Vec::with_capacity((band_w * band_h * 3) as usize);
     for y in band_top..band_bot.min(cap.height as i32) {
         let row_start = ((y * w + roi_left) * 3) as usize;
         let row_end = row_start + (band_w * 3) as usize;
@@ -2918,8 +2921,8 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
         Ok(b) => b,
         Err(_) => return String::new(),
     };
-    let x_left = crate::roi_detector::CHAT_TITLE_X_LEFT;
-    let x_right = w - crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET;
+    let x_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_LEFT);
+    let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
     let nav: Vec<OcrLine> = blocks
         .iter()
         .map(|b| OcrLine {
@@ -2931,8 +2934,8 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
             h: b.h,
         })
         .filter(|b| {
-            b.y >= crate::roi_detector::CHAT_TITLE_Y_TOP
-                && b.y < crate::roi_detector::CHAT_TITLE_Y_BOTTOM
+            b.y >= crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP)
+                && b.y < crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_BOTTOM)
                 && b.x >= x_left
                 && b.x < x_right
         })
