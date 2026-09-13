@@ -411,9 +411,8 @@ fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> Strin
     clean
 }
 
-/// 采样气泡背景颜色 (4 角外 3x3, 对标 alpha9 SampleBubbleColor L467-507)
-/// 老板 8/15 13:14+ 截图确认: AI 消息气泡是绿底 (BGR ~155, 230, 165)
-/// 对方消息气泡是灰底 (BGR ~220, 220, 220)
+/// 采样气泡背景颜色 (创始人 8/15 13:14+ 浅色主题截图确认: 自己绿底 BGR ~155,230,165 / 对方灰底 ~220,220,220;
+/// 9/13 21:20 朋友机**深色主题**截图确认: 自己绿底 BGR ~141,210,53 / 对方灰底 ~48,47,47 / 背景 ~31,30,30)
 /// 返回 (is_own, avgR, avgG, avgB, count)
 fn sample_bubble_color(
     bgr: &[u8], w: i32, h: i32,
@@ -423,11 +422,41 @@ fn sample_bubble_color(
         return (false, 0.0, 0.0, 0.0, 0);
     }
 
-    // v5.16 (老板 8/31 18:10+ 拍板 A): 修死循环 bug
-    //   原版: 只在 bbox 4 个角外 3 像素采样 (最多 36 像素) — 易采到白字/背景, 颜色判断不稳定
-    //   runtime.log 实测 (18:08:28): AI 自己绿色气泡 BGR (155,230,165) 在角点采样被判定为灰色,
-    //                                  OCR 把 LLM 自己回复"您好,有什么可以帮您?"当对方消息 → 死循环
-    //   修法: 用整个"气泡区域"采样 (文字 bbox 外扩 6 像素), 跳过白字/黑字像素, 5 条件判断
+    let (ratio, samples, avg_r, avg_g, avg_b) =
+        green_pixel_stats(bgr, w, h, center_x, center_y, text_w, text_h);
+    if samples < 9 {
+        return (false, avg_r, avg_g, avg_b, samples);
+    }
+    (is_own_by_green_ratio(ratio), avg_r, avg_g, avg_b, samples)
+}
+
+/// v5.8.12 (老板 9/13 21:20 朋友机深色主题截图): **与主题无关**的"自己的绿气泡"判据。
+///   单像素"是微信自己的绿" := g - max(r,b) >= 25 && g >= 110  —— 相对判据, 不看绝对亮度。
+///   真像素实测 (两套主题):
+///     浅色  自己 (BGR 155,230,165) 绿占比 1.00 | 对方灰 (220,220,220) 0.00
+///     深色  自己 (BGR 141,210, 53) 绿占比 0.74~0.93 | 对方灰 (48,47,47) 0.00
+///   ⚠ 旧版是**绝对量**判据 (G>180 && R∈[100,220] && G>R+20): 深色主题下自己的绿 R 只有 53 →
+///     必然判 False ⇒ **自己发的消息全被当成对方的** → AI 拿自己的话回自己 / 拿旧问题复读。
+///   ⚠ 旧版还会 "跳过 RGB 全<60" 的像素: 深色主题下气泡与背景本身就暗, 实测 11691 个采样点
+///     被丢掉 11129 个 (只剩 562) → 样本被白字主导, 判据整体失效。现在不再丢弃任何像素。
+fn is_own_by_green_ratio(ratio: f64) -> bool {
+    // 真机两类彻底分离 (自己 ≥0.74 / 对方 =0.00), 取中点 0.50 — 给"字密的长气泡"留足余量
+    ratio >= 0.50
+}
+
+/// 气泡区域内 (文字 bbox 外扩 6px, 步长 2) 的绿色像素占比 + 平均 RGB。
+/// 返回 (ratio, samples, avg_r, avg_g, avg_b); samples < 9 = 区域太小或越界, 结论不可信。
+fn green_pixel_stats(
+    bgr: &[u8], w: i32, h: i32,
+    center_x: i32, center_y: i32, text_w: i32, text_h: i32,
+) -> (f64, i32, f64, f64, f64) {
+    // 尺寸/坐标不合法一律当"不可信"返回, 绝不索引 —— release 是 panic=abort, 越界索引=软件直接消失
+    if w <= 0 || h <= 0 || center_x < 0 || center_y < 0 || center_x >= w || center_y >= h {
+        return (0.0, 0, 0.0, 0.0, 0.0);
+    }
+    if (bgr.len() as i64) < (w as i64) * (h as i64) * 3 {
+        return (0.0, 0, 0.0, 0.0, 0.0);
+    }
     let pad = 6;
     let x1 = (center_x - text_w / 2 - pad).max(0);
     let x2 = (center_x + text_w / 2 + pad).min(w - 1);
@@ -435,13 +464,14 @@ fn sample_bubble_color(
     let y2 = (center_y + text_h / 2 + pad).min(h - 1);
 
     if x2 <= x1 || y2 <= y1 {
-        return (false, 0.0, 0.0, 0.0, 0);
+        return (0.0, 0, 0.0, 0.0, 0.0);
     }
 
     let mut sum_r = 0i64;
     let mut sum_g = 0i64;
     let mut sum_b = 0i64;
-    let mut count = 0i32;
+    let mut samples = 0i32;
+    let mut green = 0i32;
     // 步长 2 像素: 减少计算量, 样本量仍足够 (50x50 区域 625 像素)
     let step = 2i32;
     let mut y = y1;
@@ -452,37 +482,132 @@ fn sample_bubble_color(
             let b = bgr[idx] as i64; // BGR order
             let g = bgr[idx + 1] as i64;
             let r = bgr[idx + 2] as i64;
-            // 跳过"明显是白字"像素 (RGB 都 > 240)
-            if r > 240 && g > 240 && b > 240 { x += step; continue; }
-            // 跳过"明显是黑字"像素 (RGB 都 < 60)
-            if r < 60 && g < 60 && b < 60 { x += step; continue; }
+            samples += 1;
             sum_r += r;
             sum_g += g;
             sum_b += b;
-            count += 1;
+            // 与主题无关的"绿色"判据: 绿通道显著压过红蓝, 且自身够亮
+            if g - r.max(b) >= 25 && g >= 110 {
+                green += 1;
+            }
             x += step;
         }
         y += step;
     }
-    if count < 4 {
-        return (false, 0.0, 0.0, 0.0, 0);
+    if samples == 0 {
+        return (0.0, 0, 0.0, 0.0, 0.0);
     }
-    let avg_r = sum_r as f64 / count as f64;
-    let avg_g = sum_g as f64 / count as f64;
-    let avg_b = sum_b as f64 / count as f64;
-    // v5.16 多条件绿色判断 (5 条都满足才认为是 AI 自己):
-    //   1) G > R + 20         -- 绿比红高 20
-    //   2) G > B + 15         -- 绿比蓝高 15
-    //   3) G > 180            -- 绿绝对值要够绿
-    //   4) R ∈ [100, 220]     -- 红必须在合理范围 (排除黑色/纯白背景)
-    //   5) G - min(R, B) > 25 -- 饱和度 (排除灰底)
-    let min_rb = avg_r.min(avg_b);
-    let is_own = avg_g > avg_r + 20.0
-        && avg_g > avg_b + 15.0
-        && avg_g > 180.0
-        && avg_r > 100.0 && avg_r < 220.0
-        && (avg_g - min_rb) > 25.0;
-    (is_own, avg_r, avg_g, avg_b, count)
+    let n = samples as f64;
+    (green as f64 / n, samples, sum_r as f64 / n, sum_g as f64 / n, sum_b as f64 / n)
+}
+
+/// v5.8.12 (老板 9/13 P0 "AI 分不清对方的消息还是自己的消息"): **位置判据**。
+///   微信里自己发的气泡一律**右对齐**、对方一律**左对齐** —— 这跟主题/配色/微信版本毫无关系,
+///   而颜色判据 (绿底) 依赖气泡底色, 换主题/换微信版本/OCR bbox 偏一点就会失效
+///   (老板 9/13 朋友机就是深色主题: 自己绿底 R 只有 53, 旧颜色判据全判 False)。
+///   实现看"两侧留白"而不是"跨中线": 对方气泡贴聊天区左边 (头像带 ~70px), 自己气泡贴窗口右边;
+///   **超长气泡两侧都贴边**时判不出 → 返回 None, 交给主题无关的颜色判据兜底。
+///   真图实测 (老板朋友机 1344 宽截图): 3 条自己的气泡右边缘 1323~1329 (留白 15~21px),
+///                                    2 条对方的气泡左边缘都是 85px —— 两类彻底分离。
+///   返回: Some(true)=明显贴右(自己) / Some(false)=明显贴左(对方) / None=判不出
+pub fn bubble_side_is_own(b: &OcrLine, w: i32, chat_left: i32) -> Option<bool> {
+    let cw = (w - chat_left).max(1);
+    // 块本身就在聊天区左边之外 (左侧会话列表/导航栏里的块) → 位置判据不适用, 交给颜色判据。
+    //   不这么拦的话 x<chat_left 会让 left_inset 变负数, 被当成"贴左边" → 一律判对方。
+    if b.x < chat_left {
+        return None;
+    }
+    let dpi = crate::roi_detector::current_dpi_scale();
+    // 头像带 = 头像 40px + 面板边距/气泡间距 ~30px (100% DPI), 随 DPI 缩放;
+    // 再夹到聊天区宽的 1/4 以内 — 防止窄窗口下"两侧都算贴边"把对方判成自己
+    let band = ((110.0 * dpi).round() as i32).min(cw / 4).max(24);
+    // "另一侧必须够远"的门槛: 相对 (聊天区 25%) 与绝对 (头像带) 取大 — 小窗口下也成立
+    let far = ((cw as f64 * 0.25) as i32).max(band);
+    let left_inset = b.x - chat_left; // 距聊天区左边
+    let right_inset = w - (b.x + b.w); // 距窗口右边
+    if left_inset < band && right_inset > far {
+        return Some(false); // 贴左 = 对方
+    }
+    if right_inset < band && left_inset > far {
+        return Some(true); // 贴右 = 自己
+    }
+    None
+}
+
+/// v5.8.12: 一条气泡的归属判定结果 (带证据 — 关键分支要能一行日志钉死)
+pub struct BubbleOwn {
+    pub is_own: bool,
+    /// true = 由**位置**判出 (主题无关, 可信度最高)
+    pub by_position: bool,
+    /// 绿像素占比 (位置判不出时才参与决策)
+    pub green_ratio: f64,
+    pub samples: i32,
+}
+
+/// v5.8.12: 综合判定某一条气泡是不是"我们自己发的"(唯一入口, 全仓库共用)。
+///   顺序: ①位置明确 → 位置说了算 (浅色/深色主题一致, 主判据)
+///         ②位置判不出 (超长气泡) → 用主题无关的绿色占比
+pub fn judge_bubble_own(b: &OcrLine, bgr: &[u8], w: i32, h: i32, chat_left: i32) -> BubbleOwn {
+    let (ratio, samples, _, _, _) =
+        green_pixel_stats(bgr, w, h, b.x + b.w / 2, b.y + b.h / 2, b.w, b.h);
+    let color_own = samples >= 9 && is_own_by_green_ratio(ratio);
+    match bubble_side_is_own(b, w, chat_left) {
+        Some(side) => BubbleOwn { is_own: side, by_position: true, green_ratio: ratio, samples },
+        None => BubbleOwn { is_own: color_own, by_position: false, green_ratio: ratio, samples },
+    }
+}
+
+/// v5.8.12: 综合判定某一条气泡是不是"我们自己发的"。
+pub fn bubble_is_own(b: &OcrLine, bgr: &[u8], w: i32, h: i32, chat_left: i32) -> bool {
+    judge_bubble_own(b, bgr, w, h, chat_left).is_own
+}
+
+/// v5.8.12: 只看单条块的调用点 (语音转写链) 用这个 —— 内部取 chat_left, 统一走同一套判据。
+///   旧版这些点各自直接调 sample_bubble_color 用绝对量颜色判据 → 深色主题下整条语音链失明。
+pub fn block_is_own(b: &OcrLine, bgr: &[u8], w: i32, h: i32) -> bool {
+    let chat_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
+    bubble_is_own(b, bgr, w, h, chat_left)
+}
+
+/// v5.8.12 (P0 根治): 画面**最下面那一条**聊天消息是不是我们自己发的?
+///   true = 我们已经回过话了 → 没有新的客户消息要回 → 本轮应当跳过。
+///   为什么这条是根治: 我方气泡一发出来画面就变了, 帧哈希闸(单飞闸)必然失效 → 本轮重跑,
+///   于是 peer_latest 还是那条旧问题 → LLM 又把同一句答一遍 (客户看到"复读机")。
+///   它也覆盖"最下面是旧问题、我们的答复在它下面"的布局 (那时最下面那条正是我方气泡)。
+pub fn newest_bubble_is_own(
+    blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, chat_left: i32, roi_bottom: i32,
+) -> bool {
+    let nav_top = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_TEXT_BOTTOM);
+    let mut bottom: Option<&OcrLine> = None;
+    for b in blocks.iter() {
+        if is_timestamp_text(&b.text) || b.text.trim().is_empty() {
+            continue;
+        }
+        let cx = b.x + b.w / 2;
+        let cy = b.y + b.h / 2;
+        if cx < chat_left || cy < nav_top || cy >= roi_bottom {
+            continue;
+        }
+        if bottom.map_or(true, |p| b.y > p.y) {
+            bottom = Some(b);
+        }
+    }
+    match bottom {
+        Some(b) => {
+            let v = judge_bubble_own(b, bgr, w, h, chat_left);
+            // 关键分支一律 WARN (release 下 info 是 no-op): 判错就是"该回不回"或"复读"两类 P0
+            if v.is_own {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 最新一条归属判定: 自己 by_position={} green_ratio={:.3} n={} text='{}'",
+                    v.by_position, v.green_ratio, v.samples, b.text.trim()
+                ));
+            }
+            // 闸门从严: 位置明确, 或颜色非常确定 (真机两类 0.74+ / 0.00, 取 0.50 中点) ——
+            //   ⚠ 误判成"自己"= 客户消息没人回, 所以颜色证据不足时不跳过本轮 (宁可多答一次)
+            v.is_own && (v.by_position || v.green_ratio >= 0.50)
+        }
+        None => false,
+    }
 }
 
 /// A5(老板 9/2 01:25 反馈"图片未识别/答非所问"): 识别微信系统时间戳文本
@@ -542,7 +667,8 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
         if cy >= roi_bottom {
             continue; // input box 区 (y >= roi.bottom, 老板 8/27 21:00+ P0 拍板)
         }
-        let (is_own, _, _, _, _) = sample_bubble_color(bgr, w, h, cx, cy, b.w, b.h);
+        // v5.8.12: 位置 + 颜色综合判定 (位置明确时位置说了算; 跨中线才看颜色)
+        let is_own = bubble_is_own(b, bgr, w, h, chat_left);
         peer.push((i, is_own));
     }
 
@@ -627,10 +753,8 @@ fn find_expanded_transcription(
         if bt.chars().count() < 4 || b.y < vy - 12 || b.y > vy + 56 {
             continue;
         }
-        let cx = b.x + b.w / 2;
-        let cy = b.y + b.h / 2;
-        let (is_own, _, _, _, _) = sample_bubble_color(bgr, w, h, cx, cy, b.w, b.h);
-        if is_own {
+        // v5.8.12: 旧版这里直接用绝对量颜色判据 → 深色主题下自己气泡被判成对方 (判据失效)
+        if block_is_own(b, bgr, w, h) {
             continue;
         }
         if already_done.iter().any(|p| {
@@ -684,10 +808,8 @@ fn find_transcription_near_voice(
             if is_voice_duration_marker(t) || is_timestamp_like(t) {
                 return false;
             }
-            let (is_own, _, _, _, _) = sample_bubble_color(
-                bgr, w, h, b.x + b.w / 2, b.y + b.h / 2, b.w, b.h,
-            );
-            !is_own
+            // v5.8.12: 统一走"位置 + 主题无关颜色"综合判据 (旧版绝对量颜色判据在深色主题下失效)
+            !block_is_own(b, bgr, w, h)
         })
         .collect();
     if cand.is_empty() {
@@ -1238,10 +1360,9 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     {
                         return false;
                     }
-                    let (is_own, _, _, _, _) = sample_bubble_color(
-                        &cap.bgr, w, h, b.x + b.w / 2, b.y + b.h / 2, b.w, b.h,
-                    );
-                    if is_own {
+                    // v5.8.12: 统一走"位置 + 主题无关颜色"综合判据
+                    //   (旧版这里直接用绝对量颜色判据 → 深色主题下自己气泡被判成对方)
+                    if block_is_own(b, &cap.bgr, w, h) {
                         return false;
                     }
                     already_done.iter().any(|p| {
@@ -1458,11 +1579,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                             let best = pool.iter()
                                 .filter(|bb| {
                                     if let Some(c) = &last_new_cap {
-                                        let (own, _, _, _, _) = sample_bubble_color(
-                                            &c.bgr, w, h,
-                                            bb.x + bb.w / 2, bb.y + bb.h / 2, bb.w, bb.h,
-                                        );
-                                        !own
+                                        // v5.8.12: 统一走"位置 + 主题无关颜色"综合判据
+                                        !block_is_own(bb, &c.bgr, w, h)
                                     } else {
                                         true
                                     }
@@ -1512,7 +1630,20 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         crate::runtime_log::info("[watcher] 步骤4.5: 无 voice icon 模板, 跳过");
     }
 
-    // 5) 提取"对方最新一条" (颜色判断 v3.1)
+    // v5.8.12 (老板 9/13 P0 "AI 分不清对方的消息还是自己的消息"): 先判"最新一条是谁发的"。
+    //   最下面一条如果是**我们自己发的**, 说明已经回过话了 —— 本轮没有任何新客户消息要回, 必须跳过。
+    //   不判这一条的话: 我方气泡一画出来画面就变了 → 帧哈希闸(单飞闸)下一轮必然失效 → 本轮重跑,
+    //   peer_latest 取到的还是那条**旧问题** → LLM 又答一遍 → 客户看到"复读机"
+    //   (真机日志铁证 21:06:37 与 21:06:44 连着两轮生成同一句 '高二 [咖啡]')。
+    let chat_left_for_side = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
+    if newest_bubble_is_own(&blocks, &cap.bgr, w, h, chat_left_for_side, roi.bottom) {
+        crate::runtime_log::warn(
+            "[watcher] 步骤5 P0 修复: 画面最下面一条是**我们自己发的** → 没有新客户消息要回, 跳过本轮 (防复读)",
+        );
+        return Err("最新一条是自己发的 (无新客户消息), 跳过".to_string());
+    }
+
+    // 5) 提取"对方最新一条" (颜色判断 v3.1 + v5.8.12 位置判据)
     crate::runtime_log::info("[watcher] 步骤5: extract_peer_latest_line");
     let mut peer_latest = extract_peer_latest_line(&blocks, &cap.bgr, w, h, roi.bottom);
     // v5.7.9 (老板 9/12 02:08 实测): 修一失效根因 — extract 对时长标记返回的是**占位串**,
@@ -3748,6 +3879,180 @@ mod tests {
         }
         let (is_own, _, _, _, _) = sample_bubble_color(&bgr, w, h, 25, 25, 20, 10);
         assert!(!is_own);
+    }
+
+    // ==================== v5.8.12: 归属判据 (浅色/深色主题) 真像素 fixture ====================
+    // 全部数值取自真机截图测得的像素 (不是合成色块):
+    //   浅色主题 (老板机): 自己绿 BGR(155,230,165) / 对方灰 BGR(220,220,220) / 背景白 (255,255,255)
+    //   深色主题 (老板朋友机 9/13 21:20 截图): 自己绿 BGR(138,206,52) / 对方灰 BGR(48,47,47) / 背景 BGR(31,30,30)
+
+    /// 造一张 w x h 的画布, 用给定 BGR 填 [x1,x2)x[y1,y2) 区域
+    fn canvas(w: i32, h: i32, bg: (u8, u8, u8)) -> Vec<u8> {
+        let mut v = vec![0u8; (w * h * 3) as usize];
+        for i in 0..(w * h) as usize {
+            v[i * 3] = bg.0;
+            v[i * 3 + 1] = bg.1;
+            v[i * 3 + 2] = bg.2;
+        }
+        v
+    }
+    fn fill(bgr: &mut [u8], w: i32, x1: i32, y1: i32, x2: i32, y2: i32, c: (u8, u8, u8)) {
+        for y in y1..y2 {
+            for x in x1..x2 {
+                let i = (y * w + x) as usize * 3;
+                bgr[i] = c.0;
+                bgr[i + 1] = c.1;
+                bgr[i + 2] = c.2;
+            }
+        }
+    }
+
+    /// 深色主题下自己的绿气泡必须判成"自己" —— 老板 9/13 P0 (朋友机深色主题) 的回归测试。
+    ///   旧判据 (G>180 && R∈[100,220]) 在深色主题下 R=52 必然判 False → 这次修的就是它。
+    #[test]
+    fn dark_theme_own_green_bubble_is_own() {
+        let w = 200;
+        let h = 60;
+        let mut bgr = canvas(w, h, (31, 30, 30)); // 深色背景
+        fill(&mut bgr, w, 0, 0, w, h, (138, 206, 52)); // 自己绿 (BGR)
+        // 中心 (100,30), 文字 bbox 80x20
+        let (old_rule_own, ar, ag, ab, n) = sample_bubble_color(&bgr, w, h, 100, 30, 80, 20);
+        assert!(n > 100, "样本数应足够: {}", n);
+        assert!(ag > 100.0, "深色主题绿气泡 G={} 应 > 100, RGB=({},{},{})", ag, ar, ag, ab);
+        assert!(old_rule_own, "深色主题自己的绿气泡必须判成自己 (旧绝对量判据会判 False)");
+    }
+
+    /// 深色主题下对方的灰气泡 / 深色背景都必须判成"不是自己" (否则客户消息会被当成自己发的丢掉)
+    #[test]
+    fn dark_theme_peer_gray_and_bg_are_not_own() {
+        let w = 200;
+        let h = 60;
+        let mut peer = canvas(w, h, (31, 30, 30));
+        fill(&mut peer, w, 0, 0, w, h, (48, 47, 47)); // 对方灰 (BGR)
+        let (own_peer, _, _, _, _) = sample_bubble_color(&peer, w, h, 100, 30, 80, 20);
+        assert!(!own_peer, "深色主题对方灰气泡不能判成自己");
+
+        let bg = canvas(w, h, (31, 30, 30));
+        let (own_bg, _, _, _, _) = sample_bubble_color(&bg, w, h, 100, 30, 80, 20);
+        assert!(!own_bg, "深色背景不能判成自己");
+    }
+
+    /// 浅色主题回归 (老板机): 绿=自己 / 灰=对方 / 白背景=不是自己
+    #[test]
+    fn light_theme_green_own_gray_peer() {
+        let w = 200;
+        let h = 60;
+        let mut own = canvas(w, h, (255, 255, 255));
+        fill(&mut own, w, 0, 0, w, h, (155, 230, 165));
+        assert!(sample_bubble_color(&own, w, h, 100, 30, 80, 20).0, "浅色主题绿=自己");
+
+        let mut peer = canvas(w, h, (255, 255, 255));
+        fill(&mut peer, w, 0, 0, w, h, (220, 220, 220));
+        assert!(!sample_bubble_color(&peer, w, h, 100, 30, 80, 20).0, "浅色主题灰=对方");
+
+        let bg = canvas(w, h, (255, 255, 255));
+        assert!(!sample_bubble_color(&bg, w, h, 100, 30, 80, 20).0, "白背景不是自己");
+    }
+
+    /// 字密的长气泡 (文字像素占 35%) 仍要判成自己 —— 守住绿色占比阈值 0.50 的余量
+    #[test]
+    fn own_green_survives_dense_text_pixels() {
+        let w = 200;
+        let h = 60;
+        let mut bgr = canvas(w, h, (138, 206, 52));
+        // 在文字 bbox 内画 35% 的"白字"像素 (每 3 个像素取 1 个)
+        let mut painted = 0;
+        for y in 22..38 {
+            for x in 62..138 {
+                if (x + y) % 3 == 0 {
+                    let i = (y * w + x) as usize * 3;
+                    bgr[i] = 255;
+                    bgr[i + 1] = 255;
+                    bgr[i + 2] = 255;
+                    painted += 1;
+                }
+            }
+        }
+        assert!(painted > 150, "要真画上足够的字像素: {}", painted);
+        let (ratio, n, _, _, _) = green_pixel_stats(&bgr, w, h, 100, 30, 80, 20);
+        assert!(n > 100);
+        assert!(ratio >= 0.55, "字密时要留余量, 实测占比 {} 应 ≥ 0.55", ratio);
+        assert!(sample_bubble_color(&bgr, w, h, 100, 30, 80, 20).0);
+    }
+
+    /// 位置判据与主题无关: 贴右的**灰色**块判自己, 贴左的**绿色**块判对方 (位置说了算)
+    #[test]
+    fn position_beats_color() {
+        let w = 1400;
+        let h = 400;
+        let chat_left = 280;
+        // 贴右 (自己的位置), 但像素是深色主题的对方灰 → 仍判自己
+        let b_own = line("x", 1100, 300, 250, 20);
+        assert_eq!(bubble_side_is_own(&b_own, w, chat_left), Some(true));
+        // 贴左 (对方的位置), 但像素是自己绿 → 仍判对方
+        let b_peer = line("x", 350, 300, 400, 20);
+        assert_eq!(bubble_side_is_own(&b_peer, w, chat_left), Some(false));
+        // 超长气泡两侧都贴边 → 判不出, 交给颜色 (真机: 我方长消息也能占满整行)
+        let b_long = line("x", 360, 300, 1000, 20);
+        assert_eq!(bubble_side_is_own(&b_long, w, chat_left), None);
+    }
+
+    /// 超长气泡 (位置判不出) 靠主题无关的颜色判据兜底 —— 深色/浅色都要对
+    #[test]
+    fn long_bubble_falls_back_to_color() {
+        let w = 1400;
+        let h = 400;
+        let chat_left = 280;
+        let b = line("x", 360, 300, 1000, 20); // 整行气泡
+        let mut dark_own = canvas(w, h, (31, 30, 30));
+        fill(&mut dark_own, w, 360, 290, 1360, 330, (138, 206, 52));
+        assert!(bubble_is_own(&b, &dark_own, w, h, chat_left), "深色主题超长自己气泡");
+        let mut dark_peer = canvas(w, h, (31, 30, 30));
+        fill(&mut dark_peer, w, 360, 290, 1360, 330, (48, 47, 47));
+        assert!(!bubble_is_own(&b, &dark_peer, w, h, chat_left), "深色主题超长对方气泡");
+        let mut light_own = canvas(w, h, (255, 255, 255));
+        fill(&mut light_own, w, 360, 290, 1360, 330, (155, 230, 165));
+        assert!(bubble_is_own(&b, &light_own, w, h, chat_left), "浅色主题超长自己气泡");
+        let mut light_peer = canvas(w, h, (255, 255, 255));
+        fill(&mut light_peer, w, 360, 290, 1360, 330, (220, 220, 220));
+        assert!(!bubble_is_own(&b, &light_peer, w, h, chat_left), "浅色主题超长对方气泡");
+    }
+
+    /// 防复读闸门: 最下面一条是自己发的 → 跳过本轮; 最下面一条是对方的 → 必须照常回
+    #[test]
+    fn newest_bubble_gate_detects_own_and_peer() {
+        let w = 1400;
+        let h = 900;
+        let chat_left = 280;
+        let roi_bottom = 760; // 输入框上沿
+        let mut bgr = canvas(w, h, (31, 30, 30));
+        // 对方一条 (左, y=200) + 自己一条 (右, y=500, 深色主题绿)
+        fill(&mut bgr, w, 340, 190, 700, 230, (48, 47, 47));
+        fill(&mut bgr, w, 1050, 490, 1350, 530, (138, 206, 52));
+        let blocks = vec![
+            line("客户的问题", 350, 195, 300, 20),
+            line("我们的回复", 1100, 495, 240, 20),
+        ];
+        assert!(
+            newest_bubble_is_own(&blocks, &bgr, w, h, chat_left, roi_bottom),
+            "最下面一条是自己发的 → 闸门应当跳过本轮 (防复读)"
+        );
+        // 去掉自己那条 → 最下面是客户消息 → 不能跳过
+        let only_peer = vec![line("客户的问题", 350, 195, 300, 20)];
+        assert!(
+            !newest_bubble_is_own(&only_peer, &bgr, w, h, chat_left, roi_bottom),
+            "最下面一条是客户的 → 必须照常回复"
+        );
+    }
+
+    /// 采样区越界/缓冲区不合法绝不能 panic (release 是 panic=abort → 越界索引=软件直接消失)
+    #[test]
+    fn green_pixel_stats_is_bounds_safe() {
+        let bgr = vec![0u8; 100];
+        assert_eq!(green_pixel_stats(&bgr, 0, 0, 0, 0, 10, 10).1, 0);
+        assert_eq!(green_pixel_stats(&bgr, 1000, 1000, 5, 5, 10, 10).1, 0);
+        assert_eq!(green_pixel_stats(&bgr, 10, 10, -5, -5, 10, 10).1, 0);
+        assert_eq!(green_pixel_stats(&bgr, 10, 10, 99, 99, 10, 10).1, 0);
     }
 
     #[test]
