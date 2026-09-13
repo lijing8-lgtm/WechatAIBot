@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-09-13 CSDN 第 2 篇发布成功 ✅（首次用内置浏览器，BitBrowser 弃用）
+
+- **老板拍板：以后站外发布一律用内置浏览器（ZCode browser-use），BitBrowser 弃用不再找**
+- 文章：「给微信个人号做 7×24 AI 客服：上线后暴露的 5 个工程问题与解法」（36 字标题 / 2014 字正文，复盘体覆盖 5.8.7~5.8.12 真实功能）
+- **公开 URL：`https://blog.csdn.net/jingli9/article/details/165245314`**
+- 发布复核（内置浏览器实读公开页）：H1 标题 ✓ / 正文含官网外链 dingdang.asia/microai/ ✓ / 账号 jingli9 ✓ / 原创 + 标签(人工智能/微信/算法) + 摘要已填 + 全部可见
+- 登录方式：CSDN 微信扫码（老板人肉扫一次，登录态留在内置浏览器）
+- ⚠内置浏览器发布管线要点（复用）：editor.csdn.net/md/ 的标题框是**隐藏 React 代理输入**（locator click 会超时），用 `cua.click 坐标 → Ctrl+A → cua.type` 键入；正文同理（点击编辑区→Ctrl+A→Delete→分 400 字块 cua.type）；`playwright.evaluate` 返回值恒为空对象（只能执行不能读回），验证一律走 domSnapshot/截图；标题字数在顶栏 N/100 计数器可读
+- 头条 1 篇 + 知乎 3 篇审核状态复查：旧登录态随 BitBrowser 丢失，**如需复查需老板各扫一次码**（creator.douyin.com / zhihu.com），待老板发话
+
+---
+
 ## 2026-09-13 CSDN 第 2 篇成稿（批次C 补充，发布待 BitBrowser）
 
 - 老板令「根据我们最新的版本和功能，写一篇CSDN」→ 成稿 `D:\workbuddy\2026-07-28-20-35-17\seo-backlinks\2026-08-23\微客AI助手\07-csdn-上线后暴露的5个工程问题.md`
