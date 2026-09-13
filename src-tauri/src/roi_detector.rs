@@ -286,4 +286,73 @@ mod tests {
         assert_eq!(roi.input_box_bottom_y, 595); // 600 - 5
         assert_eq!(roi.bottom, 457); // 595 - 138
     }
+
+    // ===== v5.8.13 收尾: 非 100% DPI 离线验证补全 (125%/150%/200% = 120/144/192 DPI) =====
+    //   v5.8.9 只带了 1.25 一档的等比单测; 150%/200% 此前标注"未真机验过"。
+    //   这里用合成物理像素窗口把三档钉死; 真机手测清单见 docs/DPI-真机手测清单-20260914.md。
+    // ⚠ detect() 会写进程级"当前会话 DPI"全局 (生产=单 watcher 线程, 语义成立);
+    //   测试套件必须串行运行 (run-tests.ps1 已固定 --test-threads=1), 否则并行的
+    //   watcher 测试会被 1.5/2.0 全局污染 (9/14 夜实测 8 个测试因此翻红)。
+    //   每个测试收尾恢复 1.0, 兜底保护后续新增测试。
+
+    #[test]
+    fn dpi_150_and_200_scale_constants_proportionally() {
+        // 模拟 150%: 1236x916 的 1.5 倍物理像素
+        let gray = image::GrayImage::new(1854, 1374);
+        let roi = detect(&gray, None, 1.5).expect("150% 下应能算出 ROI");
+        assert_eq!(roi.left, 420, "280 * 1.5 = 420");
+        assert_eq!(roi.top, 48, "32 * 1.5 = 48");
+        assert_eq!(roi.right, 1854 - 6, "右边框 4 * 1.5 = 6");
+        assert_eq!(roi.input_box_bottom_y, 1374 - 8, "下边框 5 * 1.5 = 7.5 → round 8");
+        assert_eq!(roi.bottom, roi.input_box_bottom_y - 207, "输入框 138 * 1.5 = 207");
+        assert_eq!(roi.dpi_scale, 1.5);
+
+        // 模拟 200% (192 DPI): 2 倍物理像素
+        let gray = image::GrayImage::new(2472, 1832);
+        let roi = detect(&gray, None, 2.0).expect("200% 下应能算出 ROI");
+        assert_eq!(roi.left, 560, "280 * 2 = 560");
+        assert_eq!(roi.top, 64, "32 * 2 = 64");
+        assert_eq!(roi.right, 2472 - 8, "4 * 2 = 8");
+        assert_eq!(roi.input_box_bottom_y, 1832 - 10, "5 * 2 = 10");
+        assert_eq!(roi.bottom, roi.input_box_bottom_y - 276, "138 * 2 = 276");
+        assert_eq!(roi.dpi_scale, 2.0);
+        set_current_dpi_scale(1.0); // 收尾恢复, 防全局 DPI 泄漏给后续测试
+    }
+
+    #[test]
+    fn roi_edges_monotonic_and_in_bounds_across_dpi() {
+        // 同一 100% 布局在 1.0/1.25/1.5/2.0 的物理像素窗口下:
+        //   ROI 每条边随 DPI 单调不减, 且全部落在图像界内 (越界 = 下游切片越界 abort 的入口)
+        let base = (1236i32, 916i32);
+        let mut prev = (0i32, 0i32, 0i32, 0i32);
+        for s in [1.0f64, 1.25, 1.5, 2.0] {
+            let w = (base.0 as f64 * s).round() as u32;
+            let h = (base.1 as f64 * s).round() as u32;
+            let gray = image::GrayImage::new(w, h);
+            let roi = detect(&gray, None, s).expect("窗口尺寸随 DPI 等比放大, 应始终过最小门槛");
+            assert!(roi.left >= 0 && roi.top >= 0, "{}%: 左/上边界非负", s * 100.0);
+            assert!(
+                roi.right <= w as i32 && roi.bottom <= h as i32 && roi.input_box_bottom_y <= h as i32,
+                "{}%: ROI 越界 right={} bottom={} ibb={} 图像 {}x{}",
+                s * 100.0, roi.right, roi.bottom, roi.input_box_bottom_y, w, h
+            );
+            assert!(
+                roi.left >= prev.0 && roi.top >= prev.1 && roi.right >= prev.2 && roi.bottom >= prev.3,
+                "{}%: ROI 边界必须随 DPI 单调不减", s * 100.0
+            );
+            prev = (roi.left, roi.top, roi.right, roi.bottom);
+        }
+        set_current_dpi_scale(1.0); // 收尾恢复, 防全局 DPI 泄漏给后续测试
+    }
+
+    #[test]
+    fn min_window_gate_scales_with_dpi_150() {
+        // 150% 下最小门槛 = 1200x900 (800*1.5 / 600*1.5)。
+        //   1199 差 1px 必须拒绝 —— 不能沿用 100% 的 800 门槛 (否则小物理窗被误判够大)
+        let gray = image::GrayImage::new(1199, 900);
+        assert!(detect(&gray, None, 1.5).is_none(), "1199 宽 < 150% 门槛 1200, 应拒绝");
+        let gray = image::GrayImage::new(1200, 900);
+        assert!(detect(&gray, None, 1.5).is_some(), "1200x900 恰好达到 150% 门槛, 应通过");
+        set_current_dpi_scale(1.0); // 收尾恢复, 防全局 DPI 泄漏给后续测试
+    }
 }

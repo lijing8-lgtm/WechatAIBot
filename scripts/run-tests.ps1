@@ -1,4 +1,4 @@
-# 一键回归: 单元测试 (P0-2 第一步) — 微客AI助手 v5.6.1
+﻿# 一键回归: 单元测试 (P0-2 第一步) — 微客AI助手 v5.6.1
 # 用法: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1
 # 产出: tests\last-run\cargo-test-<时间戳>.log (运行输出存档)
 #
@@ -28,7 +28,11 @@ $env:WEIKEAI_TEST_MANIFEST = "1"
 
 Set-Location (Join-Path $repo "src-tauri")
 Write-Host "== cargo test --release --lib (log: $log)"
-cmd /c "cargo test --release --lib > `"$log`" 2>&1"
+# --test-threads=1 (v5.8.13): suite depends on process-global state (session DPI scale
+#   CURRENT_DPI_SCALE). In parallel runs, roi_detector DPI tests leave the global at
+#   1.5/2.0 and poison watcher tests whose fixtures assume 1.0 (8 red tests, 9/14 night).
+#   Serial is the correct semantics here; production has a single watcher thread anyway.
+cmd /c "cargo test --release --lib -- --test-threads=1 > `"$log`" 2>&1"
 $code = $LASTEXITCODE
 Get-Content $log -Tail 12
 
