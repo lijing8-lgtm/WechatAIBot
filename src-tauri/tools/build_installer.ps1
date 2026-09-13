@@ -37,10 +37,25 @@ $ExeFile = Join-Path $ReleaseDir 'wechat-ai-bot.exe'
 # v5.5.2 (9/5 老板新令): 加入输入辅助 DLL (打字通道优化, 防微信检测风险)
 #   - WechatAIBot.IME.dll + WechatAIBotIme64.dll — clipboard 兜底的高频调用会被微信后台识别为
 #     "程序输入", 这条通道走模拟键盘事件, 跟真人在微信打字模型一致 → 检测不到
-$WebView2Dll = Join-Path $ReleaseDir 'WebView2Loader.dll'
-$ImeStagingDir = Join-Path $ToolsDir 'ime'
+# v5.8.10 (切回自写 nsi 时修): 这两个 DLL 的权威位置是 src-tauri\ime\ (tauri.conf 的 bundle.resources
+#   也指向那里); tools\ime\ 里那份是 9/5 的旧版 (64 位 190464 字节 vs 现在的 218112) ——
+#   按旧脚本打包会把 IME DLL **降级**, 所以这里改指 src-tauri\ime。
+$ImeStagingDir = Join-Path $SrcTauri 'ime'
 $Ime32Dll = Join-Path $ImeStagingDir 'WechatAIBot.IME.dll'
 $Ime64Dll = Join-Path $ImeStagingDir 'WechatAIBotIme64.dll'
+# WebView2Loader.dll 改为**可选**: Tauri v2 静态链接 WebView2, 当前装机位没有这个文件也运行正常。
+#   有就带上 (兼容老环境), 没有就从 webview2-com-sys 的构建产物取, 再没有就跳过 (nsi 侧 /nonfatal)。
+$WebView2Dll = Join-Path $ReleaseDir 'WebView2Loader.dll'
+if (-not (Test-Path $WebView2Dll)) {
+  $cand = Get-ChildItem (Join-Path $ReleaseDir 'build') -Recurse -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+  if ($cand) {
+    $WebView2Dll = $cand.FullName
+    Write-Host ('[1/4] WebView2Loader.dll 取自构建产物: ' + $WebView2Dll)
+  } else {
+    Write-Host '[1/4] WebView2Loader.dll 缺失 -> 不打包它 (应用不依赖它, 见注释)'
+  }
+}
 
 if (-not (Test-Path $ExeFile)) {
   throw ('EXE not found: ' + $ExeFile + ' - run cargo build --release first')
@@ -76,7 +91,7 @@ if (Test-Path $StagingDir) {
 New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 
 Copy-Item $ExeFile $StagingDir
-Copy-Item $WebView2Dll $StagingDir
+if (Test-Path $WebView2Dll) { Copy-Item $WebView2Dll $StagingDir } else { Write-Host '[stage] 跳过 WebView2Loader.dll (不存在)' }
 Copy-Item $Ime32Dll $StagingDir
 Copy-Item $Ime64Dll $StagingDir
 

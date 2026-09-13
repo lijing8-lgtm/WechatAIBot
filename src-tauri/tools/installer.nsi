@@ -77,7 +77,9 @@ Section "${APP_NAME} (必须)" SecMain
   ; v5.5.1: onnxruntime*.dll 剔除 — paddle-ocr-rs 静态链接 ONNX
   ; v5.5.2 (9/5): 输入辅助 DLL 加回 — 老板指令"防检测风险", clipboard 兜底改键盘通道; 用户看不见的零文档零菜单
   File "${STAGING_DIR}\${APP_EXE}"
-  File "${STAGING_DIR}\WebView2Loader.dll"
+  ; v5.8.10: 用 /nonfatal —— Tauri v2 静态链接 WebView2, 这个文件现在可能不存在,
+  ;   缺了就跳过 (当前装机位本来也没有它, 应用照常运行), 不能因此让打包失败。
+  File /nonfatal "${STAGING_DIR}\WebView2Loader.dll"
   ; === v5.38.8 (老板 9/10 装机实测): IME DLL 被 TSF 加载进一堆进程, 装包必被占用 ===
   ;   实测占用者: explorer / chrome / msedgewebview2(ZCode 的 WebView) / QQBrowser / Weixin
   ;   / WeChatAppEx / Widgets —— 只要机器在用, 这个 DLL 就锁着, NSIS 默认会弹

@@ -62,7 +62,10 @@ pub struct WatcherState {
     /// v5.8.3 (老板 9/12 "发信息了没回复" 复盘): 上次**真的回复那一刻**的消息区画面哈希 (按窗口)。
     ///   画面逐字节没变 = 没有新消息 → 直接跳过 (不烧 OCR 也不重复回答);
     ///   与"按客户文字去重"相比, 这条不会吞掉内容相同但确实是新发来的消息。
-    last_replied_frame: Mutex<std::collections::HashMap<i64, (String, std::time::Instant)>>,
+    // v5.8.10 单飞闸: 每个窗口记"最近处理过的那几帧画面" (发前 + 发后), 任一命中即视为
+    //   "这条消息已经回过了" → 跳过本轮。旧实现只存一帧且是发前帧 → 我们自己发的气泡一出现
+    //   哈希就对不上, 同一条消息被反复处理 (客户收到重复回复的根因之一)。
+    last_replied_frame: Mutex<std::collections::HashMap<i64, Vec<(String, std::time::Instant)>>>,
 }
 
 /// v5.8.1: 单个微信窗口的"已回复客户消息"账本
@@ -1075,19 +1078,25 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   判据: 消息 ROI 像素 md5 与"上次真的回复那一刻"一致 (ROI 已排除输入框/时间戳等自变区域),
     //   600s 内有效; 一旦来了新消息 → 画面变 → 哈希变 → 照常走完整链路 (不会吞新消息)。
     let frame_hash = format!("{:x}", md5::compute(&roi_bgr));
-    if let Some((prev_hash, when)) = WATCHER
+    // v5.8.10 单飞闸: 与**任一**最近处理过的帧一致 → 这条消息已经回过了, 跳过本轮。
+    //   集合里既有"发送前那一帧"也有"发送后那一帧" —— 后者才是下一轮真正看到的画面,
+    //   旧实现只存前者, 所以永远匹配不上 (我们自己发的气泡把画面改了)。
+    if let Some(list) = WATCHER
         .last_replied_frame
         .lock()
         .unwrap()
         .get(&(hwnd.0 as i64))
         .cloned()
     {
-        if prev_hash == frame_hash && when.elapsed() < std::time::Duration::from_secs(600) {
+        if let Some((_, when)) = list
+            .iter()
+            .find(|(h, w)| *h == frame_hash && w.elapsed() < std::time::Duration::from_secs(600))
+        {
             crate::runtime_log::warn(&format!(
-                "[watcher] v5.8.3 画面与上次回复时逐像素一致 (无新消息) → 跳过本轮, 省掉本次 OCR ({}s 前回过)",
+                "[watcher] v5.8.10 单飞闸: 本帧与已处理过的帧逐像素一致 (同一条消息, 已回过) → 跳过本轮, 省掉本次 OCR ({}s 前)",
                 when.elapsed().as_secs()
             ));
-            return Err("画面未变化 (无新消息), 跳过".to_string());
+            return Err("画面未变化 (同一条消息已回过), 跳过".to_string());
         }
     }
     let mut blocks = crate::ocr::ocr_run(&roi_bgr, roi_w, ocr_h)?;
@@ -2280,12 +2289,46 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // v5.8.1: 记账 — 本轮已回复这条客户消息 (供占位紧窗判定用) + 最近发送时刻
     //   (放在文字气泡循环之后 = 真的发出去了才记, 发送被拦截/失败时不会误记账)
     remember_answered_inbound(hwnd, peer_latest.trim());
-    // v5.8.3: 记账"回复这一刻的消息区画面" — 之后画面逐字节不变 = 没有新消息 → 下一轮早退省 OCR
-    WATCHER
-        .last_replied_frame
-        .lock()
-        .unwrap()
-        .insert(hwnd.0 as i64, (frame_hash.clone(), std::time::Instant::now()));
+    // v5.8.3 / v5.8.10 单飞闸: 记账"回复这一刻的消息区画面" — 之后画面逐字节不变 = 同一条消息已回过 → 下一轮早退。
+    //   记两帧: ①发送前 (这条客户消息的画面) ②**发送后** (我们自己气泡也画上了的画面) ——
+    //   ②才是下一轮真正会看到的; 只记①的话, 我方气泡一出画面就变, 闸门永远失效 (老板实测重复回复的根因)。
+    {
+        let mut m = WATCHER.last_replied_frame.lock().unwrap();
+        let e = m.entry(hwnd.0 as i64).or_default();
+        e.push((frame_hash.clone(), std::time::Instant::now()));
+        if e.len() > 4 {
+            let rm = e.len() - 4;
+            e.drain(0..rm);
+        }
+    }
+    // 发完之后补记一帧 (等气泡渲染稳定再截, 避免抓到动画中间态)
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    match crate::capture::capture_window(hwnd) {
+        Ok(c) => match build_roi_bgr(
+            &c.bgr, c.width, c.height, w as u32, h as u32,
+            roi.left, roi_w, ocr_top, title_band_h, split_y, roi.bottom,
+        ) {
+            Ok(post) => {
+                let post_hash = format!("{:x}", md5::compute(&post));
+                let mut m = WATCHER.last_replied_frame.lock().unwrap();
+                let e = m.entry(hwnd.0 as i64).or_default();
+                if !e.iter().any(|(h, _)| *h == post_hash) {
+                    e.push((post_hash, std::time::Instant::now()));
+                }
+                if e.len() > 4 {
+                    let rm = e.len() - 4;
+                    e.drain(0..rm);
+                }
+                crate::runtime_log::warn("[watcher] 单飞闸: 已记账发送后画面 (下一轮同帧 = 同一条消息, 直接跳过)");
+            }
+            Err(e2) => crate::runtime_log::warn(&format!(
+                "[watcher] 单飞闸: 发送后裁图失败 ({}) → 仅记发送前帧 (不致命)", e2
+            )),
+        },
+        Err(e2) => crate::runtime_log::warn(&format!(
+            "[watcher] 单飞闸: 发送后截图失败 ({}) → 仅记发送前帧 (不致命)", e2
+        )),
+    }
 
     // 9.5) 发送素材文件/图片 (老板 8/27 17:14+ 拍板: 素材 = AI 按需发给用户的文件)
     //   v5.6.1 P0-1: 文字气泡发完后会话仍可能被切走, 素材同样要过会话校验 (每个素材前查一次)
