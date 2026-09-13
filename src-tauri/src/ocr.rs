@@ -91,7 +91,9 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
     let t_img_ms = t0.elapsed().as_millis();
 
     let mut ocr_guard = OCR.lock().unwrap();
-    let ocr_ref = ocr_guard.as_mut().unwrap();
+    // v5.8.13 收尾: 上方 ocr_ready() 与这里是两段独立的锁区间 (TOCTOU 模式);
+    //   改为同锁内取引擎, None → 返回 Err 而不是 unwrap (panic=abort 下 unwrap = 进程消失)。
+    let ocr_ref = ocr_guard.as_mut().ok_or("OCR not initialized")?;
 
     // detect: (image, padding, max_side_len, box_threshold, box_score_threshold, unclip_ratio, do_angle, force_cpu)
     // V6 模型: do_angle=false (内置), force_cpu=false (老板机器 i7-7700 CPU)
@@ -182,4 +184,16 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
 
     crate::runtime_log::info(&format!("[ocr] ocr_run OK: {} blocks", lines.len()));
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    // v5.8.13 收尾: 测试进程从不调 ocr_init (模型文件不在仓库) → OCR 恒为 None。
+    //   ocr_run 必须返回 Err, 绝不允许 unwrap panic (panic=abort 下 = 进程直接消失)。
+    #[test]
+    fn ocr_run_without_init_returns_err_not_panic() {
+        let img = vec![0u8; 300];
+        let r = super::ocr_run(&img, 10, 10);
+        assert!(r.is_err(), "未初始化时 ocr_run 必须 Err, 不应 panic");
+    }
 }

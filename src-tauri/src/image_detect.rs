@@ -49,6 +49,16 @@ pub fn detect_peer_image_bubble(
     h: i32,
     chat: ChatArea,
 ) -> Option<ImageBubbleRoi> {
+    // v5.8.13 收尾 (panic=abort 加固): 旧代码 chat.left 为负时, 下方 bgr[idx] 的
+    //   idx = (roi_top+y)*w + (peer_x+x) 可为负, i32 负数 as usize = 天文数字下标 →
+    //   越界 panic = 进程直接消失。合法输入 (left>=0) 不受影响。
+    if chat.left < 0 || w <= 0 || h <= 0 {
+        return None;
+    }
+    // capture 契约 (bgr.len() == w*h*3) 被破坏时同样拒绝, 不给裸索引任何越界机会。
+    if (bgr.len() as i64) < (w as i64) * (h as i64) * 3 {
+        return None;
+    }
     // 1) 裁对方区域: X in [chat.left, chat.left + (chat.right - chat.left) / 2]
     let peer_w = (chat.right - chat.left) / 2;
     if peer_w < 50 {
@@ -296,5 +306,33 @@ mod tests {
         for i in 0..bgr.len() { bgr[i] = (i % 256) as u8; }
         let s = compute_inner_stddev(&bgr, 100, 100, 0, 0, 100, 100);
         assert!(s > 30.0, "纹理 stddev 应该 >30, got {}", s);
+    }
+
+    // v5.8.13 收尾: chat.left 为负 → 旧代码 bgr[负下标] 越界 panic=abort;
+    //   加固后必须优雅返回 None (合法路径零变化)
+    #[test]
+    fn negative_chat_left_returns_none_instead_of_panic() {
+        let (w, h) = (200i32, 200i32);
+        let bgr = vec![128u8; (w * h * 3) as usize];
+        let chat = ChatArea { left: -10, right: 180, top: 10, bottom: 190 };
+        assert!(detect_peer_image_bubble(&bgr, w, h, chat).is_none());
+    }
+
+    // v5.8.13 收尾: 缓冲区短于 w*h*3 (capture 契约被破坏) → 拒绝而非越界 panic
+    #[test]
+    fn short_bgr_buffer_returns_none_instead_of_panic() {
+        let (w, h) = (200i32, 200i32);
+        let bgr = vec![128u8; 100];
+        let chat = ChatArea { left: 10, right: 180, top: 10, bottom: 190 };
+        assert!(detect_peer_image_bubble(&bgr, w, h, chat).is_none());
+    }
+
+    // 原有钳位行为保持: chat 区域越出图像边界 → None (不 panic)
+    #[test]
+    fn chat_beyond_image_bounds_returns_none() {
+        let (w, h) = (200i32, 200i32);
+        let bgr = vec![128u8; (w * h * 3) as usize];
+        let chat = ChatArea { left: 10, right: 180, top: 150, bottom: 500 };
+        assert!(detect_peer_image_bubble(&bgr, w, h, chat).is_none());
     }
 }
