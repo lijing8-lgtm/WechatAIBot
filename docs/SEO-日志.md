@@ -4,6 +4,36 @@
 
 ---
 
+## 2026-09-13 批次B 站内长尾文章前两篇上线 + 新 URL 推送 ✅
+
+> 老板令「开始SEO推广」。按方案批次B默认顺序写①②，全部走既定部署通道。
+
+### ✅ 新增 2 篇长尾文章（本地写好 → scp ECS → curl 验收）
+1. `/microai/articles/weixin-auto-reply-setup/` — 「微信自动回复怎么设置? 个人号 2026 最新方法」（打"怎么设置"）
+   - 结构：无官方开关结论 → 三样准备 → 五步设置（下载/白名单/资料学习/人设/开始）→ 4 个"不像机器人"技巧 → 4 个新手疑问
+2. `/microai/articles/auto-reply-software-comparison/` — 「微信自动回复软件哪个好? 5 类工具对比与避坑清单」（打"哪个好/推荐"）
+   - 结构：按原理分 5 类（关键词App/协议群控/企微SCRM/云端代聊/桌面端AI）→ 一张表 → 5 条硬指标选购清单
+   - 诚实性：**按"类"对比不点名竞品**（避免编造竞品参数——DingDangCS vs-competitors 教训）
+- 每篇：Article + BreadcrumbList JSON-LD、canonical、og 标签、相关文章 3 内链（含互链+方案对比+features/faq）
+- 价格事实与 FAQ 页一致（68/238/488，试用 7 天 500 条，加油包 19.8 元 700 条）；广告法自查：无"最/第一/100%"文案命中（命中的都在 CSS 里）
+
+### ✅ 站内配套
+- `sitemap.xml` 7 → 9 条（两篇新文章 lastmod 2026-09-13）
+- 首页 footer 产品栏加 2 条内链（设置教程 / 选购指南）
+- 校验：`website/validate-pages.cjs` 标签配平 + JSON-LD 解析 + canonical 唯一 + 内链规范 → **ALL PASS**（此前用 bash 正则数标签被 MSYS 路径转换坑出假阳性，弃用）
+
+### ✅ 部署与推送（全部实测验收）
+- scp：两篇文章目录 + sitemap.xml + index.html → ECS；curl 三 URL 全 **HTTP 200**，sitemap 9 loc
+- 百度 API 推送 2 条新 URL：**`{"remain":8,"success":2}`**
+- IndexNow（api.indexnow.org，长期密钥）推 2 新 URL + 首页：**HTTP 200**
+- 头条/知乎审核状态复查：**受阻** — BitBrowser 客户端未运行（本地 API 127.0.0.1:54345 连接拒绝），全盘未搜到 BitBrowser.exe（C/D/E 递归 + 注册表卸载项 + 计划任务均无；只有 `AppData\Local\bitbrowser-updater\installer.exe`）→ **待老板**：告知 BitBrowser 装在哪/是否重装。复查脚本已备好：`scripts/check_weikeai_status_20260913.py`（只读 2 次 open 配额，查知乎3篇列表+头条作品管理）
+
+### 备注
+- 知乎 3 篇匿名 curl 全 403（反爬墙），匿名可见性无法用 curl 判定，必须走登录态浏览器（即上面的复查脚本）
+- 百度 sitemap 配额（备案号同步）维持 9/12 结论：等 MIIT→百度库同步，周检查时重试
+
+---
+
 ## 2026-09-12 BitBrowser 多平台文章发布（批次C 站外分发第一批）
 
 > 链路：`D:\workbuddy\2026-07-28-20-35-17\seo-automation-plan\scripts\`（交接文档 HANDOVER-BitBrowser发布脚本-2026-09-12.md）
