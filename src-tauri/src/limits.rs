@@ -242,7 +242,7 @@ fn load_mut<T>(f: impl FnOnce(&mut QuotaState) -> T) -> T {
 ///   现在: 原子写 (临时文件 + rename) + 写盘闸串行化 + 序号判"我是否还是最新快照"
 ///   (过期的直接放弃, 不覆盖新状态) + 失败打 WARN。
 fn persist(s: &QuotaState) {
-    let path = crate::screenshot::data_path(QUOTA_PATH);
+    let path = crate::screenshot::rel_path(QUOTA_PATH); // v5.8.13: QUOTA_PATH 已含 data/ 前缀, data_path 会双拼成 data/data (走 rel_path + 启动期迁移收敛)
     let snap = match serde_json::to_string_pretty(s) {
         Ok(j) => j,
         Err(e) => {
@@ -280,7 +280,7 @@ fn persist(s: &QuotaState) {
 ///   注意: 这里**不**试图"修复"计数 (无从推断), 但组合上 add_pack 的订单号清单,
 ///   加油包重复到账这条路已被堵住。
 pub fn limits_load() {
-    let path = crate::screenshot::data_path(QUOTA_PATH);
+    let path = crate::screenshot::rel_path(QUOTA_PATH); // v5.8.13: QUOTA_PATH 已含 data/ 前缀, data_path 会双拼成 data/data (走 rel_path + 启动期迁移收敛)
     let mut loaded = QuotaState::default();
     match std::fs::read_to_string(&path) {
         Ok(s) => match serde_json::from_str::<QuotaState>(&s) {

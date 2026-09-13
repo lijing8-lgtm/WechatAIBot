@@ -2383,6 +2383,13 @@ pub fn run() {
                     eprintln!("{}", line);
                     crate::runtime_log::warn(&line);
                 }
+                // 4.5) v5.8.13 收尾: 双层 data/data 收敛第二批 — profiles + quota_state
+                //    (两常量已改走 rel_path 单层; 装机旧层数据在此一次性搬回, 旧层归档可回滚。
+                //     必须在任何画像/额度读写之前)
+                for line in crate::media::migrate_legacy_data_layer() {
+                    eprintln!("{}", line);
+                    crate::runtime_log::warn(&line);
+                }
                 match crate::media::media_load() {
                     Ok(n) => {
                         eprintln!("[init] 素材 loaded: {} items", n);

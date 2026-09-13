@@ -418,6 +418,76 @@ fn migrate_layout_at(base: &Path) -> Result<Vec<String>, String> {
     Ok(log)
 }
 
+/// v5.8.13 收尾: 双层 data/data 路径收敛 — 第二批 (profiles + quota_state)。
+///   v5.38.8 只迁了素材目录; profile/limits 的常量当时仍带 "data/" 前缀且走 data_path()
+///   (再拼一层 data), 实际落在 <exe>/data/data/{profiles, quota_state.json}。
+///   装机实证 (9/14 夜): 那一层**至今是现行活跃路径** (profiles 当晚仍有写入), 不是遗留孤儿;
+///   本次两常量改走 rel_path (与素材同款), 数据在启动期一次性搬回 <exe>/data/ 单层, 旧层归档可回滚。
+pub fn migrate_legacy_data_layer() -> Vec<String> {
+    match migrate_data_layer_at(&crate::screenshot::exe_dir()) {
+        Ok(lines) => lines,
+        Err(e) => vec![format!("[legacy] data 层迁移失败 (不影响启动): {}", e)],
+    }
+}
+
+fn migrate_data_layer_at(base: &Path) -> Result<Vec<String>, String> {
+    let mut log = Vec::new();
+    let legacy_root = base.join("data").join("data");
+    if !legacy_root.exists() {
+        return Ok(log); // 无旧层 → 零动作 (幂等)
+    }
+    // ① profiles (目录): 客户画像, 丢了不可再生 → 合并迁移, 同名以新层为准
+    let old_dir = legacy_root.join("profiles");
+    if old_dir.exists() {
+        let new_dir = base.join("data").join("profiles");
+        std::fs::create_dir_all(&new_dir)
+            .map_err(|e| format!("create {}: {}", new_dir.display(), e))?;
+        let mut moved = 0usize;
+        let mut skipped = 0usize;
+        copy_tree_merge(&old_dir, &new_dir, &mut moved, &mut skipped)?;
+        let arch = archive_legacy_entry(base, &old_dir, "profiles")?;
+        log.push(format!(
+            "[legacy] profiles 迁移: 搬入 {} 个, 同名保留新层跳过 {} 个, 旧目录归档到 {}",
+            moved, skipped, arch.display()
+        ));
+    }
+    // ② quota_state.json (文件): 额度本地缓存 (云端硬闸兜底)。
+    //    新层不存在 → 原样搬入 (保留水位/计数, 升级连续性); 新层已有 → 以新层为准, 旧档归档。
+    let old_q = legacy_root.join("quota_state.json");
+    if old_q.exists() {
+        let new_q = base.join("data").join("quota_state.json");
+        if !new_q.exists() {
+            if let Some(p) = new_q.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            std::fs::rename(&old_q, &new_q).map_err(|e| format!("rename quota: {}", e))?;
+            log.push("[legacy] quota_state.json 迁移: 旧层原样搬入新层".to_string());
+        } else {
+            let arch = archive_legacy_entry(base, &old_q, "quota_state.json")?;
+            log.push(format!("[legacy] quota_state.json: 新层已存在, 旧层归档到 {} (以新层为准)", arch.display()));
+        }
+    }
+    Ok(log)
+}
+
+/// 旧层条目归档到 data/backup/legacy-data-<ts>/<name> (不删除, 可回滚)
+fn archive_legacy_entry(base: &Path, old: &Path, name: &str) -> Result<PathBuf, String> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let arch = base
+        .join("data")
+        .join("backup")
+        .join(format!("legacy-data-{}", ts))
+        .join(name);
+    if let Some(p) = arch.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    std::fs::rename(old, &arch).map_err(|e| format!("archive {}: {}", old.display(), e))?;
+    Ok(arch)
+}
+
 fn copy_tree_merge(src: &Path, dst: &Path, moved: &mut usize, skipped: &mut usize) -> Result<(), String> {
     let rd = std::fs::read_dir(src).map_err(|e| format!("read {}: {}", src.display(), e))?;
     for ent in rd.flatten() {
@@ -998,6 +1068,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(again.items.len(), 2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ===== v5.8.13 收尾: 双层 data/data 收敛第二批 (profiles + quota_state) =====
+
+    #[test]
+    fn test_migrate_data_layer_moves_profiles_and_quota() {
+        let base = std::env::temp_dir().join(format!("wk_leg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // 旧双层层: 装机实证的活跃路径 (9/14 夜)
+        let old_profiles = base.join("data/data/profiles");
+        std::fs::create_dir_all(&old_profiles).unwrap();
+        std::fs::write(old_profiles.join("wechat_a.json"), b"{\"ledger\":[]}");
+        std::fs::write(
+            base.join("data/data/quota_state.json"),
+            r#"{"week_used":3}"#,
+        )
+        .unwrap();
+
+        let log = migrate_data_layer_at(&base).unwrap();
+        assert_eq!(log.len(), 2, "两条迁移都应留日志: {:?}", log);
+        // 画像: 进新层且内容一致
+        assert_eq!(
+            std::fs::read(base.join("data/profiles/wechat_a.json")).unwrap(),
+            b"{\"ledger\":[]}"
+        );
+        // 额度: 新层原本不存在 → 原样搬入 (保留水位)
+        assert_eq!(
+            std::fs::read_to_string(base.join("data/quota_state.json")).unwrap(),
+            r#"{"week_used":3}"#
+        );
+        // 旧层条目已归档 (backup/legacy-data-*/), data/data 本身清空
+        assert!(!base.join("data/data/profiles").exists());
+        assert!(!base.join("data/data/quota_state.json").exists());
+        assert!(base.join("data/backup").read_dir().unwrap().next().is_some(), "归档目录必须有内容");
+
+        // 幂等: 再跑一次零动作
+        assert!(migrate_data_layer_at(&base).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_migrate_data_layer_keeps_new_quota_over_legacy() {
+        let base = std::env::temp_dir().join(format!("wk_leg2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("data/data")).unwrap();
+        // 新旧都存在: 新层是活跃真相, 必须以新层为准 (旧档归档不覆盖)
+        std::fs::write(base.join("data/data/quota_state.json"), r#"{"week_used":99}"#).unwrap();
+        std::fs::write(base.join("data/quota_state.json"), r#"{"week_used":5}"#).unwrap();
+
+        let log = migrate_data_layer_at(&base).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(base.join("data/quota_state.json")).unwrap(),
+            r#"{"week_used":5}"#,
+            "新层已有 quota 时绝不能被旧层覆盖"
+        );
+        assert!(!base.join("data/data/quota_state.json").exists(), "旧档归档让位");
         let _ = std::fs::remove_dir_all(&base);
     }
 

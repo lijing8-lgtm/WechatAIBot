@@ -70,7 +70,11 @@ static PROFILES: once_cell::sync::Lazy<RwLock<HashMap<String, Profile>>> =
     once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
 
 fn profiles_dir() -> PathBuf {
-    crate::screenshot::data_path(PROFILES_DIR)
+    // v5.8.13 收尾: PROFILES_DIR 本身已含 "data/" 前缀, 必须走 rel_path (= <exe>/<rel>)。
+    //   旧写法 data_path() 再拼一层 "data" → 实际落在 <exe>/data/data/profiles (双层路径)。
+    //   装机实证 (9/14 夜): 那层至今是现行活跃路径, 由启动期 migrate_legacy_data_layer()
+    //   一次性搬回单层 <exe>/data/profiles (旧层归档可回滚)。
+    crate::screenshot::rel_path(PROFILES_DIR)
 }
 
 fn profile_path(chat_id: &str) -> PathBuf {
@@ -629,5 +633,14 @@ mod tests {
         assert!(p2.ledger[0].is_closed());
         assert_eq!(p2.ledger[0].cooldown_until, 0);
         let _ = std::fs::remove_file(profile_path(cid));
+    }
+
+    // v5.8.13 收尾: 画像目录必须落在单层 <exe>/data/profiles
+    //   (旧常量走 data_path 曾双拼成 data/data/profiles, 见 profiles_dir 注释)
+    #[test]
+    fn profiles_dir_is_single_data_layer() {
+        let p = profiles_dir().to_string_lossy().replace('/', "\\");
+        assert!(p.ends_with("\\data\\profiles"), "画像目录应结束于 data\\profiles, 实际: {}", p);
+        assert!(!p.contains("\\data\\data\\"), "画像目录不得出现双层 data: {}", p);
     }
 }
