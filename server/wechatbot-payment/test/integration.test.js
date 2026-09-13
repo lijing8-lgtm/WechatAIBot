@@ -10,10 +10,12 @@ process.env.JWT_SECRET = "itest";
 process.env.MYSQL_PASSWORD = "x";
 process.env.PORT = "4475";
 process.env.HUPIJIAO_APP_KEY = "testkey";
+process.env.HUPIJIAO_APP_ID = "testapp"; // v5.8.11: APP_ID/KEY 都成了必需项 (不再有硬编码兜底)
 process.env.NOTIFY_URL = "http://127.0.0.1:4475/api/payment/notify";
 // v5.8.10: 加油包入账要调 ai 服务的内网端点 → 测试里给 token 并把该端点一并 mock
 process.env.INTERNAL_TOKEN = "itest-internal";
 process.env.AI_INTERNAL_URL = "http://127.0.0.1:6000";
+process.env.HUPIJIAO_QUERY_RETRY = "2"; // 回调核验重试次数 (测试取小值)
 
 // ---------- mock mysql2 (server.js 顶层 createPool 即拿这份) ----------
 const NOW = Date.now();
@@ -184,7 +186,16 @@ mysql.createPool = () => ({ getConnection: async () => conn, query: async (sql, 
 const axios = require("axios");
 const capturedFees = [];
 const bonusCalls = [];
+// v5.8.11 回调核验: 虎皮椒 query 接口 mock. gatewayQueryState: OD=已支付 / WP=未支付 / ERR=查询异常
+let gatewayQueryState = "OD";
 axios.post = async (url, body) => {
+  if (url.includes("/payment/query.html")) {
+    if (gatewayQueryState === "ERR") throw new Error("mock query down");
+    const p = Object.fromEntries(new URLSearchParams(body));
+    const o = DB.Orders.find((x) => x.HupijiaoTradeNo === p.out_trade_order);
+    const amt = o ? Number(o.Amount) : 0;
+    return { data: { errcode: 0, errmsg: "", data: { status: gatewayQueryState, total_amount: String(amt), paid_date: gatewayQueryState === "OD" ? "2026-09-13 21:00:00" : null, transaction_id: gatewayQueryState === "OD" ? "4200" : null, out_trade_order: p.out_trade_order } } };
+  }
   if (url.includes("/internal/quota-bonus")) {
     bonusCalls.push(body);
     return { status: 200, data: { success: true, results: [{ user_id: body.user_ids[0], bonus: body.amount }] } };
@@ -391,6 +402,48 @@ setTimeout(async () => {
     assert.strictEqual(String(r.text).trim(), "fail", r.text);
     assert.strictEqual(DB.Orders.find((o) => o.HupijiaoTradeNo === tn).Status, "PENDING", "金额不符不得标 PAID");
     assert.strictEqual(bonusCalls.length, 0, "金额不符不得入账");
+  });
+
+  // 13) v5.8.11 回调核验: 网关说"未支付" → 必须拒单 (这就是 AppKey 泄露也被挡住的那一环)
+  //     伪造手法的本质: 攻击者自己下一单拿到 trade_order_id, 用泄露的 AppKey 签一个 status=OD 的回调。
+  //     但网关那边这笔单永远是未支付 → 核验直接拦下。
+  await t("网关核验=未支付(WP) → 拒单, 订单不标 PAID、不入账", async () => {
+    const tn = "WAI-FAKE-1";
+    DB.Orders.push({
+      Id: ++AUTOID, HupijiaoTradeNo: tn, LocalTradeNo: tn, LicenseId: null,
+      Plan: "pack700", Amount: 19.8, Status: "PENDING",
+      CreatedAt: Date.now(), PaidAt: null, Hwid: "uid:1",
+    });
+    bonusCalls.length = 0;
+    gatewayQueryState = "WP";                       // 网关: 未支付
+    try {
+      const r = await req("POST", "/api/payment/notify", signNotify({ trade_order_id: tn, status: "OD", total_fee: "19.80" }));
+      assert.strictEqual(String(r.text).trim(), "fail", "未支付却返回 success, 伪造回调会被放行");
+    } finally {
+      gatewayQueryState = "OD";                     // 还原
+    }
+    assert.strictEqual(DB.Orders.find((o) => o.HupijiaoTradeNo === tn).Status, "PENDING", "未支付不得标 PAID");
+    assert.strictEqual(bonusCalls.length, 0, "未支付不得入账");
+  });
+
+  // 14) 验收边界 (关键, 别搞反): 网关查询**失败**时必须放行 ——
+  //     "客户付了钱没激活"比"极小概率伪造"严重得多, 绝不因我方故障阻断已付款客户。
+  await t("网关查询异常 → 放行(降级), 仍正常激活", async () => {
+    const tn = "WAI-DEGRADE-1";
+    DB.Orders.push({
+      Id: ++AUTOID, HupijiaoTradeNo: tn, LocalTradeNo: tn, LicenseId: null,
+      Plan: "pack700", Amount: 19.8, Status: "PENDING",
+      CreatedAt: Date.now(), PaidAt: null, Hwid: "uid:1",
+    });
+    bonusCalls.length = 0;
+    gatewayQueryState = "ERR";                      // 网关查询异常
+    try {
+      const r = await req("POST", "/api/payment/notify", signNotify({ trade_order_id: tn, status: "OD", total_fee: "19.80" }));
+      assert.strictEqual(String(r.text).trim(), "success", "查询异常时必须降级放行, 否则会误伤已付款客户");
+    } finally {
+      gatewayQueryState = "OD";
+    }
+    assert.strictEqual(DB.Orders.find((o) => o.HupijiaoTradeNo === tn).Status, "PAID", "降级放行后订单应照常标 PAID");
   });
 
   console.log(`\n${passed} 项通过${process.exitCode ? " (有失败)" : ", 全绿"}`);

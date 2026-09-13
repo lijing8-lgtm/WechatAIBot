@@ -10,9 +10,10 @@
 //   GET  /api/payment/orders             → (JWT) 当前用户订单列表
 //   GET  /api/payment/license            → (JWT) 当前用户 LicenseKey (给 wechat-ai-jwt 用)
 //   GET  /health                         → 健康检查
-// 虎皮椒凭证 (老板 8/15 给的, 8/20 已在 ai-jp-jobs 用过):
-//   AppID: 201906180903
-//   AppKey: fa46dfda4058c4155fd5eca9aca9a935
+// 虎皮椒凭证: **只从环境变量读**, 不再在源码里留明文 (v5.8.11 老板 9/13 拍板"改")。
+//   为什么必须删: 回调验签只用 AppKey —— 只要 AppKey 泄露, 攻击者就能给**自己那笔未付款订单**
+//   签一个 status=OD 的回调, 直接白拿套餐 (下单能拿到自己的 trade_order_id, 金额也知道)。
+//   所以 ①源码不留明文 (仓库私有也不留, 防哪天泄) ②回调再加一道向网关核验 (见 gatewayConfirmsPaid)。
 //   Gateway: https://api.xunhupay.com/payment/do.html
 require("dotenv").config();
 
@@ -25,8 +26,11 @@ const { v4: uuidv4 } = require("uuid");
 
 const PORT = parseInt(process.env.PORT || "4470");
 const JWT_SECRET = process.env.JWT_SECRET; if (!JWT_SECRET) throw new Error("JWT_SECRET env required (发布安全: 不再提供默认值)");
-const HUPIJIAO_APP_ID = process.env.HUPIJIAO_APP_ID || "201906180903";
-const HUPIJIAO_APP_KEY = process.env.HUPIJIAO_APP_KEY || "fa46dfda4058c4155fd5eca9aca9a935";
+const HUPIJIAO_APP_ID = process.env.HUPIJIAO_APP_ID;
+const HUPIJIAO_APP_KEY = process.env.HUPIJIAO_APP_KEY;
+if (!HUPIJIAO_APP_ID || !HUPIJIAO_APP_KEY) {
+  throw new Error("HUPIJIAO_APP_ID / HUPIJIAO_APP_KEY env required (发布安全: 不再提供默认值)");
+}
 const HUPIJIAO_GATEWAY = "https://api.xunhupay.com/payment/do.html";
 const HUPIJIAO_QUERY = "https://api.xunhupay.com/payment/query.html";
 const NOTIFY_URL = process.env.NOTIFY_URL || "https://dingdang.asia/wechatbot/payment/notify";
@@ -163,9 +167,14 @@ async function inlineQrDataUrl(url) {
   }
 }
 
+/// 向虎皮椒查一笔订单的真实状态。
+///   ⚠ 2026-09-13 实测: 查询接口的字段名是 **out_trade_order**, 用 trade_order_id 会永远返回
+///   "Invalid open_order_id or out_trade_order!" (仓库里旧实现就是这么写的, 所以从来没被调用过)。
+///   实测返回: {errcode:0, data:{status:"WP", total_amount:"19.80", paid_date:null, transaction_id:null,…}}
+///   未支付 = "WP"; 已支付 = "OD" (与回调同口径)。
 async function hupijiaoQuery(tradeNo) {  const params = {
     appid: HUPIJIAO_APP_ID,
-    trade_order_id: tradeNo,
+    out_trade_order: tradeNo,
     time: Math.floor(Date.now() / 1000).toString(),
     nonce_str: generateNonceStr(24),
   };
@@ -207,6 +216,41 @@ async function creditPackToCloud(userId, amount, tradeNo) {
     console.error(`[NOTIFY] 加油包入账异常 tradeNo=${tradeNo}: ${e.message} → 需人工补 ${amount} 条`);
     return false;
   }
+}
+
+// ========================================================================
+// 回调核验: 向虎皮椒问一次"这笔单到底付没付"。
+//   为什么必须做 (v5.8.11): 回调只验签名, 而签名只需要 AppKey —— 泄露即可伪造"已支付"。
+//   向网关问一次是唯一伪造不了的一环: 响应来自虎皮椒, 攻击者无法影响。
+//   三种裁决 (关键设计, 宁可放过不可误杀真付款):
+//     paid    —— status=OD 或带了 paid_date/transaction_id → 正常激活
+//     unpaid  —— 明确查到未支付 (status=WP 之类) → 拒单并返回 fail (虎皮椒会重试; 真付款届时会被确认)
+//                —— 攻击者伪造的那笔单在网关那儿永远是未支付, 于是永远激活不了
+//     unknown —— 查询失败/超时/errcode 非 0 → **照常激活** + 打 ERROR 留痕
+//                因为"客户付了钱没激活"远比"极小概率的伪造"严重, 绝不因我方故障阻断付款客户
+const QUERY_RETRY = parseInt(process.env.HUPIJIAO_QUERY_RETRY || "3", 10);
+async function gatewayConfirmsPaid(tradeNo) {
+  let last = null;
+  for (let i = 0; i < QUERY_RETRY; i++) {
+    try {
+      const r = await hupijiaoQuery(tradeNo);
+      last = r;
+      if (r && r.errcode === 0 && r.data) {
+        const d = r.data;
+        const st = String(d.status || "").toUpperCase();
+        if (st === "OD" || d.paid_date || d.transaction_id) {
+          return { verdict: "paid", status: st, data: d };
+        }
+        return { verdict: "unpaid", status: st || "(空)", data: d };
+      }
+      console.warn(`[NOTIFY] 网关核验第 ${i + 1} 次未取到明确状态: ${JSON.stringify(r).slice(0, 200)}`);
+    } catch (e) {
+      last = { err: e.message };
+      console.warn(`[NOTIFY] 网关核验第 ${i + 1} 次异常: ${e.message}`);
+    }
+    if (i < QUERY_RETRY - 1) await new Promise((res) => setTimeout(res, 1000));
+  }
+  return { verdict: "unknown", raw: last };
 }
 
 // ========================================================================
@@ -534,6 +578,32 @@ app.post("/api/payment/notify", async (req, res) => {
     if (!userId || isNaN(userId)) {
       console.warn(`[NOTIFY] 订单 uid 解析失败: ${hwidRows[0]?.Hwid}`);
       return res.send("fail");
+    }
+
+    // 4.5) v5.8.11: 向虎皮椒核验这一笔到底付没付 (回调验签只证明"来自虎皮椒", 不证明"已付款")
+    const verdict = await gatewayConfirmsPaid(tradeNo);
+    if (verdict.verdict === "unpaid") {
+      console.error(
+        `[NOTIFY] 网关核验=未支付, 拒单 tradeNo=${tradeNo} status=${verdict.status} data=${JSON.stringify(verdict.data).slice(0, 200)}`
+        + " —— 伪造回调/未付款回调已被拦下 (返回 fail, 真付款的话虎皮椒重试时会被确认)"
+      );
+      return res.send("fail");
+    }
+    if (verdict.verdict === "unknown") {
+      console.error(
+        `[NOTIFY] 网关核验无法判定 (查询失败), 按验签结果放行 tradeNo=${tradeNo} raw=${JSON.stringify(verdict.raw).slice(0, 200)}`
+        + " —— 放行是为了不误伤已付款客户; 若后续出现异常订单请查这行"
+      );
+    } else {
+      // 金额以网关为准再核一次 (回调里的 total_fee 是攻击者可填的, 网关的 total_amount 不是)
+      const amtRows2 = await pool.query("SELECT Amount FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1", [tradeNo]);
+      const expect2 = amtRows2[0] && amtRows2[0][0] ? parseFloat(amtRows2[0][0].Amount) : NaN;
+      const gwAmt = parseFloat(verdict.data && verdict.data.total_amount);
+      if (Number.isFinite(gwAmt) && Number.isFinite(expect2) && Math.abs(gwAmt - expect2) > 0.01) {
+        console.error(`[NOTIFY] 网关金额与订单不一致 tradeNo=${tradeNo} 网关=${gwAmt} 订单=${expect2} → 拒单`);
+        return res.send("fail");
+      }
+      console.log(`[NOTIFY] 网关核验通过 tradeNo=${tradeNo} status=${verdict.status} amount=${verdict.data && verdict.data.total_amount}`);
     }
 
     // 5) 激活 License (M2: 加油包特例 — 不动 Licenses, 只标订单已支付 + 计入云端账本)
