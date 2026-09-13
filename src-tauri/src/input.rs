@@ -1148,7 +1148,48 @@ mod tests {
         // 屏幕外坐标无法确定"按键该进哪个窗口" → 直接拒绝, 不做盲点
         assert!(ForegroundScope::arm_at_point(-9999, -9999).is_err());
     }
+
+    // v5.8.13 收尾: 修饰键补发表内容钉死 — 9 键全谱 (通用+左右各系) + 扩展位只挂在右系。
+    //   这张表少一键 = 客户那颗组合键的残留复活 (v5.8.10 "Win+A 失灵" 同源);
+    //   纯数据断言, 不真发 keybd_event (红线: 测试不得改系统输入状态)。
+    #[test]
+    fn modifier_release_plan_covers_full_modifier_set() {
+        const PLAN: [(u8, bool); 9] = MODIFIER_RELEASE_PLAN;
+        // 通用码三颗必须在
+        for vk in [0x10u8, 0x11, 0x12] {
+            assert!(PLAN.iter().any(|(v, _)| *v == vk), "通用修饰键 {:#04x} 必须在补发表里", vk);
+        }
+        // 左右专用码各三颗必须在 (SHIFT/CONTROL/MENU)
+        for vk in [0xA0u8, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5] {
+            assert!(PLAN.iter().any(|(v, _)| *v == vk), "左右专用键 {:#04x} 必须在补发表里", vk);
+        }
+        // 扩展位只允许挂在右系 (RSHIFT/RCONTROL/RMENU)
+        for (vk, ext) in PLAN {
+            let is_right = matches!(vk, 0xA1 | 0xA3 | 0xA5);
+            assert_eq!(ext, is_right, "{:#04x} 的扩展位应为 {}", vk, is_right);
+        }
+        // 左右 Win 键常量钉死 (函数内直发, 防手滑改错码)
+        assert_eq!(MODIFIER_VK_LWIN, 0x5B);
+        assert_eq!(MODIFIER_VK_RWIN, 0x5C);
+    }
 }
+
+/// v5.8.13 收尾: 修饰键补发表抽成常量 + 单测钉死内容 (见 tests::modifier_release_plan...)。
+///   客户 "Win+A/Alt+A 失灵" (v5.8.10) 根因是修饰键残留 —— 这张表少一键 = 那颗键的残留复活。
+///   (vk, extended): SHIFT/CONTROL/MENU 通用码 + 左右专用码, 右系带扩展位, 共 9 键。
+const MODIFIER_RELEASE_PLAN: [(u8, bool); 9] = [
+    (0x10, false), // VK_SHIFT
+    (0xA0, false), // VK_LSHIFT
+    (0xA1, true),  // VK_RSHIFT (扩展位)
+    (0x11, false), // VK_CONTROL
+    (0xA2, false), // VK_LCONTROL
+    (0xA3, true),  // VK_RCONTROL (扩展位)
+    (0x12, false), // VK_MENU
+    (0xA4, false), // VK_LMENU
+    (0xA5, true),  // VK_RMENU (扩展位) —— 就是"千问录音"那次被误触的右 Alt
+];
+const MODIFIER_VK_LWIN: u8 = 0x5B; // 左 Win
+const MODIFIER_VK_RWIN: u8 = 0x5C; // 右 Win
 
 /// v5.8.10 (老板 9/13 客户反馈"装了软件之后 Win+A / 截屏快捷键失灵"):
 ///   启动时**无条件**把全部修饰键补一次 KEYUP, 清掉上一次运行可能残留的"粘键"。
@@ -1158,19 +1199,7 @@ mod tests {
 ///   对没有按下的键发 KEYUP 是空操作 → 代价为零、风险为零。
 pub fn release_all_modifiers() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP};
-    // SHIFT / CONTROL / MENU 的通用码 + 左右专用码 (+ 扩展位), 以及左右 Win
-    let keys: [(u8, bool); 9] = [
-        (0x10, false), // VK_SHIFT
-        (0xA0, false), // VK_LSHIFT
-        (0xA1, true),  // VK_RSHIFT (扩展位)
-        (0x11, false), // VK_CONTROL
-        (0xA2, false), // VK_LCONTROL
-        (0xA3, true),  // VK_RCONTROL (扩展位)
-        (0x12, false), // VK_MENU
-        (0xA4, false), // VK_LMENU
-        (0xA5, true),  // VK_RMENU (扩展位) —— 就是"千问录音"那次被误触的右 Alt
-    ];
-    for (vk, ext) in keys {
+    for (vk, ext) in MODIFIER_RELEASE_PLAN {
         unsafe {
             if ext {
                 keybd_event(vk, 0, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY, 0);
@@ -1179,7 +1208,7 @@ pub fn release_all_modifiers() {
         }
     }
     unsafe {
-        keybd_event(0x5B, 0, KEYEVENTF_KEYUP, 0); // 左 Win
-        keybd_event(0x5C, 0, KEYEVENTF_KEYUP, 0); // 右 Win
+        keybd_event(MODIFIER_VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
+        keybd_event(MODIFIER_VK_RWIN, 0, KEYEVENTF_KEYUP, 0);
     }
 }
