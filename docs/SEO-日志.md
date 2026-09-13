@@ -4,6 +4,17 @@
 
 ---
 
+## 2026-09-14 批次B 后两篇上线，批次B 完成 ✅
+
+- ③`/microai/articles/weixin-ai-kefu-price/` — 「微信 AI 客服机器人多少钱一个月? 2026 价格与效果详解」（打"多少钱"：档位表/额度规则/选档方法/值不值一笔账）
+- ④`/microai/articles/siyu-auto-reply-guide/` — 「私域消息秒回: 小商家 AI 自动回复实操指南(2026 版)」（打"私域/小商家"：适不适合判断/选工具三硬标准/三步设置/知识库优先级/拟人技巧/三条安全线/第一周五项验收表）
+- sitemap 9→11 条（lastmod 2026-09-14）；首页 footer 产品栏 +2 内链；四篇文章互链闭环
+- validate-pages.cjs ALL PASS（5 页 JSON-LD/canonical/内链/标签配平）
+- 部署 ECS 全 HTTP 200；百度 API `{"remain":8,"success":2}`（9/14 配额）；IndexNow HTTP 200
+- **批次 B 站内长尾矩阵至此 4/4 完成闭环**（怎么设置/哪个好/多少钱/私域实操）
+
+---
+
 ## 2026-09-14 CSDN 重发 5000 字功能向文章 ✅（165245314 被老板删除后重发）
 
 - 老板看了第 2 篇后反馈「太技术了，别人能吸取经验，不想透明分享独家技术」→ **删文重发**，并定下内容红线：只写功能与体验，禁写算法/判据/阈值/闸门参数（已入 memory: feedback-offsite-articles-features-not-tech）

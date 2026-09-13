@@ -3,6 +3,8 @@ const fs = require("fs");
 const files = [
   "articles/weixin-auto-reply-setup/index.html",
   "articles/auto-reply-software-comparison/index.html",
+  "articles/weixin-ai-kefu-price/index.html",
+  "articles/siyu-auto-reply-guide/index.html",
   "index.html",
 ];
 let fail = 0;
