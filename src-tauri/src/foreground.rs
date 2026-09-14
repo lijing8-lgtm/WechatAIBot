@@ -79,6 +79,9 @@ pub fn ensure_in_foreground(hwnd: HWND) -> bool {
         keybd_event(VK_MENU.0 as u8, 0, Default::default(), 0);
         let _ = SetForegroundWindow(hwnd);
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+        // v5.8.14: Alt trick 是真实键盘事件, 会刷新 GetLastInputInfo ——
+        //   不登记就会被键鼠闸当成"真人在动" (门卫/兜底激活路径, 最容易自己卡自己)。
+        crate::input::mark_bot_input_activity();
         let _ = BringWindowToTop(hwnd);
         std::thread::sleep(std::time::Duration::from_millis(200));
 

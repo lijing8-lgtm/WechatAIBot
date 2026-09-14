@@ -2792,15 +2792,20 @@ fn human_idle_ms() -> u32 {
 ///   之后 → idle < since_self, 差距立判。老板拍板优先级: AI 回复微信优先, 人工会给 AI 让路,
 ///   交错瞬间 (老板刚动、bot 也刚注入) 按-bot-处理放行, 宁可少暂停不误停。
 fn is_human_recent(idle_ms: u32, since_self_ms: u32) -> bool {
-    const HUMAN_ACTIVE_WINDOW_MS: u32 = 12_000;
+    const HUMAN_ACTIVE_WINDOW_MS: u32 = 5_000; // v5.8.14 (老板 9/14 拍板 B 档放宽): 12s 过激, 5s 足够识别真人当前操作
     idle_ms < HUMAN_ACTIVE_WINDOW_MS && since_self_ms > idle_ms.saturating_add(300)
 }
 
 /// v5.38.5 (老板 9/9 拍板 P1-3): 键鼠活动闸门。
-///   判据: 距"老板真操作"不足 12s → 挂起轮询 (2s 一次), 最长 180s;
-///   超上限仍有人在用 → Err 交上层重触发 (消息不丢, 队列还在)。
-///   v5.38.6: 判据改 is_human_recent (排 bot 自注入污染, 见函数注释)。
-///   自注入时间戳由 input.rs 最底层输入原语 (click_at/send_paste/send_enter) 统一刷新, 单一咽喉点。
+///   v5.8.6: 判据改 is_human_recent (排 bot 自注入污染, 见函数注释)。
+///   自注入时间戳由 input.rs 最底层输入原语统一刷新, 单一咽喉点
+///   (v5.8.14 补漏: send_down 此前不刷 → 语音转文字轮会把自己当"真人在动"白挂闸口,
+///    消息留列表 → 下轮重生成重发 = 9/14 客户"重复回复"投诉的放大器之一)。
+///   v5.8.14 (老板 9/14 拍板 B 档 "检测有点过了, 放宽"):
+///   ① 真人工窗口 12s → 5s (见 is_human_recent);
+///   ② **不再向界面推送**"检测到您在使用电脑"提示 — 客服本来就边用电脑边等 AI 回复,
+///      每轮暂停都刷一条灰字 = 刷屏 (客户截图实锤)。让路只在 runtime 日志留痕, 界面静默。
+///   等待上限 180s 与超时交上层重触发不变 (消息不丢, 队列还在)。
 fn hold_for_human_activity(round_start: std::time::Instant) -> Result<(), String> {
     const MAX_HOLD_MS: u64 = 180_000; // 单轮最长等待 3 分钟
     let mut announced = false;
@@ -2816,14 +2821,9 @@ fn hold_for_human_activity(round_start: std::time::Instant) -> Result<(), String
         }
         if !announced {
             crate::runtime_log::warn(&format!(
-                "[watcher] 键鼠闸: 检测到键鼠活动 ({}s 前) → 自动化暂停 (老板拍板铁律)",
+                "[watcher] 键鼠闸: 真人工活动 ({}s 前) → 本轮让路 (界面静默, 日志留痕)",
                 idle / 1000
             ));
-            STATUS.publish(
-                BotStage::Waiting,
-                String::new(),
-                "检测到您在使用电脑, AI 暂停操作 (空闲 12 秒后自动继续)".to_string(),
-            );
             announced = true;
         }
         if round_start.elapsed().as_millis() as u64 > MAX_HOLD_MS {
@@ -3324,6 +3324,22 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     std::thread::sleep(std::time::Duration::from_millis(300));
 
     // 6) Enter 发送
+    //    v5.8.14 (老板 9/14 拍板 B + "必须只认真人"): 全局 Enter 是最后一道最危险注入 ——
+    //    TSF 文字此刻已在输入框, 若真人正在打字 (idle<5s 且那次输入**不是** bot 自己注的,
+    //    判据与轮首键鼠闸同源 is_human_recent), 这一下 Enter 会把框里**他的半截话**连同
+    //    我们的回复整体"发送"出去。动作: 清输入框 (Ctrl+A+Del) + 中止本气泡,
+    //    α″ 不重试 (消息还在列表, 下轮重做), 宁可晚回不可替他发送。
+    let (idle_now, since_self_now) = (human_idle_ms(), crate::input::since_bot_last_inject_ms());
+    if is_human_recent(idle_now, since_self_now) {
+        crate::runtime_log::warn(&format!(
+            "[send] 键鼠闸·回车带: 真人工 {}s 前动过键鼠 → 不回车, 清空输入框后中止本轮",
+            idle_now / 1000
+        ));
+        if let Err(e) = crate::input::clear_input_box() {
+            crate::runtime_log::warn(&format!("[send] 回车带清空输入框失败: {} (未回车, 文字可能留在框内)", e));
+        }
+        return Err("检测到您在操作电脑, 本条回复未发送 (消息保留, 稍后自动重试)".to_string());
+    }
     let enter_count = crate::input::send_enter()?;
     // v5.8.8 (9/13 P1-8 修复): sent==0 = SendInput **一个事件都没送进去** —— 交互桌面不可用
     //   (锁屏/UAC 安全桌面/会话切换)、被 UIPI 拦下、或用户把微信设成 Ctrl+Enter 发送
@@ -3763,18 +3779,32 @@ mod tests {
 
     #[test]
     fn test_is_human_recent_detects_real_human() {
-        // 老板 5s 前动了鼠标, bot 上次注入是 120s 前 → 真人工, 暂停
-        assert!(is_human_recent(5_000, 120_000));
+        // v5.8.14 B 档: 真人工窗口 12s → 5s。老板 4s 前动了鼠标, bot 上次注入是 120s 前 → 真人工, 让路
+        assert!(is_human_recent(4_000, 120_000));
         // 老板 1s 前动, bot 上次注入 30s 前 → 人工
         assert!(is_human_recent(1_000, 30_000));
     }
 
     #[test]
     fn test_is_human_recent_idle_window_and_overflow() {
-        // 空闲超 12s 窗口 → 放行 (不管 since_self)
+        // v5.8.14 边界钉死: 4.999s 算人工, 5s 整起即放行 (放宽档防回退)
+        assert!(is_human_recent(4_999, 120_000));
+        assert!(!is_human_recent(5_000, 120_000), "5s 窗口: 恰好 5s 不再拦 (旧 12s 过激, 老板 9/14 拍板放宽)");
+        // 空闲超窗 → 放行 (不管 since_self)
         assert!(!is_human_recent(20_000, 120_000));
         // 查询失败 idle=u32::MAX → saturating_add 防溢出, 放行 (每条必回优先)
         assert!(!is_human_recent(u32::MAX, 60_000));
+    }
+
+    #[test]
+    fn test_unmarked_injection_would_false_positive() {
+        // v5.8.14 根因防回退 (9/14 客户"重复回复"投诉): send_down 曾是唯一没刷自注入时间戳的
+        //   注入原语 → 它注入 3s 后查询: idle=3s 而 since_self=120s (时间戳没更新) → 判成"真人在动"
+        //   → 轮首键鼠闸白挂, 消息留在列表, 下轮重生成 → 重复发送的放大器。
+        //   现在 input.rs::send_down 已补 mark_bot_input_activity(), 此用例钉死判据语义:
+        //   注入被正确登记时 (idle≈since_self) 必须放行。
+        assert!(!is_human_recent(3_000, 3_000), "bot 注入后 3s: 同源时间戳 → 不是人");
+        assert!(is_human_recent(3_000, 120_000), "漏标注入 (本场景) 会长这样 — 所以每个原语必须 mark");
     }
 
     fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> OcrLine {

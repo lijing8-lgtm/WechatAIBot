@@ -138,7 +138,7 @@ static BOT_LAST_INJECT_TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::
 /// v5.38.5: 真实输入原语 (click_at/send_paste/send_enter) 调用, 记录"这是 bot 自己打的键鼠"。
 ///   键鼠闸门 (watcher::hold_for_human_activity) 据此把 bot 自己的注入排除, 不误判成老板活动,
 ///   否则连发场景闸口会把自己卡死 (违反"零冷却每条必回"铁律)。
-fn mark_bot_input_activity() {
+pub(crate) fn mark_bot_input_activity() {
     unsafe {
         BOT_LAST_INJECT_TICKS.store(GetTickCount(), std::sync::atomic::Ordering::Relaxed);
     }
@@ -377,6 +377,43 @@ pub fn send_enter() -> Result<u32, String> {
         }
         Ok(sent)
     }
+}
+
+// 4) v5.8.14 (老板 9/14 拍板 B "回车带"专用): 清空输入框 = Ctrl+A 全选 + Delete。
+//    场景: 真人正在打字而我们即将按全局 Enter —— 不能回车, 但已注入框内的回复文字也不能留
+//    (会被下一轮拼接或被人误提交), 所以清干净再中止。与 send_paste 同级全局注入:
+//    严格前台闸 —— 前台切走时**绝不**把"全选+删除"打进别人的文档。
+pub fn clear_input_box() -> Result<(), String> {
+    guard_expected_foreground_strict()?;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_A, VK_DELETE};
+    unsafe {
+        // Ctrl+A (全选输入框内容)
+        let mut sel: [INPUT; 4] = std::mem::zeroed();
+        sel[0].r#type = INPUT_KEYBOARD;
+        sel[0].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(VK_CONTROL.0), ..Default::default() };
+        sel[1].r#type = INPUT_KEYBOARD;
+        sel[1].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(VK_A.0), ..Default::default() };
+        sel[2].r#type = INPUT_KEYBOARD;
+        sel[2].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(VK_A.0), dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
+        sel[3].r#type = INPUT_KEYBOARD;
+        sel[3].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(VK_CONTROL.0), dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
+        let s1 = SendInput(&mut sel, std::mem::size_of::<INPUT>() as i32);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // Delete (删掉选中内容; 无选中时退化为删光标前一字符, 危害有界)
+        let mut del: [INPUT; 2] = std::mem::zeroed();
+        del[0].r#type = INPUT_KEYBOARD;
+        del[0].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(VK_DELETE.0), ..Default::default() };
+        del[1].r#type = INPUT_KEYBOARD;
+        del[1].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(VK_DELETE.0), dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
+        let s2 = SendInput(&mut del, std::mem::size_of::<INPUT>() as i32);
+        if s1 > 0 || s2 > 0 {
+            mark_bot_input_activity(); // 自己清的框, 同样不能被判成"真人在动"
+        }
+        if s1 == 0 && s2 == 0 {
+            return Err("清空输入框: SendInput 0 个事件 (桌面不可用?)".into());
+        }
+    }
+    Ok(())
 }
 
 // 一站式: 写剪贴板 + Ctrl+V + Enter
@@ -936,7 +973,14 @@ pub fn send_down() -> Result<u32, String> {
             dwFlags: KEYEVENTF_KEYUP,
             ..Default::default()
         };
-        Ok(SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32))
+        let sent = SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
+        if sent > 0 {
+            mark_bot_input_activity(); // v5.8.14 根修: 本函数曾是**唯一没刷时间戳的注入原语** ——
+            //   语音转文字轮 (right_click→send_down→send_enter) 一旦 send_enter 被前台闸拒绝,
+            //   这次 Down 就成了"查无此人"的真人工输入 → 下一轮轮首键鼠闸把自己当老板,
+            //   白挂闸口消息留在列表 → 再下轮重生成重发 = 9/14 客户"重复回复"投诉放大链。
+        }
+        Ok(sent)
     }
 }
 
@@ -1211,4 +1255,7 @@ pub fn release_all_modifiers() {
         keybd_event(MODIFIER_VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
         keybd_event(MODIFIER_VK_RWIN, 0, KEYEVENTF_KEYUP, 0);
     }
+    // v5.8.14: 这批 KEYUP 同样会刷新系统"最后输入时间" (keybd_event 不分谁发的) ——
+    //   不登记的话, 启动后 5s 内到达的第一轮会把"我们自己的补键"误判成真人在动。
+    mark_bot_input_activity();
 }

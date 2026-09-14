@@ -45,6 +45,13 @@ const UPSTREAM_CHAT_PATH = process.env.UPSTREAM_CHAT_PATH || "/chat/completions"
 const UPSTREAM_MODEL = process.env.UPSTREAM_MODEL || "qwen3.7-flash";
 const UPSTREAM_TIMEOUT_MS = parseInt(process.env.UPSTREAM_TIMEOUT_MS || "60000");
 const KEY_COOLDOWN_MS = parseInt(process.env.KEY_COOLDOWN_MS || "30000");
+// 备胎模型 (老板 9/14 令 "云端接 deepseek v4.1 flash 作为备用"): 主模型 (qwen) 超时/全 key 失败 →
+//   用同一把 DashScope key 换 model=deepseek-v4.1-flash 兜底重试一次。
+//   9/14 实测: 现有 key 池直接可调 (compatible-mode 模型列表含 deepseek-v4.1-flash,
+//   接受 enable_thinking=false, OpenAI 兼容响应), 不需要新 key/新账号。
+//   FALLBACK_MODEL="" 可一键关闭; 备胎独立超时预算, 不让客户白等满 60s。
+const FALLBACK_MODEL = process.env.FALLBACK_MODEL !== undefined ? process.env.FALLBACK_MODEL : "deepseek-v4.1-flash";
+const FALLBACK_TIMEOUT_MS = parseInt(process.env.FALLBACK_TIMEOUT_MS || "20000", 10);
 // 请求体上限 (旧码全部无上限: 一条 quota 可以换来任意大的上游账单)
 //   注: 客户端 json 提取用 4096 max_tokens, 所以上限必须 >= 4096
 const MAX_CHAT_MESSAGES = parseInt(process.env.MAX_CHAT_MESSAGES || "120", 10);
@@ -148,8 +155,9 @@ function authMiddleware(req, res, next) {
 
 // ========================================================================
 // 调 dashscope qwen3.7-flash (6 key 池轮询 + cooldown, A31 起关思考)
+//   v5.8.14 配套: 本函数只管 qwen 池; 对外入口是下方 callUpstreamAI (含 deepseek 备胎兜底)
 // ========================================================================
-async function callUpstreamAI(messages, options = {}) {
+async function callQwenPool(messages, options = {}) {
   if (keyPool.keys.length === 0) {
     throw new Error("DASHSCOPE_KEYS empty");
   }
@@ -208,6 +216,56 @@ async function callUpstreamAI(messages, options = {}) {
     }
   }
   throw new Error(`all_keys_failed: ${lastErr}`);
+}
+
+// 备胎: 同一把 DashScope key, 只换 model (9/14 实测现有 key 可调 deepseek-v4.1-flash)。
+//   成功返回上游原始 OpenAI 兼容体 (调用方按 choices[0].message.content 取, 与 qwen 同构);
+//   失败/未配置返回 null, 由上层把 qwen 的原始错误抛出 (错误语义与退款逻辑零改动)。
+//   注意: 备胎失败**不**进 qwen keyPool 的 cooldown/隔离账 (那是 qwen 的池, 与 deepseek 无关)。
+async function callFallbackAI(messages, options, primaryErr) {
+  if (!FALLBACK_MODEL) return null;
+  const k = keyPool.pickNext();
+  if (!k) return null; // 一把 key 都没有 (启动期已拒绝, 理论到不了这里)
+  const body = { model: FALLBACK_MODEL, messages };
+  if (options.max_tokens) body.max_tokens = options.max_tokens;
+  if (options.temperature !== undefined) body.temperature = options.temperature;
+  body.enable_thinking = false; // 9/14 实测 deepseek-v4.1-flash 接受该参数 (reasoning_content 返回空)
+  try {
+    const r = await axios.post(
+      `${UPSTREAM_BASE}${UPSTREAM_CHAT_PATH}`,
+      body,
+      {
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${k.key}` },
+        timeout: FALLBACK_TIMEOUT_MS,
+        validateStatus: () => true,
+      }
+    );
+    const content = r.data?.choices?.[0]?.message?.content;
+    if (r.status >= 200 && r.status < 300 && content) {
+      console.warn(
+        `[FALLBACK] qwen 失败 (${String(primaryErr).slice(0, 90)}) → ${FALLBACK_MODEL} 救回 OK respLen=${content.length}`
+      );
+      return r.data;
+    }
+    console.warn(`[FALLBACK] ${FALLBACK_MODEL} 也未成功 status=${r.status}`);
+    return null;
+  } catch (e) {
+    console.warn(`[FALLBACK] ${FALLBACK_MODEL} 异常: ${e.message}`);
+    return null;
+  }
+}
+
+// 对外唯一入口: qwen 池失败 (含 A31 的"超时换同厂 key 无用"立即失败路径) → 跨厂商备胎一次。
+//   这正是 A31 结论的另一半: 超时时换 key 没用, **换模型厂商**才有用 (9/14 叮当小宝 Qwen 超时
+//   切 GLM 答对的同型实证)。备胎也挂 → 原样抛 qwen 错误 → 上层 503 + 退款, 语义不变。
+async function callUpstreamAI(messages, options = {}) {
+  try {
+    return await callQwenPool(messages, options);
+  } catch (e) {
+    const fb = await callFallbackAI(messages, options, e.message);
+    if (fb) return fb;
+    throw e;
+  }
 }
 
 // ========================================================================

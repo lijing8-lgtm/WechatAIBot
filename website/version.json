@@ -1,7 +1,7 @@
 {
-    "version": "5.8.12",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.12-setup.zip",
-    "sha256": "f28eddbde39616be2bb7a1344dd8ada0d71bec94893b89409a06885ade5032b4",
-    "changelog": "v5.8.12 更新：修复深色主题（夜间模式）下消息识别不准确的问题，回复更贴合真实对话；其他细节优化。",
+    "version": "5.8.14",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.14-setup.zip",
+    "sha256": "b0705c3c95d1e36952f1dc9f3eb76de0c4f6381be4d467d9c01d61a2194a5661",
+    "changelog": "v5.8.14 更新：优化 AI 与人同时用电脑的配合逻辑，自动回复更连贯，消除偶发的重复回复；另修复重启后剩余条数显示可能重置的问题。",
     "mandatory": false
 }
