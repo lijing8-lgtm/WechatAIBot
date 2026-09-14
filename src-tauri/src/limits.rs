@@ -116,6 +116,17 @@ struct QuotaState {
 static QUOTA: once_cell::sync::Lazy<RwLock<QuotaState>> =
     once_cell::sync::Lazy::new(|| RwLock::new(QuotaState::default()));
 
+/// v5.8.13 装机轮根修 (9/14 真机实证): 加载闸 — limits_load() 完成前, 任何 persist/roll
+///   一律不落盘、不改状态。机理: 启动早期 reply_blocked→roll_if_needed 曾在 limits_load
+///   (后台 init 第 4.6 步) 之前运行, 把内存默认态 (week_anchor=0) 当"新周期"落盘,
+///   零账本覆盖真账本, 稍后 limits_load 读到的已是零 → 客户"重启后额度清零"。
+///   limits_load 现已在 run() 最顶执行 (先于窗口/线程/IPC), 此闸为结构性保险,
+///   让这类时序竞态从根上不可能再写坏账本。
+static LOADED: AtomicBool = AtomicBool::new(false);
+fn loaded() -> bool {
+    LOADED.load(Ordering::Acquire)
+}
+
 // ===== v5.5.4 (老板 9/5 令 "不用那么严格进行消息条数检测和限制, 每小时/半天查一次都行") =====
 // 额度检查从"每条消息都拿 QUOTA 写锁"降级为"后台每 30 分钟结算一次"。
 // 回复链路只读原子标志, 零锁 — 结构性消灭 QUOTA 写锁堆叠卡死
@@ -242,6 +253,11 @@ fn load_mut<T>(f: impl FnOnce(&mut QuotaState) -> T) -> T {
 ///   现在: 原子写 (临时文件 + rename) + 写盘闸串行化 + 序号判"我是否还是最新快照"
 ///   (过期的直接放弃, 不覆盖新状态) + 失败打 WARN。
 fn persist(s: &QuotaState) {
+    // 加载闸 (v5.8.13 装机轮): limits_load 前的落盘请求 = 基于内存默认态, 一律丢弃
+    if !loaded() {
+        crate::runtime_log::warn("[limits] 加载闸: limits_load 之前的落盘请求已丢弃 (防默认账本覆盖真账本)");
+        return;
+    }
     let path = crate::screenshot::rel_path(QUOTA_PATH); // v5.8.13: QUOTA_PATH 已含 data/ 前缀, data_path 会双拼成 data/data (走 rel_path + 启动期迁移收敛)
     let snap = match serde_json::to_string_pretty(s) {
         Ok(j) => j,
@@ -298,12 +314,18 @@ pub fn limits_load() {
         Err(_) => crate::runtime_log::info("[limits] 无额度状态文件, 空启动"),
     }
     *QUOTA.write() = loaded;
+    // 先开闸再首滚: 新装 (无文件) 需要这次 roll 落初始账本; 老用户 roll 无变化不写盘
+    LOADED.store(true, Ordering::Release);
     roll_if_needed();
 }
 
 /// 周期/月度滚动: 周到点释放新额度(过期不滚存), 月切清月池/加油包/学习计数
 /// A37 (修卡死): 仅在状态真改了才 spawn 写盘, 防止 60s 轮询刷屏 spawn 线程
 fn roll_if_needed() {
+    // 加载闸 (v5.8.13 装机轮): 未加载时的 roll 会把内存默认态 (anchor=0) 当新周期写盘 → 丢
+    if !loaded() {
+        return;
+    }
     load_mut(|s| {
         let now = now_unix();
         let mut changed = false;
@@ -665,5 +687,25 @@ mod tests {
         assert!(super::pack_should_credit(&s, 202), "新订单号应入账");
         assert!(!super::pack_should_credit(&s, 0), "非法订单号不许入账");
         assert!(!super::pack_should_credit(&s, -5), "负数订单号不许入账");
+    }
+
+    #[test]
+    fn load_gate_blocks_roll_until_limits_load() {
+        // v5.8.13 装机轮回归: limits_load 之前 roll/persist 不得改状态/落盘。
+        //   真机实证机理: 启动早期 reply_blocked→roll_if_needed 把内存默认态 (anchor=0)
+        //   当"新周期"落盘, 零账本覆盖真账本 → 客户重启后额度清零。
+        use std::sync::atomic::Ordering;
+        // ① 闸关: roll 不改内存状态 (无闸时这里会把 anchor 0→now 并 persist)
+        super::LOADED.store(false, Ordering::Release);
+        let before = super::QUOTA.read().clone();
+        super::roll_if_needed();
+        let after = super::QUOTA.read().clone();
+        assert_eq!(before.week_anchor, after.week_anchor, "闸关时 roll 不得改 anchor");
+        assert_eq!(before.week_used, after.week_used, "闸关时 roll 不得改用量");
+        assert_eq!(before.month_key, after.month_key, "闸关时 roll 不得改月键");
+        // ② 闸开 (limits_load 末尾置位): loaded 生效
+        super::LOADED.store(true, Ordering::Release);
+        assert!(super::loaded(), "闸开后 loaded 应为真");
+        // 收尾保持开: 真机 run() 顶部必 limits_load, 进程生命周期内恒为开
     }
 }

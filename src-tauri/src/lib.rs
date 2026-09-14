@@ -1821,6 +1821,25 @@ pub fn run() {
         };
         let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     }
+    // v5.8.13 装机轮真机实证修复 (9/14): 双层 data/data 迁移 (素材/profiles/quota_state)
+    //   必须早于一切额度/画像/素材读写。原先挂在启动后台线程里 (OCR 加载之后才走到),
+    //   而窗口早已 show, webview 首个额度 invoke 抢先把默认 quota_state.json 写进根层;
+    //   迁移按"新层为准"把真账本当旧数据归档 → 客户升级后额度清零 (真机复现, 账本已手工恢复)。
+    //   提到 run() 最顶: 此刻无窗口/无线程/无 IPC, 物理上不可能被抢跑。
+    //   runtime_log 尚未 init, 但 run() 内早于 init 调 warn 已有先例 (下方 [input] 自检)。
+    for line in crate::media::migrate_legacy_data_layer() {
+        eprintln!("{}", line);
+        crate::runtime_log::warn(&line);
+    }
+    for line in crate::media::media_migrate_layout() {
+        eprintln!("{}", line);
+        crate::runtime_log::warn(&line);
+    }
+    // v5.8.13 装机轮根修 (9/14 真机实证): 额度加载同样必须早于一切消费者 —
+    //   webview [p4] 检查/首轮 reply_blocked 会在后台 init 走到第 4.6 步之前调用
+    //   roll_if_needed; 若此时 QUOTA 还是内存默认态, 会把零账本落盘覆盖真账本
+    //   (完整机理见 limits.rs LOADED 闸注释)。小文件读取, 放这里零成本。
+    crate::limits::limits_load();
     // v5.6.1 P0-3 (老板目标模式): 测试挂机模式走纯 headless — 不创建窗口/不碰微信/
     //   不连云端 (端点指向进程内 mock), 挂真实原生服务层 (quota tick/pipeline/看门狗)。
     //   必须在 tauri Builder 之前: 正式实例同标识运行时 WebView2 UDF 被锁, 窗口创建即失败。
@@ -2377,19 +2396,8 @@ pub fn run() {
                 }
 
                 // 4) 素材索引 (OCR+PDF+LLM 总结 后可发图发文件)
-                //    v5.38.8 (老板 9/10 拍板 A): 先迁移旧的双层 data/data 素材目录, 再加载 —
-                //    顺序不能反, 否则 bot 读到的还是空库 (发图发不出去的直接成因之一)
-                for line in crate::media::media_migrate_layout() {
-                    eprintln!("{}", line);
-                    crate::runtime_log::warn(&line);
-                }
-                // 4.5) v5.8.13 收尾: 双层 data/data 收敛第二批 — profiles + quota_state
-                //    (两常量已改走 rel_path 单层; 装机旧层数据在此一次性搬回, 旧层归档可回滚。
-                //     必须在任何画像/额度读写之前)
-                for line in crate::media::migrate_legacy_data_layer() {
-                    eprintln!("{}", line);
-                    crate::runtime_log::warn(&line);
-                }
+                //    v5.8.13 装机轮修复: 双层 data/data 迁移 (素材/profiles/quota) 已提到
+                //    run() 最顶 (先于窗口/线程/IPC, 根因注释见彼处) — 此处只做加载
                 match crate::media::media_load() {
                     Ok(n) => {
                         eprintln!("[init] 素材 loaded: {} items", n);
@@ -2418,9 +2426,8 @@ pub fn run() {
                     crate::runtime_log::warn(&line);
                 }
 
-                // 4.6) M2 分层限额: 额度状态加载 (周周期/月池/加油包/学习计数)
-                crate::limits::limits_load();
-                crate::runtime_log::info("[init] 限额状态 loaded");
+                // 4.6) M2 分层限额: 额度状态加载 — v5.8.13 装机轮已提到 run() 最顶
+                //    (先于窗口/线程/IPC; 根因与机理见 run() 顶部及 limits.rs LOADED 闸注释)
 
                 // 4.7) v5.8.9 根治"history 表无限增长": 启动后台线程按保留策略裁一次
                 //      (缺省 365 天 / 20 万行; config.json 可覆盖, 都设 0 = 不裁)
