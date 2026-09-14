@@ -335,35 +335,16 @@ fn download_and_verify_inner(info: &VersionInfo) -> Result<PathBuf, String> {
         //   每次都广播会把 webview 淹掉 (而下载线程还要写盘, 两边抢)
         if last_emit.elapsed() >= std::time::Duration::from_millis(200) {
             last_emit = std::time::Instant::now();
-            let secs = started.elapsed().as_secs_f64().max(0.001);
-            last_speed = (got as f64 / secs) as u64;
-            let percent = if total > 0 {
-                got as f64 * 100.0 / total as f64
-            } else {
-                0.0
-            };
-            let eta = if last_speed > 0 && total > got {
-                (total - got) / last_speed
-            } else {
-                0
-            };
+            let (speed, percent, eta, msg) = progress_frame(got, total, started.elapsed().as_secs_f64());
+            last_speed = speed;
             set_progress(DownloadProgress {
                 phase: "downloading".to_string(),
                 got,
                 total,
-                speed_bps: last_speed,
+                speed_bps: speed,
                 percent,
                 eta_secs: eta,
-                msg: if total > 0 {
-                    format!(
-                        "正在下载 {:.0}%（{} / {}）",
-                        percent,
-                        human_size(got),
-                        human_size(total)
-                    )
-                } else {
-                    format!("正在下载 {}", human_size(got))
-                },
+                msg,
             });
         }
     }
@@ -409,6 +390,36 @@ fn human_size(n: u64) -> String {
     } else {
         format!("{:.0} KB", f / 1024.0)
     }
+}
+
+/// 9/15 夜班 (P6 审计): 从下载循环抽取的纯进度计算, 单测钉死口径 —
+///   total=0 (服务端没给 Content-Length) 时 percent/eta 恒 0, 不显示假百分比;
+///   percent = got*100/total; eta 按平均速度估算 (速度 0 或已完成时为 0);
+///   elapsed=0 用 0.001s 下限防除零; 文案给客户看, 不出现内部术语。
+fn progress_frame(got: u64, total: u64, elapsed_secs: f64) -> (u64, f64, u64, String) {
+    let secs = elapsed_secs.max(0.001);
+    let speed = (got as f64 / secs) as u64;
+    let percent = if total > 0 {
+        got as f64 * 100.0 / total as f64
+    } else {
+        0.0
+    };
+    let eta = if speed > 0 && total > got {
+        (total - got) / speed
+    } else {
+        0
+    };
+    let msg = if total > 0 {
+        format!(
+            "正在下载 {:.0}%（{} / {}）",
+            percent,
+            human_size(got),
+            human_size(total)
+        )
+    } else {
+        format!("正在下载 {}", human_size(got))
+    };
+    (speed, percent, eta, msg)
 }
 
 /// v5.8.16: 下载出错 → 客户能照着做的提示 (技术细节交给 runtime.log)
@@ -587,5 +598,40 @@ mod tests {
         assert!(validate_download_url("https://dingdang.asia/microai/WeikeAI-v5.7.0-setup.zip").is_ok());
         assert!(validate_download_url("https://evil.com/setup.zip").is_err());
         assert!(validate_download_url("ftp://dingdang.asia/setup.zip").is_err());
+    }
+
+    /// 9/15 夜班 (P6): 进度计算口径 — 下载进度条 UI 从未被真实触发过的残留项,
+    /// 至少把纯计算部分用单测钉死 (真实端到端会动老板机器上运行中的进程, 明确不做)。
+    #[test]
+    fn progress_frame_known_values() {
+        let (speed, percent, eta, msg) = super::progress_frame(1_000_000, 4_000_000, 10.0);
+        assert_eq!(speed, 100_000);
+        assert!((percent - 25.0).abs() < 1e-9);
+        assert_eq!(eta, 30);
+        assert!(msg.contains("25%"), "msg={msg}");
+        assert!(msg.contains("977 KB"), "got 人类可读: {msg}");
+        assert!(msg.contains("3.8 MB"), "total 人类可读: {msg}");
+    }
+
+    #[test]
+    fn progress_frame_no_total_no_fake_percent() {
+        let (speed, percent, eta, msg) = super::progress_frame(500_000, 0, 5.0);
+        assert_eq!(percent, 0.0, "Content-Length 未知不得显示假百分比");
+        assert_eq!(eta, 0);
+        assert_eq!(speed, 100_000);
+        assert!(!msg.contains('%'), "msg={msg}");
+    }
+
+    #[test]
+    fn progress_frame_zero_elapsed_no_panic() {
+        let (speed, _, _, _) = super::progress_frame(1_000, 10_000, 0.0);
+        assert_eq!(speed, 1_000_000, "elapsed=0 走 0.001s 下限, 不除零");
+    }
+
+    #[test]
+    fn progress_frame_complete_eta_zero() {
+        let (_, percent, eta, _) = super::progress_frame(4_000_000, 4_000_000, 4.0);
+        assert!((percent - 100.0).abs() < 1e-9);
+        assert_eq!(eta, 0, "已完成时 eta 必须是 0");
     }
 }
