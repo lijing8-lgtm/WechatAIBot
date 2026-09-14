@@ -243,3 +243,25 @@
 ### 下次复查（每周）
 - `site:dingdang.asia` 百度/必应/搜狗收录数；索引量页面看 /microai/ 是否进索引
 - 新文章发布后：先 API 推送（当日配额内），再补 sitemap（若配额已解锁）
+
+---
+
+## 2026-09-15 批次C: 网站内容充实（老板令「充实网站内容优化SEO」）
+
+### ✅ 4 篇新长尾文章上线（不与批次B选题撞车，全站 12 篇）
+- `articles/weixin-voice-to-text/` — 微信语音怎么转文字（语音转写理解特色；FAQPage JSON-LD）
+- `articles/weixin-faq-auto-answer/` — 常见问题自动回复搭建（知识库专题；FAQPage JSON-LD）
+- `articles/weixin-message-overload/` — 消息太多回复不过来怎么办（四象限分流，流量入口页）
+- `articles/weishang-auto-reply/` — 微商自动回复（人群词；FAQPage JSON-LD）
+- 内容全部对齐真实产品事实：白名单/事实卡拦截/月卡68元2800条/试用7天500条/加油包19.8元700条不清零/到期停服续费恢复 —— 零编造
+### ✅ 全站互链
+- 首页 footer 文章列表 8→12；features 延伸阅读 +2；5 篇老文章「相关阅读」行各 +1 条指向新文章；新文章 related 卡片+相关阅读互链闭环
+- 补丁脚本 `scripts/seo-batchC-20260915.cjs`（锚点唯一断言，可重入）
+### ✅ 站点文件
+- `sitemap.xml` 14→18 条 URL，index/features lastmod→2026-09-15
+- 新增 `/microai/llms.txt`（AI 爬虫结构化摘要：产品/价格口径/12 篇文章/事实边界）
+- `validate-pages.cjs` 清单 +4，14 页 ALL PASS（标签配平/JSON-LD 解析/canonical 唯一/内链规范）
+### 部署与提交
+- ECS 13 个变更文件 scp + sha256 对账 **13/13 SHA-OK**；线上 4 篇 200 + llms.txt 200 + sitemap 18 条
+- IndexNow: **HTTP 200**（12 条 URL，覆盖 Bing/Yandex/Naver/Seznam）
+- ⚠ 百度 API 返回 `{"error":400,"message":"over quota"}`（当日配额已尽）→ **待办: 次日配额重置后重推** index+4 新文章共 5 条
