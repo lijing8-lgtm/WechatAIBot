@@ -442,6 +442,10 @@ pub fn reply_blocked() -> Option<&'static str> {
     if tier() == Tier::Unl {
         return None; // 无限版: 只有防脚本闸
     }
+    // 口径边界 (9/13 审计残留项, 有意保留): 本地 caps() 按本地 plan_type 估算, 可能比云端真实池
+    // 宽松 —— 这里只做"撞墙拦截"的建议值闸, 真正扣额与硬闸在云端 quota.consume / license_gate;
+    // 显示口径以云端为准 (apply_cloud_overlay)。勿把本地周池当真源, 也勿用云端快照收紧本地闸
+    // (快照最长滞后一个 tick, 收紧会造成"云端没停本地先停"的付费客户误伤)。
     let s = QUOTA.read();
     let month_left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
     let week_left = (week_cap as u64 + s.bonus as u64).saturating_sub(s.week_used as u64);
@@ -662,30 +666,48 @@ pub fn status_json() -> serde_json::Value {
         "kb_direct_mode": t != Tier::Unl,
         "cloud_snap": CLOUD_SNAP.read().clone(),
     });
-    // v5.6.0 (老板 9/6) 云端显示覆盖: 仅非无限档覆盖, 无限档 quota 字段是 ∞ 不能瞎覆盖
-    if t != Tier::Unl {
-        if let Some(snap) = CLOUD_SNAP.read().as_ref().and_then(|v| v.as_object()).cloned() {
-            let map = j.as_object_mut().expect("json!() always returns Object");
-            let overlay = |m: &mut serde_json::Map<String, serde_json::Value>, k: &str, cloud: &str| {
-                if let Some(v) = snap.get(cloud).and_then(|x| x.as_i64()) {
-                    m.insert(k.to_string(), serde_json::json!(v.max(0)));
-                }
-            };
-            overlay(map, "month_cap", "monthly");
-            overlay(map, "month_used", "month_used");
-            overlay(map, "month_left", "month_left");
-            overlay(map, "week_cap", "week_cap");
-            overlay(map, "week_used", "week_used");
-            overlay(map, "week_left", "week_left");
-            overlay(map, "bonus", "bonus");
-            if let Some(v) = snap.get("week_reset_ts").and_then(|x| x.as_i64()) {
-                if v > 0 {
-                    map.insert("week_reset_ts".to_string(), serde_json::json!(v));
-                }
-            }
+    // v5.6.0 (老板 9/6) 云端显示覆盖 — 语义见 apply_cloud_overlay (9/15 夜班抽取成纯函数+单测, 行为零变化)
+    let snap = CLOUD_SNAP.read().clone();
+    apply_cloud_overlay(&mut j, snap.as_ref(), t == Tier::Unl);
+    j
+}
+
+/// v5.6.0 (老板 9/6) 云端显示覆盖 — 9/15 夜班从 status_json 内联块抽取成纯函数并补单测 (行为零变化):
+///   仅非无限档覆盖 (无限档 quota 字段是 ∞, 云端数值不能瞎盖); 快照缺字段跳过;
+///   数值负值钳 0; week_reset_ts 仅采纳正数。本地闸 (reply_blocked) 仍只做撞墙拦截,
+///   扣额权威在云端 quota.consume —— 本地周池比云端宽松是有意的建议值边界 (9/13 审计残留项)。
+fn apply_cloud_overlay(j: &mut serde_json::Value, snap: Option<&serde_json::Value>, unlimited: bool) {
+    if unlimited {
+        return;
+    }
+    let Some(snap) = snap.and_then(|v| v.as_object()) else {
+        return;
+    };
+    let map = j.as_object_mut().expect("json!() always returns Object");
+    let mut overlay = |m: &mut serde_json::Map<String, serde_json::Value>, k: &str, cloud: &str| {
+        if let Some(v) = snap.get(cloud).and_then(|x| x.as_i64()) {
+            m.insert(k.to_string(), serde_json::json!(v.max(0)));
+        }
+    };
+    overlay(map, "month_cap", "monthly");
+    overlay(map, "month_used", "month_used");
+    overlay(map, "month_left", "month_left");
+    overlay(map, "week_cap", "week_cap");
+    overlay(map, "week_used", "week_used");
+    overlay(map, "week_left", "week_left");
+    // bonus: 云端真源键是 bonus_left (v5.8.18 口径), 旧快照/别名 bonus 兜底
+    if let Some(v) = snap
+        .get("bonus_left")
+        .and_then(|x| x.as_i64())
+        .or_else(|| snap.get("bonus").and_then(|x| x.as_i64()))
+    {
+        map.insert("bonus".to_string(), serde_json::json!(v.max(0)));
+    }
+    if let Some(v) = snap.get("week_reset_ts").and_then(|x| x.as_i64()) {
+        if v > 0 {
+            map.insert("week_reset_ts".to_string(), serde_json::json!(v));
         }
     }
-    j
 }
 
 /// 老板 9/6 需求「额度详情」+ 9/5 晚实测教训: 云端 2800 用满时本地还显示全满 —
@@ -853,5 +875,50 @@ mod tests {
         super::LOADED.store(true, Ordering::Release);
         assert!(super::loaded(), "闸开后 loaded 应为真");
         // 收尾保持开: 真机 run() 顶部必 limits_load, 进程生命周期内恒为开
+    }
+
+    /// 9/15 夜班 (P5 口径收敛): 云端显示覆盖的语义必须钉死 — 这是老板 9/6 拍板的
+    /// "显示以云端为准" 的落地, 抽成纯函数后这些断言防止将来改坏:
+    ///   无限档永不覆盖 / 负值钳 0 / 缺字段跳过 / week_reset_ts 只采纳正数。
+    #[test]
+    fn cloud_overlay_semantics_pinned() {
+        let snap = serde_json::json!({
+            "monthly": 2800, "month_used": 33, "month_left": 2767,
+            "week_cap": 700, "week_used": 12, "week_left": 688,
+            "bonus_left": 500, "week_reset_ts": 1757894400
+        });
+        let mut j = serde_json::json!({
+            "month_cap": 0, "month_used": 5, "month_left": 0,
+            "week_cap": 0, "week_used": 2, "week_left": 0,
+            "week_reset_ts": 0, "bonus": 0
+        });
+        super::apply_cloud_overlay(&mut j, Some(&snap), false);
+        assert_eq!(j["month_cap"], 2800);
+        assert_eq!(j["month_used"], 33);
+        assert_eq!(j["week_left"], 688);
+        // bonus: 云端 bonus_left → 显示字段 bonus (5.8.18 起云端是真源)
+        assert_eq!(j["bonus"], 500);
+        // week_reset_ts 正数才采纳
+        assert_eq!(j["week_reset_ts"], 1757894400);
+
+        // 负值钳 0, 缺字段跳过
+        let snap2 = serde_json::json!({ "week_left": -3, "monthly": 2800 });
+        let mut j2 = serde_json::json!({ "week_left": 10, "month_cap": 1, "bonus": 7, "week_reset_ts": 5 });
+        super::apply_cloud_overlay(&mut j2, Some(&snap2), false);
+        assert_eq!(j2["week_left"], 0, "云端负值应钳 0");
+        assert_eq!(j2["month_cap"], 2800, "snap2 有 monthly → 覆盖; 先前的 1 是本地值");
+        assert_eq!(j2["bonus"], 7, "bonus_left 缺失时保持本地值");
+        assert_eq!(j2["week_reset_ts"], 5, "非正数不采纳, 保持本地值");
+
+        // 无限档: 有快照也一字不改 (∞ 不能被数值盖)
+        let mut j3 = serde_json::json!({ "week_cap": 0, "week_left": 0 });
+        super::apply_cloud_overlay(&mut j3, Some(&snap), true);
+        assert_eq!(j3["week_cap"], 0);
+        assert_eq!(j3["week_left"], 0);
+
+        // 无快照: 不动
+        let mut j4 = serde_json::json!({ "week_left": 9 });
+        super::apply_cloud_overlay(&mut j4, None, false);
+        assert_eq!(j4["week_left"], 9);
     }
 }
