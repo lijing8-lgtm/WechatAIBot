@@ -1,4 +1,4 @@
-   Compiling wechat-ai-bot v5.8.16 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling wechat-ai-bot v5.8.17 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 warning: unused import: `std::ffi::c_void`
  --> src\engine_trigger.rs:6:5
   |
@@ -236,12 +236,12 @@ warning: unused variable: `h`
     |                                     ^ help: if this is intentional, prefix it with an underscore: `_h`
 
 warning: unnecessary `unsafe` block
-   --> src\core_trigger.rs:314:29
+   --> src\core_trigger.rs:319:29
     |
-292 |     unsafe {
+297 |     unsafe {
     |     ------ because it's nested under this `unsafe` block
 ...
-314 |             let pid = match unsafe { ctl2.GetProcessId() } {
+319 |             let pid = match unsafe { ctl2.GetProcessId() } {
     |                             ^^^^^^ unnecessary `unsafe` block
     |
     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
@@ -822,4 +822,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 112 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 29 suggestions)
-    Finished `release` profile [optimized] target(s) in 10m 19s
+    Finished `release` profile [optimized] target(s) in 20m 25s

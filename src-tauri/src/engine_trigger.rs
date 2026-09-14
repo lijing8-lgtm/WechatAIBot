@@ -33,6 +33,13 @@ struct TriggerState {
     tx: Option<Sender<TriggerEvent>>,
 }
 
+// v5.8.17 (老板 9/14 令 "pids empty 这种内部术语要改掉"):
+//   这一组是**会显示到界面的**错误文案 (前端 catch 后直接 "启动失败: {e}"), 所以必须是人话。
+//   技术细节 (符号名/返回码/DLL 状态) 一律走 runtime_log, 不进返回值 —— 客户看不懂也不该看到。
+const ALREADY_RUNNING: &str = "智能监控已经在运行中，无需重复启动";
+const COMPONENT_BROKEN: &str = "软件组件不完整，请重新安装软件后再试";
+const START_FAILED: &str = "启动失败，请重启软件后重试";
+
 static STATE: Lazy<Arc<Mutex<TriggerState>>> = Lazy::new(|| {
     Arc::new(Mutex::new(TriggerState { lib: None, tx: None }))
 });
@@ -84,18 +91,18 @@ pub fn try_start(tx: Sender<TriggerEvent>, target_pid: i32) -> Result<String, St
     let mut state = STATE.lock();
     if state.lib.is_some() {
         crate::runtime_log::warn("[trigger] try_start: already loaded");
-        return Err("already loaded".to_string());
+        return Err(ALREADY_RUNNING.to_string());
     }
     let path = dll_path();
     if !path.exists() {
         // v5.4.5 上线审计 P1-4: 错误日志不回显完整 DLL 路径 (防机制字样泄露进 runtime.log)
         crate::runtime_log::err("[trigger] 组件加载失败 (文件缺失)");
-        return Err("组件加载失败".to_string());
+        return Err(COMPONENT_BROKEN.to_string());
     }
     let lib = unsafe { Library::new(&path) }
         .map_err(|_| {
             crate::runtime_log::err("[trigger] 组件加载失败");
-            "组件加载失败".to_string()
+            COMPONENT_BROKEN.to_string()
         })?;
     state.lib = Some(lib);
     state.tx = Some(tx);
@@ -103,14 +110,17 @@ pub fn try_start(tx: Sender<TriggerEvent>, target_pid: i32) -> Result<String, St
     // v5.8.8 (9/13 审计): 符号解析失败必须**把状态清干净**再返回 —— 原实现用 `?` 直接退出,
     //   而 state.lib 已经是 Some → 之后每次 try_start 都被 "already loaded" 永久拒绝,
     //   触发器彻底死掉直到重启进程, 同时还漏着一个已加载的模块句柄。
+    // v5.8.17 (老板 9/14 令): 返回值也不再带 "入口2 not found: …" 这种内部术语 ——
+    //   技术细节照旧进 runtime.log, 界面只给客户能照做的一句话。
     macro_rules! sym_or_cleanup {
         ($name:literal, $ty:ty, $what:literal) => {
             match state.lib.as_ref().unwrap().get::<$ty>($name) {
                 Ok(s) => s,
                 Err(e) => {
+                    crate::runtime_log::err(&format!("[trigger] 符号缺失 {}: {}", $what, e));
                     state.lib = None;
                     state.tx = None;
-                    return Err(format!("{} not found: {}", $what, e));
+                    return Err(COMPONENT_BROKEN.to_string());
                 }
             }
         };
@@ -131,7 +141,7 @@ pub fn try_start(tx: Sender<TriggerEvent>, target_pid: i32) -> Result<String, St
         let r = start(target_pid);
         if r == 0 {
             crate::runtime_log::err("[trigger] 启动返回 0");
-            return Err("启动返回 0".to_string());
+            return Err(START_FAILED.to_string());
         }
         crate::runtime_log::info(&format!("[trigger] 启动 OK ({})", target_pid));
 
@@ -197,39 +207,56 @@ pub fn try_start_pids(pids: Vec<i32>, tx: Sender<TriggerEvent>) -> Result<String
     let mut state = STATE.lock();
     if state.lib.is_some() {
         crate::runtime_log::warn("[trigger] try_start_pids: already loaded");
-        return Err("already loaded".to_string());
+        return Err(ALREADY_RUNNING.to_string());
     }
     let path = dll_path();
     if !path.exists() {
         crate::runtime_log::err("[trigger] 组件加载失败 (文件缺失)");
-        return Err("组件加载失败".to_string());
+        return Err(COMPONENT_BROKEN.to_string());
     }
     let lib = unsafe { Library::new(&path) }
         .map_err(|_| {
             crate::runtime_log::err("[trigger] 组件加载失败");
-            "组件加载失败".to_string()
+            COMPONENT_BROKEN.to_string()
         })?;
     state.lib = Some(lib);
     state.tx = Some(tx);
 
     unsafe {
-        let set_cb: Symbol<EngineSetPeakCallback> = state.lib.as_ref().unwrap().get(b"WAT_SetPeakCallback")
-            .map_err(|e| format!("入口2 not found: {}", e))?;
-        let get_ver: Symbol<EngineGetVersion> = state.lib.as_ref().unwrap().get(b"WAT_GetVersion")
-            .map_err(|e| format!("入口3 not found: {}", e))?;
+        // v5.8.17: 符号缺失原本会把 "入口2 not found: …" 返回给界面 (内部术语),
+        //   现在细节进日志、界面统一给一句客户能照做的提示; 同时把已加载状态清干净,
+        //   否则后续每次启动都被 "already loaded" 永久拒绝 (v5.8.8 同类修复的遗漏点)。
+        macro_rules! sym_or_cleanup_pids {
+            ($name:literal, $ty:ty, $what:literal) => {
+                match state.lib.as_ref().unwrap().get::<$ty>($name) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        crate::runtime_log::err(&format!("[trigger] 符号缺失 {}: {}", $what, e));
+                        state.lib = None;
+                        state.tx = None;
+                        return Err(COMPONENT_BROKEN.to_string());
+                    }
+                }
+            };
+        }
+        let set_cb: Symbol<EngineSetPeakCallback> =
+            sym_or_cleanup_pids!(b"WAT_SetPeakCallback", EngineSetPeakCallback, "入口2");
+        let get_ver: Symbol<EngineGetVersion> =
+            sym_or_cleanup_pids!(b"WAT_GetVersion", EngineGetVersion, "入口3");
 
         set_cb(Some(peak_callback));
         crate::runtime_log::info("[trigger] 回调注册 OK");
 
         if pids.is_empty() {
-            return Err("pids empty".to_string());
+            crate::runtime_log::warn("[trigger] try_start_pids 拒绝: pids 为空 (没找到微信窗口)");
+            return Err("没找到微信窗口，请先打开并登录微信".to_string());
         }
-        let start_pids: Symbol<EngineStartPids> = state.lib.as_ref().unwrap().get(b"WAT_StartPids")
-            .map_err(|e| format!("入口5 not found: {}", e))?;
+        let start_pids: Symbol<EngineStartPids> =
+            sym_or_cleanup_pids!(b"WAT_StartPids", EngineStartPids, "入口5");
         let r = start_pids(pids.as_ptr(), pids.len() as i32);
         if r == 0 {
             crate::runtime_log::err("[trigger] 启动(多进程)返回 0");
-            return Err("启动(多进程)返回 0".to_string());
+            return Err(START_FAILED.to_string());
         }
         crate::runtime_log::info(&format!("[trigger] 启动 OK ({:?})", pids));
 

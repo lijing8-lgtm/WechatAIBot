@@ -41,6 +41,91 @@ function dayKey(d = new Date()) {
   return `${monthKey(d)}-${String(t.getUTCDate()).padStart(2, '0')}`;
 }
 
+// ============================================================================
+// v5.8.17 (老板 9/14 令 "月额度不该按每月1号更新, 应按用户购买时间按月更新"):
+//   月池账期锚点 = **当前有效 License 的 ActivatedAt** (购买/激活时刻), 之后每满一个月
+//   在同一天同一时刻刷新; 例: 8/26 12:40 激活 → 每个月的 26 号 12:40 刷新。
+//   为什么锚 ActivatedAt 而不是"续费日": 支付服务里 renew 是**同一条 License 顺延**
+//   (ActivatedAt 不动), 而 new/upgrade/buyup 是**撤销旧证+插新证**并把 ActivatedAt 写成
+//   当下 —— 也就是"续费不换刷新日, 升级当场重新起一个账期", 正好符合客户直觉。
+//
+//   自然月 1 号刷新的问题: 客户 9/28 买年卡, 用 3 天就被刷一次(白赚), 而 9/2 买的客户
+//   要等到 10/1 才刷新, 跟自己付的钱对不上号; 客户心里那一个月是"买到下个月同一天"。
+//
+//   日池不动 (仍按北京时间自然日) —— 天是自然天, 没有"购买日"概念。
+//   无锚点 (老数据/verify 降级) → 退回自然月, 保证永远有一个确定账期, 不会漏算。
+// ============================================================================
+
+/** 时间戳 → 北京时间的墙钟分量 (用于按"北京几点"对齐) */
+function bjParts(ms) {
+  const t = new Date(ms + TZ_OFFSET_MS);
+  return {
+    y: t.getUTCFullYear(),
+    m: t.getUTCMonth(),
+    day: t.getUTCDate(),
+    hh: t.getUTCHours(),
+    mi: t.getUTCMinutes(),
+    ss: t.getUTCSeconds(),
+    ms: t.getUTCMilliseconds(),
+  };
+}
+
+/** 锚点之后第 k 个整月的刷新时刻 (UTC 毫秒); 短月夹取到该月最后一天(1/31 → 2/28 → 3/31) */
+function anniversaryMs(anchorMs, k) {
+  const a = bjParts(anchorMs);
+  const total = a.m + k;
+  const y = a.y + Math.floor(total / 12);
+  const m = ((total % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); // 该月天数
+  const day = Math.min(a.day, lastDay);
+  return Date.UTC(y, m, day, a.hh, a.mi, a.ss, a.ms) - TZ_OFFSET_MS;
+}
+
+/** now 落在第几个账期 (从 0 开始); 各周年严格递增, 故用月差估算后可立即校正 */
+function cycleIndexOf(anchorMs, nowMs) {
+  const a = bjParts(anchorMs);
+  const n = bjParts(nowMs);
+  let k = (n.y - a.y) * 12 + (n.m - a.m);
+  if (k < 0) k = 0;
+  while (k > 0 && anniversaryMs(anchorMs, k) > nowMs) k--;
+  while (anniversaryMs(anchorMs, k + 1) <= nowMs) k++;
+  return k;
+}
+
+/** 当前账期的键 (锚点账期用起点的北京日期 YYYY-MM-DD; 无锚点返回 null 走自然月) */
+function cycleKey(anchorMs, nowMs) {
+  if (!Number.isFinite(anchorMs)) return null;
+  const t = bj(new Date(anniversaryMs(anchorMs, cycleIndexOf(anchorMs, nowMs))));
+  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}-${String(t.getUTCDate()).padStart(2, '0')}`;
+}
+
+/** 下一次月池刷新时刻 (unix 秒) —— 供客户端显示, 有锚点按购买日, 无锚点按自然月 */
+function nextMonthResetTs(anchorMs, nowMs) {
+  if (Number.isFinite(anchorMs)) {
+    return Math.floor(anniversaryMs(anchorMs, cycleIndexOf(anchorMs, nowMs) + 1) / 1000);
+  }
+  const t = bj(new Date(nowMs));
+  const y = t.getUTCFullYear();
+  const m = t.getUTCMonth();
+  return Math.floor((Date.UTC(y, m + 1, 1, 0, 0, 0) - TZ_OFFSET_MS) / 1000);
+}
+
+/**
+ * v5.8.17 迁移判定: 这条记录的月池计数是否应当**延续**到新账期 (而不是清零)。
+ *   场景: 上线那一刻, 所有客户存的还是旧口径的自然月键 "YYYY-MM"; 直接按新键比对会被当成
+ *   跨账期 → 全部清零 = 白送一个月额度。所以当"旧键恰好是当前自然月"时保留计数, 只换键。
+ *   只认当前自然月: 更早的旧键说明这条记录早已过期未用, 不该把陈年计数带过来。
+ *   ⚠ 闸门(consume/rollover) 与显示(peek) 必须走同一个判定 —— 否则会出现"面板显示 0,
+ *     一发消息却被月池拦下"这种没法解释的现象。
+ */
+function keepCountOnSwitch(entryMonthKey, now) {
+  return (
+    typeof entryMonthKey === 'string' &&
+    entryMonthKey.length === 7 && // 旧口径 "YYYY-MM"; 新口径是 10 字符
+    entryMonthKey === monthKey(now)
+  );
+}
+
 // uid(String) -> { plan, active, month_used, month_key, day_used, day_key, bonus, updated_at }
 const state = new Map();
 
@@ -169,14 +254,23 @@ function buildEntry(effectivePlan, active, now) {
   };
 }
 
-// 对齐到当前账期 (跨月/跨日归零; 加油包当月有效 → 跨月清零) + 脏字段自愈
-function rollover(entry, effPlan, active, now) {
-  const mk = monthKey(now);
+// 对齐到当前账期 (跨账期/跨日归零; 加油包当期有效 → 跨账期清零) + 脏字段自愈
+//   anchorMs (v5.8.17): 购买/激活时刻; 有锚点按"每月同一天同一时刻"切账期, 无锚点按自然月
+function rollover(entry, effPlan, active, now, anchorMs) {
+  const ck = cycleKey(anchorMs, now.getTime());
+  const mk = ck || monthKey(now);
   const dk = dayKey(now);
   if (entry.month_key !== mk) {
+    // v5.8.17 迁移: 从"自然月键(YYYY-MM)"首次切到"购买日账期键(YYYY-MM-DD)"时**只换键、不清零**
+    //   —— 否则上线当场所有客户白拿一个月额度。判定与 peek 共用 keepCountOnSwitch (口径一致)。
+    if (keepCountOnSwitch(entry.month_key, now)) {
+      // 日志不带 uid (用量文件里已有 uid, 日志按最小暴露原则只报账期切换)
+      console.log(`[QUOTA] 账期迁移(自然月→购买日): ${entry.month_key} → ${mk}, 保留 month_used=${entry.month_used} bonus=${entry.bonus || 0}`);
+    } else {
+      entry.month_used = 0;
+      entry.bonus = 0;
+    }
     entry.month_key = mk;
-    entry.month_used = 0;
-    entry.bonus = 0;
   }
   if (entry.day_key !== dk) {
     entry.day_key = dk;
@@ -208,7 +302,8 @@ function quotaInfo(tier, entry) {
 
 // 检查 + 占用一条 quota; 返回 {ok, reason, quota_info}
 //   reason=null=放行; 'quota_monthly'/'quota_daily'=撞墙
-function consume(userId, plan, active) {
+//   anchorMs (v5.8.17): 购买/激活时刻 (来自 License.ActivatedAt), 决定月池账期边界
+function consume(userId, plan, active, anchorMs) {
   const uid = String(userId);
   const effectivePlan = (active === false) ? 'none' : normalize(plan);
   const tier = TIER_QUOTAS[effectivePlan] || TIER_QUOTAS.none;
@@ -216,9 +311,12 @@ function consume(userId, plan, active) {
   let entry = state.get(uid);
   if (!entry) {
     entry = buildEntry(effectivePlan, active, now);
+    // 新建条目直接用锚点账期键 (否则第一次消费会被当成"跨账期"白清一次)
+    const ck = cycleKey(anchorMs, now.getTime());
+    if (ck) entry.month_key = ck;
     state.set(uid, entry);
   } else {
-    rollover(entry, effectivePlan, active, now);
+    rollover(entry, effectivePlan, active, now, anchorMs);
   }
   // 日闸
   if (tier.daily != null && entry.day_used >= tier.daily) {
@@ -274,13 +372,23 @@ function addBonus(userId, amount) {
 }
 
 // 检查 (不消耗) — 用于前端 GET /quota 状态展示
-function peek(userId, plan, active) {
+//   anchorMs (v5.8.17): 购买/激活时刻。返回 month_reset_ts(下一次刷新, unix 秒) 与
+//   month_anchor(是否按购买日锚定), 客户端据此显示"本月额度刷新" —— 权威值来自服务端,
+//   客户端不再自己按自然月推算 (两边口径不一致会出现"显示 10/1 实际 9/26 刷新")。
+function peek(userId, plan, active, anchorMs) {
   const effectivePlan = (active === false) ? 'none' : normalize(plan);
   const tier = TIER_QUOTAS[effectivePlan] || TIER_QUOTAS.none;
   const entry = state.get(String(userId));
   const now = new Date();
+  const anchored = Number.isFinite(anchorMs);
+  const month_reset_ts = nextMonthResetTs(anchorMs, now.getTime());
+  const base = {
+    month_reset_ts,
+    month_anchored: anchored,
+  };
   if (!entry) {
     return {
+      ...base,
       tier: tier.tier_name,
       monthly: tier.monthly === Infinity ? null : tier.monthly,
       month_used: 0,
@@ -290,13 +398,17 @@ function peek(userId, plan, active) {
     };
   }
   // 只读: 不改内存状态 (旧码在 peek 里就地改账期, 读接口带了副作用)
-  const mk = monthKey(now);
+  const ck = cycleKey(anchorMs, now.getTime());
+  const mk = ck || monthKey(now);
   const dk = dayKey(now);
-  const month_used = entry.month_key === mk ? entry.month_used : 0;
+  // 与 rollover 同一口径: 迁移期(旧自然月键==当前自然月)保留计数, 否则跨账期清零
+  const sameCycle = entry.month_key === mk || keepCountOnSwitch(entry.month_key, now);
+  const month_used = sameCycle ? entry.month_used : 0;
   const day_used = entry.day_key === dk ? entry.day_used : 0;
-  const bonus = entry.month_key === mk ? (entry.bonus || 0) : 0;
+  const bonus = sameCycle ? (entry.bonus || 0) : 0;
   const monthly = tier.monthly === Infinity ? Infinity : tier.monthly + bonus;
   return {
+    ...base,
     tier: tier.tier_name,
     monthly: monthly === Infinity ? null : monthly,
     month_used,
@@ -334,4 +446,10 @@ module.exports = {
   TIER_QUOTAS,
   monthKey,
   dayKey,
+  // v5.8.17: 导出账期函数供自测 (scripts/quota-cycle-selftest.cjs) 与运维核对
+  cycleKey,
+  nextMonthResetTs,
+  anniversaryMs,
+  cycleIndexOf,
+  keepCountOnSwitch,
 };

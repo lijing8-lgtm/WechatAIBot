@@ -126,12 +126,17 @@ impl windows::Win32::Media::Audio::IAudioSessionNotification_Impl for SessionCre
 pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, String> {
     crate::runtime_log::info(&format!("[core] try_start pids={:?}", pids));
     if pids.is_empty() {
-        return Err("pids empty".to_string());
+        // v5.8.17 (老板 9/14 令): 这里原来直接把 "pids empty" 甩到界面 (首页事件流
+        //   "启动失败: pids empty") —— 内部术语, 客户看不懂也不知道该怎么办。
+        //   改成客户能照做的一句话; 技术细节仍在上面那行 [core] try_start pids=[] 日志里。
+        crate::runtime_log::warn("[core] try_start 拒绝: pids 为空 (没找到微信窗口)");
+        return Err("没找到微信窗口，请先打开并登录微信".to_string());
     }
 
     let mut guard = STATE.lock().unwrap();
     if guard.is_some() {
-        return Err("already running".to_string());
+        crate::runtime_log::warn("[core] try_start 拒绝: 已在运行");
+        return Err("智能监控已经在运行中，无需重复启动".to_string());
     }
 
     let stop = Arc::new(AtomicBool::new(false));

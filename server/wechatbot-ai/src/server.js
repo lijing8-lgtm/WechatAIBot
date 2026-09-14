@@ -334,7 +334,22 @@ async function getUserPlanActive(userId, token) {
       // auth 把"查库失败"也包成 200 + active:false (status=unknown) —— 那不是"客户没付费"
       const unknown = acct.status === "unknown" || acct.reason === "query_failed";
       if (!unknown) {
-        const entry = { plan: acct.plan || "none", active: acct.active === true, good: true, cachedAt: now };
+        // v5.8.17 (老板 9/14 "月额度应按购买时间按月刷新"):
+        //   账期锚点 = License.ActivatedAt (购买/激活时刻), 由 auth 的 verify 带出来。
+        //   旧码只取 plan/active, 把 activated_at 丢了 → quota 只能按自然月切。
+        //   续费是同一条 License 顺延(锚点不变), 升级是换新证并把 ActivatedAt 写成当下
+        //   (= 升级当场重开一个账期), 两者都符合客户直觉。
+        const activatedAt = acct.activated_at ? new Date(acct.activated_at).getTime() : NaN;
+        const entry = {
+          plan: acct.plan || "none",
+          active: acct.active === true,
+          activatedAt, // NaN = 无锚点 → quota 退回自然月 (老行为, 不会漏算)
+          good: true,
+          cachedAt: now,
+        };
+        if (!Number.isFinite(activatedAt)) {
+          console.warn(`[QUOTA] uid=${userId} account.activated_at 缺失/非法 (${acct.activated_at}) → 月池按自然月切`);
+        }
         _userCache.set(userId, entry);
         return entry;
       }
@@ -345,9 +360,11 @@ async function getUserPlanActive(userId, token) {
   } catch (e) {
     console.warn('[QUOTA] getUserPlanActive FAIL:', e.message);
   }
+  // v5.8.17: 降级时必须把上次已知的账期锚点一起沿用 —— 否则 auth 抖一下, 该客户的月池
+  //   就从"购买日账期"退回"自然月账期", 账期键一变会被当成跨期 → 计数被清零 (白送一个月)。
   const kept = cached
-    ? { plan: cached.plan, active: cached.active, good: false, cachedAt: now }
-    : { plan: 'none', active: false, good: false, cachedAt: now };
+    ? { plan: cached.plan, active: cached.active, activatedAt: cached.activatedAt, good: false, cachedAt: now }
+    : { plan: 'none', active: false, activatedAt: NaN, good: false, cachedAt: now };
   if (cached) {
     console.warn(`[QUOTA] uid=${userId} 降级: 沿用上次已知档位 plan=${kept.plan} active=${kept.active}`);
   } else {
@@ -406,7 +423,7 @@ app.get("/api/ai/quota", authMiddleware, async (req, res) => {
     const userId = req.user.user_id;
     const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
     const planActive = await getUserPlanActive(userId, token);
-    const info = quota.peek(userId, planActive.plan, planActive.active);
+    const info = quota.peek(userId, planActive.plan, planActive.active, planActive.activatedAt);
     res.json({ success: true, user_id: userId, plan: planActive.plan, active: planActive.active, ...info });
   } catch (e) {
     console.error("[QUOTA-API] ERROR", e);
@@ -761,7 +778,7 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
   // 拿 active/plan: 内存 60s 缓存, 命中即放, 未命中查 auth 服务
   const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
   const planActive = await getUserPlanActive(userId, token);
-  const quotaResult = quota.consume(userId, planActive.plan, planActive.active);
+  const quotaResult = quota.consume(userId, planActive.plan, planActive.active, planActive.activatedAt);
   if (!quotaResult.ok) {
     console.warn(`[QUOTA] userId=${userId} REJECT ${quotaResult.reason} (tier=${quotaResult.quota_info.tier} month=${quotaResult.quota_info.month_used}/${quotaResult.quota_info.monthly})`);
     return res.status(429).json({

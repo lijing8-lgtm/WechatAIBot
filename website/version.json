@@ -1,7 +1,7 @@
 {
-    "version": "5.8.16",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.16-setup.zip",
-    "sha256": "1933702f098f2c2577606eb06b4f2d08280e92e9c7f20d15ed8586cf352def3b",
-    "changelog": "v5.8.16 更新：额度详情新增「周额度刷新」时间，一眼看到额度什么时候恢复；软件更新新增下载进度、速度与剩余时间显示，并可直接手动下载；修复长时间运行后提示需要重新登录的问题。",
+    "version": "5.8.17",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.17-setup.zip",
+    "sha256": "0759eeebd246a87b55a7600fcad0a2e7a038ba6884e167e5b9a8555ec2c0c545",
+    "changelog": "v5.8.17 更新：月额度改为按购买日每月刷新（比如 26 号购买，就每月 26 号刷新），额度详情里会显示具体的刷新时间；同时把开始运行时找不到微信的提示改得更清楚，会直接告诉您先把微信打开并登录",
     "mandatory": false
 }
