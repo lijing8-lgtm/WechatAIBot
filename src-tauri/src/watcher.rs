@@ -2314,6 +2314,14 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     ));
     let fires_before = trigger_fires_total();
     crate::reply_pipeline::stage_mark(6); // A45 看门狗埋点: 微信发送段 (TSF/剪贴板/键鼠)
+    // v5.8.18 (老板 9/14 拍板 单飞闸方案 B · 观察哨兵):
+    //   发送前把"60s 内已发过的内容"取一次作基线 (整轮只读一次库, 不逐条查)。
+    //   本轮内已发的气泡也累加进去 → 同一轮拆条出两条相同内容同样能被看到。
+    //   **只打 WARN, 绝不拦截**: 客户连发两遍"在吗"是真实场景, 硬拦会吞真消息 (v5.8.1 已翻过车)。
+    //   这条日志唯一目的是"下次再出现复读类反馈时自带铁证", 不必再整晚翻日志取证。
+    let mut sent_recent_60s: Vec<String> = crate::history_store::HISTORY
+        .load_recent_sent_bubbles_since(&chat_title, 60)
+        .unwrap_or_default();
     for (i, bubble) in bubbles.iter().enumerate() {
         let delay_ms = if i == 0 { first_delay } else { crate::reply_pace::bubble_gap_ms() };
         if delay_ms > 0 {
@@ -2407,6 +2415,16 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         }
         // α″: 每条气泡严格单次发送, 失败即中止+前台提示原因, 不再自动重试
         send_bubble_strict(hwnd, &bubble, &chat_title)?;
+        // v5.8.18 单飞闸观察哨兵 (方案 B): 与 60s 内已发内容完全一致 → 只告警, 不影响发送。
+        //   放在这里 (发送成功之后 / 登记之前) 的原因是基线语义要准: 对比的是"之前发过的",
+        //   不含本条自己。
+        if sent_recent_60s.iter().any(|p| p.trim() == bubble.trim()) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 单飞闸观察哨兵: chat='{}' 60s 内重复发送同一内容 '{}' (仅告警不拦截 — 若客户反馈复读, 这条即铁证)",
+                chat_title, bubble
+            ));
+        }
+        sent_recent_60s.push(bubble.clone());
         // A27: 逐气泡登记 (回环加固 — OCR 下轮读到任一条都能被防线 2 剔除)
         if let Err(e) = crate::history_store::HISTORY.save_sent_bubble(&chat_title, &bubble) {
             crate::runtime_log::warn(&format!("[watcher] 步骤9: save_sent_bubble 失败 (不影响发送): {}", e));
@@ -2701,6 +2719,10 @@ fn read_config_number(key: &str) -> Option<u64> {
 
 fn pipeline_reason_zh(reason: &str) -> String {
     let r = reason;
+    // v5.8.18: 到期停发 —— 给店主看的原因里不能带 "license_expired" 这种内部代号, 直接一句话。
+    if let Some(rest) = r.strip_prefix("license_expired: ") {
+        return format!("套餐已到期，已停止自动回复（{}）", rest);
+    }
     if r.starts_with("whitelist:") {
         // v5.30.1 (老板 9/1 00:37+ 拍板): 拿掉英文部分, 只保留中文 + 名单数量
         // 旧版: "不在自动回复名单 (whitelist: chat='xxx' not in auto-reply list (in 3 chats))" 英文外漏

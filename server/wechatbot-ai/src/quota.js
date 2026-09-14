@@ -23,6 +23,9 @@ const TIER_QUOTAS = {
   pro:     { monthly: 12000,  daily: null, tier_name: '专业版' },
   unl:     { monthly: Infinity, daily: 2000, tier_name: '无限版' },
   // 兜底 (无 license / active=false / 认不出的档位) → 等同 trial, 防被未付费用户刷
+  //   v5.8.18: 正常链路上"确定的到期/未激活"已被 server.js 的 licenseBlocked 硬拦 (402),
+  //   这个兜底只剩两处用途: ①鉴权服务查不通时的降级放行 (绝不能让鉴权抖动停掉付费客户);
+  //   ②认不出的档位字符串。两处都按最低档给, 避免"陌生档位白拿 2800 条"。
   none:    { monthly: 500,    daily: 150,  tier_name: '未激活' },
 };
 
@@ -126,7 +129,27 @@ function keepCountOnSwitch(entryMonthKey, now) {
   );
 }
 
-// uid(String) -> { plan, active, month_used, month_key, day_used, day_key, bonus, updated_at }
+// v5.8.18 (老板 9/14 令 "加油包改为用完为止"):
+//   旧口径 bonus 是"本月上限的加成", 跟着账期翻页一起清零 —— 客户花钱买的条数若当月没用完
+//   就**凭空作废**, 属于侵占已付费资产。新口径 bonus_left = **剩余加油包条数**, 跨账期不清零,
+//   用到 0 为止; 只有"真的用掉"才会减少。
+//   扣费顺序: 先用套餐月池(每月会重置, 先用对客户更有利), 月池用满后再动 bonus_left。
+//
+//   旧数据迁移: 旧字段 bonus 记的是"加成总量", 其中已被消耗掉的部分 =
+//   max(0, month_used - 套餐月池上限) (旧闸门允许 month_used 涨到 月池+bonus)。
+//   故 bonus_left = max(0, 旧bonus - 已从bonus消耗的)。用当前记录里已有的 plan/month_used
+//   即可算出, 不需要额外状态。宁可多留也不少给 (客户的付费资产不静默没收)。
+function migrateBonusLeft(entry, monthUsed, plan) {
+  const already = Number(entry.bonus_left);
+  if (Number.isFinite(already) && already >= 0) return already;
+  const legacy = Number.isFinite(Number(entry.bonus)) && Number(entry.bonus) >= 0 ? Number(entry.bonus) : 0;
+  if (legacy === 0) return 0;
+  const cap = (TIER_QUOTAS[normalize(plan)] || TIER_QUOTAS.none).monthly;
+  const consumedFromBonus = cap === Infinity ? 0 : Math.max(0, monthUsed - cap);
+  return Math.max(0, legacy - consumedFromBonus);
+}
+
+// uid(String) -> { plan, active, month_used, month_key, day_used, day_key, bonus_left, updated_at }
 const state = new Map();
 
 // 状态文件不可用时置位, /health 会暴露 (运维可见, 不静默)
@@ -136,6 +159,11 @@ function isDegraded() {
 }
 function degradedReason() {
   return DEGRADED ? 'quota_state_unreadable' : null;
+}
+
+/** 运维/自测: 当前内存账本条目数 (不含任何用量明细, 可公开)。用于断言"清理确实回收了内存"。 */
+function entryCount() {
+  return state.size;
 }
 
 function load() {
@@ -168,17 +196,18 @@ function load() {
     if (!entry || typeof entry !== 'object') { dropped++; continue; }
     const mu = Number(entry.month_used);
     const du = Number(entry.day_used);
-    const bo = Number(entry.bonus);
+    const plan = typeof entry.plan === 'string' ? entry.plan : 'none';
+    const monthUsed = Number.isFinite(mu) && mu >= 0 ? mu : 0;
     // 统一用 String(uid) 作为键。
     //   旧实现写入用原值(可能是 number)、load 用 parseInt → 类型不一致时重启后全部 get 不到, 等于清零。
     state.set(String(uid), {
-      plan: typeof entry.plan === 'string' ? entry.plan : 'none',
+      plan,
       active: entry.active !== false,
-      month_used: Number.isFinite(mu) && mu >= 0 ? mu : 0,
+      month_used: monthUsed,
       month_key: typeof entry.month_key === 'string' ? entry.month_key : monthKey(),
       day_used: Number.isFinite(du) && du >= 0 ? du : 0,
       day_key: typeof entry.day_key === 'string' ? entry.day_key : dayKey(),
-      bonus: Number.isFinite(bo) && bo >= 0 ? bo : 0,
+      bonus_left: migrateBonusLeft(entry, monthUsed, plan),
       updated_at: Number(entry.updated_at) || 0,
     });
   }
@@ -217,16 +246,24 @@ function scheduleSave() {
 
 // 老记录清理: 只删"账期已翻过去 3 个月以上"的行 —— 那些行的月计数本来会在下次访问时归零,
 //   删掉不损失语义, 但能阻止 Map 随用户数无限增长 (3.4GB 小机器上的 OOM 隐患)。
+//   ⚠ v5.8.18: **持有未用完加油包的记录一律不删** —— 加油包现在跨账期有效、用到完为止,
+//   删掉等于把客户已付费的条数直接没收。这类记录数量极少, 留着的内存代价可忽略。
 function pruneStale() {
   const cutoffKey = monthKey(new Date(Date.now() - 92 * 86400000));
   let removed = 0;
+  let keptForBonus = 0;
   for (const [uid, entry] of state.entries()) {
     if (typeof entry.month_key === 'string' && entry.month_key < cutoffKey) {
+      if ((Number(entry.bonus_left) || 0) > 0) {
+        keptForBonus++;
+        continue;
+      }
       state.delete(uid);
       removed++;
     }
   }
   if (removed > 0) console.log(`[QUOTA] prune ${removed} 条过期账期记录 (cutoff<${cutoffKey})`);
+  if (keptForBonus > 0) console.log(`[QUOTA] prune 保留 ${keptForBonus} 条记录 (仍有未用完的加油包, 不能没收)`);
 }
 
 function normalize(plan) {
@@ -249,13 +286,15 @@ function buildEntry(effectivePlan, active, now) {
     month_key: monthKey(now),
     day_used: 0,
     day_key: dayKey(now),
-    bonus: 0,
+    bonus_left: 0,
     updated_at: 0,
   };
 }
 
-// 对齐到当前账期 (跨账期/跨日归零; 加油包当期有效 → 跨账期清零) + 脏字段自愈
+// 对齐到当前账期 (跨账期/跨日归零) + 脏字段自愈
 //   anchorMs (v5.8.17): 购买/激活时刻; 有锚点按"每月同一天同一时刻"切账期, 无锚点按自然月
+//   v5.8.18: **bonus_left 绝不随账期清零** (老板 9/14 "加油包改为用完为止") —— 付费买来的
+//   条数只有真的用掉才减少, 翻账期不动它。
 function rollover(entry, effPlan, active, now, anchorMs) {
   const ck = cycleKey(anchorMs, now.getTime());
   const mk = ck || monthKey(now);
@@ -265,10 +304,10 @@ function rollover(entry, effPlan, active, now, anchorMs) {
     //   —— 否则上线当场所有客户白拿一个月额度。判定与 peek 共用 keepCountOnSwitch (口径一致)。
     if (keepCountOnSwitch(entry.month_key, now)) {
       // 日志不带 uid (用量文件里已有 uid, 日志按最小暴露原则只报账期切换)
-      console.log(`[QUOTA] 账期迁移(自然月→购买日): ${entry.month_key} → ${mk}, 保留 month_used=${entry.month_used} bonus=${entry.bonus || 0}`);
+      console.log(`[QUOTA] 账期迁移(自然月→购买日): ${entry.month_key} → ${mk}, 保留 month_used=${entry.month_used} bonus_left=${entry.bonus_left || 0}`);
     } else {
       entry.month_used = 0;
-      entry.bonus = 0;
+      // 注意: 这里**不清 bonus_left** (v5.8.18 用完为止)
     }
     entry.month_key = mk;
   }
@@ -278,14 +317,16 @@ function rollover(entry, effPlan, active, now, anchorMs) {
   }
   if (!Number.isFinite(entry.month_used) || entry.month_used < 0) entry.month_used = 0;
   if (!Number.isFinite(entry.day_used) || entry.day_used < 0) entry.day_used = 0;
-  if (!Number.isFinite(entry.bonus) || entry.bonus < 0) entry.bonus = 0;
+  if (!Number.isFinite(entry.bonus_left) || entry.bonus_left < 0) {
+    entry.bonus_left = migrateBonusLeft(entry, entry.month_used || 0, effPlan);
+  }
   entry.plan = effPlan;
   entry.active = active !== false;
 }
 
 function effectiveMonthly(tier, entry) {
-  // 加油包 (bonus) 抬高月池上限; 只影响月池, 不动日池
-  return tier.monthly === Infinity ? Infinity : tier.monthly + (entry.bonus || 0);
+  // 展示用总量 = 套餐月池 + 剩余加油包; 加油包只影响月池显示, 不动日池
+  return tier.monthly === Infinity ? Infinity : tier.monthly + (entry.bonus_left || 0);
 }
 
 function quotaInfo(tier, entry) {
@@ -294,9 +335,12 @@ function quotaInfo(tier, entry) {
     tier: tier.tier_name,
     monthly: monthly === Infinity ? null : monthly, // null = 不限 (JSON 表达不了 Infinity)
     month_used: entry.month_used,
+    // v5.8.18: bonus_left = 剩余加油包条数 (跨账期不清零, 用到 0 为止)。
+    //   同时给出 bonus 别名, 兼容仍在读旧字段的客户端展示。
+    bonus_left: entry.bonus_left || 0,
+    bonus: entry.bonus_left || 0,
     daily: tier.daily,
     day_used: entry.day_used,
-    bonus: entry.bonus || 0,
   };
 }
 
@@ -322,12 +366,20 @@ function consume(userId, plan, active, anchorMs) {
   if (tier.daily != null && entry.day_used >= tier.daily) {
     return { ok: false, reason: 'quota_daily', quota_info: quotaInfo(tier, entry) };
   }
-  // 月闸 (无限版 Infinity 不会触发)
-  const monthly = effectiveMonthly(tier, entry);
-  if (monthly !== Infinity && entry.month_used >= monthly) {
+  // 月闸 (v5.8.18): 两个桶 —— 套餐月池 (每账期重置) 与 剩余加油包 (用到完为止)。
+  //   任一还有余量即放行; 都空了才拦。无限版 (Infinity) 永不触发。
+  const cap = tier.monthly;
+  const monthlyLeft = cap === Infinity ? Infinity : Math.max(0, cap - entry.month_used);
+  const bonusLeft = entry.bonus_left || 0;
+  if (monthlyLeft <= 0 && bonusLeft <= 0) {
     return { ok: false, reason: 'quota_monthly', quota_info: quotaInfo(tier, entry) };
   }
-  entry.month_used += 1;
+  // 扣费: 先动套餐月池 (每月会重置, 先用对客户更有利), 用满后再动加油包
+  if (monthlyLeft > 0) {
+    entry.month_used += 1;
+  } else {
+    entry.bonus_left = bonusLeft - 1;
+  }
   entry.day_used += 1;
   entry.updated_at = now.getTime();
   scheduleSave();
@@ -337,18 +389,28 @@ function consume(userId, plan, active, anchorMs) {
 // 退还一条 (上游 5xx/超时等"我方原因没给出回复"时调用)。
 //   旧码是"先扣费后调上游", 且没有任何退还路径 → 客户每次遇到服务端抖动都被白扣一条,
 //   撞墙时提示还会说"额度已用完", 客户无法理解。
+//
+//   v5.8.18 (加油包可跨账期后必须重做退款方向): 两个桶时"最后一条扣在哪"在
+//   month_used == 套餐上限 这一点上无法精确还原 (没有逐条流水)。取舍原则 = **绝不误增
+//   永久性资产**: month_used > 0 就退回月池 (月池本来每账期重置, 退多一条零成本),
+//   只有 month_used 已是 0 时才回补加油包。宁可客户少拿一条永久额度, 也不能凭白多给。
 function refund(userId) {
   const uid = String(userId);
   const entry = state.get(uid);
   if (!entry) return false;
-  if (Number.isFinite(entry.month_used) && entry.month_used > 0) entry.month_used -= 1;
+  const hadMonth = Number.isFinite(entry.month_used) && entry.month_used > 0;
+  if (hadMonth) {
+    entry.month_used -= 1;
+  } else {
+    entry.bonus_left = (Number(entry.bonus_left) || 0) + 1;
+  }
   if (Number.isFinite(entry.day_used) && entry.day_used > 0) entry.day_used -= 1;
   entry.updated_at = Date.now();
   scheduleSave();
   return true;
 }
 
-// 加油包/推荐奖励入账: 抬高该用户当月月池上限。
+// 加油包/推荐奖励入账: 增加该用户的**剩余加油包条数** (v5.8.18: 跨账期累计, 用到完为止)。
 //   ⚠ 旧版根本没有这个函数, 而 /internal/quota-bonus 路由却在调它 (TypeError → 500),
 //     于是"客户花钱买的加油包"在云端**从未生效** —— 客户端本地看到 +700,
 //     真正做硬闸的云端却仍在 2800 处砍断 → 客户付了钱还是被限流。
@@ -364,11 +426,12 @@ function addBonus(userId, amount) {
   } else {
     rollover(entry, entry.plan || 'none', entry.active !== false, now);
   }
-  entry.bonus = (entry.bonus || 0) + n;
+  // 多次购买 = 累加剩余 (绝不覆盖, 否则第二单会抹掉第一单没用的余额)
+  entry.bonus_left = (Number(entry.bonus_left) || 0) + n;
   entry.updated_at = Date.now();
   scheduleSave();
-  console.log(`[QUOTA] addBonus uid=${uid} +${n} → bonus=${entry.bonus}`);
-  return entry.bonus;
+  console.log(`[QUOTA] addBonus uid=${uid} +${n} → bonus_left=${entry.bonus_left}`);
+  return entry.bonus_left;
 }
 
 // 检查 (不消耗) — 用于前端 GET /quota 状态展示
@@ -394,6 +457,7 @@ function peek(userId, plan, active, anchorMs) {
       month_used: 0,
       daily: tier.daily,
       day_used: 0,
+      bonus_left: 0,
       bonus: 0,
     };
   }
@@ -405,8 +469,9 @@ function peek(userId, plan, active, anchorMs) {
   const sameCycle = entry.month_key === mk || keepCountOnSwitch(entry.month_key, now);
   const month_used = sameCycle ? entry.month_used : 0;
   const day_used = entry.day_key === dk ? entry.day_used : 0;
-  const bonus = sameCycle ? (entry.bonus || 0) : 0;
-  const monthly = tier.monthly === Infinity ? Infinity : tier.monthly + bonus;
+  // v5.8.18: 加油包不随账期清零 → 显示值与闸门口径一致 (超期也照样算数)
+  const bonusLeft = Math.max(0, Number(entry.bonus_left) || 0);
+  const monthly = tier.monthly === Infinity ? Infinity : tier.monthly + bonusLeft;
   return {
     ...base,
     tier: tier.tier_name,
@@ -414,7 +479,8 @@ function peek(userId, plan, active, anchorMs) {
     month_used,
     daily: tier.daily,
     day_used,
-    bonus,
+    bonus_left: bonusLeft,
+    bonus: bonusLeft,
   };
 }
 
@@ -452,4 +518,9 @@ module.exports = {
   anniversaryMs,
   cycleIndexOf,
   keepCountOnSwitch,
+  // v5.8.18: 加油包迁移函数 (旧 bonus → 新 bonus_left) 导出供自测与人工核对
+  migrateBonusLeft,
+  // v5.8.18: 老记录清理导出供自测 —— 关键回归是"持有未用完加油包的记录不得被删"
+  pruneStale,
+  entryCount,
 };

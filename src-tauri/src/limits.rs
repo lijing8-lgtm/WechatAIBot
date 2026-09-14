@@ -154,6 +154,58 @@ pub fn reply_blocked_cached() -> Option<&'static str> {
     }
 }
 
+// ===== v5.8.18 (老板 9/14 令 "到期需要强制停止AI回复") =====
+//   授权状态由**云端权威判定**, 客户端只做两件事: 本地停发 (省掉注定被拒的上游调用)
+//   + 给界面一个明确可读的理由。取值: 0=未知 1=有效 2=已到期/未激活。
+//
+//   ⚠ 边界与云端 licenseBlocked 完全一致: 只有云端给出**确定**答复才算数
+//     (auth 查不通时云端一律回 unknown, 客户端就不得停发) —— 鉴权抖一下绝不能让
+//     付费客户的回复停摆, 那比偶尔漏拦一个到期客户严重得多。
+//   ⚠ TTL 10 分钟: 到期状态不会永久压住。客户续费后**不必重启软件**, 最多 10 分钟
+//     自动恢复 (期间任一条尝试打到云端拿到 200 会立即清除), 避免"一次误判永久停摆"。
+static LICENSE_STATE: AtomicU8 = AtomicU8::new(0);
+static LICENSE_SINCE: AtomicI64 = AtomicI64::new(0);
+static LICENSE_REASON: parking_lot::RwLock<String> = parking_lot::RwLock::new(String::new());
+const LICENSE_STATE_TTL_SECS: i64 = 600;
+
+/// 回复链路调用: Some(理由) = 确定到期 → 本轮停发 (连兜底话术都不发)。
+pub fn license_blocked() -> Option<String> {
+    if LICENSE_STATE.load(Ordering::Relaxed) != 2 {
+        return None;
+    }
+    let since = LICENSE_SINCE.load(Ordering::Relaxed);
+    if since <= 0 || now_unix() - since > LICENSE_STATE_TTL_SECS {
+        // 过期作废 → 下一次真的去试一次 (拿回云端最新判定)
+        LICENSE_STATE.store(0, Ordering::Relaxed);
+        return None;
+    }
+    let r = LICENSE_REASON.read().clone();
+    Some(if r.trim().is_empty() { "套餐已到期".to_string() } else { r })
+}
+
+/// 云端明确判定"到期/未激活" → 本地停发
+pub fn set_license_inactive(reason: &str) {
+    *LICENSE_REASON.write() = reason.to_string();
+    LICENSE_SINCE.store(now_unix(), Ordering::Relaxed);
+    LICENSE_STATE.store(2, Ordering::Relaxed);
+}
+
+/// 云端明确判定"有效" (或一次成功的 AI 调用) → 解除停发
+pub fn set_license_active() {
+    LICENSE_STATE.store(1, Ordering::Relaxed);
+    LICENSE_SINCE.store(0, Ordering::Relaxed);
+    LICENSE_REASON.write().clear();
+}
+
+/// 界面显示用 (不做停发判定, 只读状态)
+pub fn license_state() -> &'static str {
+    match LICENSE_STATE.load(Ordering::Relaxed) {
+        1 => "active",
+        2 => "inactive",
+        _ => "unknown",
+    }
+}
+
 /// 后台结算线程: 每 30 分钟一次 ( roll + 折叠 pending 计数 + 落盘 + 刷新标志 )
 pub fn start_quota_tick() {
     if TICK_STARTED.swap(true, Ordering::SeqCst) {
@@ -319,7 +371,7 @@ pub fn limits_load() {
     roll_if_needed();
 }
 
-/// 周期/月度滚动: 周到点释放新额度(过期不滚存), 月切清月池/加油包/学习计数
+/// 周期/月度滚动: 周到点释放新额度(过期不滚存), 月切清月池/学习计数
 /// A37 (修卡死): 仅在状态真改了才 spawn 写盘, 防止 60s 轮询刷屏 spawn 线程
 fn roll_if_needed() {
     // 加载闸 (v5.8.13 装机轮): 未加载时的 roll 会把内存默认态 (anchor=0) 当新周期写盘 → 丢
@@ -327,42 +379,52 @@ fn roll_if_needed() {
         return;
     }
     load_mut(|s| {
-        let now = now_unix();
-        let mut changed = false;
-        // 周滚动 (支持长时间未打开连续补滚)
-        if s.week_anchor == 0 {
-            s.week_anchor = now;
-            s.week_used = 0;
-            s.warn_ack = false;
-            s.block_ack = false;
-            changed = true;
-        } else if now >= s.week_anchor + WEEK_SECS {
-            let weeks = ((now - s.week_anchor) / WEEK_SECS) as u32;
-            s.week_anchor += weeks as i64 * WEEK_SECS;
-            s.week_used = 0;
-            s.warn_ack = false;
-            s.block_ack = false;
-            changed = true;
-        }
-        // 月滚动 (mk 用两次需 .clone; 学习月 key 单独拿)
-        let mk = month_key_now();
-        if s.month_key != mk {
-            s.month_key = mk.clone();
-            s.month_used = 0;
-            s.bonus = 0; // 加油包当月有效
-            changed = true;
-        }
-        let lk = mk.clone();
-        if s.learn_month_key != lk {
-            s.learn_month_key = lk;
-            s.learn_chars = 0;
-            s.learn_images = 0;
-            changed = true;
-        }
-        if changed {
+        if roll_state(s, now_unix()) {
             persist(s);
         }
     });
+}
+
+/// v5.8.18: 滚动逻辑抽成**纯函数** —— 原来它和"读全局 + 落盘"缠在一起, 于是这条
+///   "加油包不得被月度刷新清零" 的口径根本无法单测 (测试里一跑就会把真账本写掉)。
+///   现在纯函数可直接断言, 落盘仍由 roll_if_needed 负责。返回 true = 状态有变化。
+fn roll_state(s: &mut QuotaState, now: i64) -> bool {
+    let mut changed = false;
+    // 周滚动 (支持长时间未打开连续补滚)
+    if s.week_anchor == 0 {
+        s.week_anchor = now;
+        s.week_used = 0;
+        s.warn_ack = false;
+        s.block_ack = false;
+        changed = true;
+    } else if now >= s.week_anchor + WEEK_SECS {
+        let weeks = ((now - s.week_anchor) / WEEK_SECS) as u32;
+        s.week_anchor += weeks as i64 * WEEK_SECS;
+        s.week_used = 0;
+        s.warn_ack = false;
+        s.block_ack = false;
+        changed = true;
+    }
+    // 月滚动 (mk 用两次需 .clone; 学习月 key 单独拿)
+    let mk = month_key_now();
+    if s.month_key != mk {
+        s.month_key = mk.clone();
+        s.month_used = 0;
+        // v5.8.18 (老板 9/14 "加油包改为用完为止"): **不再清零 s.bonus**。
+        //   旧口径"加油包当月有效"会让客户花钱买的条数在月初凭空作废; 云端已改成
+        //   跨账期累计、用到 0 为止 (quota.js bonus_left), 本地若还按老口径清,
+        //   就会出现"云端允许、本地先撞墙→被降级成知识库直答" —— 正是当初
+        //   "付了钱还是被限流" 那类投诉的翻版。两边口径必须一致。
+        changed = true;
+    }
+    let lk = mk.clone();
+    if s.learn_month_key != lk {
+        s.learn_month_key = lk;
+        s.learn_chars = 0;
+        s.learn_images = 0;
+        changed = true;
+    }
+    changed
 }
 
 /// 回复闸: Some(原因) = 撞墙 (不走 LLM); None = 放行
@@ -655,6 +717,21 @@ pub fn cloud_quota_fetch_impl() -> Result<serde_json::Value, String> {
             let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
             return Err(format!("quota HTTP {}: {}", status.as_u16(), msg));
         }
+        // v5.8.18: 云端在这条权威接口上顺带下发授权状态 (active / inactive / unknown)。
+        //   只有**确定**的 inactive 才置停发; unknown (鉴权查不通) 必须放过 ——
+        //   不然鉴权抖一下, 快照就会把所有付费客户标成到期。
+        match v.get("license_state").and_then(|x| x.as_str()) {
+            Some("inactive") => {
+                let msg = v
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("套餐已到期，AI 回复已停止，续费后自动恢复");
+                crate::runtime_log::warn(&format!("[limits] 云端判定套餐未激活/已到期 → 本地停发: {msg}"));
+                set_license_inactive(msg);
+            }
+            Some("active") => set_license_active(),
+            _ => {}
+        }
         Ok(v)
     })
 }
@@ -674,6 +751,69 @@ mod tests {
         for p in ["std", "std_monthly", "std_yearly", "trial", "monthly", "yearly", ""] {
             assert!(!plan_allows_express(p), "标准/体验版应拒绝: {p}");
         }
+    }
+
+    /// v5.8.18 (老板 9/14 令 "到期需要强制停止AI回复"): 停发判定的边界必须钉死。
+    ///   两个方向都会出事:
+    ///     · 该停不停 → 到期客户继续白拿服务 (老板要修的正是这个);
+    ///     · 不该停却停 → 鉴权抖一下, 全体**付费**客户回复一起停摆, 客户以为软件坏了。
+    #[test]
+    fn license_blocked_only_on_definite_inactive_and_expires() {
+        use std::sync::atomic::Ordering;
+
+        // ① 未知态 (还没判定过) 一律放行 —— 这是"鉴权查不通不得停发"的结构性保证
+        super::LICENSE_STATE.store(0, Ordering::Relaxed);
+        assert!(super::license_blocked().is_none(), "unknown 必须放行");
+
+        // ② 云端明确判到期 → 停发, 且理由能原样展示给店主 (不出现内部术语)
+        super::set_license_inactive("套餐已到期，AI 回复已停止，续费后自动恢复");
+        let r = super::license_blocked().expect("明确到期必须停发");
+        assert!(r.contains("套餐已到期"), "理由要可直接展示: {r}");
+        assert!(!r.contains("license_expired"), "不得把内部代号漏给客户: {r}");
+        assert_eq!(super::license_state(), "inactive");
+
+        // ③ 续费 (或任一次成功调用) → 立即解除, 客户端不需要重启
+        super::set_license_active();
+        assert!(super::license_blocked().is_none(), "有效必须放行");
+        assert_eq!(super::license_state(), "active");
+
+        // ④ 停发状态超 TTL 自动作废: 否则一次误判会让客户永久停摆
+        super::set_license_inactive("套餐已到期");
+        super::LICENSE_SINCE.store(
+            super::now_unix() - super::LICENSE_STATE_TTL_SECS - 1,
+            Ordering::Relaxed,
+        );
+        assert!(
+            super::license_blocked().is_none(),
+            "超 TTL 必须放行 (下一次会真的去问云端)"
+        );
+
+        // 收尾: 不留停发态给同进程其它测试 (测试串行 --test-threads=1)
+        super::set_license_active();
+    }
+
+    /// v5.8.18 (老板 9/14 "加油包改为用完为止"): 加油包是**已付费资产**, 不得被月度刷新清零。
+    ///   本地口径必须与云端 (quota.js bonus_left) 一致 —— 否则会出现"云端允许、本地先撞墙
+    ///   → 白白降级成知识库直答", 正是当初"付了钱还被限流"那类投诉的翻版。
+    ///   这条能单测, 靠的是把滚动逻辑抽成了纯函数 roll_state (不碰全局、不落盘)。
+    #[test]
+    fn local_bonus_survives_month_rollover() {
+        let now = super::now_unix();
+        let mut s = super::QuotaState::default();
+        s.month_key = "2000-01".to_string(); // 上个月
+        s.month_used = 1234;
+        s.bonus = 700; // 还有 700 条没用完
+        s.week_anchor = now; // 周没到期 → 周滚动不该动
+        s.week_used = 5;
+        s.learn_month_key = "2000-01".to_string();
+        s.learn_chars = 999;
+
+        let changed = super::roll_state(&mut s, now);
+        assert!(changed, "跨月必须报告变化 (否则不会落盘)");
+        assert_eq!(s.month_used, 0, "月计数重置");
+        assert_eq!(s.bonus, 700, "加油包不得随月度刷新清零 ← 本条铁律");
+        assert_eq!(s.learn_chars, 0, "学习字数按自然月重置");
+        assert_eq!(s.week_used, 5, "周未到期不得动周计数");
     }
 
     #[test]

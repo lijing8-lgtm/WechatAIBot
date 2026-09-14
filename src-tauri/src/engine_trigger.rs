@@ -168,10 +168,16 @@ pub fn try_start(tx: Sender<TriggerEvent>, target_pid: i32) -> Result<String, St
 pub fn try_stop() -> Result<(), String> {
     let mut state = STATE.lock();
     if let Some(lib) = state.lib.as_ref() {
-        unsafe {
-            let stop: Symbol<EngineStop> = lib.get(b"WAT_Stop")
-                .map_err(|e| format!("入口4 not found: {}", e))?;
-            stop();
+        // v5.8.18 (老板 9/14 令): 返回值不再带 "入口4 not found: …" 这种内部术语 ——
+        //   技术细节进 runtime.log, 界面只给客户能照做的一句话。
+        //   同时把"符号缺失就提前 return"改成继续清理状态: 原写法会留下一个已加载的模块句柄
+        //   和 tx (半截状态), 与 v5.8.8 在 try_start 修掉的是同一类问题。
+        match unsafe { lib.get::<EngineStop>(b"WAT_Stop") } {
+            Ok(stop) => unsafe { stop() },
+            Err(e) => crate::runtime_log::warn(&format!(
+                "[trigger] 停止入口 (WAT_Stop) 缺失: {} → 跳过调用, 仍清理状态",
+                e
+            )),
         }
     }
     state.lib = None;

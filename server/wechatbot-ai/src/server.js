@@ -344,6 +344,9 @@ async function getUserPlanActive(userId, token) {
           plan: acct.plan || "none",
           active: acct.active === true,
           activatedAt, // NaN = 无锚点 → quota 退回自然月 (老行为, 不会漏算)
+          // v5.8.18: 带上判定原因 (expired / no_license / inactive), 供"到期硬停"给出准确
+          //   文案 (试用到期 vs 套餐到期 vs 从未激活), 而不是写死一句话。
+          reason: acct.reason || (acct.active === true ? null : "inactive"),
           good: true,
           cachedAt: now,
         };
@@ -372,6 +375,30 @@ async function getUserPlanActive(userId, token) {
   }
   _userCache.set(userId, kept);
   return kept;
+}
+
+// ============================================================================
+// v5.8.18 (老板 9/14 令 "到期需要强制停止AI回复")
+//   旧口径: active=false 只是"降级成未激活档 (500/月, 150/天)" → 到期的客户照样能一直白拿回复,
+//   等于"到期不停服"。新口径: **明确的到期/未激活 → 硬停** (402), 且不扣任何额度。
+//
+//   判定本身抽在 ./license_gate.js (纯函数 + 单独单测) —— 这个闸决定"客户还能不能用",
+//   两个方向都会出事 (该停不停 / 不该停却停), 必须有测试钉住边界。改这里同时看那个文件顶部
+//   与客户端 src-tauri/src/limits.rs 的契约注释。
+// ============================================================================
+const licenseGate = require("./license_gate");
+
+function licenseBlocked(res, planActive) {
+  const blocked = licenseGate.hardBlockReason(planActive);
+  if (!blocked) return false;
+  res.status(402).json({
+    success: false,
+    error: "license_expired",
+    license_expired: true,
+    reason: blocked.reason,
+    message: blocked.message,
+  });
+  return true;
 }
 
 app.use((req, res, next) => {
@@ -424,7 +451,18 @@ app.get("/api/ai/quota", authMiddleware, async (req, res) => {
     const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
     const planActive = await getUserPlanActive(userId, token);
     const info = quota.peek(userId, planActive.plan, planActive.active, planActive.activatedAt);
-    res.json({ success: true, user_id: userId, plan: planActive.plan, active: planActive.active, ...info });
+    // v5.8.18: 把"授权状态"单独喂给客户端 —— 客户端据此在界面上显示"套餐已到期, AI 回复已停止"
+    //   并本地停发 (不再每条消息都白打一次上游)。unknown 表示鉴权服务当前判不了, 客户端
+    //   不得据此停发 (与 licenseBlocked 同一条边界: 只有确定的 inactive 才算数)。
+    res.json({
+      success: true,
+      user_id: userId,
+      plan: planActive.plan,
+      active: planActive.active,
+      license_state: licenseGate.licenseStateOf(planActive),
+      license_reason: planActive.reason || null,
+      ...info,
+    });
   } catch (e) {
     console.error("[QUOTA-API] ERROR", e);
     res.status(500).json({ success: false, error: "quota_query_failed" });
@@ -778,6 +816,12 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
   // 拿 active/plan: 内存 60s 缓存, 命中即放, 未命中查 auth 服务
   const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
   const planActive = await getUserPlanActive(userId, token);
+  // 2.0) v5.8.18 到期硬闸 (老板 9/14 "到期需要强制停止AI回复"): 确定的到期/未激活 → 直接停,
+  //   且**不扣额度** (先于 consume, 否则每次被拒都白扣一条)。判定与放行边界见 licenseBlocked。
+  if (licenseBlocked(res, planActive)) {
+    console.warn(`[LICENSE] uid=${userId} 硬停 AI 回复 (reason=${planActive.reason || 'inactive'} plan=${planActive.plan})`);
+    return;
+  }
   const quotaResult = quota.consume(userId, planActive.plan, planActive.active, planActive.activatedAt);
   if (!quotaResult.ok) {
     console.warn(`[QUOTA] userId=${userId} REJECT ${quotaResult.reason} (tier=${quotaResult.quota_info.tier} month=${quotaResult.quota_info.month_used}/${quotaResult.quota_info.monthly})`);

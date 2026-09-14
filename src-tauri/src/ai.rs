@@ -609,7 +609,24 @@ impl AiClient {
             .send_authed(|token| send_with(token))
             .map_err(|e| format!("ai HTTP 调用失败: {}", e))?;
         if !status.is_success() {
+            // v5.8.18 (老板 9/14 "到期需要强制停止AI回复"): 云端对"确定的到期/未激活"回 402
+            //   `license_expired`。在这里就记下本地状态, 让回复链**立即停发**(不发兜底话术),
+            //   后续消息也不必再白打一次上游。
+            //   刻意不用 403 —— send_authed 会把 403 当令牌失效去重登重试, 那是无谓的。
+            if status.as_u16() == 402 || text.contains("license_expired") {
+                let msg = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_string))
+                    .unwrap_or_else(|| "套餐已到期，AI 回复已停止，续费后自动恢复".to_string());
+                crate::runtime_log::warn(&format!("[ai] 云端判定套餐到期 (HTTP 402) → 本地停发: {msg}"));
+                crate::limits::set_license_inactive(&msg);
+                return Err(format!("license_expired: {}", msg));
+            }
             return Err(format!("ai HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
+        }
+        // 成功即授权有效 → 解除本地停发 (客户续费后无需重启软件)
+        if crate::limits::license_state() != "active" {
+            crate::limits::set_license_active();
         }
         self.parse_and_fallback_media(text, &req)
     }

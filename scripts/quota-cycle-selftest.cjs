@@ -151,5 +151,66 @@ console.log("== 8) 月池只在购买日刷新, 不在每月 1 号刷新 (种状
   try { require("fs").unlinkSync(statePath); } catch (_) {}
 }
 
+// ============================================================================
+// 9) v5.8.18 (老板 9/14 "加油包改为用完为止")
+//    这是**已付费资产**: 出错的方向只有两种 —— 客户花钱买的条数被静默作废 (客户投诉/退款),
+//    或凭白多给永久额度 (白送钱)。两条都必须被断言钉死。
+// ============================================================================
+console.log("== 9) 加油包用完为止: 跨账期不清零 / 先用套餐月池 / 不因清理被没收");
+{
+  const nowMs = Date.now();
+  const bjToday = new Date(nowMs + TZ);
+  const y = bjToday.getUTCFullYear(), m = bjToday.getUTCMonth() + 1, d = bjToday.getUTCDate();
+  const anchor = bjMs(y, m, d - 19, 12, 40);            // 与第 8 节同一锚点
+  const curKey = q.cycleKey(anchor, nowMs);             // 当前账期键
+  const dk = q.dayKey(new Date(nowMs));
+
+  const statePath9 = require("path").join(require("os").tmpdir(), `quota_selftest9_${Date.now()}.json`);
+  const seed9 = {
+    // ① 上一账期就有了 700 加油包, 一直没用 → 跨过购买日后**必须还在**
+    carried: { plan: "std", active: true, month_used: 2800, month_key: "2020-01-01", day_used: 3, day_key: dk, bonus_left: 700, updated_at: nowMs },
+    // ② 旧口径字段 (bonus) 的迁移: 月池 2800 已满、month_used=3000 ⇒ 已从加油包用掉 200
+    legacy:  { plan: "std", active: true, month_used: 3000, month_key: curKey, day_used: 3, day_key: dk, bonus: 700, updated_at: nowMs },
+    // ③ 月池刚好用满 → 下一条必须扣加油包
+    atcap:   { plan: "std", active: true, month_used: 2800, month_key: curKey, day_used: 3, day_key: dk, bonus_left: 700, updated_at: nowMs },
+    // ④ 无加油包的过期记录 → 照常被清理 (不能因为新守卫就不回收内存)
+    nobody:  { plan: "std", active: true, month_used: 5, month_key: "2020-01-01", day_used: 0, day_key: dk, bonus_left: 0, updated_at: 0 },
+  };
+  require("fs").writeFileSync(statePath9, JSON.stringify(seed9), "utf8");
+  process.env.QUOTA_STATE_PATH = statePath9;
+
+  delete require.cache[require.resolve(path.join(__dirname, "..", "server", "wechatbot-ai", "src", "quota.js"))];
+  const q3 = require(path.join(__dirname, "..", "server", "wechatbot-ai", "src", "quota.js"));
+
+  // ① 跨账期保留 (旧口径在 rollover 里把它清零, 那是"没收已付费资产")
+  const p1 = q3.peek("carried", "std", true, anchor);
+  eq("跨账期加油包保留", p1.bonus_left, 700);
+  eq("跨账期月池已重置", p1.month_used, 0);
+  const c1 = q3.consume("carried", "std", true, anchor);
+  eq("跨账期后消费放行", c1.ok, true);
+  eq("先用套餐月池(月池+1)", c1.quota_info.month_used, 1);
+  eq("先用套餐月池(加油包不动)", c1.quota_info.bonus_left, 700);
+
+  // ② 旧字段迁移: 700 里已用掉 200 → 剩 500 (既不作废, 也不重发)
+  eq("旧 bonus 迁移扣掉已用部分", q3.peek("legacy", "std", true, anchor).bonus_left, 500);
+
+  // ③ 月池用满 → 扣加油包
+  const c3 = q3.consume("atcap", "std", true, anchor);
+  eq("月池满时仍放行(有加油包)", c3.ok, true);
+  eq("月池满后扣加油包", c3.quota_info.bonus_left, 699);
+  eq("月池计数不再虚增", c3.quota_info.month_used, 2800);
+
+  // ④ 买两次必须累加 (第二单不能覆盖第一单没用完的余额)
+  eq("首次入账 700", q3.addBonus("atcap", 700), 1399);
+  // ⑤ pruneStale 不得删掉"还有加油包"的记录 (删了=把付费条数没收), 但必须照常回收空记录
+  eq("清理前账本条目数", q3.entryCount(), 4);
+  q3.pruneStale();
+  eq("保留加油包记录/回收空记录", q3.entryCount(), 3);
+  eq("清理后加油包仍在(未被删行)", q3.addBonus("carried", 10), 710);
+  eq("空记录被回收后重建(从0起算)", q3.addBonus("nobody", 10), 10);
+
+  try { require("fs").unlinkSync(statePath9); } catch (_) {}
+}
+
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

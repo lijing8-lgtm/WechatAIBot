@@ -1,7 +1,7 @@
 {
-    "version": "5.8.17",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.17-setup.zip",
-    "sha256": "0759eeebd246a87b55a7600fcad0a2e7a038ba6884e167e5b9a8555ec2c0c545",
-    "changelog": "v5.8.17 更新：月额度改为按购买日每月刷新（比如 26 号购买，就每月 26 号刷新），额度详情里会显示具体的刷新时间；同时把开始运行时找不到微信的提示改得更清楚，会直接告诉您先把微信打开并登录",
+    "version": "5.8.18",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.18-setup.zip",
+    "sha256": "2177c9e2ddad33a9ae205cd3ade8f65b403db2d0599a0459a927ec54f6e7a8c7",
+    "changelog": "v5.8.18 更新：套餐到期后自动回复会停止，续费后立即自动恢复（软件里会提前提醒）；加油包改为用不完不清零，没用完的条数会一直保留到用完为止",
     "mandatory": false
 }

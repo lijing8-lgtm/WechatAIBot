@@ -351,6 +351,26 @@ impl ReplyPipeline {
             ));
         }
 
+        // 0.2 v5.8.18 (老板 9/14 令 "到期需要强制停止AI回复"): 套餐到期 → 这一轮**什么都不发**。
+        //   为什么必须是"什么都不发"而不是让 AI 调用失败后走兜底: 兜底会给买家发一句
+        //   "行 我看到啦" 之类的模板话术 —— 对已停服的账号, 那既不是服务, 又是对买家的骚扰,
+        //   还让店主误以为软件在正常工作。所以这里直接 block (action=block 在 watcher 里
+        //   只提示不发送), 并让店主在软件里看到明确原因。
+        //   判定源 = limits::license_blocked(): 只认云端**确定**的到期(见 limits.rs 注释),
+        //   鉴权服务查不通一律放行, 绝不因为抖动停掉付费客户。
+        if let Some(why) = crate::limits::license_blocked() {
+            result.action = "block".to_string();
+            result.reason = format!("license_expired: {}", why);
+            result.latency_ms = sw.elapsed().as_millis() as u64;
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 步骤0.2 BLOCK: 套餐已到期, 本轮不发送任何内容 ({})",
+                why
+            ));
+            // 买家在等一个没人给的答复 → 真人店主必须知道 (与额度留言模式同一告警通道)
+            notify_boss_needed(chat_title, &why, "license");
+            return result;
+        }
+
         // 0.5 dedup + cooldown (对标 alpha9 L118-126)
         // A11-A(老板 9/2 17:15 拍板): 图片直答后 user_text 固定 "[图片消息]" 占位,
         //   内容 dedup 会把连发的第 2 张图误杀 (A10 实战连发 5 张每条都回, 靠描述文本不同区分)

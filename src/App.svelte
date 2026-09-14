@@ -120,13 +120,17 @@
     return order;
   });
   // 状态横幅语义化: 运行/微信/需人工 三态, 不再拿流水文本当大标题 (老板 9/10: 顶部大卡显示"跳过"=噪音)
+  // v5.8.18 (老板 9/14 "到期需要强制停止AI回复"): 到期时"运行中·等待新消息"是误导 ——
+  //   软件在跑, 但它不会回任何一条消息。让"到期"优先于运行态显示, 并直接给出下一步动作。
+  const licenseExpired = $derived(!!account && !licenseActive);
   const bannerText = $derived(
-    !running ? "已停止 — 点「开始运行」让 AI 上岗"
+    licenseExpired ? "套餐已到期 — 自动回复已停止, 续费后自动恢复"
+    : !running ? "已停止 — 点「开始运行」让 AI 上岗"
     : !wechatOk ? "运行中 · 微信离线 — 请打开微信并登录"
     : bossNeededCount > 0 ? `运行中 · 有 ${bossNeededCount} 条消息需人工处理`
     : "运行中 · 微信在线, 等待新消息"
   );
-  const bannerKind = $derived(!running ? "idle" : (!wechatOk || bossNeededCount > 0) ? "warn" : "success");
+  const bannerKind = $derived(licenseExpired ? "warn" : !running ? "idle" : (!wechatOk || bossNeededCount > 0) ? "warn" : "success");
   // 待办: 群聊昵称没配 → 群消息被跳过 (可操作: 直达群聊@设置)
   // 老板 9/10: 点"跳过" = 本次运行不再提示 (重启复位; 只是不想现在配, 不代表永远不配)
   let groupNicknameSkipped = $state(false);
@@ -136,12 +140,20 @@
   //   正常收发/跳过等日常事件永不进待办 (只进下方处理记录)
   const todoList = $derived.by(() => {
     const list = [];
+    // v5.8.18 (老板 9/14 令): 到期 = 自动回复已停止, 属于"立刻要动手"级别, 排最前。
+    //   文案必须说清"已经停了", 不能只说"未激活" —— 店主最怕的是以为在正常回复。
+    if (licenseExpired) list.push({
+      level: "red",
+      text: "套餐已到期 — 自动回复已停止, 续费后自动恢复",
+      btns: [{ label: "去续费", act: "plans", primary: true }],
+    });
     if (bossNeededCount > 0) list.push({ level: "red", text: `需人工 ${bossNeededCount} 条 — AI 拿不准, 等你接手`, btns: [] });
     if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btns: [] });
     if (licenseActive && account && typeof account.days_left === "number" && account.days_left <= 3) {
       list.push({
         level: "yellow",
-        text: account.days_left === 0 ? "账号今日到期, 到期后回退体验版" : `账号 ${account.days_left} 天后到期, 到期后回退体验版`,
+        // v5.8.18: 旧文案写"到期后回退体验版" —— 现在到期是**停服**, 不改文案就是骗用户
+        text: account.days_left === 0 ? "账号今日到期, 到期后自动回复会停止" : `账号 ${account.days_left} 天后到期, 到期后自动回复会停止`,
         btns: [{ label: "续费", act: "plans", primary: true }],
       });
     }
@@ -2551,8 +2563,23 @@
                 </div>
               {:else if quotaDetail?.success}
                 <div class="quota-cloud-tier">{quotaDetail.tier}{String(quotaDetail.plan || "").includes("yearly") ? " · 年付" : ""}{quotaDetail.active ? "" : " · 未激活"}</div>
+                <!-- v5.8.18 (老板 9/14 "到期需要强制停止AI回复"): 到期不是"额度少一点", 是**已经停了**。
+                     只显示 0/500 会让店主以为还能用 —— 必须把结论直接写出来, 并给续费入口。 -->
+                {#if quotaDetail.license_state === "inactive"}
+                  <div class="quota-panel-hint quota-panel-err">
+                    套餐已到期，自动回复已停止；续费后立即自动恢复（无需重装或重启软件）
+                  </div>
+                {/if}
                 <!-- 云端账本是"月池 + 日池", 没有周池字段; 旧码读 week_used/weekly 恒空 → 每周都显示 "0 / 不限" -->
                 <div class="quota-row"><span>本月 AI 回复</span><b>{quotaDetail.month_used || 0} / {quotaDetail.monthly == null ? "不限" : quotaDetail.monthly} 条</b></div>
+                <!-- v5.8.18 (老板 9/14 "加油包改为用完为止"): 加油包现在是**跨月累计、用到完为止**
+                     的余额, 客户必须看得见还剩多少 —— 否则"付了钱看不见"就是投诉源头。 -->
+                {#if quotaDetail.bonus_left > 0}
+                  <div class="quota-row">
+                    <span>加油包剩余</span>
+                    <b>{quotaDetail.bonus_left} 条<small class="quota-cap-hint">不随月度刷新, 用完为止</small></b>
+                  </div>
+                {/if}
                 {#if quotaDetail.monthly != null}
                   <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.month_used || 0, quotaDetail.monthly) + '%'}></i></div>
                 {/if}
@@ -3394,7 +3421,7 @@
           <div class="quota-pack">
             <div>
               <b>加油包 ¥19.8 / 700 条</b>
-              <div class="hint">直接加到本周可用额度 (不受周窗口限制) · 约等于标准版一周用量 · 救急够厚</div>
+              <div class="hint">直接加可用额度 · <b>没用完不会清零</b>, 留到用完为止 · 约等于标准版一周用量 · 救急够厚</div>
             </div>
             <button class="btn btn-primary btn-sm" disabled={payBusy} onclick={() => buyPlan("pack700")}>购买加油包</button>
           </div>
@@ -4159,7 +4186,7 @@
             <li>每周额度按您的开通日每 7 天释放一次,当周没用完<strong>不滚存</strong>到下周</li>
             <li>月度套餐总额是硬顶:例如标准版 2,800 条/月 = 4 周 × 700 条/周</li>
             <li><strong>条数用完不会停止回复</strong> —— 软件自动转成知识库直答,客户提问照常能答,7 天后额度自动刷新</li>
-            <li>着急用可以买<strong>加油包</strong>(¥19.8 / 700 条):直接加到本周额度,不受周窗口限制(无限版无需购买)</li>
+            <li>着急用可以买<strong>加油包</strong>(¥19.8 / 700 条):直接加额度,<strong>没用完不会清零</strong> —— 一直留到用完为止(无限版无需购买)</li>
           </ul>
           <p><strong>资料学习额度</strong>(上传图片/文档让 AI 学):标准版 2 万字 + 15 张图 / 月;专业版 8 万字 + 50 张图 / 月;年付再 +50%。</p>
           <p><strong>推荐奖励</strong>:朋友用你的推荐码激活,你和他各得 7 天时长 + 700 条周额度。</p>
@@ -4168,7 +4195,7 @@
           <p>顶部小图标显示当前套餐:</p>
           <ul>
             <li><strong>绿色圆点 + "月卡 剩余 X 天"</strong>:正常</li>
-            <li><strong>黄色感叹号 + "未激活"</strong>:没激活或已到期,回复会回退为体验版(知识库命中即直答,未命中给友好留言)</li>
+            <li><strong>黄色感叹号 + "未激活"</strong>:没激活或已到期,<strong>自动回复会停止</strong>(不再回复客户;续费后立即自动恢复,无需重装或重启软件)</li>
           </ul>
 
           <hr class="help-hr" />
@@ -4225,7 +4252,7 @@
           <p>表情只在轻松闲聊时出现 —— 报价、投诉、售后等正式内容不会带,每条回复最多 1 个。另外,如果对方消息本身很简短(比如只发"在吗"),AI 也可能选择不带。若长期完全看不到表情,可联系客服确认表情功能是否已开启。</p>
 
           <h4 class="help-h3">10. 条数用完了会怎样?</h4>
-          <p><strong>不会停止回复</strong>。软件会自动转成知识库直答 —— 客户提问照常能答上,7 天后额度自动刷新。着急补充可以买"加油包"(直接加到本周额度)。</p>
+          <p><strong>不会停止回复</strong>。软件会自动转成知识库直答 —— 客户提问照常能答上,7 天后额度自动刷新。着急补充可以买"加油包"(直接加额度,没用完不会清零,用不完一直留着)。</p>
 
           <h4 class="help-h3">11. 更新软件会丢数据吗?</h4>
           <p><strong>不会</strong>。知识库、聊天记录、素材、名单都保存在您电脑本地,自动更新或覆盖安装都会保留。</p>
