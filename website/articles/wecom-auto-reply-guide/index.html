@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>企业微信自动回复设置教程汇总(群/关键词/下班后)+个人号怎么办 | 微客AI助手</title>
+    <meta name="description" content="企业微信自动回复官方能力一篇汇总: 客户群自动回复逐群开启、关键词回复规则、下班后回复机制与版本要求(以官方文档为准), 以及它的三个局限; 客户在个人微信时的桌面AI补位方案。">
+    <meta name="keywords" content="企业微信自动回复设置,企微自动回复,企业微信群自动回复,企微下班后回复,企业微信关键词回复">
+    <meta name="robots" content="index,follow,max-image-preview:large">
+    <link rel="canonical" href="https://dingdang.asia/microai/articles/wecom-auto-reply-guide/">
+    <link rel="icon" type="image/png" sizes="32x32" href="/microai/assets/logo-32.png">
+    <link rel="icon" type="image/x-icon" href="/microai/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/microai/assets/logo-180.png">
+    <meta name="theme-color" content="#0a3d62">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="微客AI助手">
+    <meta property="og:title" content="企业微信自动回复设置教程汇总(群/关键词/下班后)">
+    <meta property="og:description" content="企微官方自动回复能力一篇讲全: 设置路径、机制、三个局限; 客户在个人微信时的补位方案。">
+    <meta property="og:url" content="https://dingdang.asia/microai/articles/wecom-auto-reply-guide/">
+    <meta property="og:image" content="https://dingdang.asia/microai/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="微客AI助手 — 桌面 AI 自动回复软件">
+    <meta property="article:published_time" content="2026-09-15">
+    <meta property="article:modified_time" content="2026-09-15">
+    <meta name="twitter:card" content="summary_large_image">
+    <style>
+        *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+        :root{--c-bg:#0a2540;--c-accent:#1dd1a1;--c-amber:#f5a623;--c-mute:rgba(255,255,255,.78);--c-bd:rgba(255,255,255,.14)}
+        body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,#0a2540 0%,#0f3a5f 40%,#0e4d63 100%);color:#fff;min-height:100vh;line-height:1.85;-webkit-font-smoothing:antialiased}
+        a{color:inherit;text-decoration:none}
+        .wrap{max-width:880px;margin:0 auto;padding:0 24px}
+
+        .topnav{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);background:rgba(10,37,64,.85);border-bottom:1px solid rgba(255,255,255,.06)}
+        .topnav-inner{display:flex;align-items:center;justify-content:space-between;height:60px}
+        .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:17px}
+        .brand-logo{width:30px;height:30px;border-radius:8px;background:#00A0C0;display:grid;place-items:center;font-size:17px;color:#0a2540;font-weight:900}
+        .nav-links{display:flex;gap:24px;align-items:center}
+        .nav-links a{font-size:14px;color:rgba(255,255,255,.85);font-weight:500}
+        .nav-links a:hover{color:#fff}
+        .nav-cta{padding:9px 18px;background:linear-gradient(90deg,#00A0C0,#16a085);color:#0a2540;font-weight:700;font-size:13.5px;border-radius:99px}
+
+        .hero{padding:64px 0 24px}
+        .eyebrow{display:inline-block;font-size:13px;font-weight:700;letter-spacing:2px;color:#1dd1a1;margin-bottom:12px}
+        h1{font-size:38px;font-weight:800;letter-spacing:-1px;line-height:1.25;margin-bottom:14px}
+        .meta{font-size:13.5px;color:rgba(255,255,255,.6);display:flex;flex-wrap:wrap;gap:14px}
+        .meta span::before{content:"·";margin-right:14px;color:rgba(255,255,255,.3)}
+        .meta span:first-child::before{content:"";margin-right:0}
+
+        article{padding:32px 0}
+        article p{font-size:16px;color:rgba(255,255,255,.9);margin-bottom:14px}
+        article h2{font-size:24px;font-weight:800;margin:36px 0 14px;display:flex;align-items:baseline;gap:14px}
+        article h2 .num{display:inline-grid;place-items:center;width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#16a085,#1dd1a1);color:#0a2540;font-size:14px;font-weight:800;flex-shrink:0}
+        article h3{font-size:18px;font-weight:700;margin:22px 0 8px;color:#ffd166}
+        article li{font-size:15.5px;color:rgba(255,255,255,.9);margin-bottom:8px;margin-left:22px}
+
+        .verdict{background:rgba(255,255,255,.06);border-left:4px solid #ffd166;border-radius:12px;padding:16px 20px;margin:18px 0;font-size:14.5px;color:rgba(255,255,255,.9)}
+        .verdict b{color:#ffd166}
+        .step-box{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:20px 24px;margin:14px 0}
+        .step-box p:last-child{margin-bottom:0}
+
+        table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px;margin:24px 0;background:rgba(255,255,255,.04);border-radius:12px;overflow:hidden}
+        th{background:rgba(255,255,255,.1)}
+        th,td{padding:12px 14px;text-align:left;vertical-align:top;border-bottom:1px solid rgba(255,255,255,.08)}
+        tr:last-child td{border-bottom:none}
+
+        .related{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:26px 0}
+        .related a{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:16px;font-size:14px;line-height:1.6}
+        .related a:hover{background:rgba(255,255,255,.09)}
+        .related b{display:block;color:#ffd166;margin-bottom:6px;font-size:13px}
+
+        .cta-band{background:linear-gradient(135deg,#16a085,#1dd1a1);border-radius:20px;padding:36px;text-align:center;margin-top:32px;box-shadow:0 18px 50px rgba(29,209,161,.3)}
+        .cta-band h2{font-size:26px;font-weight:800;color:#0a2540;margin-bottom:8px;display:block}
+        .cta-band p{color:rgba(10,37,64,.85);font-size:15.5px;margin-bottom:18px}
+        .btn{display:inline-flex;align-items:center;gap:8px;padding:14px 32px;border-radius:99px;font-weight:700;font-size:15px}
+        .btn-dark{background:#0a2540;color:#fff}
+
+        footer{padding:40px 0 32px;border-top:1px solid rgba(255,255,255,.1);margin-top:40px;font-size:13.5px;color:rgba(255,255,255,.7)}
+        .foot-grid{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:32px;margin-bottom:20px}
+        .foot-grid h4{font-size:14px;font-weight:700;color:#fff;margin-bottom:10px}
+        .foot-grid a{display:block;font-size:13.5px;color:rgba(255,255,255,.7);padding:4px 0}
+        .foot-bot{padding-top:18px;border-top:1px solid rgba(255,255,255,.1);display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;font-size:12.5px;color:rgba(255,255,255,.6)}
+
+        @media (max-width:900px){
+            .nav-links a:not(.nav-cta){display:none}
+            h1{font-size:28px}
+            .foot-grid,.related{grid-template-columns:1fr}
+            table{display:block;overflow-x:auto;white-space:nowrap}
+        }
+    </style>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "Article",
+      "headline": "企业微信自动回复设置教程汇总(群/关键词/下班后)+个人号怎么办",
+      "description": "汇总企业微信官方自动回复能力: 客户群自动回复、关键词回复、下班后回复的设置路径与机制(以官方文档为准), 分析三个局限, 给出客户在个人微信时的补位方案。",
+      "inLanguage": "zh-CN",
+      "author": { "@type": "Organization", "name": "微客AI助手", "url": "https://dingdang.asia/microai/" },
+      "publisher": { "@type": "Organization", "name": "微客AI助手", "url": "https://dingdang.asia/microai/" },
+      "datePublished": "2026-09-15",
+      "dateModified": "2026-09-15",
+      "mainEntityOfPage": "https://dingdang.asia/microai/articles/wecom-auto-reply-guide/"
+    }
+    </script>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        { "@type": "ListItem", "position": 1, "name": "微客AI助手首页", "item": "https://dingdang.asia/microai/" },
+        { "@type": "ListItem", "position": 2, "name": "企业微信自动回复设置教程", "item": "https://dingdang.asia/microai/articles/wecom-auto-reply-guide/" }
+      ]
+    }
+    </script>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="wrap topnav-inner">
+    <a href="/microai/" class="brand"><div class="brand-logo"><img src="/microai/assets/logo-64.png" width="30" height="30" alt="微客AI助手 logo"></div>微客AI助手</a>
+    <div class="nav-links">
+      <a href="/microai/features/">功能详解</a>
+      <a href="/microai/faq/">常见问题</a>
+      <a href="/microai/articles/weixin-kefu-auto-reply/">方案对比</a>
+      <a class="nav-cta" href="/microai/#download">免费试用 7 天</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">企业微信专题</div>
+    <h1>企业微信自动回复设置教程汇总(群/关键词/下班后)+个人号怎么办</h1>
+    <div class="meta">
+      <span>微客AI团队</span>
+      <span>2026-09-15</span>
+      <span>阅读约 6 分钟</span>
+    </div>
+  </div>
+</header>
+
+<article>
+  <div class="wrap">
+
+    <p>先说结论: 企业微信的自动回复是<b>官方功能、免费、合规</b>，能用就先用。但它有三个先天边界 —— 只覆盖加了企微的客户、内容偏固定、配置攥在管理员手里。本文把官方能力一篇汇总(公开信息整理，入口和字段以官方最新文档为准)，再讲你的客户在<b>个人微信</b>里时怎么办。</p>
+
+    <h2><span class="num">1</span>客户群自动回复</h2>
+    <div class="step-box">
+      <p>手机端打开企业微信 → 进入要设置的客户群 → 右上角<b>群设置 → 自动回复 → 开启</b>。注意<b>每个群要单独开启</b>；回复规则由超级管理员在管理后台「客户联系」中统一新建，业务负责人角色通常无权限配置。</p>
+    </div>
+    <p>触发方式以关键词为主，部分场景需要客户在群里发送「关键词 + @小助理」才会命中 —— 适合答固定问题(营业时间、地点、资料领取)，答不了需要理解上下文的咨询。</p>
+
+    <h2><span class="num">2</span>关键词自动回复规则</h2>
+    <p>管理后台 → 客户联系 → 聊天工具 → 自动回复 → 新建规则: 配置关键词与对应回复内容。目前<b>仅支持文字类型</b>，图片、小程序卡片等需要走 API 或第三方 SCRM。适合标准 FAQ; 关键词没命中的消息会漏掉，不会兜底。</p>
+
+    <h2><span class="num">3</span>下班后回复</h2>
+    <div class="step-box">
+      <p>管理后台「客户联系 → 聊天工具 → 下班后回复」，或员工端工作台 → 客户联系 → 工具(需较新版本客户端)。可设工作日范围; 机制是<b>下班后客户的第一条消息自动回复一次</b>，同一位客户再发不再重复回; 除文字外还可自动推荐微信客服名片。</p>
+    </div>
+
+    <h2><span class="num">4</span>三个先天边界</h2>
+    <ul>
+      <li><b>只覆盖企业微信:</b> 客户必须加了你的企微号; C 端熟客大多在个人微信里，够不着。</li>
+      <li><b>内容固定:</b> 关键词命中才回，命中不了就沉默; 没有「按你的资料理解后组织答案」的能力。</li>
+      <li><b>配置在管理员:</b> 一线业务改个话术要走管理员，规则的维护热情决定了这套回复的实际质量。</li>
+    </ul>
+
+    <h2><span class="num">5</span>客户在个人微信怎么办: 桌面 AI 补位</h2>
+    <p>如果你的生意主要靠<b>个人微信</b>接单(微商、门店私域、本地服务大多如此)，企微的自动回复帮不上 —— 而个人微信又没有官方开关。可行路线是装一个桌面 AI 助手: <a href="/microai/" style="text-decoration:underline">微客AI助手</a>在 Windows 电脑上与微信电脑版并排运行，看屏幕识别新消息、按你上传的知识库生成回复、键盘键入发送，全程不碰微信协议。严格白名单、事实卡对不上不发数字、投诉退款弹窗转人工，边界与企微思路一致但覆盖个人微信。</p>
+    <p>两边可以并用: 企微管 B 端客户与内部协作，桌面AI管个人微信的 C 端咨询 —— 各自独立，互不影响。</p>
+
+    <h2>关于企微自动回复的 2 个疑问</h2>
+    <h3>企业微信自动回复收费吗?</h3>
+    <p>官方功能本身免费，任何认证/未认证企业都可用; 部分 SCRM 增强工具会按坐席收费，那是第三方的事。</p>
+    <h3>个人微信能装企微的自动回复吗?</h3>
+    <p>不能，两套账号体系不互通。个人微信的自动接待只有桌面方案(界面自动化)这一条合规折中路，选型时注意甄别协议外挂类工具的封号风险。</p>
+
+    <div class="related">
+      <a href="/microai/articles/weixin-group-auto-reply/"><b>群接待</b>微信群自动回复的 3 条路线对比</a>
+      <a href="/microai/articles/weixin-after-hours-reply/"><b>全时段</b>下班后自动回复: 企微 vs 桌面AI</a>
+      <a href="/microai/articles/weixin-auto-reply-setup/"><b>设置教程</b>个人微信十分钟配好 AI 自动回复</a>
+    </div>
+
+    
+    <p><b>相关阅读:</b> <a href="/microai/articles/weixin-kefu-auto-reply/">自动回复 5 种技术路线</a> · <a href="/microai/articles/free-wechat-auto-reply/">免费方案盘点</a> · <a href="/microai/articles/weixin-faq-auto-answer/">知识库自动应答搭建</a></p>
+<div class="cta-band">
+      <h2>个人微信的客户, 也要有人接</h2>
+      <p>7 天免费试用 500 条, 白名单模式, 不碰协议不绑卡。</p>
+      <a class="btn btn-dark" href="/microai/#download">⬇ 立即下载 7 天免费试用</a>
+    </div>
+
+  </div>
+</article>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <div class="brand"><div class="brand-logo"><img src="/microai/assets/logo-64.png" width="30" height="30" alt="微客AI助手 logo"></div>微客AI助手</div>
+        <p style="font-size:13.5px;color:rgba(255,255,255,.7);margin-top:8px;line-height:1.7">面向中小商家的 PC 桌面 AI 自动回复软件 —— 按你的知识库 7×24 秒回, 客户感知不到机器人。</p>
+      </div>
+      <div>
+        <h4>产品</h4>
+        <a href="/microai/features/">功能详解</a>
+        <a href="/microai/faq/">常见问题</a>
+        <a href="/microai/articles/weixin-kefu-auto-reply/">方案对比</a>
+        <a href="/microai/#download">下载试用</a>
+      </div>
+      <div>
+        <h4>姊妹产品</h4>
+        <a href="https://dingdang.asia/">叮当小宝CS</a>
+        <a href="https://shaicheck.asia/">智检卫士</a>
+      </div>
+      <div>
+        <h4>联系与条款</h4>
+        <a href="mailto:22109906@qq.com">客服邮箱：22109906@qq.com</a>
+        <a href="/microai/terms/">用户协议</a>
+        <a href="/microai/privacy/">隐私政策</a>
+        <a href="/microai/refund/">退款政策</a>
+        <a href="https://beian.miit.gov.cn/" rel="nofollow" target="_blank">沪ICP备2026030933号-2</a>
+        <a href="https://beian.mps.gov.cn/#/query/webSearch?code=31011602003156" rel="nofollow noopener" target="_blank">沪公网安备31011602003156号</a>
+      </div>
+    </div>
+    <div class="foot-bot">
+      <span>© 2026 上海由杉 · 微客AI助手 · 桌面 AI 自动回复软件</span>
+      <span>v5.8.18 · 9 月 14 日更新</span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
