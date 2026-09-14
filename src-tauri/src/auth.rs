@@ -27,6 +27,46 @@ fn base64_decode(s: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD.decode(s).unwrap_or_default()
 }
 
+/// 令牌安全余量: 距过期不足这么久就当作已过期, 提前换新
+///   (避免"这一秒判定可用, 请求真正发出时已经过期"的边界)
+const JWT_SKEW_SECS: i64 = 300;
+
+/// v5.8.16 (9/14 P0): 从 JWT 里读 exp 声明 —— **只解 payload, 不验签**。
+///   验签是服务端的事; 客户端只需要知道"这个令牌还能不能拿出去用"。
+///   base64url 无填充; 解不开/没有 exp 一律返 None。
+fn jwt_exp(token: &str) -> Option<i64> {
+    use base64::Engine;
+    let payload = token.split('.').nth(1)?;
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload))
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    v.get("exp").and_then(|x| x.as_i64())
+}
+
+/// 令牌是否还能用 (本地只看 exp)。
+///   解不出 exp (非 JWT / 结构变了) → 不在这里判死, 交给服务端 401 + with_token_retry 兜底。
+fn token_usable(token: &str) -> bool {
+    match jwt_exp(token) {
+        Some(exp) => exp - now_unix() > JWT_SKEW_SECS,
+        None => true,
+    }
+}
+
+/// 错误信息是否属于"令牌失效"这一类 (401/403/jwt expired)。
+///   只用来决定"要不要重新登录再试一次" —— 宁可多认一点 (重登一次很便宜),
+///   也不要把真正的失效漏过去让客户一直卡在 401。
+pub fn is_auth_failure(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("401")
+        || m.contains("403")
+        || m.contains("jwt expired")
+        || m.contains("unauthorized")
+        || msg.contains("令牌无效或已过期")
+        || msg.contains("登录已过期")
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthConfig {
     pub endpoint: String,           // AI endpoint (e.g. https://dingdang.asia/license-server)
@@ -264,7 +304,16 @@ pub struct AuthClient {
     //   (release panic="abort" 下, TLS 初始化失败 = 软件瞬间消失无弹窗)。
     //   None 时登录/校验调用返回 Err, 界面能看到明确原因。
     client: Option<reqwest::blocking::Client>,
+    /// v5.8.16: 登录失败退避 (上次失败时刻, 原因)。
+    ///   为什么必须有: 令牌过期后 ensure_token 会自动重登, 而界面每 5 秒轮一次
+    ///   license/plan 状态 —— 万一存下来的密码已失效 (客户改过密码 / DPAPI 解不开),
+    ///   旧行为会变成"每 5 秒打一次登录接口", 等于拿登录服务做压测。
+    ///   失败后 30 秒内直接复用同一错误, 不打网络。
+    login_backoff: Arc<Mutex<Option<(Instant, String)>>>,
 }
+
+/// 登录失败退避窗口
+const LOGIN_FAIL_BACKOFF: Duration = Duration::from_secs(30);
 
 impl AuthClient {
     pub fn new(mut config: Option<AuthConfig>) -> Self {
@@ -293,6 +342,7 @@ impl AuthClient {
             state: Arc::new(Mutex::new(AuthState::default())),
             config: Arc::new(Mutex::new(config)),
             client,
+            login_backoff: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -318,27 +368,52 @@ impl AuthClient {
     ///   → login() → 内存 password 已被 P0 F-1 清空 → 报「ai.password 为空」→ 上层转译成「未登录」
     /// 修法: 当 config.json 里有非空 JWT, 一律先返回 (让后端 /api/auth/verify 决定要不要 401)。
     ///       只在完全没 JWT 时才考虑 login() (login 也要 password 非空才能成功)。
+    ///
+    /// v5.8.16 (9/14 P0 修"云端查询失败: quota HTTP 401: 令牌无效或已过期: jwt expired"死循环):
+    ///   上面那条"一律先返回"漏了最要紧的一步 —— **JWT 本身有 24h 有效期**。
+    ///   老板机实证 (runtime.log 14:38→18:11): 第一次 cloud snap FAIL 后每 30 分钟一次、
+    ///   每 5 秒 verify 一次全是 401 jwt expired; 而盘上 auth_jwt 早被 invalidate 清空,
+    ///   请求却仍带着死令牌 —— 因为第 2 步读的是 **self.config 内存副本**,
+    ///   而 invalidate 只清了 state.token 与落盘, 没清这个副本。
+    ///   后果: 登录满 24h 后所有云端功能 (AI 回复 / 额度 / 激活) 全部 401 且**永不自愈**,
+    ///   只有重启软件才会好 (from_config_json 重读了已被清空的盘上 JWT)。
+    ///   现在: 令牌一律按 exp 判定, 过期就先作废 (内存+落盘) 再自动重登
+    ///   (重登用已保存的密码, 客户无感); 另加 with_token_retry 兜住
+    ///   "服务端吊销/换密钥"这类本地看不出来的失效。
     pub fn ensure_token(&self) -> Result<String, String> {
-        // 1. 内存缓存
+        // 1. 内存缓存 (未过期才用)
         {
             let s = self.state.lock();
             if let Some(tok) = &s.token {
-                if tok.obtained_at.elapsed() < Duration::from_secs(23 * 3600) {
+                if tok.obtained_at.elapsed() < Duration::from_secs(23 * 3600)
+                    && token_usable(&tok.access)
+                {
                     return Ok(tok.access.clone());
                 }
             }
         }
-        // 2. config.json 缓存的 JWT — 只要非空就用, age 仅作日志/统计用
-        //    (后端 verify 401 时上层会触发重新登录)
-        if let Some(cfg) = self.config.lock().as_ref() {
-            if !cfg.auth_jwt.is_empty() {
+        // 2. config.json 缓存的 JWT — 只在**未过期**时使用
+        //    先取出字符串、放锁后再处理: invalidate() 内部要拿 config 锁, 持锁调用 = 自死锁
+        let disk_jwt = {
+            let g = self.config.lock();
+            g.as_ref()
+                .map(|c| c.auth_jwt.clone())
+                .filter(|t| !t.is_empty())
+        };
+        if let Some(t) = disk_jwt {
+            if token_usable(&t) {
                 let mut s = self.state.lock();
                 s.token = Some(CachedToken {
-                    access: cfg.auth_jwt.clone(),
+                    access: t.clone(),
                     obtained_at: Instant::now(),
                 });
-                return Ok(cfg.auth_jwt.clone());
+                return Ok(t);
             }
+            // 过期 → 清掉再登, 否则每次调用都白试一次 401 (老板机 5s 一次的实测噪音就是它)
+            crate::runtime_log::warn(
+                "[auth] 本地 JWT 已过期 → 作废并自动重新登录 (不再把死令牌发出去)",
+            );
+            self.invalidate();
         }
         // 3. 完全没 JWT → 必须登录
         //    没 password 也照样 login() (login 自己会报具体的「ai.password 为空」错误信息)
@@ -346,8 +421,66 @@ impl AuthClient {
         self.login()
     }
 
+    /// v5.8.16 P0 自愈入口: 作废本地令牌 (内存副本 + 落盘) 后重新登录, 返回新令牌。
+    pub fn force_relogin(&self) -> Result<String, String> {
+        self.invalidate();
+        self.login()
+    }
+
+    /// v5.8.16 P0: 令牌失效自愈包装 —— 首次用当前令牌; 若失败信息属于认证类失败
+    /// (401/403/jwt expired), 作废本地令牌 → 重新登录 → 用新令牌**只重试一次**。
+    ///   只对认证类失败重试: 业务/网络错误原样抛出, 不做无谓的第二次请求。
+    ///   这条兜的是 ensure_token 本地看不出来的失效: 服务端吊销、JWT_SECRET 轮换、
+    ///   客户机时钟偏差等。
+    pub fn with_token_retry<T, F>(&self, f: F) -> Result<T, String>
+    where
+        F: Fn(&str) -> Result<T, String>,
+    {
+        let first = self.ensure_token()?;
+        match f(&first) {
+            Ok(v) => Ok(v),
+            Err(e) if is_auth_failure(&e) => {
+                crate::runtime_log::warn(&format!(
+                    "[auth] 令牌被云端拒绝 ({}) → 作废本地令牌 + 重新登录, 重试一次",
+                    e.chars().take(120).collect::<String>()
+                ));
+                let fresh = self.force_relogin()?;
+                f(&fresh)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// 用 phone + password 登录 wechatbot-auth 拿 HS256 JWT
+    /// v5.8.16: 外面包一层失败退避 (见 login_inner)
     pub fn login(&self) -> Result<String, String> {
+        // 30 秒内刚失败过 → 直接复用同一错误, 不打网络
+        //   (令牌过期后本函数会被 5 秒一次的状态轮询反复触发, 密码失效时决不能变成压测)
+        {
+            let g = self.login_backoff.lock();
+            if let Some((at, msg)) = g.as_ref() {
+                if at.elapsed() < LOGIN_FAIL_BACKOFF {
+                    crate::runtime_log::warn(&format!(
+                        "[auth] 登录退避中 ({} 秒前失败): {}",
+                        at.elapsed().as_secs(),
+                        msg
+                    ));
+                    return Err(msg.clone());
+                }
+            }
+        }
+        let r = self.login_inner();
+        {
+            let mut g = self.login_backoff.lock();
+            match &r {
+                Ok(_) => *g = None,
+                Err(e) => *g = Some((Instant::now(), e.clone())),
+            }
+        }
+        r
+    }
+
+    fn login_inner(&self) -> Result<String, String> {
         self.ensure_config_loaded();
         let cfg_lock = self.config.lock();
         let cfg = cfg_lock.as_ref().ok_or("auth config missing (config.json ai.endpoint/auth_url/phone)")?;
@@ -438,9 +571,24 @@ impl AuthClient {
         Ok(parsed)
     }
 
+    /// 作废本地令牌 (内存缓存 + self.config 内存副本 + 落盘)。
+    /// v5.8.16 (9/14 P0): 旧码只清了 state.token 与落盘, **漏了 self.config 里的内存副本** ——
+    ///   而 ensure_token 第 2 步读的正是这个副本 → 401 → invalidate → 下次又把同一个死令牌
+    ///   交出去 → 401 永远循环, 直到进程重启 (老板机实测: 盘上 auth_jwt 已是空,
+    ///   仍每 5 秒报一次「登录已过期 (HTTP 401)」)。
+    ///   只清令牌, **不清 phone/password** —— 那是自动重登要用的 (退出登录才清)。
     pub fn invalidate(&self) {
-        let mut s = self.state.lock();
-        s.token = None;
+        {
+            let mut s = self.state.lock();
+            s.token = None;
+        }
+        {
+            let mut g = self.config.lock();
+            if let Some(cfg) = g.as_mut() {
+                cfg.auth_jwt = String::new();
+                cfg.auth_jwt_at = 0;
+            }
+        }
         // 也清 config.json
         let _ = write_field_to_config("auth_jwt", "");
         let _ = write_field_to_config("auth_jwt_at", "0");
@@ -758,6 +906,9 @@ pub fn dpapi_unprotect(stored: &str) -> String {
 }
 
 pub fn save_credentials(phone: &str, password: Option<&str>) -> Result<(), String> {
+    // v5.8.16: 客户刚录了新凭据 → 清掉登录失败退避, 让下一次登录立刻真打一次
+    //   (否则 30 秒窗口内会把"上一个错误密码"的失败原因原样回给界面, 看着像没生效)
+    *AUTH_CLIENT.login_backoff.lock() = None;
     // v5.42+ (老板 9/3 17:55+ 拍板): 改用 auth 子对象写盘, 旧 write_field_to_config 把 phone 写进了 ai 对象 (没人读, 所以 config.json 永远没 credentials)
     // v5.6.0 (老板 9/6 拍板): 密码 DPAPI 加密落盘 (CurrentUser 作用域, 换机/换 Windows 账号不可解), 内存仍持明文供登录链使用
     let _ = write_auth_field_to_config("phone", phone);
@@ -1075,6 +1226,55 @@ mod tests {
         let h = generate_hwid();
         assert_eq!(h.len(), 16);
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    /// v5.8.16 P0 回归: 造一个形状正确的 JWT (只签名不验签, 这里够用)
+    fn make_jwt(exp: i64) -> String {
+        use base64::Engine;
+        let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let header = e.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = e.encode(
+            format!(r#"{{"user_id":7,"phone":"13800000000","exp":{}}}"#, exp).as_bytes(),
+        );
+        format!("{}.{}.c2ln", header, payload)
+    }
+
+    #[test]
+    fn jwt_exp_reads_exp_claim() {
+        assert_eq!(jwt_exp(&make_jwt(1_900_000_000)), Some(1_900_000_000));
+        // 结构不对一律 None (不 panic)
+        assert_eq!(jwt_exp("not-a-jwt"), None);
+        assert_eq!(jwt_exp("a.b"), None);
+        assert_eq!(jwt_exp(""), None);
+        // 有 payload 但没 exp
+        use base64::Engine;
+        let p = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"sub":"1"}"#);
+        assert_eq!(jwt_exp(&format!("h.{}.s", p)), None);
+    }
+
+    /// 这是本次 P0 的核心断言: 过期令牌必须被判为不可用, 否则客户机 24h 后永久 401
+    #[test]
+    fn token_usable_honours_expiry_and_skew() {
+        let now = now_unix();
+        assert!(token_usable(&make_jwt(now + 3600)));
+        assert!(!token_usable(&make_jwt(now - 1)), "已过期令牌必须不可用");
+        assert!(
+            !token_usable(&make_jwt(now + 60)),
+            "距过期不足余量的令牌应提前换新"
+        );
+        // 解不出 exp → 保持老行为 (交给服务端 401 + with_token_retry 兜底)
+        assert!(token_usable("garbage"));
+    }
+
+    #[test]
+    fn is_auth_failure_matches_401_shapes() {
+        // 老板机实测原文
+        assert!(is_auth_failure("quota HTTP 401: 令牌无效或已过期: jwt expired"));
+        assert!(is_auth_failure("ai HTTP 403: forbidden"));
+        assert!(is_auth_failure("登录已过期 (HTTP 401), 请重新登录"));
+        // 网络/业务错误不得被当成认证失败 (否则会多做一次无谓登录)
+        assert!(!is_auth_failure("ai send: connection reset by peer"));
+        assert!(!is_auth_failure("quota HTTP 500: quota_query_failed"));
     }
 }
 #[cfg(test)]

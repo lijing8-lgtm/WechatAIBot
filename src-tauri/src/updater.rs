@@ -23,14 +23,29 @@ const ALLOWED_HOSTS: [&str; 2] = ["dingdang.asia", "shaicheck.asia"];
 ///   连接 15s + 整体 5 分钟上限 —— 以前用裸 `reqwest::blocking::get`, 没有 timeout,
 ///   一旦链路卡住就无限等 (而当时它还跑在界面线程上 = 界面永久卡死)。
 const UPDATE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-const UPDATE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// v5.8.16 (9/14 老板转客户反馈"下载很慢一直下载中"): 旧版给"版本检查"和"下 40MB 大包"
+///   共用同一个 5 分钟整体上限, 两头都别扭:
+///     · 版本检查只是一次小 JSON GET, 300s 毫无意义;
+///     · 下载 40MB 则是**硬截止** —— 客户网速只要慢到 1.1 Mbps 以下, 下载会在
+///       第 5 分钟被掐断, 而界面一直只显示"正在下载安装包…", 客户看到的就是"一直下载中"。
+///   现在拆开: 小请求给短上限; 大包给 1 小时 (只当"彻底跑飞"的保险丝)。
+///
+///   为什么不做"读空闲超时" (连续 N 秒没收到字节才判卡死): reqwest 的
+///   **blocking** ClientBuilder 没有 read_timeout (那是 async 独有的 API), 而本模块
+///   全程是阻塞下载。故链接真卡死时最坏要等到整体上限; 界面侧靠"进度 60 秒不前进"
+///   提示客户网络中断 + 给手动下载地址 (见前端"检查更新"弹窗), 不让人干等。
+const UPDATE_CHECK_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 下载整体上限: 40MB 走 200KB/s 约 3.4 分钟, 留足 1 小时给"网速很慢但一直在动"的客户。
+const UPDATE_DOWNLOAD_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// 直连客户端 (忽略系统/环境代理)。更新源在国内, 直连才快 (实测 20MB/s vs 代理 50KB/s)。
 fn http_client_direct() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .no_proxy()
         .connect_timeout(UPDATE_CONNECT_TIMEOUT)
-        .timeout(UPDATE_TOTAL_TIMEOUT)
+        .timeout(UPDATE_CHECK_TOTAL_TIMEOUT)
         .build()
         .map_err(|e| format!("构造直连 HTTP 客户端失败: {e}"))
 }
@@ -39,9 +54,83 @@ fn http_client_direct() -> Result<reqwest::blocking::Client, String> {
 fn http_client_default() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .connect_timeout(UPDATE_CONNECT_TIMEOUT)
-        .timeout(UPDATE_TOTAL_TIMEOUT)
+        .timeout(UPDATE_CHECK_TOTAL_TIMEOUT)
         .build()
         .map_err(|e| format!("构造 HTTP 客户端失败: {e}"))
+}
+
+/// v5.8.16: 下载专用客户端 —— 整体上限 1 小时 (慢链路不再被 5 分钟掐断)。
+fn http_download_direct() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .connect_timeout(UPDATE_CONNECT_TIMEOUT)
+        .timeout(UPDATE_DOWNLOAD_TOTAL_TIMEOUT)
+        .build()
+        .map_err(|e| format!("构造直连下载客户端失败: {e}"))
+}
+
+/// v5.8.16: 下载专用客户端 (系统代理回退路径, 同上限)
+fn http_download_default() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(UPDATE_CONNECT_TIMEOUT)
+        .timeout(UPDATE_DOWNLOAD_TOTAL_TIMEOUT)
+        .build()
+        .map_err(|e| format!("构造下载客户端失败: {e}"))
+}
+
+/// v5.8.16 (老板 9/14 客户反馈"下载很慢一直下载中"):
+///   下载进度快照 —— 前端"检查更新"弹窗据此显示百分比/已下载/速度/剩余,
+///   客户能看见"在动", 而不是盯着"正在下载安装包…"怀疑卡死。
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct DownloadProgress {
+    /// downloading / verifying / done / failed
+    pub phase: String,
+    /// 已下载字节
+    pub got: u64,
+    /// 总字节 (服务端没给 Content-Length 时为 0)
+    pub total: u64,
+    /// 平均速度 (字节/秒)
+    pub speed_bps: u64,
+    /// 百分比 (0~100; total 未知时为 0)
+    pub percent: f64,
+    /// 预计剩余秒数 (无法估算时为 0)
+    pub eta_secs: u64,
+    /// 给客户看的一句话 (已脱敏, 无内部术语)
+    pub msg: String,
+}
+
+static DL_PROGRESS: once_cell::sync::Lazy<std::sync::RwLock<Option<DownloadProgress>>> =
+    once_cell::sync::Lazy::new(|| std::sync::RwLock::new(None));
+
+/// 前端轮询用: 当前下载进度快照 (None = 没有下载在进行)
+pub fn download_progress() -> Option<DownloadProgress> {
+    DL_PROGRESS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 记进度 + 广播给界面。锁中毒一律降级 (into_inner) —— 进度是纯显示,
+/// 绝不能因为它把下载线程搞 panic (release 下 panic=abort 会直接让软件消失)。
+fn set_progress(p: DownloadProgress) {
+    {
+        let mut g = DL_PROGRESS.write().unwrap_or_else(|e| e.into_inner());
+        *g = Some(p.clone());
+    }
+    if let Some(app) = crate::APP_HANDLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        use tauri::Emitter;
+        let _ = app.emit("updater-progress", &p);
+    }
+}
+
+/// 下载结束 (无论成败) 清掉进度, 免得界面一直停在最后一帧
+fn clear_progress() {
+    let mut g = DL_PROGRESS.write().unwrap_or_else(|e| e.into_inner());
+    *g = None;
 }
 
 /// v5.7.0 (老板 9/7 拍板): 默认版本 URL (前端不用传, 直接走白名单)
@@ -145,6 +234,21 @@ pub fn validate_download_url(download_url: &str) -> Result<(), String> {
 
 /// v5.7.0: 下载 setup.zip 到 %TEMP%\WeikeAI-update-{version}.zip, 校验 SHA256
 pub fn download_and_verify(info: &VersionInfo) -> Result<PathBuf, String> {
+    let r = download_and_verify_inner(info);
+    // v5.8.16: 进度是"进行中"的语义 —— 成功清掉 (接下来由安装阶段接管),
+    //   失败则留一帧 failed, 让界面立刻从"正在下载"切成错误提示 (不用等命令返回)。
+    match &r {
+        Ok(_) => clear_progress(),
+        Err(e) => set_progress(DownloadProgress {
+            phase: "failed".to_string(),
+            msg: e.clone(),
+            ..Default::default()
+        }),
+    }
+    r
+}
+
+fn download_and_verify_inner(info: &VersionInfo) -> Result<PathBuf, String> {
     validate_download_url(&info.url)?;
     if info.sha256.is_empty() {
         return Err("version.json 缺 sha256 字段, 拒绝下载 (供应链安全)".to_string());
@@ -157,22 +261,27 @@ pub fn download_and_verify(info: &VersionInfo) -> Result<PathBuf, String> {
         info.url,
         dest.display()
     ));
+    set_progress(DownloadProgress {
+        phase: "downloading".to_string(),
+        msg: "正在连接下载服务器…".to_string(),
+        ..Default::default()
+    });
     // v5.8.4 (老板 9/12 "点更新软件卡死"根因): 直连优先, 失败/超时才退回默认(系统代理)客户端。
     //   实证: 老板机器开着系统代理 (127.0.0.1:2080, 代理软件), reqwest 默认吃系统代理 →
     //   同 URL 同机器: 走代理 43~51 KB/s vs 直连 20~26 MB/s (慢约 400~500 倍),
     //   35MB 要下十几分钟; 而这条命令当时还跑在界面线程 → 点更新 = 窗口卡死十几分钟。
     //   我们的更新源是国内阿里云北京, 直连才对; 但保留代理回退, 照顾必须走代理的客户网络。
-    let mut resp = match http_client_direct()?.get(&info.url).send() {
+    let mut resp = match http_download_direct()?.get(&info.url).send() {
         Ok(r) => {
             crate::runtime_log::warn("[updater] 下载通道: 直连 (绕过系统代理)");
             r
         }
         Err(e) => {
             crate::runtime_log::warn(&format!("[updater] 直连失败 ({e}), 回退系统代理通道重试"));
-            http_client_default()?
+            http_download_default()?
                 .get(&info.url)
                 .send()
-                .map_err(|e| format!("HTTP GET download: {}", e))?
+                .map_err(|e| format!("{}", friendly_download_error(&e)))?
         }
     };
     // v5.8.8 (9/13 审计 P2): 白名单只校验了初始 URL, 这里补上"重定向后最终 host"校验 ——
@@ -182,37 +291,151 @@ pub fn download_and_verify(info: &VersionInfo) -> Result<PathBuf, String> {
     if !resp.status().is_success() {
         return Err(format!("download HTTP {}: {}", resp.status(), info.url));
     }
+    // v5.8.16: 服务端给了 Content-Length 才算百分比; 没给就只显示已下载量 (不编一个假的进度条)
+    let total = resp.content_length().unwrap_or(0);
+    crate::runtime_log::info(&format!(
+        "[updater] 下载开始: 大小 {}",
+        if total > 0 { human_size(total) } else { "未知".to_string() }
+    ));
     let mut file = File::create(&dest).map_err(|e| format!("create temp file: {}", e))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     use std::io::Read;
+    let started = std::time::Instant::now();
+    let mut got: u64 = 0;
+    let mut last_emit = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(std::time::Instant::now);
+    let mut last_speed: u64 = 0;
     loop {
-        let n = resp
-            .read(&mut buf)
-            .map_err(|e| format!("download read: {}", e))?;
+        let n = match resp.read(&mut buf) {
+            Ok(n) => n,
+            // 读空闲超时/连接被掐 → 给客户能看懂的话 + 已下载量 (详情进日志)
+            Err(e) => {
+                crate::runtime_log::warn(&format!(
+                    "[updater] 下载中断 (已收 {}): {}",
+                    human_size(got),
+                    e
+                ));
+                return Err(format!(
+                    "{}（已下载 {}）",
+                    friendly_read_error(&e),
+                    human_size(got)
+                ));
+            }
+        };
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
             .map_err(|e| format!("write temp file: {}", e))?;
+        got += n as u64;
+        // v5.8.16: 进度节流 200ms —— 20MB/s 下 64KB 一读是数百次/秒,
+        //   每次都广播会把 webview 淹掉 (而下载线程还要写盘, 两边抢)
+        if last_emit.elapsed() >= std::time::Duration::from_millis(200) {
+            last_emit = std::time::Instant::now();
+            let secs = started.elapsed().as_secs_f64().max(0.001);
+            last_speed = (got as f64 / secs) as u64;
+            let percent = if total > 0 {
+                got as f64 * 100.0 / total as f64
+            } else {
+                0.0
+            };
+            let eta = if last_speed > 0 && total > got {
+                (total - got) / last_speed
+            } else {
+                0
+            };
+            set_progress(DownloadProgress {
+                phase: "downloading".to_string(),
+                got,
+                total,
+                speed_bps: last_speed,
+                percent,
+                eta_secs: eta,
+                msg: if total > 0 {
+                    format!(
+                        "正在下载 {:.0}%（{} / {}）",
+                        percent,
+                        human_size(got),
+                        human_size(total)
+                    )
+                } else {
+                    format!("正在下载 {}", human_size(got))
+                },
+            });
+        }
     }
     file.flush().map_err(|e| format!("flush: {}", e))?;
+    set_progress(DownloadProgress {
+        phase: "verifying".to_string(),
+        got,
+        total,
+        speed_bps: last_speed,
+        percent: if total > 0 { 100.0 } else { 0.0 },
+        eta_secs: 0,
+        msg: "下载完成，正在校验文件…".to_string(),
+    });
     let actual = format!("{:x}", hasher.finalize());
     let expected = info.sha256.to_lowercase();
     if actual != expected {
         // SHA256 不匹配 → 删文件拒绝
         let _ = std::fs::remove_file(&dest);
-        return Err(format!(
-            "SHA256 不匹配! 期望 {}, 实际 {} — 下载文件可能被篡改或服务端出错",
+        // 客户侧只给一句话, 具体两个哈希进日志 (面板文案不出现内部术语)
+        crate::runtime_log::warn(&format!(
+            "[updater] SHA256 不匹配! 期望 {} 实际 {} — 下载文件可能被篡改或服务端出错",
             expected, actual
         ));
+        return Err("下载的文件校验不通过（网络中断易导致文件不完整），请重新下载".to_string());
     }
     crate::runtime_log::info(&format!(
-        "[updater] SHA256 校验通过 ✓ {}",
-        &actual[..16]
+        "[updater] SHA256 校验通过 ✓ {} 用时 {:.1}s ({})",
+        &actual[..16],
+        started.elapsed().as_secs_f64(),
+        human_size(got)
     ));
     Ok(dest)
+}
+
+/// v5.8.16: 字节数 → 客户看得懂的大小 (只用于界面/日志显示)
+fn human_size(n: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let f = n as f64;
+    if f >= MB * 1024.0 {
+        format!("{:.2} GB", f / (MB * 1024.0))
+    } else if f >= MB {
+        format!("{:.1} MB", f / MB)
+    } else {
+        format!("{:.0} KB", f / 1024.0)
+    }
+}
+
+/// v5.8.16: 下载出错 → 客户能照着做的提示 (技术细节交给 runtime.log)
+fn friendly_download_error(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        "下载超时：网络过慢或中途断开，可关闭代理/VPN 后重试".to_string()
+    } else if e.is_connect() {
+        "无法连接下载服务器：请检查网络，或关闭代理/VPN 后重试".to_string()
+    } else {
+        format!("下载中断：{}", e)
+    }
+}
+
+/// v5.8.16: 读循环里的中断是 std::io::Error (不是 reqwest::Error) —— 单独映射一次,
+///   否则客户看到的是 "download read: ..." 这种内部字样
+fn friendly_read_error(e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+            "下载超时：网络过慢或中途断开，可关闭代理/VPN 后重试".to_string()
+        }
+        ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::UnexpectedEof => "下载连接被中断：请检查网络后重试".to_string(),
+        _ => format!("下载中断：{}", e),
+    }
 }
 
 /// v5.7.0: 启动 setup.exe 静默安装到当前 $INSTDIR

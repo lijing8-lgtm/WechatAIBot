@@ -628,29 +628,35 @@ pub fn status_json() -> serde_json::Value {
 
 /// 老板 9/6 需求「额度详情」+ 9/5 晚实测教训: 云端 2800 用满时本地还显示全满 —
 /// 本地账本只做周门禁, 显示必须以云端为准。GET {endpoint}/api/ai/quota (JWT, 服务端现成路由)。
+///
+/// v5.8.16 (9/14 P0): 原来一次 401 就把 "quota HTTP 401: 令牌无效或已过期: jwt expired"
+///   直接甩到「额度详情」面板上 (老板 9/14 截图), 而且**每 30 分钟的定时快照也一直失败**。
+///   现在走 with_token_retry: 401/403 自动作废本地令牌 + 重新登录 + 重试一次 ——
+///   客户不会再看到这个内部报错, 定时快照也能自愈。
 pub fn cloud_quota_fetch_impl() -> Result<serde_json::Value, String> {
     let endpoint = crate::ai::read_config_endpoint()
         .ok_or("config.json ai.endpoint missing")?;
-    let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     let url = format!("{}/api/ai/quota", endpoint.trim_end_matches('/'));
-    let resp = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|e| format!("http build: {e}"))?
-        .get(&url)
-        .bearer_auth(&token)
-        .send()
-        .map_err(|e| format!("quota send: {e}"))?;
-    let status = resp.status();
-    let text = resp.text().map_err(|e| format!("quota read: {e}"))?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
-        format!("quota parse: {e} body={}", &text.chars().take(120).collect::<String>())
-    })?;
-    if !status.is_success() {
-        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
-        return Err(format!("quota HTTP {}: {}", status.as_u16(), msg));
-    }
-    Ok(v)
+    crate::auth::AUTH_CLIENT.with_token_retry(|token| {
+        let resp = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .map_err(|e| format!("http build: {e}"))?
+            .get(&url)
+            .bearer_auth(token)
+            .send()
+            .map_err(|e| format!("quota send: {e}"))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| format!("quota read: {e}"))?;
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+            format!("quota parse: {e} body={}", &text.chars().take(120).collect::<String>())
+        })?;
+        if !status.is_success() {
+            let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
+            return Err(format!("quota HTTP {}: {}", status.as_u16(), msg));
+        }
+        Ok(v)
+    })
 }
 
 #[cfg(test)]

@@ -580,13 +580,15 @@ impl AiClient {
 
         // 4. 调 (带 Authorization: Bearer <JWT>, 老板云端代理验签 HS256)
         //   v5.35.1: 恢复 ensure_token() JWT 链路 (key 在云端, 客户端不持)
-        let token = crate::auth::AUTH_CLIENT.ensure_token()
-            .map_err(|e| format!("ai no token: {}", e))?;
+        //   v5.8.16 (9/14 P0): 令牌改成**每次调用现拿** (send_once 收 token 入参),
+        //     这样收到 401 时能作废本地令牌 + 重新登录 + 用新令牌重试一次。
+        //     旧码把 token 固定在闭包外: 一旦云端判令牌失效, 整条回复链会一直用死令牌,
+        //     直到客户重启软件 (老板机 9/14 实测 14:38→18:11 全 401)。
         crate::runtime_log::debug(&format!("[ai] use JWT (endpoint={})", endpoint));
 
         // v5.32 P1-12 修复: HTTP 失败重试 1 次 (429/5xx 网络抖动, 老板实测偶尔丢消息)
         //   解析失败 (parse_and_fallback_media) 不重试 — 那是云端返回格式问题, 重试无意义
-        let send_once = || -> Result<(reqwest::StatusCode, String), String> {
+        let send_with = |token: &str| -> Result<(reqwest::StatusCode, String), String> {
             // A31: 结构化提取 (reply_style=json) 走 90s 慢客户端; 普通回复 30s 快速失败+重试不变
             // v5.8.8: 客户端可能是 None (构造失败) → 该轮返回 Err, 由上层 mock 兜底
             let http = if req.reply_style == "json" { &self.http_slow } else { &self.http }
@@ -594,27 +596,55 @@ impl AiClient {
                 .ok_or_else(|| "AI 通道不可用 (HTTP 客户端构造失败)".to_string())?;
             let resp = http.post(&url)
                 .json(&body)
-                .bearer_auth(&token)
+                .bearer_auth(token)
                 .send()
                 .map_err(|e| format!("ai send: {}", e))?;
             let s = resp.status();
             let t = resp.text().map_err(|e| format!("ai read: {}", e))?;
             Ok((s, t))
         };
-        let (status, text) = match send_once() {
-            Ok(v) => { crate::stats::record_llm_call(); v }
-            Err(e) => {
-                crate::runtime_log::warn(&format!("[ai] HTTP 失败: {}, 200ms 后重试", e));
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                let v = send_once().map_err(|e2| format!("{} (重试仍失败)", e2))?;
-                crate::stats::record_llm_call();
-                v
-            }
-        };
+        // v5.8.16 P0: 认证类失败 (401/403) 走一次"作废+重登+重试";
+        //   其余错误原样抛 (不白白多打一次请求)。
+        let (status, text) = self
+            .send_authed(|token| send_with(token))
+            .map_err(|e| format!("ai HTTP 调用失败: {}", e))?;
         if !status.is_success() {
             return Err(format!("ai HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
         }
         self.parse_and_fallback_media(text, &req)
+    }
+
+    /// v5.8.16 P0: 带"网络失败重试 1 次 + 令牌失效自愈"的发送。
+    ///   顺序: 拿令牌 → 发 → (网络错) 200ms 后重发 → (401/403) 作废+重登+用新令牌重发一次。
+    fn send_authed<F>(&self, send_with: F) -> Result<(reqwest::StatusCode, String), String>
+    where
+        F: Fn(&str) -> Result<(reqwest::StatusCode, String), String>,
+    {
+        let fire = |token: &str| -> Result<(reqwest::StatusCode, String), String> {
+            match send_with(token) {
+                Ok(v) => { crate::stats::record_llm_call(); Ok(v) }
+                Err(e) => {
+                    crate::runtime_log::warn(&format!("[ai] HTTP 失败: {}, 200ms 后重试", e));
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let v = send_with(token).map_err(|e2| format!("{} (重试仍失败)", e2))?;
+                    crate::stats::record_llm_call();
+                    Ok(v)
+                }
+            }
+        };
+        crate::auth::AUTH_CLIENT.with_token_retry(|token| {
+            let (s, t) = fire(token)?;
+            let code = s.as_u16();
+            if code == 401 || code == 403 {
+                // 交给 with_token_retry 判成认证失败 → 重登后重发
+                return Err(format!(
+                    "ai HTTP {}: {}",
+                    code,
+                    &t.chars().take(200).collect::<String>()
+                ));
+            }
+            Ok((s, t))
+        })
     }
 
     fn parse_and_fallback_media(&self, body: String, req: &AiRequest) -> Result<AiReply, String> {

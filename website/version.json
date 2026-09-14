@@ -1,7 +1,7 @@
 {
-    "version": "5.8.15",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.15-setup.zip",
-    "sha256": "8a6e1fa02ec0fafa5f53f59e71079e7b91b49f80a83540edc72bcab6456aac67",
-    "changelog": "v5.8.15 更新：顶栏新增「主页」一键返回入口，侧栏也补上主页按钮，在任意页面都能快速回到运行状态页；同时修复主页按钮图标显示不全的问题。",
+    "version": "5.8.16",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.16-setup.zip",
+    "sha256": "1933702f098f2c2577606eb06b4f2d08280e92e9c7f20d15ed8586cf352def3b",
+    "changelog": "v5.8.16 更新：额度详情新增「周额度刷新」时间，一眼看到额度什么时候恢复；软件更新新增下载进度、速度与剩余时间显示，并可直接手动下载；修复长时间运行后提示需要重新登录的问题。",
     "mandatory": false
 }

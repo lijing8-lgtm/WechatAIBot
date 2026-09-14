@@ -1,4 +1,4 @@
-   Compiling wechat-ai-bot v5.8.15 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling wechat-ai-bot v5.8.16 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 warning: unused import: `std::ffi::c_void`
  --> src\engine_trigger.rs:6:5
   |
@@ -117,11 +117,23 @@ warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-p
     |
     = note: `#[warn(deprecated)]` on by default
 
+warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:841:53
+    |
+841 |         .open(url, None::<tauri_plugin_shell::open::Program>)
+    |                                                     ^^^^^^^
+
 warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
    --> src\lib.rs:829:17
     |
 829 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
     |                 ^^^^
+
+warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:841:10
+    |
+841 |         .open(url, None::<tauri_plugin_shell::open::Program>)
+    |          ^^^^
 
 warning: unused import: `Read`
   --> src\tsf_client.rs:22:15
@@ -136,17 +148,17 @@ warning: unused import: `IUnknownImpl`
   |                               ^^^^^^^^^^^^
 
 warning: unused variable: `e`
-   --> src\ai.rs:856:13
+   --> src\ai.rs:886:13
     |
-856 |         Err(e) => {
+886 |         Err(e) => {
     |             ^ help: if this is intentional, prefix it with an underscore: `_e`
     |
     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused variable: `has_any_creds`
-   --> src\auth.rs:401:24
+   --> src\auth.rs:534:24
     |
-401 |         let (auth_url, has_any_creds) = {
+534 |         let (auth_url, has_any_creds) = {
     |                        ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_any_creds`
 
 warning: variable `count` is assigned to, but never used
@@ -300,36 +312,36 @@ warning: method `get_by_id` is never used
     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 warning: fields `user` and `account` are never read
-   --> src\auth.rs:236:5
+   --> src\auth.rs:276:5
     |
-229 | struct LoginResp {
+269 | struct LoginResp {
     |        --------- fields in this struct
 ...
-236 |     user: Option<LoginUser>,
+276 |     user: Option<LoginUser>,
     |     ^^^^
-237 |     #[serde(default)]
-238 |     account: Option<Value>,
+277 |     #[serde(default)]
+278 |     account: Option<Value>,
     |     ^^^^^^^
     |
     = note: `LoginResp` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 warning: fields `id` and `phone` are never read
-   --> src\auth.rs:243:5
+   --> src\auth.rs:283:5
     |
-242 | struct LoginUser {
+282 | struct LoginUser {
     |        --------- fields in this struct
-243 |     id: i64,
+283 |     id: i64,
     |     ^^
-244 |     #[serde(default)]
-245 |     phone: Option<String>,
+284 |     #[serde(default)]
+285 |     phone: Option<String>,
     |     ^^^^^
     |
     = note: `LoginUser` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 warning: function `write_field_to_config_int` is never used
-   --> src\auth.rs:794:4
+   --> src\auth.rs:945:4
     |
-794 | fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
+945 | fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
     |    ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: type alias `EngineGetLastPeak` is never used
@@ -605,9 +617,9 @@ warning: constant `MODE` is never used
    |           ^^^^
 
 warning: function `start_new_version` is never used
-   --> src\updater.rs:320:8
+   --> src\updater.rs:543:8
     |
-320 | pub fn start_new_version(exe_path: &str) -> Result<(), String> {
+543 | pub fn start_new_version(exe_path: &str) -> Result<(), String> {
     |        ^^^^^^^^^^^^^^^^^
 
 warning: function `http_client` is never used
@@ -809,5 +821,5 @@ help: use `let _ = ...` to ignore the resulting value
 139 |         let _ = DeleteDC(mem_dc);
     |         +++++++
 
-warning: `wechat-ai-bot` (lib) generated 110 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 29 suggestions)
-    Finished `release` profile [optimized] target(s) in 10m 41s
+warning: `wechat-ai-bot` (lib) generated 112 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 29 suggestions)
+    Finished `release` profile [optimized] target(s) in 10m 19s

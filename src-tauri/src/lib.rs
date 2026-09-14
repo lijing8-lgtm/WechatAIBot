@@ -829,6 +829,19 @@ fn open_feedback_mailto(app: tauri::AppHandle) -> Result<(), String> {
     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
 }
 
+/// v5.8.16 (老板 9/14 客户反馈"下载很慢一直下载中"): 用系统默认浏览器打开升级包直链。
+///   客户端内下载慢/被代理拦时, 给客户一条"复制到浏览器/下载工具"的兜底通道。
+///   安全: URL 先过版本源白名单 (https + dingdang.asia / shaicheck.asia) ——
+///   这条命令不能变成"打开任意网址"的跳板 (前端传参也算不可信输入)。
+#[tauri::command]
+fn open_update_download_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_shell::ShellExt;
+    crate::updater::validate_download_url(&url)?;
+    app.shell()
+        .open(url, None::<tauri_plugin_shell::open::Program>)
+        .map_err(|e| format!("打开浏览器失败: {}", e))
+}
+
 // v5.8.4: 改 async — 走线程池, 不再占界面线程 (这条含读盘兜底)
 #[tauri::command(async)]
 fn wl_get() -> Vec<String> {
@@ -1080,6 +1093,14 @@ fn updater_download_and_install(version_info: serde_json::Value) -> Result<Strin
     // 当前进程必须退出才能让 NSIS 覆盖 exe
     updater::write_cached_update(&info)?;
     Ok(zip_path.to_string_lossy().to_string())
+}
+
+/// v5.8.16 (老板 9/14 客户反馈"下载很慢一直下载中"): 下载进度查询。
+///   下载跑在阻塞线程里, 界面靠 "updater-progress" 事件实时刷新;
+///   这个命令是**轮询兜底** —— 事件可能早于弹窗挂载 (或组件重挂) 而丢, 轮询能补齐。
+#[tauri::command]
+fn updater_progress() -> Option<crate::updater::DownloadProgress> {
+    crate::updater::download_progress()
 }
 
 // v5.7.0: 用户点"下次再说"或更新完成后清缓存
@@ -1970,6 +1991,7 @@ pub fn run() {
             report_pack,
             open_report_dir,
             open_feedback_mailto,
+            open_update_download_url,
             kb_suggest_list,
             kb_suggest_adopt,
             kb_suggest_ignore,
@@ -2030,6 +2052,7 @@ pub fn run() {
             updater_check_default,
             updater_get_cached_update,
             updater_download_and_install,
+            updater_progress,
             updater_clear_cached_update,
             get_app_version,
             // A16(老板 9/3): kb_search_unified + 内置 KB 5 命令已删 (内置 KB 整体移除)
