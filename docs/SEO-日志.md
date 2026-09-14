@@ -290,3 +290,15 @@
 
 ### 提交
 - `6bec665`(批次D 网站) / `74193ed`(P4 embed 闸, 未部署) / `7533b92`(P5 overlay, 未发版) / `be63783`(P6 进度单测, 未发版)
+
+### ✅ 批次D 第4篇（验证器复核后补足, 05:10 前后）
+- `articles/taobao-seller-wechat-reply/`（淘宝卖家微信接待: 客户加微信之后的接待/合规红线）——选题取自关键词库候补池, SERP 实查确认缺口（全网都在讲"怎么引流", 没人讲"加上之后怎么接"）; FAQPage JSON-LD。
+- 链路: 补丁 `scripts/seo-batchD4-20260915.cjs` → validate-pages **19 页 ALL PASS** → ECS 3 文件 sha 对账 OK（mkdir 后 chmod 755/644 防 403）→ 线上 200 → 根 sitemap 重同步 **48 条 / microai 23**（备份 .bak4, sha OK）→ IndexNow 200。
+- 微客AI sitemap 现为 **23 条**。
+
+### 📋 下一次百度配额窗口重推清单（9/17, 配额 10 条内）
+9/16 窗口已被两个自动化占满（00:30 automation-2ca537b2 推 7 条 + 00:40 automation-78b525c8 推 3 条批次D 文章, 合计 10）。
+以下 2 条记入 **9/17** 重推清单（首页 + 第4篇）:
+- https://dingdang.asia/microai/
+- https://dingdang.asia/microai/articles/taobao-seller-wechat-reply/
+（回执核对: 9/16 之后先查上述两个自动化的 success 回执, 再推本清单。）
