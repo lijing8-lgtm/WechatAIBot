@@ -265,3 +265,28 @@
 - ECS 13 个变更文件 scp + sha256 对账 **13/13 SHA-OK**；线上 4 篇 200 + llms.txt 200 + sitemap 18 条
 - IndexNow: **HTTP 200**（12 条 URL，覆盖 Bing/Yandex/Naver/Seznam）
 - ⚠ 百度 API 返回 `{"error":400,"message":"over quota"}`（当日配额已尽）→ **待办: 次日配额重置后重推** index+4 新文章共 5 条
+
+---
+
+## 2026-09-15 夜班 批次D（目标模式自主批, 03:07-04:40）
+
+### ⚠ 并行会话协同（重要作业记录）
+- 发现另一会话在同仓库同站点工作（品牌改名 叮当小宝goPlus→叮当小宝CS、新写 `articles/weixin-group-auto-reply/` 并部署、扩根 sitemap）。处置: 我方 D1 选题让出、采纳对方品牌修正与其文章、全部改动锚点式叠加、每次部署前重放可重入补丁。
+- **教训: 两个会话不要同时跑网站批**（本次靠 sha 对账+发布前重放校验避免互覆）。
+
+### ✅ 上线内容
+- 3 篇新文章: `weixin-after-hours-reply`(下班后回复) / `free-wechat-auto-reply`(免费方案盘点) / `wecom-auto-reply-guide`(企微设置汇总+个人号补位)。选题依据 4 组 SERP 实查（个人号角度=缺口, 见 `docs/SEO-关键词库.md`）。
+- FAQ +6 问（加油包不清零/到期停复/语音/群/企微/下班后），FAQPage JSON-LD 12→24 问。
+- 首页 footer 文章列表 12→16 条（含并行会话的群文章）。
+- `scripts/seo-batchD-20260915.cjs` / `faq-expand-20260915.cjs` 锚点断言可重入。
+- validate-pages.cjs 18 页 ALL PASS；ECS 逐文件 sha 对账全 OK（踩坑: ssh mkdir 后 scp 目录路径没落 index.html 且 case 守卫静默跳过 → DEPLOY-ALL-OK 假阳性; 另 ssh mkdir 产生的目录权限 403, chmod 755/644 修复）。
+
+### ✅ 根 sitemap 终态
+- 47 条 = 叮当 25 + microai 22（含并行会话 group 文章与我方 3 篇），ECS 备份 .bak2/.bak3, sha 对账 OK, IndexNow 200。
+- 权责记录: 根 sitemap 管理位 = `D:\promo` 镜像 + ECS `/var/www/dingdang.asia/sitemap.xml`；**microai sitemap 每次变更后必须重跑 `scripts/merge-root-sitemap-20260915.cjs` 同步根 sitemap**（脚本需按当时条数改断言）。
+
+### ⏸ 百度
+- 03:07 / 04:12 两次推送均 over quota（9/15 当日额度被同账号宣传批用完）→ **待 9/16 重置后推 5 条**: 首页 + 批次C 4 篇。
+
+### 提交
+- `6bec665`(批次D 网站) / `74193ed`(P4 embed 闸, 未部署) / `7533b92`(P5 overlay, 未发版) / `be63783`(P6 进度单测, 未发版)
