@@ -489,12 +489,17 @@ app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
     // 订阅闸: embedding 不消耗回复条数 (它是索引类调用, 不该挤占客户的回复额度),
     //   但必须要求有效订阅 —— 旧码这里既没有 quota 也没有 active 校验, 未付费账号
     //   可以用付费 key 池无限量刷 embedding。
+    // 9/15 夜班对齐 (残留项收敛): 原写法「pa 未激活即拦」在鉴权不确定 (good=false) 时也拦,
+    //   与回复主链 license_gate 的安全边界不一致 —— 鉴权服务抖一下, 付费客户的商品学习/嵌入
+    //   就全停。现复用同一判据: 只拦"确定 inactive" (good===true && active===false),
+    //   状态码 402 (客户端 send_authed 把 401/403 当令牌失效会引发重登风暴)。
     {
       const uid = req.user.user_id;
       const tok = req.headers.authorization.replace(/^Bearer\s+/i, '');
       const pa = await getUserPlanActive(uid, tok);
-      if (!pa.active) {
-        return res.status(403).json({ success: false, error: "plan_inactive", message: "套餐未激活或已到期, 续费后即可使用" });
+      if (licenseGate.shouldHardBlock(pa)) {
+        const r = licenseGate.hardBlockReason(pa);
+        return res.status(402).json({ success: false, error: "license_expired", license_expired: true, reason: r.reason, message: r.message });
       }
     }
     const dimension = parseInt((req.body || {}).dimension || "512");

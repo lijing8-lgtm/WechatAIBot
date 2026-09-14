@@ -89,5 +89,15 @@ console.log("== 5) 两函数口径一致 (server.js 只用 hardBlockReason)");
   eq("shouldHardBlock ≡ (hardBlockReason !== null)", mismatch, 0);
 }
 
+console.log("== 6) /api/embed 闸与主链同边界 (9/15 夜班对齐, 防回退到 !pa.active)");
+{
+  const fs2 = require("fs");
+  const serverJs = fs2.readFileSync(path.join(__dirname, "..", "server", "wechatbot-ai", "src", "server.js"), "utf8");
+  ok("embed 闸已改用 shouldHardBlock", serverJs.includes("licenseGate.shouldHardBlock(pa)"));
+  eq("旧口径 !pa.active 已移除", serverJs.includes("!pa.active"), false);
+  eq("旧 plan_inactive+403 组合已移除", serverJs.includes("plan_inactive"), false);
+  eq("402+license_expired 响应在主链与 embed 两处", (serverJs.match(/status\(402\)\.json/g) || []).length >= 2, true);
+}
+
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
