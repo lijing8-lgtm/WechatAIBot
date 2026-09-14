@@ -1,4 +1,4 @@
-   Compiling wechat-ai-bot v5.8.13 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling wechat-ai-bot v5.8.15 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 warning: unused import: `std::ffi::c_void`
  --> src\engine_trigger.rs:6:5
   |
@@ -411,27 +411,27 @@ warning: function `set_clipboard_text` is never used
    |        ^^^^^^^^^^^^^^^^^^
 
 warning: function `paste_and_send` is never used
-   --> src\input.rs:384:8
+   --> src\input.rs:421:8
     |
-384 | pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
+421 | pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
     |        ^^^^^^^^^^^^^^
 
 warning: function `set_clipboard_bitmap` is never used
-   --> src\input.rs:507:8
+   --> src\input.rs:544:8
     |
-507 | pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
+544 | pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
     |        ^^^^^^^^^^^^^^^^^^^^
 
 warning: constant `MOUSEEVENTF_MOVE` is never used
-   --> src\input.rs:842:7
+   --> src\input.rs:879:7
     |
-842 | const MOUSEEVENTF_MOVE: u32 = 0x0001;
+879 | const MOUSEEVENTF_MOVE: u32 = 0x0001;
     |       ^^^^^^^^^^^^^^^^
 
 warning: constant `MOUSEEVENTF_ABSOLUTE` is never used
-   --> src\input.rs:843:7
+   --> src\input.rs:880:7
     |
-843 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+880 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
     |       ^^^^^^^^^^^^^^^^^^^^
 
 warning: function `remove` is never used
@@ -810,4 +810,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 110 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 29 suggestions)
-    Finished `release` profile [optimized] target(s) in 8m 49s
+    Finished `release` profile [optimized] target(s) in 10m 41s

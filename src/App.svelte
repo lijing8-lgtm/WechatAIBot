@@ -2318,10 +2318,10 @@
         class="brand-home"
         class:active={page === "home"}
         onclick={() => page = "home"}
-        title="运行总览 (实时事件流 / 联系人画像)"
+        title="回主页 (运行状态 · 实时事件 · 联系人画像)"
       >
-        <Icon name="home" size={14} />
-        <span>运行总览</span>
+        <Icon name="home" size={17} />
+        <span>主页</span>
       </button>
     </div>
     <div class="top-status">
@@ -2370,6 +2370,8 @@
     <nav class="side-nav">
       <!-- v5.15 (老板 8/31 17:33+ 拍板): 运行总览按钮移到了顶栏 (替代原"微客AI助手"字样) -->
       <!-- A18+合并(老板 9/3 拍板): 人设页整体并入资料页; 套包人设不单独展示, 启用套包=话术+人设一体切换 -->
+      <!-- v5.8.15 (老板 9/14 令 "用户找不到返回首页"): 侧栏首位补主页入口, 与顶栏"主页"按钮双入口 -->
+      <button class:active={page === "home"} onclick={() => page = "home"}><Icon name="home" size={17} />主页</button>
       <!-- v5.6.0 (9/6 老板拍板): 资料 = 知识库/学习资料/发送素材 三 tab 合页; 黑名单并入"名单"页第三 tab "群聊@" -->
       <button class:active={page === "kb"} onclick={() => page = "kb"}><Icon name="book" size={17} />资料</button>
       <button class:active={page === "rules"} onclick={() => page = "rules"}><Icon name="shield" size={17} />规则</button>
@@ -3744,7 +3746,7 @@
             <li><strong>打开微信并登录</strong>(微信要保持登录状态)</li>
             <li><strong>选一个行业方案</strong>(在"资料"页选择您的行业, 话术和人设一键换好; 没有合适行业就用"通用基础方案")</li>
             <li><strong>设置自动回复名单</strong>(在"白名单"页添加客户名字, 必须和微信里完全一致), 并在"规则"页打开"<strong>只回复名单里的人</strong>"(防止误回无关的人)</li>
-            <li><strong>点击"开始运行"</strong>(回到"运行总览", 点击"开始运行"按钮)</li>
+            <li><strong>点击"开始运行"</strong>(回到"主页", 点击"开始运行"按钮)</li>
           </ol>
           <p>完成后,你就可以不管它了。软件会在后台安静运行,有人发消息过来就自动回复。</p>
 
@@ -3804,9 +3806,9 @@
 
           <!-- 六、各页面说明 -->
           <h3 class="help-h2">六、各页面说明</h3>
-          <p>左侧栏切换页面,顶栏"运行总览"随时回到主页。下面挨个介绍。</p>
+          <p>左侧栏切换页面,点"主页"按钮随时回来。下面挨个介绍。</p>
 
-          <h4 class="help-h3">1. 运行总览(打开软件默认进入的页面)</h4>
+          <h4 class="help-h3">1. 主页(打开软件默认进入的页面)</h4>
           <p><strong>作用</strong>:控制软件的启动和停止,查看实时运行情况。</p>
           <p><strong>能看到什么</strong>:</p>
           <ul>
@@ -4586,18 +4588,21 @@
   .brand { display: flex; align-items: center; gap: 8px; }
   /* v5.15 (老板 8/31 17:33+ 拍板): 顶栏"运行总览"按钮 (替代原 brand-name "微客AI助手" 字样) */
   .brand-home {
-    display: inline-flex; align-items: center; gap: 5px;
-    height: 26px; padding: 0 10px; border-radius: 6px;
-    background: transparent; border: 1px solid transparent;
-    color: var(--text-2); font-size: 13px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 30px; padding: 0 14px; border-radius: 8px;
+    background: var(--accent-dim, color-mix(in srgb, var(--accent) 12%, transparent));
+    border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+    color: var(--accent); font-size: 14.5px; font-weight: 700;
     cursor: pointer; font-family: var(--font);
-    transition: background var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast);
+    box-shadow: 0 1px 5px color-mix(in srgb, var(--accent) 22%, transparent);
+    transition: background var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast), box-shadow var(--motion-fast), filter var(--motion-fast);
   }
-  .brand-home:hover { background: var(--surface-2); color: var(--fg); border-color: var(--border); }
+  .brand-home:hover { filter: brightness(1.08); border-color: var(--accent); box-shadow: 0 2px 9px color-mix(in srgb, var(--accent) 30%, transparent); }
   .brand-home.active {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+    box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 40%, transparent);
   }
   /* v5.7: 顶栏左侧侧栏折叠按钮 (双箭头 ↞↞ / 汉堡 ☰) */
   .top-fold {
@@ -5479,7 +5484,12 @@
   }
 
   /* 登录页 V logo 换渐变色 (旧 #00A0C0 → token) */
-  .auth-logo :global(svg path), .brand :global(svg path) { stroke: var(--accent); }
+  /* v5.8.15 (老板 9/14 抓出"主页图标不对"): 这条原来还带 `.brand :global(svg path)`。
+     那是 .brand 里还挂着产品 logo 图标的年代留下的; 现在 .brand 里只有"主页"按钮,
+     而按钮 active 态底色就是 var(--accent) —— 该规则把房子主体的 path 描边也刷成品牌色,
+     品牌色画在品牌色底上 = 看不见, 只剩未被命中的门(polyline)白描边 → 顶栏图标成一个小拱形。
+     图标本就该跟按钮文字同色 (active 白 / idle 品牌色), 交给 currentColor, 故删掉 .brand 段。 */
+  .auth-logo :global(svg path) { stroke: var(--accent); }
 
   /* 帮助/弹窗深色适配 */
   .help-body { color: var(--fg); }
