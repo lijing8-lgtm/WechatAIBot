@@ -1,0 +1,57 @@
+// v5.8.19 官网版本号同步 (精确串替换 + 次数守恒断言)
+//   两遍: ① "5.8.18" -> "5.8.19" (含下载链接 WeikeAI-v5.8.18-setup.zip)
+//         ② 页脚日期 "v5.8.19 · 9 月 14 日更新" -> "v5.8.19 · 9 月 15 日更新"
+//   防误伤: 每遍断言替换次数守恒 + 无残留。
+// 顺序要求: 必须在 zip 上传并由远端 sha 校验通过**之后**才推页面, 否则下载链接会 404
+//   (该纪律由 deploy 脚本保证, 这里只管改本地文件)。
+const fs = require("fs");
+const path = require("path");
+
+const OLD = "5.8.18";
+const NEW = "5.8.19";
+const OLD_DATE = "v" + NEW + " · 9 月 14 日更新";
+const NEW_DATE = "v" + NEW + " · 9 月 15 日更新";
+const webRoot = "website";
+
+function walk(dir, acc = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, acc);
+    else if (e.name.endsWith(".html")) acc.push(p);
+  }
+  return acc;
+}
+
+const pages = walk(webRoot);
+let filesChanged = 0;
+let totalRepl = 0;
+let datePages = 0;
+const changed = [];
+for (const p of pages) {
+  let src = fs.readFileSync(p, "utf8");
+  // 遍 ①: 版本号
+  const n = src.split(OLD).length - 1;
+  if (n > 0) {
+    const out = src.split(OLD).join(NEW);
+    const after = out.split(NEW).length - 1;
+    const before = src.split(NEW).length - 1;
+    if (after !== before + n) throw new Error(`${p}: 替换次数不守恒 (${before} -> ${after}, 应 +${n})`);
+    if (out.includes(OLD)) throw new Error(`${p}: 仍残留 ${OLD}`);
+    src = out;
+    filesChanged++;
+    totalRepl += n;
+    changed.push(`${p} (${n})`);
+  }
+  // 遍 ②: 页脚日期 (基于已换版本的文本)
+  const d = src.split(OLD_DATE).length - 1;
+  if (d > 0) {
+    src = src.split(OLD_DATE).join(NEW_DATE);
+    if (src.includes(OLD_DATE)) throw new Error(`${p}: 日期仍残留`);
+    datePages++;
+  }
+  if (n > 0 || d > 0) fs.writeFileSync(p, src, "utf8");
+}
+if (filesChanged === 0) throw new Error(`没有任何页面包含 ${OLD} —— 版本号可能已被改过, 停止`);
+console.log(`OK  ${filesChanged} 个页面, 共 ${totalRepl} 处 ${OLD} -> ${NEW}`);
+changed.forEach((c) => console.log("    " + c));
+console.log(`OK  页脚日期更新 ${datePages} 个页面 (${OLD_DATE} -> ${NEW_DATE})`);

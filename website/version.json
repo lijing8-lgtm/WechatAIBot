@@ -1,7 +1,7 @@
 {
-    "version": "5.8.18",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.18-setup.zip",
-    "sha256": "2177c9e2ddad33a9ae205cd3ade8f65b403db2d0599a0459a927ec54f6e7a8c7",
-    "changelog": "v5.8.18 更新：套餐到期后自动回复会停止，续费后立即自动恢复（软件里会提前提醒）；加油包改为用不完不清零，没用完的条数会一直保留到用完为止",
+    "version": "5.8.19",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.19-setup.zip",
+    "sha256": "0414ddf17ec1ad4566868b1f10b560d0248034f24d12cbfe8a6cc293f3d3bfec",
+    "changelog": "v5.8.19 更新：稳定性加固——额度显示与云端账本口径对齐（加油包剩余条数展示更准），更新下载进度显示更可靠。无功能变化。",
     "mandatory": false
 }
