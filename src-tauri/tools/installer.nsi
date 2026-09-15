@@ -11,7 +11,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.8.19"
+!define APP_VERSION "5.8.20"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 

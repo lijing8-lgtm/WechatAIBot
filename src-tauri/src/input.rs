@@ -136,8 +136,10 @@ pub fn set_clipboard_text(text: &str, hwnd: HWND) -> Result<(), String> {
 static BOT_LAST_INJECT_TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// v5.38.5: 真实输入原语 (click_at/send_paste/send_enter) 调用, 记录"这是 bot 自己打的键鼠"。
-///   键鼠闸门 (watcher::hold_for_human_activity) 据此把 bot 自己的注入排除, 不误判成老板活动,
-///   否则连发场景闸口会把自己卡死 (违反"零冷却每条必回"铁律)。
+///   键鼠判据 (watcher::is_human_recent) 据此把 bot 自己的注入排除, 不误判成老板活动 —
+///   否则发送链会把自己卡死 (违反"零冷却每条必回"铁律)。
+///   v5.8.20 (老板 9/15 拍板): 轮首让路闸已整体删除, 现在唯一的消费方是回车带的
+///   is_human_recent 判据 (watcher::wait_for_human_pause / send_reply_to_wechat 步骤6)。
 pub(crate) fn mark_bot_input_activity() {
     unsafe {
         BOT_LAST_INJECT_TICKS.store(GetTickCount(), std::sync::atomic::Ordering::Relaxed);
@@ -944,8 +946,8 @@ pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
         }
         // v5.8.8 (9/13 P2 修复): 鼠标注入同样要登记 bot 活动时间戳 ——
         //   原实现漏了 (click_at/right_click_at/send_paste/send_enter 都有)。
-        //   GetLastInputInfo 会把我们自己的双击当"人在操作", 于是下一轮的
-        //   "等用户停手"闸 (hold_for_human_activity) 被自己误触发, 白白空等最多 12s。
+        //   GetLastInputInfo 会把我们自己的双击当"人在操作", 于是回车带判据
+        //   (watcher::is_human_recent) 被自己误触发, 白白空等 / 白清一次输入框。
         mark_bot_input_activity();
         Ok(())
     }

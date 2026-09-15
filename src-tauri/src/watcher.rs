@@ -1082,14 +1082,17 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     let round_start = std::time::Instant::now();
     // v5.6.0 (老板 9/6 拍板): 连发消息合并窗口的触发计数基线 (步骤6.5 用)
     let fires_at_round_start = trigger_fires_total();
-    // 1.5) v5.38.5 (老板 9/9 拍板 P1-3, objective 原文"检测到你键鼠活动立即暂停自动化"):
-    //   真人刚用过键鼠 (<阈值) → bot 挂起等待, 绝不在老板干活时抢焦点/灌全局键鼠。
-    //   测试机与老板同机操作 = 之前每次发图 ZCode 卡死的放大器; 等待有上限, 超时放行
-    //   (消息已在队列, 宁可晚回不可丢)。只在等待期完全零副作用: 不激活不点不写剪贴板。
-    if let Err(e) = hold_for_human_activity(round_start) {
-        STATUS.publish(BotStage::Skipped, String::new(), e.clone());
-        return Err(e);
-    }
+    // 1.5) v5.8.20 (老板 9/15 拍板"这个东西直接取消, 信息来了以后 100% 必须马上反应,
+    //   可以抢鼠标, 用户都会接受的"): **轮首让路闸整体删除**。
+    //   删除的是原 v5.38.5 的轮首让路闸 "hold-for-human-activity" (真人工 5s 内动过键鼠 → 整轮挂起轮询,
+    //   最长 180s 后放弃本轮)。删除依据 = 老板 9/15 真机三报的同一病根:
+    //   闸在**阶段1** 就把整轮按住 → "点任务栏/双击绿圆"这些可见动作一次都没发生
+    //   → 老板看到的就是"来信息没反应"; 他一停手轮子才走 = 闸放行, 观感上完全是随机失灵
+    //   (12:30:15 日志 "键鼠闸: 真人工活动 → 本轮让路" → 12:32 看门狗"136 秒无推进" 即此)。
+    //   现在: AI 回复优先, 抢焦点/抢键鼠是老板明确接受的代价, 激活永远是本轮第一步。
+    //   唯一保留的人工护栏在回车那一下 (send_reply_to_wechat 步骤6) —— 绝不把老板正在打的
+    //   半截话发给客户; 动作已改为"清框 → 有界等停手 → 重注入 → 回车", 不再丢整轮。
+    //   (原闸函数已删: 新增用例 test_round_start_has_no_human_gate 钉死不许回来)
     // 2) v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一状态门卫 prepare_wechat_foreground
     //    激活不成功 → 中止本轮 (旧版"跳过激活继续"是乱点根源: 后续窗口内点击落到用户正在用的窗口上)
     crate::runtime_log::info("[watcher] 步骤2: prepare_wechat_foreground (统一门卫, 失败即中止)");
@@ -2818,40 +2821,35 @@ fn is_human_recent(idle_ms: u32, since_self_ms: u32) -> bool {
     idle_ms < HUMAN_ACTIVE_WINDOW_MS && since_self_ms > idle_ms.saturating_add(300)
 }
 
-/// v5.38.5 (老板 9/9 拍板 P1-3): 键鼠活动闸门。
-///   v5.8.6: 判据改 is_human_recent (排 bot 自注入污染, 见函数注释)。
-///   自注入时间戳由 input.rs 最底层输入原语统一刷新, 单一咽喉点
-///   (v5.8.14 补漏: send_down 此前不刷 → 语音转文字轮会把自己当"真人在动"白挂闸口,
-///    消息留列表 → 下轮重生成重发 = 9/14 客户"重复回复"投诉的放大器之一)。
-///   v5.8.14 (老板 9/14 拍板 B 档 "检测有点过了, 放宽"):
-///   ① 真人工窗口 12s → 5s (见 is_human_recent);
-///   ② **不再向界面推送**"检测到您在使用电脑"提示 — 客服本来就边用电脑边等 AI 回复,
-///      每轮暂停都刷一条灰字 = 刷屏 (客户截图实锤)。让路只在 runtime 日志留痕, 界面静默。
-///   等待上限 180s 与超时交上层重触发不变 (消息不丢, 队列还在)。
-fn hold_for_human_activity(round_start: std::time::Instant) -> Result<(), String> {
-    const MAX_HOLD_MS: u64 = 180_000; // 单轮最长等待 3 分钟
-    let mut announced = false;
+/// v5.8.20 (老板 9/15 拍板"信息来了以后 100% 必须马上反应, 可以抢鼠标"):
+///   有界等待"老板停手" —— **只**用在发送步骤6 的回车带 (见 send_reply_to_wechat)。
+///   v5.38.5 的轮首让路闸 (hold_for_human_activity) 已按老板拍板整体删除: 它会在阶段1
+///   把整轮按住最长 180s, 连"点任务栏/双击绿圆"都不发生 = 老板看到的"来信息没反应"。
+///   这里为什么还要等: 回车是唯一会把**输入框里已有的内容**发出去的动作 —— 框里此刻既有
+///   我们注入的回复, 也可能有老板正在打的半截话, 混在一起发出去就是把老板的草稿给客户看。
+///   所以: 清框 (绝不留他的字) → 等他自己停手 (上限 15s, 有界不无限挂) → 重注入我们的回复
+///   → 回车。期间每 500ms 刷一次 stage 心跳 (看门狗 120s 报警 / 420s 自愈不会把这段
+///   正常等待误判成卡死自愈重启)。等不到空闲也照常往下走 (第二次判据仍会拦 Enter)。
+fn wait_for_human_pause() {
+    const MAX_WAIT_MS: u64 = 15_000;
+    let t0 = std::time::Instant::now();
     loop {
-        let idle = human_idle_ms();
-        let since_self = crate::input::since_bot_last_inject_ms();
-        let human_recent = is_human_recent(idle, since_self);
-        if !human_recent {
-            if announced {
-                crate::runtime_log::warn("[watcher] 键鼠闸: 解除 (本轮已等待后放行, 继续发送)");
-            }
-            return Ok(());
-        }
-        if !announced {
+        if !is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms()) {
             crate::runtime_log::warn(&format!(
-                "[watcher] 键鼠闸: 真人工活动 ({}s 前) → 本轮让路 (界面静默, 日志留痕)",
-                idle / 1000
+                "[send] 回车带: 老板已停手 (等了 {}ms), 继续发送",
+                t0.elapsed().as_millis() as u64
             ));
-            announced = true;
+            return;
         }
-        if round_start.elapsed().as_millis() as u64 > MAX_HOLD_MS {
-            return Err("您正在使用电脑, 本轮已等待 3 分钟仍无空闲, 消息保留队列稍后重试".to_string());
+        if t0.elapsed().as_millis() as u64 >= MAX_WAIT_MS {
+            crate::runtime_log::warn(&format!(
+                "[send] 回车带: 等老板停手已 {}s 仍不空闲 → 有界放行 (不像旧闸无限挂)",
+                MAX_WAIT_MS / 1000
+            ));
+            return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(2000));
+        crate::reply_pipeline::stage_mark(6); // 心跳: 发送段仍在推进 (看门狗据此不误判)
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }
 
@@ -3348,21 +3346,46 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     // 6) Enter 发送
     //    v5.8.14 (老板 9/14 拍板 B + "必须只认真人"): 全局 Enter 是最后一道最危险注入 ——
     //    TSF 文字此刻已在输入框, 若真人正在打字 (idle<5s 且那次输入**不是** bot 自己注的,
-    //    判据与轮首键鼠闸同源 is_human_recent), 这一下 Enter 会把框里**他的半截话**连同
-    //    我们的回复整体"发送"出去。动作: 清输入框 (Ctrl+A+Del) + 中止本气泡,
-    //    α″ 不重试 (消息还在列表, 下轮重做), 宁可晚回不可替他发送。
-    let (idle_now, since_self_now) = (human_idle_ms(), crate::input::since_bot_last_inject_ms());
-    if is_human_recent(idle_now, since_self_now) {
+    //    判据 is_human_recent), 这一下 Enter 会把框里**他的半截话**连同我们的回复整体发出去。
+    //    **这道护栏保留** (老板 9/15 只否决了"阶段1 让路闸", 没否决"别把我的草稿发给客户")。
+    //    v5.8.20 (老板 9/15 拍板"信息来了 100% 必须马上反应"): 但动作从"捡到人工活动就丢本轮"
+    //    改成「清框 → 有界等停手(≤15s) → 重注入我们的回复 → 回车」——
+    //    可见动作 (激活/双击/读屏/生成) 早已发生, 这里只是把最后一下按在对的时机:
+    //    既不把老板的字发出去, 也不再把整条回复丢给下一轮 (旧版是老板 9/15 "没回复"的来源之一)。
+    let mut enter_count = 0u32;
+    for attempt in 0..2u32 {
+        let (idle_now, since_self_now) = (human_idle_ms(), crate::input::since_bot_last_inject_ms());
+        if !is_human_recent(idle_now, since_self_now) {
+            enter_count = crate::input::send_enter()?;
+            break;
+        }
         crate::runtime_log::warn(&format!(
-            "[send] 键鼠闸·回车带: 真人工 {}s 前动过键鼠 → 不回车, 清空输入框后中止本轮",
-            idle_now / 1000
+            "[send] 键鼠闸·回车带: 真人工 {}s 前动过键鼠 → 不回车 (第 {} 次判据)",
+            idle_now / 1000,
+            attempt + 1
         ));
+        // 清输入框 (Ctrl+A+Del): 框里可能混着老板的半截话, 绝不能整体发出去
         if let Err(e) = crate::input::clear_input_box() {
             crate::runtime_log::warn(&format!("[send] 回车带清空输入框失败: {} (未回车, 文字可能留在框内)", e));
         }
-        return Err("检测到您在操作电脑, 本条回复未发送 (消息保留, 稍后自动重试)".to_string());
+        if attempt == 1 {
+            return Err("检测到您在操作电脑, 本条回复未发送 (消息保留, 稍后自动重试)".to_string());
+        }
+        wait_for_human_pause();
+        // 框已清空 → 把我们的回复重新注入 (等不到空闲也照注: 上面的第二次判据仍会拦 Enter)
+        match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
+            crate::tsf_client::TsfResult::Committed => crate::runtime_log::warn(&format!(
+                "[send] 回车带: 已重新注入回复 ({} 字符), 准备回车",
+                content.chars().count()
+            )),
+            other => {
+                let msg = format!("等待停手期间输入框被清空, 重新注入失败: {:?} → 本轮不发送", other);
+                crate::runtime_log::err(&format!("[send] {}", msg));
+                return Err(msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    let enter_count = crate::input::send_enter()?;
     // v5.8.8 (9/13 P1-8 修复): sent==0 = SendInput **一个事件都没送进去** —— 交互桌面不可用
     //   (锁屏/UAC 安全桌面/会话切换)、被 UIPI 拦下、或用户把微信设成 Ctrl+Enter 发送
     //   (此时 Enter 只换行)。这种情况下文字还留在输入框里, **客户什么都没收到**,
@@ -3827,6 +3850,59 @@ mod tests {
         //   注入被正确登记时 (idle≈since_self) 必须放行。
         assert!(!is_human_recent(3_000, 3_000), "bot 注入后 3s: 同源时间戳 → 不是人");
         assert!(is_human_recent(3_000, 120_000), "漏标注入 (本场景) 会长这样 — 所以每个原语必须 mark");
+    }
+
+    /// v5.8.20 (老板 9/15 拍板"轮首让路闸直接取消, 信息来了 100% 必须马上反应, 可以抢鼠标"):
+    ///   防回退用例 —— 源码级钉死"激活路径上不许再有任何人工活动判据"。
+    ///   背景: v5.38.5 的 hold_for_human_activity 在阶段1 就把整轮按住 (最长 180s 后放弃本轮),
+    ///   导致"点任务栏/双击绿圆"这些可见动作一次都没发生 = 老板 9/15 三报的"来信息没反应"。
+    ///   这个用例的价值: 谁哪天"顺手"把人工避让加回轮首, 测试立刻红 (比真机复现快 20 分钟)。
+    #[test]
+    fn test_round_start_has_no_human_gate() {
+        let full = include_str!("watcher.rs");
+        // 只看**生产代码段**: 测试段本身必然写着这些禁用字面量 (断言/注释),
+        // 不切掉就变成"自指"——用例永远红。切点 = 第一个 #[cfg(test)] 模块声明。
+        let cut = full
+            .find("#[cfg(test)]")
+            .expect("找不到测试模块声明 — 用例锚点失效, 请同步更新");
+        let src = &full[..cut];
+        // ① 已删的闸 (调用形式 + 定义形式) 不许回来
+        assert!(
+            !src.contains("hold_for_human_activity(round_start)"),
+            "轮首让路闸调用又出现了 — 老板 9/15 明确取消 (激活必须零延迟)"
+        );
+        assert!(
+            !src.contains("fn hold_for_human_activity"),
+            "轮首让路闸函数又出现了 — 老板 9/15 明确取消"
+        );
+        assert!(
+            !src.contains("本轮已等待 3 分钟仍无空闲"),
+            "『等 3 分钟放弃本轮』的文案又出现了 — 老板 9/15 明确取消"
+        );
+        // ② process_one_round 从进入 到 调用门卫激活 (步骤2) 之间, 不许出现任何人工作判据:
+        //    这段就是"可见动作前的全部准备工作", 必须无条件立刻做。
+        let s = src
+            .find("fn process_one_round(hwnd: HWND)")
+            .expect("process_one_round 不见了 — 用例锚点失效, 请同步更新");
+        let rest = &src[s..];
+        let e = rest
+            .find("步骤2: prepare_wechat_foreground")
+            .expect("步骤2 锚点不见了 — 用例锚点失效, 请同步更新");
+        let head = &rest[..e];
+        assert!(
+            !head.contains("is_human_recent") && !head.contains("hold_for_human"),
+            "激活路径 (阶段1) 里又出现了人工活动判据 — 会让激活延迟/整轮被按住, 老板 9/15 否决过"
+        );
+        // ③ 回车带护栏改为"有界等停手", 必须有上限且必须刷看门狗心跳 (否则 420s 自愈会误杀正常等待)
+        assert!(src.contains("fn wait_for_human_pause()"), "回车带有界等待函数不见了");
+        assert!(
+            src.contains("const MAX_WAIT_MS: u64 = 15_000;"),
+            "回车带等待上限必须是明确的有界常量 (老板 9/15 否决『无限挂住本轮』)"
+        );
+        assert!(
+            src.contains("crate::reply_pipeline::stage_mark(6); // 心跳"),
+            "回车带等待期必须刷 stage 心跳 — 否则看门狗会把这 15s 误判成卡死并自愈重启"
+        );
     }
 
     fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> OcrLine {
