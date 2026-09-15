@@ -14,7 +14,7 @@ const stale = rootBlocks.filter(b => (loc(b) || "").includes("/microai/"));
 const kept = rootBlocks.filter(b => !(loc(b) || "").includes("/microai/"));
 
 if (kept.length + stale.length !== rootBlocks.length) throw new Error("block parse loss");
-if (microBlocks.length !== 22) throw new Error("expect 22 microai blocks, got " + microBlocks.length);
+if (microBlocks.length !== 23) throw new Error("expect 23 microai blocks, got " + microBlocks.length);
 
 const all = kept.concat(microBlocks).map(loc);
 if (new Set(all).size !== all.length) throw new Error("duplicate loc in merged sitemap");
@@ -26,4 +26,4 @@ const out = head + kept.concat(microBlocks)
 
 if (blocks(out).length !== kept.length + microBlocks.length) throw new Error("merged count mismatch")
 fs.writeFileSync("D:/promo/sitemap.xml", out);
-console.log("MERGED: kept(dingdang)=" + kept.length + " staleRemoved=" + stale.length + " microaiFresh=18 total=41 -> D:/promo/sitemap.xml");
+console.log("MERGED: kept(dingdang)=" + kept.length + " staleRemoved=" + stale.length + " microaiFresh=" + microBlocks.length + " total=" + (kept.length + microBlocks.length) + " -> D:/promo/sitemap.xml");
