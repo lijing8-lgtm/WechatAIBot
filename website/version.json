@@ -1,7 +1,7 @@
 {
-    "version": "5.8.19",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.19-setup.zip",
-    "sha256": "0414ddf17ec1ad4566868b1f10b560d0248034f24d12cbfe8a6cc293f3d3bfec",
-    "changelog": "v5.8.19 更新：稳定性加固——额度显示与云端账本口径对齐（加油包剩余条数展示更准），更新下载进度显示更可靠。无功能变化。",
+    "version": "5.8.20",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.20-setup.zip",
+    "sha256": "973c053770641f8ad72cf9bff30b07c0257fe4d78b8af9ac0d0c359766d73e8f",
+    "changelog": "v5.8.20 更新：收到消息立即处理——取消了「您在用电脑时它先等着」的等待机制，来消息马上接管处理（可能短暂占用鼠标键盘）；同时不会再把您输入框里没打完的话发给客户",
     "mandatory": false
 }

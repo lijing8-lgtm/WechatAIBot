@@ -11,7 +11,7 @@ const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).dig
 const zipDir = path.join(repo, "release_artifacts");
 const zips = fs
   .readdirSync(zipDir)
-  .filter((f) => /^WeikeAI-v5\.8\.19-setup-\d{8}-\d{4}\.zip$/.test(f))
+  .filter((f) => /^WeikeAI-v5\.8\.20-setup-\d{8}-\d{4}\.zip$/.test(f))
   .map((f) => ({ f, t: fs.statSync(path.join(zipDir, f)).mtimeMs }))
   .sort((a, b) => b.t - a.t);
 if (zips.length === 0) throw new Error("找不到 5.8.20 候选 zip (先跑 night-v5820-chain.ps1)");

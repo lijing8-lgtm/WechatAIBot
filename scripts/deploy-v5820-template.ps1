@@ -49,7 +49,7 @@ Write-Host "[2] remote zip sha MATCH (zip live before json - iron rule satisfied
 # [3] version.json + every page carrying the version string (preserve relative path)
 $webRoot = Join-Path $repo "website"
 $pages = @(Get-ChildItem $webRoot -Recurse -Filter *.html | Where-Object {
-    (Get-Content $_.FullName -Raw) -match '5\.8\.19'
+    (Get-Content $_.FullName -Raw) -match '5\.8\.20'
 })
 Write-Host ("[3] pages to sync: " + $pages.Count)
 scp -o BatchMode=yes (Join-Path $webRoot "version.json") "${ecsHost}:${ecsRoot}/version.json"
@@ -72,14 +72,14 @@ Write-Host "[3] all pages synced + per-page sha MATCH"
 
 # [4] live verification
 $liveJson = (Invoke-WebRequest -Uri "https://dingdang.asia/microai/version.json" -UseBasicParsing).Content
-if ($liveJson -notmatch "5\.8\.19") { Write-Host "FAIL: live version.json not 5.8.20"; exit 1 }
+if ($liveJson -notmatch "5\.8\.20") { Write-Host "FAIL: live version.json not 5.8.20"; exit 1 }
 $parsed = $liveJson | ConvertFrom-Json
 if ($parsed.sha256.ToLower() -ne $ZipSha.ToLower()) { Write-Host "FAIL: live json sha != build sha"; exit 1 }
 $liveZip = Invoke-WebRequest -Uri "https://dingdang.asia/microai/downloads/$ZipName" -Method Head -UseBasicParsing
 $localLen = (Get-Item $zipLocal).Length
 if ([int64]$liveZip.Headers."Content-Length" -ne $localLen) { Write-Host ("FAIL: live zip length " + $liveZip.Headers."Content-Length" + " != local " + $localLen); exit 1 }
 $liveFaq = (Invoke-WebRequest -Uri "https://dingdang.asia/microai/faq/" -UseBasicParsing).Content
-$faqOk = $liveFaq -match "5\.8\.19"
+$faqOk = $liveFaq -match "5\.8\.20"
 Write-Host ("[4] live version.json=5.8.20 sha MATCH; zip HEAD=" + $liveZip.StatusCode + " len=" + $liveZip.Headers."Content-Length" + " (== local); faq page 5.8.20=" + $faqOk)
 if (-not $faqOk) { Write-Host "FAIL: faq page not synced"; exit 1 }
 
