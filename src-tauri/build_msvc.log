@@ -1,4 +1,4 @@
-   Compiling wechat-ai-bot v5.8.22 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling wechat-ai-bot v5.8.24 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 warning: unused import: `std::ffi::c_void`
  --> src\engine_trigger.rs:6:5
   |
@@ -832,4 +832,4 @@ help: use `let _ = ...` to ignore the resulting value
     |         +++++++
 
 warning: `wechat-ai-bot` (lib) generated 113 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 30 suggestions)
-    Finished `release` profile [optimized] target(s) in 13m 37s
+    Finished `release` profile [optimized] target(s) in 11m 34s

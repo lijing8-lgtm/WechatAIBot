@@ -119,6 +119,21 @@ foreach ($d in $CrtNeed) {
 }
 Write-Host ('[stage] VC++ 运行库 app-local: ' + $CrtNeed.Count + ' 个 DLL <- ' + $CrtSrc)
 
+# v5.8.23→24 (老板 9/16 铁律"1万台电脑零环境假设" + "251MB 太大"): WebView2 自兜底改两级 —
+#   包内只嵌微软官方引导器 (~1.8MB, 走微软 CDN); 完整离线包 (203MB) 放自有 ECS
+#   downloads/WebView2RuntimeX64.exe, nsi 缺失时优先从 ECS 下载 (国内快), 引导器兜底。
+#   硬依赖: 引导器缺文件拒绝打包。
+$Wv2BootSrc = Join-Path $ToolsDir 'webview2\MicrosoftEdgeWebview2Setup.exe'
+if (-not (Test-Path $Wv2BootSrc)) {
+  throw ('WebView2 引导器缺失: ' + $Wv2BootSrc + ' — 从 https://go.microsoft.com/fwlink/?linkid=2124703 下载放入 tools\webview2\ , 拒绝打包.')
+}
+$Wv2BootLen = (Get-Item $Wv2BootSrc).Length
+if (($Wv2BootLen -lt 1MB) -or ($Wv2BootLen -gt 10MB)) {
+  throw ('WebView2 引导器体积异常 (' + $Wv2BootLen + 'B): ' + $Wv2BootSrc + ' — 拒绝打包.')
+}
+Copy-Item $Wv2BootSrc (Join-Path $StagingDir 'MicrosoftEdgeWebview2Setup.exe') -Force
+Write-Host ('[stage] WebView2 引导器: ' + [math]::Round($Wv2BootLen / 1MB, 2) + ' MB (完整离线包 203MB 在 ECS downloads/WebView2RuntimeX64.exe)')
+
 Copy-Item -Recurse -Path $DataDir -Destination $StagingDir
 
 # v5.6.0 (9/6 老板反馈 "房产中介话术包没有移除"): 清掉 staging 历史备份残件

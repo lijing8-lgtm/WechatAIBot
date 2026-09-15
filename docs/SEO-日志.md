@@ -302,3 +302,5 @@
 - https://dingdang.asia/microai/
 - https://dingdang.asia/microai/articles/taobao-seller-wechat-reply/
 （回执核对: 9/16 之后先查上述两个自动化的 success 回执, 再推本清单。）
+
+- 2026-09-16 01:15 批次D 3条补推回执 (本会话手动执行, 原 automation-78b525c8 启动失败 lifecycleStatus=failed runCount=0): POST data.zz.baidu.com/urls → {"remain":0,"success":3} — 当日配额 10 条用满 (00:30 自动化 7 条 + 本次 3 条)。三条: weixin-after-hours-reply / free-wechat-auto-reply / wecom-auto-reply-guide。

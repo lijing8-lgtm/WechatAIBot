@@ -22,7 +22,31 @@ pub struct OcrLine {
 /// 模型路径: models_dir/{v6_det.onnx, v6_rec.onnx, v6_chars.txt}
 /// V6 没有 cls 文件 (内置方向分类) — cls 传 v6_det 当 placeholder + do_angle=false 跳过
 /// V6 rec ONNX 不带 character metadata → 必须配 v6_chars.txt 字典文件
+/// v5.8.23 (老板 9/16 铁律"1万台电脑零环境假设"): OCR 引擎静态带 DirectML (onnxruntime DML EP),
+///   directml.dll/dxcore.dll 仅 Win10 1903+ 内置; 链接层已 /DELAYLOAD, 进程加载不再强求,
+///   但真正初始化 OCR 时若系统过旧仍会因缺 DLL 失败 —— 在这里提前拦住, 给明确话术,
+///   其余功能 (纯文本回复) 不受影响。
+fn windows_build_ge_1903() -> bool {
+    // HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\CurrentBuildNumber, "18362" = Win10 1903
+    use std::process::Command;
+    let ok = Command::new("reg.exe")
+        .args(["query", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "/v", "CurrentBuildNumber"])
+        .output()
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            s.split_whitespace().last().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) >= 18362
+        })
+        .unwrap_or(false);
+    if !ok {
+        crate::runtime_log::info("[ocr] system build < 18362 (Win10 1903) -> OCR disabled by gate");
+    }
+    ok
+}
+
 pub fn ocr_init(models_dir: &str) -> Result<(), String> {
+    if !windows_build_ge_1903() {
+        return Err("图片识别需要 Windows 10 1903 或更高版本 (本机系统过旧, 已自动跳过; 文字回复不受影响)".to_string());
+    }
     let det_path = PathBuf::from(models_dir).join("v6_det.onnx");
     let rec_path = PathBuf::from(models_dir).join("v6_rec.onnx");
     let dict_path = PathBuf::from(models_dir).join("v6_chars.txt");

@@ -8,10 +8,11 @@ Unicode True
 ;   (9/10 打包实测, 最小复现: 双 include 必炸, 只留 MUI2 正常)。
 ;   LogicLib 由 MUI2.nsh 第 27 行自带, 也不需要手写 !include —— ${If} 直接用即可。
 !include "MUI2.nsh"
+!include "x64.nsh"
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.8.22"
+!define APP_VERSION "5.8.24"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -24,6 +25,9 @@ Unicode True
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUTPUT_EXE}"
+; v5.8.23: 内嵌 WebView2 离线包 (~200MB) 后 zlib 几乎压不动 (89.8%), 切固实 LZMA
+;   (编译慢几分钟换 ~40% 体积; 解压侧由 NSIS 自理, 客户无感)
+SetCompressor /SOLID lzma
 ; v5.6.0 (9/6): InstallDir 改 LOCALAPPDATA (HKCU 写不需 admin, 客户机无管理员也能装)
 ;   配套 RequestExecutionLevel=user, HKLM 注册表键全部改 HKCU
 ; v5.8.10 (9/13 出包前发现): 默认目录原来写的是 LOCALAPPDATA\WechatAIBot-Rust, 那是**旧安装位**;
@@ -63,6 +67,50 @@ Function LaunchAppAfterFinish
   ; v5.8.10: 由完成页调用 (用户点"完成"之后执行) → 这时安装器窗口已关闭,
   ;   应用启动即可正常拿到前台, 不会再被"安装完成"页盖住。
   ExecShell "" "$INSTDIR\${APP_EXE}" "--update"
+FunctionEnd
+
+; ==== v5.8.23 (老板 9/16 铁律"1万台电脑零环境假设") 安装前硬检查 ====
+;   ① 只支持 Windows 10+ : WebView2/CRT/OCR 生态在 Win7/8.1 无自兜底, 与其让客户
+;      装完撞玄学错误, 不如安装器第一秒明确拒绝;
+;   ② 只发 x64 : 主 exe 是 x64 机器码, 32 位系统装了也必然起不来, 明确拒绝。
+Function .onInit
+  ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "CurrentBuildNumber"
+  ${If} $R0 != ""
+  ${AndIf} $R0 < 10240
+    MessageBox MB_ICONSTOP|MB_OK "${APP_NAME} 需要 Windows 10 或更高版本的 64 位系统。$\n当前系统版本过旧, 无法安装。"
+    Abort
+  ${EndIf}
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP|MB_OK "${APP_NAME} 需要 64 位 Windows 系统 (本安装包不含 32 位版本)。"
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; ==== v5.8.24 WebView2 运行时检测 ====
+;   返回: $R0 = 已装版本 (空串=机器级+用户级都没装)
+;   机器级注册在 HKLM WOW6432Node (EdgeUpdate 习惯写入处), 用户级在 HKCU;
+;   pv 为空/0.0.0.0 都视作未装 (微软安装器用 0.0.0.0 表示占位)。
+Function DetectWebView2
+  SetRegView 64
+  ClearErrors
+  ReadRegStr $R0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  ${If} ${Errors}
+    StrCpy $R0 ""
+  ${EndIf}
+  ${If} $R0 == "0.0.0.0"
+    StrCpy $R0 ""
+  ${EndIf}
+  ${If} $R0 == ""
+    ClearErrors
+    ReadRegStr $R0 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+    ${If} ${Errors}
+      StrCpy $R0 ""
+    ${EndIf}
+    ${If} $R0 == "0.0.0.0"
+      StrCpy $R0 ""
+    ${EndIf}
+  ${EndIf}
+  SetRegView lastused
 FunctionEnd
 
 ; ==== 安装 Section ====
@@ -196,6 +244,45 @@ Section "${APP_NAME} (必须)" SecMain
   IfFileExists "$INSTDIR\data\rules.json.bak_upgrade" 0 +3
     Delete "$INSTDIR\data\rules.json"
     Rename "$INSTDIR\data\rules.json.bak_upgrade" "$INSTDIR\data\rules.json"
+
+  ; === v5.8.23→24 (老板 9/16 铁律"1万台电脑零环境假设"): WebView2 运行时自兜底 ===
+  ;   Tauri 的界面依赖系统 WebView2 运行时; LTSC/精简版 Win10/11 常缺失 (表现=启动白屏)。
+  ;   v5.8.23 曾内嵌完整离线包 → 251MB 太大 (老板令瘦身) → v5.8.24 三级兜底:
+  ;   ① 从自有 ECS 下载完整离线包 (客户能拿到本安装器就必然能访问 dingdang.asia, 国内快)
+  ;   ② 包内嵌微软官方 1.8MB 引导器 (走微软 CDN)
+  ;   ③ 两路都失败只提示不阻断主安装流程。
+  DetailPrint "[install] 检查 WebView2 运行时..."
+  Call DetectWebView2
+  ${If} $R0 == ""
+    DetailPrint "[install] WebView2 运行时缺失 -> 从官方更新源下载完整包 (约 200MB, 仅缺失的电脑需要)..."
+    InitPluginsDir
+    NSISdl::download /TIMEOUT=30000 "https://dingdang.asia/microai/downloads/WebView2RuntimeX64.exe" "$PLUGINSDIR\wv2full.exe"
+    Pop $R2
+    ${If} $R2 == "success"
+      DetailPrint "[install] 下载完成 -> 静默安装..."
+      ExecWait '"$PLUGINSDIR\wv2full.exe" /silent /install' $R2
+      DetailPrint "[install] WebView2 完整包安装退出码=$R2"
+    ${Else}
+      DetailPrint "[install] 完整包下载失败 ($R2)"
+    ${EndIf}
+    Delete "$PLUGINSDIR\wv2full.exe"
+    Call DetectWebView2
+    ${If} $R0 == ""
+      DetailPrint "[install] 回退内置引导器 (微软 CDN)..."
+      File "/oname=$PLUGINSDIR\wv2boot.exe" "${STAGING_DIR}\MicrosoftEdgeWebview2Setup.exe"
+      ExecWait '"$PLUGINSDIR\wv2boot.exe" /silent /install' $R2
+      DetailPrint "[install] 引导器安装退出码=$R2"
+      Call DetectWebView2
+    ${EndIf}
+    ${If} $R0 == ""
+      DetailPrint "[install] WebView2 运行时自动安装未成功; 不阻断安装"
+      MessageBox MB_ICONEXCLAMATION|MB_OK "WebView2 系统组件自动安装未成功。$\n若启动 ${APP_NAME} 后界面空白, 请到微软官网下载安装 WebView2 Runtime 后重试。$\n(安装的其余部分已完成, 不受影响。)"
+    ${Else}
+      DetailPrint "[install] WebView2 运行时就绪 ($R0)"
+    ${EndIf}
+  ${Else}
+    DetailPrint "[install] WebView2 运行时已存在 ($R0) -> 跳过"
+  ${EndIf}
 
   ; === 写注册表 (卸载用; v5.6.0 HKCU 写不需 admin) ===
   WriteRegStr HKCU "Software\${APP_NAME}" "InstallDir" "$INSTDIR"

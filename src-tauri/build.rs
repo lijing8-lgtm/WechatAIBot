@@ -19,4 +19,13 @@ fn main() {
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest);
     }
+    // v5.8.23 (老板 9/16 铁律"1万台电脑零环境假设"): onnxruntime 的 DML EP 静态导入
+    //   directml.dll/dxcore.dll/d3d12.dll, 其中前两者仅 Win10 1903+ 内置 —— 老系统
+    //   (LTSC 2019=1809) 上 exe 加载即死。改为延迟加载: 进程启动不再解析, 首次调用
+    //   (即 OCR 初始化, ocr.rs 已加系统版本闸拦截) 才解析。d3d12.dll 全系 Win10 自带,
+    //   一并延迟无害。delayimp.lib 提供 __delayLoadHelper2。
+    println!("cargo:rustc-link-arg=/DELAYLOAD:directml.dll");
+    println!("cargo:rustc-link-arg=/DELAYLOAD:dxcore.dll");
+    println!("cargo:rustc-link-arg=/DELAYLOAD:d3d12.dll");
+    println!("cargo:rustc-link-arg=delayimp.lib");
 }

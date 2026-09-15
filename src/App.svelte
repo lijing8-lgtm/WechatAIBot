@@ -4823,8 +4823,9 @@
   /* 状态横幅 */
   .status-banner {
     display: flex; align-items: center; gap: 10px;
-    padding: 14px 16px; background: var(--card); border-radius: var(--radius);
-    box-shadow: var(--shadow); margin-bottom: 16px; flex-shrink: 0;
+    padding: 13px 16px; background: var(--card); border-radius: var(--radius-lg);
+    border: none; box-shadow: var(--neu-out);
+    margin-bottom: 14px; flex-shrink: 0;
   }
   .status-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
   .status-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
@@ -4832,51 +4833,78 @@
   .status-dot.kind-warn { background: var(--status-warn); }
   .status-dot.kind-error { background: var(--status-err); }
   .status-dot.kind-idle { background: var(--status-idle); }
-  .status-text { font-size: 15px; font-weight: 500; }
+  .status-text { font-size: 15px; font-weight: 600; letter-spacing: .2px; }
 
   /* 主操作 */
-  .actions { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; flex-shrink: 0; }
+  .actions { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; flex-shrink: 0; }
   /* v5.4.4 (老板 8/29 13:56+ 拍板): 首页重排版 — 锁定一屏高, 事件流弹性伸缩,
      画像卡固定上限内部滚动, 状态条钉底; 修复画像卡被挤出只剩标题条 */
   .home { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; }
 
-  /* 按钮 */
+  /* ==== v5.8.24 统一按钮体系 · 立体软 UI (老板 9/16: 按钮像真的按钮) ====
+     全 app 唯一按钮真身: 默认凸起 (--neu-out 双向光影), 按下凹进 (--neu-in 内阴影);
+     主/危险键用品牌色渐变 + 同色投影。高度/字号/圆角全部钉死。 */
   .btn {
     display: inline-flex; align-items: center; gap: 6px; justify-content: center;
-    padding: 9px 18px; border-radius: var(--radius); border: none;
-    font-size: 14px; font-weight: 500; cursor: pointer; font-family: var(--font);
-    transition: background .15s;
+    height: 34px; padding: 0 16px; border-radius: var(--radius); border: none;
+    font-size: 13px; font-weight: 600; letter-spacing: .2px; cursor: pointer; font-family: var(--font);
+    background: linear-gradient(180deg, var(--surface-2), var(--bg-button-secondary));
+    color: var(--text);
+    box-shadow: var(--neu-out-sm);
+    transition: box-shadow var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out), background var(--motion-fast);
   }
-  .btn:active { transform: scale(.97); }
-  .btn:disabled { opacity: .5; cursor: not-allowed; }
-  .btn-primary { background: var(--wx-green); color: #fff; }
-  .btn-primary:hover:not(:disabled) { background: var(--wx-green-hover); }
-  .btn-secondary { background: var(--card); color: var(--text); border: 1px solid var(--border); }
-  .btn-secondary:hover { background: var(--bg); }
-  .btn-danger { background: var(--wx-red); color: #fff; }
-  .btn-danger:hover { background: var(--danger); }
-  .btn-sm { padding: 4px 10px; font-size: 12px; }
+  .btn:active { transform: scale(.98); box-shadow: var(--neu-in); background: var(--bg-button-secondary); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-primary {
+    background: linear-gradient(180deg, var(--accent-hover), var(--accent));
+    color: var(--accent-on);
+    box-shadow: 0 5px 14px var(--accent-glow);
+  }
+  .btn-primary:hover:not(:disabled) { background: linear-gradient(180deg, var(--accent), var(--accent-active)); }
+  .btn-primary:active:not(:disabled) { box-shadow: var(--neu-in); background: var(--accent-active); }
+  .btn-secondary {
+    background: linear-gradient(180deg, var(--surface-2), var(--bg-button-secondary));
+    color: var(--text);
+  }
+  .btn-secondary:hover:not(:disabled) { background: var(--surface-3); }
+  .btn-danger {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--danger) 88%, white), var(--danger));
+    color: #fff;
+    box-shadow: 0 5px 14px var(--danger-dim);
+  }
+  .btn-danger:hover:not(:disabled) { background: linear-gradient(180deg, var(--danger), var(--wx-red-hover)); }
+  .btn-danger:active:not(:disabled) { box-shadow: var(--neu-in); background: var(--wx-red-hover); }
+  .btn-ghost { background: transparent; color: var(--text-2); border: 1px solid var(--border); box-shadow: none; }
+  .btn-ghost:hover:not(:disabled) { background: var(--hover-bg); color: var(--text); }
+  .btn-sm { height: 28px; padding: 0 12px; font-size: 12px; border-radius: var(--radius-sm); box-shadow: var(--neu-out-sm); }
 
-  /* v5.3 (老板 8/25 17:45+ 拍板): 大红色 CTA + 大尺寸主操作 */
-  .btn-cta-primary, .btn-cta-danger {
-    flex: 1.618; min-height: 52px; font-size: 16px; font-weight: 600;
-    border-radius: var(--radius); border: none; cursor: pointer;
+  /* 首页主操作: 同高/同字号/同圆角的立体键 (保留老板 9/10 拍板黄金比例 1.618:1) */
+  .btn-cta-primary, .btn-cta-danger, .actions .btn-secondary {
+    flex: 1.618; min-height: 48px; height: 48px; font-size: 15.5px; font-weight: 600;
+    border-radius: 16px; border: none; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    transition: all .15s; box-shadow: 0 2px 8px var(--accent-glow);
+    transition: all var(--motion-fast) var(--ease-out);
   }
-  /* 老板 9/10 定稿: 主次按钮黄金比例 1.618:1 (主61.8% 次38.2%), 修正原主按钮独吃空间的失衡 */
-  .actions .btn-secondary { flex: 1; min-height: 52px; }
+  .actions .btn-secondary { flex: 1; }
   .btn-cta-primary {
-    background: linear-gradient(135deg, #FA5151 0%, color-mix(in srgb, var(--danger) 85%, black) 100%);
-    color: #fff;
+    background: linear-gradient(180deg, var(--accent-hover) 0%, var(--accent) 55%, var(--accent-active) 100%);
+    color: var(--accent-on);
+    box-shadow: 0 8px 20px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.35);
+    text-shadow: 0 1px 1px rgba(0,0,0,.15);
   }
-  .btn-cta-primary:hover:not(:disabled) { background: linear-gradient(135deg, color-mix(in srgb, var(--danger) 85%, black) 0%, color-mix(in srgb, var(--danger) 70%, black) 100%); }
+  .btn-cta-primary:hover:not(:disabled) { filter: brightness(1.06); }
   .btn-cta-danger {
-    background: linear-gradient(135deg, var(--text-3) 0%, color-mix(in srgb, var(--text-3) 90%, black) 100%);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--danger) 86%, white) 0%, var(--danger) 60%, var(--wx-red-hover) 100%);
     color: #fff;
+    box-shadow: 0 8px 20px var(--danger-dim), inset 0 1px 0 rgba(255,255,255,.30);
+    text-shadow: 0 1px 1px rgba(0,0,0,.15);
   }
-  .btn-cta-danger:hover:not(:disabled) { background: linear-gradient(135deg, color-mix(in srgb, var(--text-3) 90%, black) 0%, color-mix(in srgb, var(--text-3) 65%, black) 100%); }
-  .btn-cta-primary:active, .btn-cta-danger:active { transform: scale(.97); }
+  .btn-cta-danger:hover:not(:disabled) { filter: brightness(1.05); }
+  .btn-cta-primary:active, .btn-cta-danger:active {
+    transform: scale(.985);
+    box-shadow: var(--neu-in);
+  }
+  .actions .btn-secondary:active { box-shadow: var(--neu-in); background: var(--bg-button-secondary); }
 
   /* v5.3 CURRENT FLOW 时间线 - 老板 8/26 16:46+ 拍板: 扩大窗口 (180→360)
      v5.18 (老板 18:35+ 拍板): 减小底部空白宽边 — 8/10px padding + 8px margin */
@@ -5086,7 +5114,7 @@
 
   /* 运行信息 */
 
-  .section-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+  .section-title { font-size: 13px; font-weight: 600; color: var(--text-2); letter-spacing: .3px; margin-bottom: 8px; }
   .sub-title { font-size: 13px; color: var(--text-2); margin: 10px 0 6px; }
   .hint { font-size: 12px; color: var(--text-3); margin: 0 0 12px; }
   .empty { color: var(--text-3); font-size: 13px; padding: 20px 0; text-align: center; }
@@ -5148,7 +5176,7 @@
   .embed-a { color: var(--text-3); margin-top: 2px; }
 
   /* A41: 首页今日累计数字卡片 */
-  .today-cards { display: flex; gap: 8px; margin: 10px 0; }
+  .today-cards { display: flex; gap: 10px; margin: 0 0 14px; }
   /* v5.8.11 首启引导 + 空名单告警 */
   .onboard-warn {
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -5191,25 +5219,29 @@
   .tcard {
     flex: 1;
     background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 10px 8px 8px;
+    border: none;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--neu-out);
+    padding: 14px 14px 12px;
     text-align: center;
     min-width: 0;
   }
-  .tcard-num { font-size: 20px; font-weight: 700; color: var(--text); line-height: 1.2; }
-  .tcard-unit { font-size: 11px; font-weight: 500; color: var(--text-3); margin-left: 1px; }
-  .tcard-label { font-size: 10px; color: var(--text-3); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* v5.8.24 立体化: 大数字 tabular-nums + 凸起卡片 */
+  .tcard-num { font-size: 24px; font-weight: 700; color: var(--text); line-height: 1.1; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
+  .tcard-unit { font-size: 13px; font-weight: 600; color: var(--text-2); margin-left: 2px; }
+  .tcard-label { font-size: 12px; font-weight: 600; color: var(--text-2); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 老板 9/10 重构: 卡内小字分解 (原独立卡片降级), 减卡片数不减信息 */
-  .tcard-sub { font-size: 10px; color: var(--text-3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tcard-sub { font-size: 11px; color: var(--text-hint); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* 老板 9/10 重构: 状态横幅右侧额度芯片 (替代原独立 quota-btn 大按钮) */
   .quota-chip {
     margin-left: auto; flex-shrink: 0;
-    border: 1px solid var(--border); background: var(--hover-bg); color: var(--text-2);
-    border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+    border: none; background: linear-gradient(180deg, var(--surface-2), var(--bg-button-secondary)); color: var(--text-2);
+    border-radius: 999px; padding: 5px 13px; font-size: 12px; font-weight: 600; cursor: pointer;
+    box-shadow: var(--neu-out-sm);
   }
-  .quota-chip:hover { border-color: var(--primary); color: var(--primary); }
+  .quota-chip:hover { color: var(--text); }
+  .quota-chip:active { box-shadow: var(--neu-in); }
 
   /* 老板 9/10 重构: 待办条 — 有事要老板处理时才出现, 带直达入口 */
   .todo-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; flex-shrink: 0; }
@@ -5575,50 +5607,29 @@
   .topbar .dot.off { background: var(--status-idle); }
 
   /* ---- v3 卡片/按钮/输入 皮肤覆盖 (后置覆盖旧规则) ---- */
+  /* v5.8.24: .btn-* 皮肤覆盖整块删除 —— 按钮唯一真身已上移到统一按钮体系。
+     卡片: 立体凸起 (同色面 + 双向光影), 无边框靠光影造体积 */
   .card, .rule-card, .flow, .status-banner, .status-bar, .kb-item, .list-item,
   .account-detail, .account-status-card, .kb-add-card, .help-dialog, .close-dialog, .qr-card {
-    background: var(--card-grad), var(--card);
-    border: 1px solid var(--border);
-    box-shadow: var(--card-shadow);
+    background: var(--card);
+    border: none;
+    box-shadow: var(--neu-out);
     border-radius: var(--radius-lg);
   }
-  .card.active { border-color: var(--accent); }
-  .card:hover { box-shadow: var(--card-shadow); }
-
-  .btn-primary {
-    background: linear-gradient(180deg, var(--accent), var(--accent-active));
-    color: var(--accent-on);
-    box-shadow: 0 2px 10px var(--accent-glow);
-  }
-  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); filter: brightness(1.05); }
-  .btn-secondary {
-    background: var(--bg-button-secondary); color: var(--fg);
-    border: 1px solid var(--border);
-  }
-  .btn-secondary:hover { background: var(--surface-2); border-color: var(--border-strong); }
-  .btn-danger { background: var(--danger); color: #fff; }
-  .btn-danger:hover { background: var(--wx-red-hover); }
-  .btn-cta-primary {
-    background: linear-gradient(180deg, var(--accent), var(--accent-active));
-    color: var(--accent-on);
-    box-shadow: 0 4px 18px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.28);
-  }
-  .btn-cta-primary:hover:not(:disabled) { filter: brightness(1.08); }
-  .btn-cta-danger {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--danger) 82%, white), color-mix(in srgb, var(--danger) 88%, black));
-    box-shadow: 0 4px 18px rgba(255,84,112,.30), inset 0 1px 0 rgba(255,255,255,.22);
-  }
-  .btn-cta-danger:hover:not(:disabled) { filter: brightness(1.08); }
+  .card.active { box-shadow: var(--neu-out), 0 0 0 2px var(--accent-dim); }
+  .card:hover { box-shadow: var(--neu-out); }
 
   input:focus { border-color: var(--accent) !important; }
   input {
     background: var(--bg-input); color: var(--fg);
-    border: 1px solid var(--border) !important;
+    border: 1px solid var(--border-soft) !important;
     border-radius: var(--radius-sm) !important;
+    box-shadow: var(--neu-in);
   }
   textarea {
     background: var(--bg-input); color: var(--fg);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-soft);
+    box-shadow: var(--neu-in);
   }
   .rule-input {
     background: var(--bg-input) !important; color: var(--fg) !important;

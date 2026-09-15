@@ -1,0 +1,32 @@
+[0] local artifacts + sha OK
+[1] zip uploaded
+[2] remote zip sha MATCH (zip live before json - iron rule satisfied)
+[3] pages to sync: 23
+[3] version.json uploaded
+  OK   index.html
+  OK   articles/auto-reply-software-comparison/index.html
+  OK   articles/free-wechat-auto-reply/index.html
+  OK   articles/siyu-auto-reply-guide/index.html
+  OK   articles/taobao-seller-wechat-reply/index.html
+  OK   articles/wecom-auto-reply-guide/index.html
+  OK   articles/weikeai-getting-started/index.html
+  OK   articles/weishang-auto-reply/index.html
+  OK   articles/weixin-after-hours-reply/index.html
+  OK   articles/weixin-ai-kefu-price/index.html
+  OK   articles/weixin-auto-reply-ban-risk/index.html
+  OK   articles/weixin-auto-reply-setup/index.html
+  OK   articles/weixin-faq-auto-answer/index.html
+  OK   articles/weixin-group-auto-reply/index.html
+  OK   articles/weixin-kefu-auto-reply/index.html
+  OK   articles/weixin-kefu-reply-templates/index.html
+  OK   articles/weixin-message-overload/index.html
+  OK   articles/weixin-voice-to-text/index.html
+  OK   faq/index.html
+  OK   features/index.html
+  OK   privacy/index.html
+  OK   refund/index.html
+  OK   terms/index.html
+[3] all pages synced + per-page sha MATCH
+[4] live version.json=5.8.24 sha MATCH; zip HEAD=200 len=37488523 (== local); faq page 5.8.24=True
+[5] fixed entry updated (D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe) + sha MATCH
+DONE: 5.8.24 live.
