@@ -1,0 +1,387 @@
+   Compiling wechat-ai-bot v5.8.12 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+warning: unused imports: `KbMatchReason` and `KbMatchResult`
+    --> src\ai.rs:1272:38
+     |
+1272 |     use crate::kb_matcher::{KbEntry, KbMatchReason, KbMatchResult};
+     |                                      ^^^^^^^^^^^^^  ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::ffi::c_void`
+ --> src\engine_trigger.rs:6:5
+  |
+6 | use std::ffi::c_void;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Write`
+  --> src\tsf_client.rs:22:21
+   |
+22 | use std::io::{Read, Write};
+   |                     ^^^^^
+
+warning: unused import: `SetForegroundWindow`
+  --> src\capture.rs:18:40
+   |
+18 |     GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
+   |                                        ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::ffi::OsStr`
+  --> src\input.rs:10:5
+   |
+10 | use std::ffi::OsStr;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `std::os::windows::ffi::OsStrExt`
+  --> src\input.rs:11:5
+   |
+11 | use std::os::windows::ffi::OsStrExt;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `keybd_event`
+  --> src\input.rs:14:5
+   |
+14 |     keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN,...
+   |     ^^^^^^^^^^^
+
+warning: unused imports: `DIB_RGB_COLORS` and `DeleteObject`
+  --> src\input.rs:34:23
+   |
+34 |     BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject,
+   |                       ^^^^^^^^^^^^^^  ^^^^^^^^^^^^
+
+warning: unused imports: `ColorType` and `ImageFormat`
+  --> src\input.rs:37:26
+   |
+37 | use image::{ImageReader, ImageFormat, ColorType};
+   |                          ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused imports: `Error` and `Ref`
+ --> src\ole_dragdrop.rs:9:71
+  |
+9 | use windows::core::{IUnknown, IUnknownImpl, IUnknown_Vtbl, Interface, Ref, HRESULT, Error};
+  |                                                                       ^^^           ^^^^^
+
+warning: unused import: `HANDLE`
+  --> src\ole_dragdrop.rs:10:62
+   |
+10 | use windows::Win32::Foundation::{HWND, HGLOBAL, POINT, RECT, HANDLE, BOOL};
+   |                                                              ^^^^^^
+
+warning: unused import: `IAdviseSink`
+  --> src\ole_dragdrop.rs:13:38
+   |
+13 |     TYMED_HGLOBAL, DVASPECT_CONTENT, IAdviseSink,
+   |                                      ^^^^^^^^^^^
+
+warning: unused import: `OleUninitialize`
+  --> src\ole_dragdrop.rs:16:32
+   |
+16 |     DoDragDrop, OleInitialize, OleUninitialize, DROPEFFECT_COPY, DROPEFFECT_NONE,
+   |                                ^^^^^^^^^^^^^^^
+
+warning: unused import: `OptionalExtension`
+  --> src\kb_embedding.rs:12:36
+   |
+12 | use rusqlite::{params, Connection, OptionalExtension};
+   |                                    ^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::collections::HashSet`
+  --> src\kb_embedding.rs:14:5
+   |
+14 | use std::collections::HashSet;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+  --> src\main_loop.rs:10:5
+   |
+10 | use std::time::Duration;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `KbMatchResult`
+  --> src\reply_pipeline.rs:21:45
+   |
+21 | use crate::kb_matcher::{KbEntry, KbMatcher, KbMatchResult};
+   |                                             ^^^^^^^^^^^^^
+
+warning: unused import: `std::path::PathBuf`
+    --> src\reply_pipeline.rs:1393:9
+     |
+1393 |     use std::path::PathBuf;
+     |         ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Duration`
+  --> src\roi_cache.rs:15:17
+   |
+15 | use std::time::{Duration, SystemTime, UNIX_EPOCH};
+   |                 ^^^^^^^^
+
+warning: unused import: `IsWindowVisible`
+  --> src\watcher.rs:19:25
+   |
+19 |     IsIconic, IsWindow, IsWindowVisible,
+   |                         ^^^^^^^^^^^^^^^
+
+warning: use of deprecated enum `tauri_plugin_shell::open::Program`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:829:60
+    |
+829 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+    |                                                            ^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+error[E0369]: binary operation `==` cannot be applied to type `std::option::Option<ImageBubbleRoi>`
+   --> src\image_detect.rs:318:9
+    |
+318 |         assert_eq!(detect_peer_image_bubble(&bgr, w, h, chat), None);
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         std::option::Option<ImageBubbleRoi>
+    |         std::option::Option<ImageBubbleRoi>
+    |
+note: an implementation of `PartialEq` might be missing for `ImageBubbleRoi`
+   --> src\image_detect.rs:27:1
+    |
+ 27 | pub struct ImageBubbleRoi {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^ must implement `PartialEq`
+help: consider annotating `ImageBubbleRoi` with `#[derive(PartialEq)]`
+    |
+ 27 + #[derive(PartialEq)]
+ 28 | pub struct ImageBubbleRoi {
+    |
+
+error[E0369]: binary operation `==` cannot be applied to type `std::option::Option<ImageBubbleRoi>`
+   --> src\image_detect.rs:327:9
+    |
+327 |         assert_eq!(detect_peer_image_bubble(&bgr, w, h, chat), None);
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         std::option::Option<ImageBubbleRoi>
+    |         std::option::Option<ImageBubbleRoi>
+    |
+note: an implementation of `PartialEq` might be missing for `ImageBubbleRoi`
+   --> src\image_detect.rs:27:1
+    |
+ 27 | pub struct ImageBubbleRoi {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^ must implement `PartialEq`
+help: consider annotating `ImageBubbleRoi` with `#[derive(PartialEq)]`
+    |
+ 27 + #[derive(PartialEq)]
+ 28 | pub struct ImageBubbleRoi {
+    |
+
+error[E0369]: binary operation `==` cannot be applied to type `std::option::Option<ImageBubbleRoi>`
+   --> src\image_detect.rs:336:9
+    |
+336 |         assert_eq!(detect_peer_image_bubble(&bgr, w, h, chat), None);
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         std::option::Option<ImageBubbleRoi>
+    |         std::option::Option<ImageBubbleRoi>
+    |
+note: an implementation of `PartialEq` might be missing for `ImageBubbleRoi`
+   --> src\image_detect.rs:27:1
+    |
+ 27 | pub struct ImageBubbleRoi {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^ must implement `PartialEq`
+help: consider annotating `ImageBubbleRoi` with `#[derive(PartialEq)]`
+    |
+ 27 + #[derive(PartialEq)]
+ 28 | pub struct ImageBubbleRoi {
+    |
+
+warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
+   --> src\lib.rs:829:17
+    |
+829 |     app.shell().open(url, None::<tauri_plugin_shell::open::Program>).map_err(|e| format!("打开邮件客户端失败: {}", e))
+    |                 ^^^^
+
+warning: unused import: `Read`
+  --> src\tsf_client.rs:22:15
+   |
+22 | use std::io::{Read, Write};
+   |               ^^^^
+
+warning: unused import: `IUnknownImpl`
+ --> src\ole_dragdrop.rs:9:31
+  |
+9 | use windows::core::{IUnknown, IUnknownImpl, IUnknown_Vtbl, Interface, Ref, HRESULT, Error};
+  |                               ^^^^^^^^^^^^
+
+warning: unused variable: `e`
+   --> src\ai.rs:856:13
+    |
+856 |         Err(e) => {
+    |             ^ help: if this is intentional, prefix it with an underscore: `_e`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `has_any_creds`
+   --> src\auth.rs:401:24
+    |
+401 |         let (auth_url, has_any_creds) = {
+    |                        ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_any_creds`
+
+warning: variable `count` is assigned to, but never used
+   --> src\image_detect.rs:135:17
+    |
+135 |             let mut count = 0i32;
+    |                 ^^^^^^^^^
+    |
+    = note: consider using `_count` instead
+
+warning: value assigned to `count` is never read
+   --> src\image_detect.rs:137:17
+    |
+137 |                 count += 1;
+    |                 ^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `name`
+  --> src\context.rs:50:26
+   |
+50 | fn chat_id_from_filename(name: &str) -> Option<String> {
+   |                          ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unused variable: `w`
+  --> src\cropper.rs:32:10
+   |
+32 |     let (w, h) = src.dimensions();
+   |          ^ help: if this is intentional, prefix it with an underscore: `_w`
+
+warning: unused variable: `h`
+  --> src\cropper.rs:32:13
+   |
+32 |     let (w, h) = src.dimensions();
+   |             ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unused variable: `cx`
+   --> src\ole_dragdrop.rs:418:13
+    |
+418 |         let cx = (rect.left + rect.right) / 2;
+    |             ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: unused variable: `cy`
+   --> src\ole_dragdrop.rs:419:13
+    |
+419 |         let cy = (rect.top + rect.bottom) * 3 / 4;
+    |             ^^ help: if this is intentional, prefix it with an underscore: `_cy`
+
+warning: value assigned to `stg` is never read
+   --> src\ole_dragdrop.rs:709:23
+    |
+709 |         let mut stg = STGMEDIUM::default();
+    |                       ^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+719 |                 Ok(s) => { stg = s; Some(stg) }
+    |                            ------- `stg` is overwritten here before the previous value is read
+
+warning: unused variable: `v`
+   --> src\pipeline.rs:117:14
+    |
+117 |         let (v, x, y) = pt;
+    |              ^ help: if this is intentional, prefix it with an underscore: `_v`
+
+warning: unused variable: `new_count`
+   --> src\reply_pipeline.rs:524:17
+    |
+524 |             let new_count = new_lines.len();
+    |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_new_count`
+
+warning: variable does not need to be mutable
+    --> src\reply_pipeline.rs:1680:13
+     |
+1680 |         let mut p = ReplyPipeline::new(h, list);
+     |             ----^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `p`
+    --> src\reply_pipeline.rs:1680:13
+     |
+1680 |         let mut p = ReplyPipeline::new(h, list);
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: unused variable: `h`
+   --> src\unread_jumper.rs:302:37
+    |
+302 | fn gray_as_rgb(gray: &[u8], w: i32, h: i32, rx: i32, ry: i32, rw: i32, rh: i32) -> RgbImage {
+    |                                     ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: unnecessary `unsafe` block
+   --> src\core_trigger.rs:314:29
+    |
+292 |     unsafe {
+    |     ------ because it's nested under this `unsafe` block
+...
+314 |             let pid = match unsafe { ctl2.GetProcessId() } {
+    |                             ^^^^^^ unnecessary `unsafe` block
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `cls_name`
+   --> src\watcher.rs:122:13
+    |
+122 |         let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+    |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cls_name`
+
+warning: value assigned to `cap` is never read
+    --> src\watcher.rs:2056:29
+     |
+2056 | ...                   cap = recapped;
+     |                       ^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: value assigned to `cap` is never read
+    --> src\watcher.rs:2062:29
+     |
+2062 | ...                   cap = recapped;
+     |                       ^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: unused variable: `h`
+    --> src\watcher.rs:3987:13
+     |
+3987 |         let h = 400;
+     |             ^ help: if this is intentional, prefix it with an underscore: `_h`
+
+warning: variable `fallback_x` is assigned to, but never used
+   --> src\taskbar_actuator.rs:555:9
+    |
+555 |     let mut fallback_x = 0usize;
+    |         ^^^^^^^^^^^^^^
+    |
+    = note: consider using `_fallback_x` instead
+
+warning: variable `fallback_y` is assigned to, but never used
+   --> src\taskbar_actuator.rs:556:9
+    |
+556 |     let mut fallback_y = 0usize;
+    |         ^^^^^^^^^^^^^^
+    |
+    = note: consider using `_fallback_y` instead
+
+warning: value assigned to `fallback_x` is never read
+   --> src\taskbar_actuator.rs:614:17
+    |
+614 |                 fallback_x = cx;
+    |                 ^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: value assigned to `fallback_y` is never read
+   --> src\taskbar_actuator.rs:615:17
+    |
+615 |                 fallback_y = cy;
+    |                 ^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+For more information about this error, try `rustc --explain E0369`.
+warning: `wechat-ai-bot` (lib test) generated 48 warnings
+error: could not compile `wechat-ai-bot` (lib test) due to 3 previous errors; 48 warnings emitted

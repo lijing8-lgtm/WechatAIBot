@@ -1,7 +1,7 @@
 {
-    "version": "5.8.20",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.20-setup.zip",
-    "sha256": "973c053770641f8ad72cf9bff30b07c0257fe4d78b8af9ac0d0c359766d73e8f",
-    "changelog": "v5.8.20 更新：收到消息立即处理——取消了「您在用电脑时它先等着」的等待机制，来消息马上接管处理（可能短暂占用鼠标键盘）；同时不会再把您输入框里没打完的话发给客户",
+    "version": "5.8.22",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.22-setup.zip",
+    "sha256": "899b87458d5a389a8848ed2aff69f53a1bd303429fad496b20832068be7a5306",
+    "changelog": "v5.8.22 更新：修复了在部分电脑上安装后无法启动的问题（运行库组件随安装包携带，不再要求电脑预装）；并修复全新安装时个别组件未正确写入的问题",
     "mandatory": false
 }

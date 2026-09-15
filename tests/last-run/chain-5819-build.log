@@ -1,0 +1,18 @@
+===== [1/5] run-tests =====
+== cargo test --release --lib (log: D:\minimax_backup\workspace\WechatAIBot-Rust\tests\last-run\cargo-test-20260915-094804.log)
+test watcher::tests::test_session_switched_same_title ... ok
+test watcher::tests::test_session_switched_unreadable_fails_open ... ok
+test watcher::tests::test_unmarked_injection_would_false_positive ... ok
+test watcher::tests::transcription_direct_read_ignores_stray_noise ... ok
+test watcher::tests::transcription_direct_read_merges_wrapped_lines ... ok
+test watcher::tests::transcription_direct_read_skips_own_bubble ... ok
+test watcher::tests::transcription_direct_read_takes_longest_peer_block ... ok
+test watcher::tests::voice_anchor_uses_marker_when_icon_missing ... ok
+test watcher::tests::voice_duration_marker_including_misread ... ok
+
+test result: ok. 369 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 27.76s
+
+== 结果统计:
+   test result: ok. 369 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 27.76s
+EXIT=0
+===== [2/5] build-msvc =====

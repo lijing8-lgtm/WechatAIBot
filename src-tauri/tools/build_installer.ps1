@@ -95,6 +95,30 @@ if (Test-Path $WebView2Dll) { Copy-Item $WebView2Dll $StagingDir } else { Write-
 Copy-Item $Ime32Dll $StagingDir
 Copy-Item $Ime64Dll $StagingDir
 
+# v5.8.21 (9/15 客户实测: 装 5.8.20 后 exe 起不来, 弹"找不到 MSVCP140_1.dll"):
+#   主 exe 静态导入 MSVCP140/MSVCP140_1/VCRUNTIME140/VCRUNTIME140_1 (静态链接 ONNX 带进来的
+#   C++ 运行库依赖) —— 客户机没装 VC++ 2015-2022 运行库就直接起不来 (导入表字符串已核实)。
+#   治本 = app-local 部署: 这 4 个 DLL 随包放到 exe 旁边 (微软官方允许的转发方式),
+#   客户机装没装运行库都不影响。硬依赖: 缺文件拒绝打包 (不能 /nonfatal, 缺了=废包)。
+$CrtNeed = @('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+$CrtDirs = Get-ChildItem 'C:\msvc\VC\Redist\MSVC' -Directory -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -match '^\d' } |
+  ForEach-Object { Join-Path $_.FullName 'x64\Microsoft.VC143.CRT' } |
+  Where-Object { Test-Path $_ }
+if (-not $CrtDirs) {
+  throw ('VC++ 运行库 Redist 目录缺失 (C:\msvc\VC\Redist\MSVC\<ver>\x64\Microsoft.VC143.CRT) — v5.8.21 起 4 个运行库 DLL 必须随包, 拒绝打包.')
+}
+$CrtSrc = $CrtDirs | Sort-Object { [version]($_ -replace '^.*MSVC\\', '' -replace '\\x64\\Microsoft\.VC143\.CRT$', '') } | Select-Object -Last 1
+foreach ($d in $CrtNeed) {
+  $from = Join-Path $CrtSrc $d
+  if (-not (Test-Path $from)) { throw ('CRT DLL 缺失: ' + $from + ' — 拒绝打包 (客户机没运行库时 exe 起不来).') }
+  Copy-Item $from (Join-Path $StagingDir $d) -Force
+}
+foreach ($d in $CrtNeed) {
+  if (-not (Test-Path (Join-Path $StagingDir $d))) { throw ('staging CRT DLL 落地失败: ' + $d + ' — 拒绝打包.') }
+}
+Write-Host ('[stage] VC++ 运行库 app-local: ' + $CrtNeed.Count + ' 个 DLL <- ' + $CrtSrc)
+
 Copy-Item -Recurse -Path $DataDir -Destination $StagingDir
 
 # v5.6.0 (9/6 老板反馈 "房产中介话术包没有移除"): 清掉 staging 历史备份残件

@@ -1,0 +1,114 @@
+===== WATCHDOG ROUND 1/12 [2026/09/15 ÷‹∂˛ 23:04:56.74] ===== 
+===== [1/5] run-tests =====
+== cargo test --release --lib (log: D:\minimax_backup\workspace\WechatAIBot-Rust\tests\last-run\cargo-test-20260915-230457.log)
+test watcher::tests::test_session_switched_same_title ... ok
+test watcher::tests::test_session_switched_unreadable_fails_open ... ok
+test watcher::tests::test_unmarked_injection_would_false_positive ... ok
+test watcher::tests::transcription_direct_read_ignores_stray_noise ... ok
+test watcher::tests::transcription_direct_read_merges_wrapped_lines ... ok
+test watcher::tests::transcription_direct_read_skips_own_bubble ... ok
+test watcher::tests::transcription_direct_read_takes_longest_peer_block ... ok
+test watcher::tests::voice_anchor_uses_marker_when_icon_missing ... ok
+test watcher::tests::voice_duration_marker_including_misread ... ok
+
+test result: ok. 374 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 26.97s
+
+== Ω·π˚Õ≥º∆:
+   test result: ok. 374 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 26.97s
+EXIT=0
+===== [2/5] build-msvc =====
+139 |         let _ = DeleteDC(mem_dc);
+    |         +++++++
+
+warning: `wechat-ai-bot` (lib) generated 113 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 30 suggestions)
+    Finished `release` profile [optimized] target(s) in 13m 37s
+EXIT=0
+===== [3/5] NSIS installer =====
+[1/4] EXE ready: D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\wechat-ai-bot.exe (34.59 MB)
+[1.5/4] ƒ£∞Â∆Î»´: 3 œÓ
+[2/4] makensis ready: C:\Users\Administrator\AppData\Local\tauri\NSIS\makensis.exe
+[stage] VC++ ‘À––ø‚ app-local: 4 ∏ˆ DLL <- C:\msvc\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\packs\industry_b2b.json.bak_a26
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\packs\industry_ecommerce.json.bak_a26
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\packs\industry_ecommerce.json.kwbak
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\packs\industry_edu.json.bak_a26
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\packs\industry_local_store.json.bak_a26
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\packs\industry_local_store.json.kwbak
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\packs\industry_onsite.json.bak_a26
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\kb_unified.json.bak-a7
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\kb_unified.json.bak_a10
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\persona.json.bak-a7
+[stage] …æ¿˙ ∑±∏∑› D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\build_installer\staging\data\persona.json.bak_a28
+[3/4] staging contents:
+    data <DIR>
+    msvcp140.dll 544.7 KB
+    msvcp140_1.dll 35.1 KB
+    vcruntime140.dll 121.6 KB
+    vcruntime140_1.dll 48.6 KB
+    WebView2Loader.dll 156.6 KB
+    wechat-ai-bot.exe 35422 KB
+    WechatAIBot.IME.dll 133.5 KB
+    WechatAIBotIme64.dll 213 KB
+    data\models <DIR>
+    data\packs <DIR>
+    data\templates <DIR>
+    data\config.json 0.1 KB
+    data\emoji_whitelist.json 0.2 KB
+    data\few_shot_business.json 3.3 KB
+    data\few_shot_goutoujunshi.json 5 KB
+    data\kb_auto.json 0 KB
+    data\kb_general.json 0.6 KB
+    data\kb_seed.json 0.6 KB
+    data\kb_unified.json 24.2 KB
+    data\persona.json 3.3 KB
+    data\whitelist.json 0 KB
+    data\models\v6_chars.txt 73.2 KB
+    data\models\v6_det.onnx 9648.9 KB
+    data\models\v6_rec.onnx 20663.5 KB
+    data\packs\base_common.json 50.7 KB
+    data\packs\industry_b2b.json 12.3 KB
+    data\packs\industry_ecommerce.json 12.1 KB
+    data\packs\industry_edu.json 10.3 KB
+    data\packs\industry_hr.json 11.9 KB
+[4/4] Compiling NSIS installer...
+Processing config: C:\Users\Administrator\AppData\Local\tauri\NSIS\nsisconf.nsh
+Processing script file: "D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\tools\installer.nsi" (UTF8)
+
+Processed 1 file, writing output (x86-unicode):
+
+Output: "D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\Œ¢øÕAI÷˙ ÷_5.8.22_x64-setup.exe"
+Install: 4 pages (256 bytes), 1 section (1 required) (2072 bytes), 511 instructions (14308 bytes), 277 strings (9694 bytes), 1 language table (294 bytes).
+Uninstall: 2 pages (192 bytes), 1 section (2072 bytes), 94 instructions (2632 bytes), 127 strings (3032 bytes), 1 language table (254 bytes).
+Datablock optimizer saved 2216 bytes (~0.0%).
+
+Using zlib compression.
+
+EXE header size:              143872 / 39936 bytes
+Install code:                   5356 / 27088 bytes
+Install data:               40402890 / 68922506 bytes
+Uninstall code+data:          111113 / 111191 bytes
+CRC (0x4E8C127C):                  4 / 4 bytes
+
+Total size:                 40663235 / 69100725 bytes (58.8%)
+
+[OK] installer built:
+   D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\Œ¢øÕAI÷˙ ÷_5.8.22_x64-setup.exe (38.78 MB)
+
+Next: silent install test
+   Start-Process -FilePath 'D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\Œ¢øÕAI÷˙ ÷_5.8.22_x64-setup.exe' -ArgumentList '/S','/D=C:\WechatAI-LocalTest' -PassThru -Wait
+   (v5.6.0: InstallDir ∏ƒ $LOCALAPPDATA, HKCU ƒ£ Ω≤ª–Ë UAC, øÕªßª˙Œﬁπ‹¿Ì‘±“≤ƒ‹◊∞)
+===== [4/5] locate artifacts =====
+installer: D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\Œ¢øÕAI÷˙ ÷_5.8.22_x64-setup.exe
+===== [5/5] make-zip + verify-zip =====
+ZIP name=ÂæÆÂÆ¢AIÂä©Êâã_setup.exe method=8 crc=2ae38c7a raw=40663235 deflated=40610157 efs=0x800 out=D:\minimax_backup\workspace\WechatAIBot-Rust\release_artifacts\WeikeAI-v5.8.22-setup-20260915-2304.zip
+[1] Êù°ÁõÆÂêç UTF-8 Ê≠£Á°Æ = PASS (count=1)
+[2] UTF-8 EFS 0x800 = PASS
+[3] Ëß£ÂéãÂÜÖÂÆπ sha = 62a60a7d3dca ÂÆâË£ÖÂåÖ sha = 62a60a7d3dca => PASS
+=== ZIP ‰∏âÈáçÊ†°È™å: ALL PASS ===
+===== sha256 =====
+installer sha256: 62A60A7D3DCA03024FA05A36F631C3642F97E00C436725BA2CC76D8FDE6C92B7
+zip sha256: 899B87458D5A389A8848ED2AFF69F53A1BD303429FAD496B20832068BE7A5306
+payload exe sha256: 30DD54DE54C18ED87878D1C74DCC88B164992D47D00784EEA128F21C9F0AA225
+zip path: D:\minimax_backup\workspace\WechatAIBot-Rust\release_artifacts\WeikeAI-v5.8.22-setup-20260915-2304.zip
+CHAIN ALL PASS (local candidate only - nothing uploaded)
+WATCHDOG_SUCCESS rounds=1 

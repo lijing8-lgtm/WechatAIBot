@@ -1306,7 +1306,52 @@ pub fn build_prompt_v2(
         }
     }
 
+    // v5.8.22 (老板 9/15: "深夜/吃饭时间/对方问几点了, 都需要读取电脑系统时间"):
+    //   LLM 本身不知道几点 — 此前 prompt 里只有"上次回复时间"没有"现在"。
+    //   注入本机当前时间块 (北京时间, 含日期/星期/时段提示) 进 **user 段尾部**:
+    //   每轮都变, 绝不能进 system (A30: system 会话内恒定是前缀缓存不变量)。
+    //   时间感知用途: 问几点/约时间/深夜轻声/饭点寒暄, 都能对上真实钟点。
+    user.push_str(&local_time_block());
+
     (sys, user)
+}
+
+/// v5.8.22: 本机当前时间块 (纯函数化便于单测; now_ms 作参数注入)。
+///   输出形如:
+///   "\n## 现在的时间 (你电脑上的真实时间, 涉及时间的话题以此为准)\n- 2026-09-15 星期一 23:47 (深夜)\n- 对方问\"几点了\"或约时间时, 直接用这个时间, 不要反问\n"
+///   时段划分: 清晨5-8 上午8-12 中午12-14 下午14-18 傍晚18-19 晚上19-23 深夜23-5
+///   星期用 chrono::Weekday 的中文映射 (Mon→星期一 …)。
+fn local_time_block() -> String {
+    local_time_block_at(chrono::Local::now())
+}
+
+fn local_time_block_at(now: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::{Datelike, Timelike};
+    let weekday = match now.weekday() {
+        chrono::Weekday::Mon => "星期一",
+        chrono::Weekday::Tue => "星期二",
+        chrono::Weekday::Wed => "星期三",
+        chrono::Weekday::Thu => "星期四",
+        chrono::Weekday::Fri => "星期五",
+        chrono::Weekday::Sat => "星期六",
+        chrono::Weekday::Sun => "星期日",
+    };
+    let h = now.hour();
+    let period = match h {
+        5..=7 => "清晨",
+        8..=11 => "上午",
+        12..=13 => "中午",
+        14..=17 => "下午",
+        18 => "傍晚",
+        19..=22 => "晚上",
+        _ => "深夜",
+    };
+    format!(
+        "\n## 现在的时间 (你电脑上的真实时间, 涉及时间的话题以此为准)\n- {} {} ({})\n- 对方问\"几点了\"/约时间/提到吃饭或深夜时, 按这个时间自然回应\n",
+        now.format("%Y-%m-%d %H:%M"),
+        weekday,
+        period
+    )
 }
 
 // A10(老板 9/2 14:42 拍板 "不直出KB"): 删除 kb_mode_skips_llm — Direct 模式已废除,
@@ -1329,6 +1374,38 @@ mod phase2_tests {
             stamped: false,
             kb_source_ref: String::new(),
         }
+    }
+
+    #[test]
+    fn test_local_time_block_shape() {
+        // v5.8.22 (老板 9/15: 深夜/吃饭/问几点 都要真实钟点): 时间块格式钉死
+        let dt = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 9, 15, 23, 47, 0).unwrap();
+        let b = local_time_block_at(dt);
+        assert!(b.contains("2026-09-15"), "日期: {}", b);
+        assert!(b.contains("星期"), "星期必须注入: {}", b);
+        assert!(b.contains("23:47"));
+        assert!(b.contains("深夜"), "23 点必须判深夜: {}", b);
+        assert!(b.contains("以此为准"), "必须声明这是真实时间基准");
+    }
+
+    #[test]
+    fn test_local_time_block_periods() {
+        // 时段边界: 5=清晨 8=上午 12=中午 14=下午 18=傍晚 19=晚上 0/3=深夜
+        let cases = [(5, "清晨"), (8, "上午"), (12, "中午"), (14, "下午"), (18, "傍晚"), (19, "晚上"), (0, "深夜"), (3, "深夜")];
+        for (h, p) in cases {
+            let dt = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 9, 15, h, 0, 0).unwrap();
+            let b = local_time_block_at(dt);
+            assert!(b.contains(p), "{} 点应为{}: {}", h, p, b);
+        }
+    }
+
+    #[test]
+    fn test_prompt_v2_injects_time_in_user_segment() {
+        // 时间必须进 user 段 (逐轮变), 绝不能进 system (A30 前缀缓存不变量)
+        let kb_ctx = KbContext::empty();
+        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None, &[]);
+        assert!(user.contains("现在的时间"), "user 段必须有时间块: {}", user);
+        assert!(!sys.contains("现在的时间"), "system 段绝不允许出现逐轮变的时间块 (毁前缀缓存)");
     }
 
     #[test]

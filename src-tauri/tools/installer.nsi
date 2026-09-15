@@ -11,7 +11,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.8.20"
+!define APP_VERSION "5.8.22"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -77,6 +77,14 @@ Section "${APP_NAME} (必须)" SecMain
   ; v5.5.1: onnxruntime*.dll 剔除 — paddle-ocr-rs 静态链接 ONNX
   ; v5.5.2 (9/5): 输入辅助 DLL 加回 — 老板指令"防检测风险", clipboard 兜底改键盘通道; 用户看不见的零文档零菜单
   File "${STAGING_DIR}\${APP_EXE}"
+  ; v5.8.21 (9/15 客户实测): VC++ 运行库 app-local —— 客户机没装 VC++ 2015-2022 运行库时
+  ;   exe 起不来 (弹"找不到 MSVCP140_1.dll"; 主 exe 静态导入这 4 个 DLL, onnxruntime 静态链接带入)。
+  ;   微软官方允许运行库 DLL 随应用转发, 放 exe 旁边即可。必须存在 — staging 侧已是硬校验,
+  ;   缺文件打包直接失败 (不能 /nonfatal, 缺了=客户机废包)。
+  File "${STAGING_DIR}\msvcp140.dll"
+  File "${STAGING_DIR}\msvcp140_1.dll"
+  File "${STAGING_DIR}\vcruntime140.dll"
+  File "${STAGING_DIR}\vcruntime140_1.dll"
   ; v5.8.10: 用 /nonfatal —— Tauri v2 静态链接 WebView2, 这个文件现在可能不存在,
   ;   缺了就跳过 (当前装机位本来也没有它, 应用照常运行), 不能因此让打包失败。
   File /nonfatal "${STAGING_DIR}\WebView2Loader.dll"
@@ -87,23 +95,32 @@ Section "${APP_NAME} (必须)" SecMain
   ;   处置: 先试探写权 (Append 模式打开); 打不开 = 被占用 → SetOverwrite off 静默跳过。
   ;   ⚠ 跳过等于保留旧 DLL: IME DLL 内容未变时零损失 (实测装机位与包内同为 FFDFF62955C5);
   ;     真改了 IME DLL 时必须重启机器后再装一次, 否则新旧不匹配。
-  ClearErrors
-  FileOpen $1 "$INSTDIR\WechatAIBotIme64.dll" a
-  ${If} ${Errors}
-    DetailPrint "[install] WechatAIBotIme64.dll 被其他进程占用 (TSF 已加载) → 静默跳过该文件"
-    SetOverwrite off
-  ${Else}
-    FileClose $1
+  ;   ⚠⚠ v5.8.22 (9/15 公网包端到端装机实测抓到): 原探针对**不存在的文件**也走"占用→跳过"
+  ;     分支 → 全新安装落下 **0 字节 IME DLL** (本机 /D 测试安装实证: 两 DLL 均 0 字节,
+  ;     mtime=安装时刻而非包内源 mtime) → TSF 通道装好即死, 客户一条都发不出去
+  ;     (v5.8.2 红线: TSF 唯一发送通道, 不降级剪贴板)。修法: 探针只对**已存在**的文件做
+  ;     (FileExists 闸); 全新安装不探针, 直接整文件写入。
+  ${If} ${FileExists} "$INSTDIR\WechatAIBotIme64.dll"
+    ClearErrors
+    FileOpen $1 "$INSTDIR\WechatAIBotIme64.dll" a
+    ${If} ${Errors}
+      DetailPrint "[install] WechatAIBotIme64.dll 被其他进程占用 (TSF 已加载) → 静默跳过该文件"
+      SetOverwrite off
+    ${Else}
+      FileClose $1
+    ${EndIf}
   ${EndIf}
   File "${STAGING_DIR}\WechatAIBotIme64.dll"
   SetOverwrite on
-  ClearErrors
-  FileOpen $2 "$INSTDIR\WechatAIBot.IME.dll" a
-  ${If} ${Errors}
-    DetailPrint "[install] WechatAIBot.IME.dll 被其他进程占用 (TSF 已加载) → 静默跳过该文件"
-    SetOverwrite off
-  ${Else}
-    FileClose $2
+  ${If} ${FileExists} "$INSTDIR\WechatAIBot.IME.dll"
+    ClearErrors
+    FileOpen $2 "$INSTDIR\WechatAIBot.IME.dll" a
+    ${If} ${Errors}
+      DetailPrint "[install] WechatAIBot.IME.dll 被其他进程占用 (TSF 已加载) → 静默跳过该文件"
+      SetOverwrite off
+    ${Else}
+      FileClose $2
+    ${EndIf}
   ${EndIf}
   File "${STAGING_DIR}\WechatAIBot.IME.dll"
   SetOverwrite on

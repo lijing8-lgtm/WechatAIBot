@@ -1,4 +1,4 @@
-   Compiling wechat-ai-bot v5.8.18 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling wechat-ai-bot v5.8.22 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 warning: unused import: `std::ffi::c_void`
  --> src\engine_trigger.rs:6:5
   |
@@ -217,6 +217,16 @@ warning: value assigned to `stg` is never read
 719 |                 Ok(s) => { stg = s; Some(stg) }
     |                            ------- `stg` is overwritten here before the previous value is read
 
+warning: variable does not need to be mutable
+   --> src\limits.rs:687:9
+    |
+687 |     let mut overlay = |m: &mut serde_json::Map<String, serde_json::Value>, k: &str, cloud: &str| {
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
 warning: unused variable: `v`
    --> src\pipeline.rs:117:14
     |
@@ -253,17 +263,17 @@ warning: unused variable: `cls_name`
     |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cls_name`
 
 warning: value assigned to `cap` is never read
-    --> src\watcher.rs:2056:29
+    --> src\watcher.rs:2059:29
      |
-2056 | ...                   cap = recapped;
+2059 | ...                   cap = recapped;
      |                       ^^^
      |
      = help: maybe it is overwritten before being read?
 
 warning: value assigned to `cap` is never read
-    --> src\watcher.rs:2062:29
+    --> src\watcher.rs:2065:29
      |
-2062 | ...                   cap = recapped;
+2065 | ...                   cap = recapped;
      |                       ^^^
      |
      = help: maybe it is overwritten before being read?
@@ -423,27 +433,27 @@ warning: function `set_clipboard_text` is never used
    |        ^^^^^^^^^^^^^^^^^^
 
 warning: function `paste_and_send` is never used
-   --> src\input.rs:421:8
+   --> src\input.rs:423:8
     |
-421 | pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
+423 | pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
     |        ^^^^^^^^^^^^^^
 
 warning: function `set_clipboard_bitmap` is never used
-   --> src\input.rs:544:8
+   --> src\input.rs:546:8
     |
-544 | pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
+546 | pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
     |        ^^^^^^^^^^^^^^^^^^^^
 
 warning: constant `MOUSEEVENTF_MOVE` is never used
-   --> src\input.rs:879:7
+   --> src\input.rs:881:7
     |
-879 | const MOUSEEVENTF_MOVE: u32 = 0x0001;
+881 | const MOUSEEVENTF_MOVE: u32 = 0x0001;
     |       ^^^^^^^^^^^^^^^^
 
 warning: constant `MOUSEEVENTF_ABSOLUTE` is never used
-   --> src\input.rs:880:7
+   --> src\input.rs:882:7
     |
-880 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+882 | const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
     |       ^^^^^^^^^^^^^^^^^^^^
 
 warning: function `remove` is never used
@@ -459,15 +469,15 @@ warning: function `cloud_snap` is never used
     |        ^^^^^^^^^^
 
 warning: function `reply_warn` is never used
-   --> src\limits.rs:456:8
+   --> src\limits.rs:460:8
     |
-456 | pub fn reply_warn() -> bool {
+460 | pub fn reply_warn() -> bool {
     |        ^^^^^^^^^^
 
 warning: function `block_ack_done` is never used
-   --> src\limits.rs:484:8
+   --> src\limits.rs:488:8
     |
-484 | pub fn block_ack_done() -> bool {
+488 | pub fn block_ack_done() -> bool {
     |        ^^^^^^^^^^^^^^
 
 warning: function `load_voice_icon_template` is never used
@@ -617,9 +627,9 @@ warning: constant `MODE` is never used
    |           ^^^^
 
 warning: function `start_new_version` is never used
-   --> src\updater.rs:543:8
+   --> src\updater.rs:554:8
     |
-543 | pub fn start_new_version(exe_path: &str) -> Result<(), String> {
+554 | pub fn start_new_version(exe_path: &str) -> Result<(), String> {
     |        ^^^^^^^^^^^^^^^^^
 
 warning: function `http_client` is never used
@@ -687,15 +697,15 @@ help: consider changing the field to be of unit type to suppress this warning wh
     |
 
 warning: constant `TITLE_BAND_H` is never used
-    --> src\watcher.rs:1171:11
+    --> src\watcher.rs:1174:11
      |
-1171 |     const TITLE_BAND_H: i32 = 60; // 保留原常量供日志文案用
+1174 |     const TITLE_BAND_H: i32 = 60; // 保留原常量供日志文案用
      |           ^^^^^^^^^^^^
 
 warning: function `read_config_bool` is never used
-    --> src\watcher.rs:2696:4
+    --> src\watcher.rs:2699:4
      |
-2696 | fn read_config_bool(key: &str) -> Option<bool> {
+2699 | fn read_config_bool(key: &str) -> Option<bool> {
      |    ^^^^^^^^^^^^^^^^
 
 warning: constant `CLICK_DELAY_MS` is never used
@@ -821,5 +831,5 @@ help: use `let _ = ...` to ignore the resulting value
 139 |         let _ = DeleteDC(mem_dc);
     |         +++++++
 
-warning: `wechat-ai-bot` (lib) generated 112 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 29 suggestions)
-    Finished `release` profile [optimized] target(s) in 11m 57s
+warning: `wechat-ai-bot` (lib) generated 113 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 30 suggestions)
+    Finished `release` profile [optimized] target(s) in 13m 37s
