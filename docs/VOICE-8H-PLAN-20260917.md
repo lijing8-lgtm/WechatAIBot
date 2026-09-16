@@ -78,6 +78,8 @@ AI 回复自动转成店主声音的微信语音消息发出; 客户发来的语
 
 ## 05 状态日志 (倒序追加)
 
+- 09-17 04:1x **交付完成**。M4 正规打包走 tools/build_installer.ps1 (抓出 staging 旧 exe 大坑, 两次假 5.9.0 包拦在部署前); 静默安装自检 FileVersion 5.9.0; zip SHA 991e4446… 云端对账一致; 官网 23 页同步; 固定入口覆盖; git 推送完成 (顺带清掉 9/14 起堆积的安装包 zip, 根治 GitHub 100MB 限拒收)。M5: HANDOFF 快照 + PROGRESS 验收物 + memory 就绪。**剩余待老板: 听 AB 对比音 / 真机扫码 / 升级实测 / 拍板云端 quota weight。**
+
 - 09-17 03:2x M4 发布链启动: 版本号三处对齐 5.9.0 + commit 937177e (先 commit 后 build 保 mtime 链) + 官方 run-tests + MSVC 构建 + NSIS + make-zip。物料就绪: scripts/site-590-replace.cjs (版本+日期+SHA 三遍守恒替换), scripts/gen-version-json-590.cjs (对外话术 changelog), scripts/deploy-v590.ps1 (zip 原子上传→远端 sha 对账→才推页面→固定入口覆盖)。
 - 09-17 03:1x M3 完成: 中转三路由上线 (create 401 鉴权闸 ✓ / upload / status 一票一用), 手机页 voice-rec 已部署 HTTPS 200, curl 全链 create→upload→status 字节级一致 (BYTE_EXACT)。真机扫码待老板晨验。客户端: qrcode 纯 Rust 出 PNG + voice_qr_create/voice_qr_poll 命令 + 弹窗扫码 UI (2.5s 轮询自动取回→处理链→result 页)。
 - 09-17 02:4x M2 完成: send_bubble_strict 语音优先闸 (voice_reply_gate: PRO闸/开关/音色/虚拟声卡/无标记/≤30s), 失败静默降级文字永不丢单; 1语音=3文字 (主链记1+语音成功补2, stats/limits 加权); 设置页语音卡片全量 UI (开关/预设+我的声音/试听/测试一条[OCR只发文件传输助手]); **全量回归 390/0**。
