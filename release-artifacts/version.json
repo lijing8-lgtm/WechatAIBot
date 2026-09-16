@@ -1,0 +1,7 @@
+{
+    "version": "5.9.0",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.0-setup.zip",
+    "sha256": "991e4446664a6fbe3621eb06549a269937e854192aa5f1f73897e0e8e468371a",
+    "changelog": "v5.9.0 更新：全新语音回复功能——一次录制，AI 用您自己的声音回复客户，更亲切、更高效；多项细节优化，运行更稳定。",
+    "mandatory": false
+}
