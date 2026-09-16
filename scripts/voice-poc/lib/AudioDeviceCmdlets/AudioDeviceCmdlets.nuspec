@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2011/08/nuspec.xsd">
+  <metadata>
+    <id>AudioDeviceCmdlets</id>
+    <version>3.0</version>
+    <title>AudioDeviceCmdlets</title>
+    <authors>Francois Gendron &lt;fg@frgn.ca&gt;</authors>
+    <owners>frgn.ca</owners>
+    <licenseUrl>https://github.com/frgnca/AudioDeviceCmdlets/blob/master/LICENSE</licenseUrl>
+    <projectUrl>https://github.com/frgnca/AudioDeviceCmdlets</projectUrl>
+    <requireLicenseAcceptance>true</requireLicenseAcceptance>
+    <description>AudioDeviceCmdlets is a suite of PowerShell Cmdlets to control audio devices on Windows</description>
+    <summary>Get list of all audio devices
+Get default audio device (playback/recording)
+Get volume and mute state of default audio device (playback/recording)
+Set default audio device (playback/recording)
+Set volume and mute state of default audio device (playback/recording)</summary>
+    <copyright>Copyright (c) 2016-2018 Francois Gendron &lt;fg@frgn.ca&gt;</copyright>
+    <tags>audio playback recording device volume mute mixer default PSModule</tags>
+  </metadata>
+</package>

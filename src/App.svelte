@@ -654,6 +654,217 @@
   let autoSend = $state(true);
   let settingNote = $state("");
 
+  // ── v5.9.0 (老板 9/16 拍板): 声音复刻「录制我的声音」──
+  //   设计三路 (老板拍板原话"这个设计非常好"):
+  //     主路径 电脑录音窗 (实时音量条 + 不合格当场提示重录)
+  //     备选   扫码手机录制 (ECS 中转, 录完自动回传)
+  //     兜底   「已有录音？选择文件上传」
+  //   素材质量是"AI 味"的真根因: 老板那条素材 30% 静音 + 电平低 18dB, 换多少引擎都没用,
+  //   所以这里把"录的时候就知道够不够"做成产品能力, 而不是等生成完再返工。
+  let voiceDlg = $state(false);        // 录制弹窗开关
+  let voiceStage = $state("intro");    // intro | recording | result
+  let voiceMics = $state([]);          // 可用麦克风列表
+  let voiceMic = $state("");           // 当前选中的麦克风
+  let voiceSt = $state(null);          // 实时状态 (音量/时长/判定)
+  let voiceQuality = $state(null);     // 结果质量报告
+  let voiceNote = $state("");          // 错误/提示文案
+  let voiceMaterial = $state(null);    // 已有素材回显
+  let voiceBusy = $state(false);
+  let voiceProfile = $state(null);     // {enabled, voice, cloned_voice_id, voice_name}
+  let voiceCable = $state(true);       // 虚拟声卡可用
+  let voicePreset = $state("Cherry");  // 预设音色下拉
+  let voiceQr = $state(null);          // {sid, url, qr_data_uri}
+  let voiceQrState = $state("idle");   // idle | waiting | ready | expired | error
+  let voiceQrError = $state("");
+  let voiceQrTimer = null;
+  const VOICE_PRESETS = ["Cherry", "Ethan", "Nofish", "Jennifer"];
+
+  // 扫码手机录制: 生成二维码 → 2.5s 轮询 → 手机录完自动取回并跑处理链
+  async function startVoiceQr() {
+    voiceBusy = true; voiceQrError = ""; voiceQrState = "idle";
+    try {
+      voiceQr = await invoke("voice_qr_create");
+      voiceQrState = "waiting";
+      if (voiceQrTimer) clearInterval(voiceQrTimer);
+      voiceQrTimer = setInterval(async () => {
+        try {
+          const r = await invoke("voice_qr_poll", { sid: voiceQr.sid });
+          if (r.ready) {
+            stopVoiceQrPoll();
+            voiceQrState = "ready";
+            const rr = await invoke("voice_material_info"); // 处理链已产出 my_voice.wav
+            voiceMaterial = rr;
+            voiceQuality = r.quality;
+            voiceStage = "result";
+            await loadVoiceMaterial();
+          } else if (r.expired) {
+            stopVoiceQrPoll();
+            voiceQrState = "expired";
+          }
+        } catch (e) {
+          stopVoiceQrPoll();
+          voiceQrState = "error";
+          voiceQrError = String(e);
+        }
+      }, 2500);
+    } catch (e) {
+      voiceQrError = String(e);
+      voiceQrState = "error";
+    } finally { voiceBusy = false; }
+  }
+  function stopVoiceQrPoll() {
+    if (voiceQrTimer) { clearInterval(voiceQrTimer); voiceQrTimer = null; }
+  }
+
+  async function loadVoiceMaterial() {
+    try { voiceMaterial = await invoke("voice_material_info"); } catch { voiceMaterial = { has_material: false }; }
+    try { voiceProfile = await invoke("voice_profile_get"); } catch { voiceProfile = null; }
+    try { voiceCable = await invoke("voice_cable_available"); } catch { voiceCable = false; }
+    if (voiceProfile && !voiceProfile.voice?.startsWith("qwen-audio")) voicePreset = voiceProfile.voice || "Cherry";
+  }
+  async function openVoiceDlg() {
+    if (!requirePro("声音复刻")) return;
+    voiceNote = "";
+    voiceQuality = null;
+    voiceStage = "intro";
+    voiceSt = null;
+    voiceDlg = true;
+    try {
+      voiceMics = await invoke("voice_list_mics");
+      const def = voiceMics.find(m => m.is_default) || voiceMics[0];
+      voiceMic = def ? def.name : "";
+      if (!voiceMics.length) voiceNote = "没有检测到麦克风，请检查设备后点「重新检测」。";
+    } catch (e) { voiceNote = "读取麦克风失败: " + e; }
+  }
+  async function rescanMics() {
+    try {
+      voiceMics = await invoke("voice_list_mics");
+      const def = voiceMics.find(m => m.is_default) || voiceMics[0];
+      if (def) voiceMic = def.name;
+      voiceNote = voiceMics.length ? "" : "没有检测到麦克风，请检查设备。";
+    } catch (e) { voiceNote = "读取麦克风失败: " + e; }
+  }
+  async function startVoiceRec() {
+    voiceNote = "";
+    voiceQuality = null;
+    try {
+      await invoke("voice_record_start", { device: voiceMic || null });
+      voiceStage = "recording";
+      // 80ms 轮询: 音量条要跟得上说话, 又不至于把 UI 拖垮
+      voicePollTimer = setInterval(async () => {
+        try {
+          const s = await invoke("voice_record_status");
+          voiceSt = s;
+          if (s && s.active && s.secs >= s.max_secs) stopVoiceRec(); // 触到硬上限自动停
+        } catch {}
+      }, 80);
+    } catch (e) {
+      voiceNote = String(e);
+      voiceStage = "intro";
+    }
+  }
+  async function stopVoiceRec() {
+    if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null; }
+    voiceBusy = true;
+    try {
+      const r = await invoke("voice_record_stop");
+      voiceQuality = r.quality;
+      voiceStage = "result";
+      await loadVoiceMaterial();
+    } catch (e) {
+      voiceNote = String(e);
+      voiceStage = "intro";
+    } finally {
+      voiceBusy = false;
+      voiceSt = null;
+    }
+  }
+  async function cancelVoiceRec() {
+    if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null; }
+    try { await invoke("voice_record_cancel"); } catch {}
+    voiceSt = null;
+    voiceStage = "intro";
+  }
+  function closeVoiceDlg() {
+    if (voiceStage === "recording") cancelVoiceRec();
+    if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null; }
+    stopVoiceQrPoll();
+    voiceDlg = false;
+    voiceSt = null;
+  }
+  // 兜底: 客户已有录音文件
+  async function importVoiceFile() {
+    try {
+      const sel = await open({ multiple: false, filters: [{ name: "录音文件", extensions: ["wav"] }] });
+      if (!sel) return;
+      voiceBusy = true;
+      voiceNote = "";
+      const r = await invoke("voice_import_file", { path: Array.isArray(sel) ? sel[0] : sel });
+      voiceQuality = r.quality;
+      voiceStage = "result";
+      await loadVoiceMaterial();
+    } catch (e) {
+      voiceNote = String(e);
+    } finally {
+      voiceBusy = false;
+    }
+  }
+  // 素材 → 云端复刻登记 (拿到专属 voice_id)
+  async function enrollVoice() {
+    voiceBusy = true;
+    voiceNote = "";
+    try {
+      const r = await invoke("voice_enroll");
+      voiceNote = "";
+      await loadVoiceMaterial();
+    } catch (e) {
+      voiceNote = String(e);
+    } finally {
+      voiceBusy = false;
+    }
+  }
+  // 音色选择 / 语音开关
+  async function setVoiceMode(on) {
+    voiceNote = "";
+    try {
+      voiceProfile = await invoke("voice_profile_set", { enabled: on, voice: null, voiceName: null });
+    } catch (e) { voiceNote = String(e); }
+  }
+  async function pickVoice(v) {
+    voiceNote = "";
+    try {
+      const name = v === "mine" ? "我的声音" : v;
+      const voice = v === "mine" ? (voiceProfile?.cloned_voice_id || "") : v;
+      if (!voice) { voiceNote = "还没有复刻音色，请先录制并上传。"; return; }
+      voiceProfile = await invoke("voice_profile_set", { enabled: null, voice, voiceName: name });
+    } catch (e) { voiceNote = String(e); }
+  }
+  // 试听当前音色 (合成一句 → 默认扬声器播, 不切任何设备)
+  async function previewVoice() {
+    voiceBusy = true; voiceNote = "";
+    try {
+      await invoke("voice_say", { text: "您好，欢迎光临，请问有什么可以帮您？" });
+      await invoke("voice_preview_play");
+    } catch (e) { voiceNote = String(e); }
+    finally { voiceBusy = false; }
+  }
+  // 测试一条 (只发文件传输助手, 后端有 OCR 会话闸)
+  async function testVoiceSend() {
+    voiceBusy = true; voiceNote = "";
+    try {
+      const r = await invoke("voice_test_send", { text: "您好，欢迎光临，请问有什么可以帮您？我们这款商品现在有现货。" });
+      voiceNote = `已发到文件传输助手（${r.secs} 秒语音），请在微信里点开听效果。`;
+    } catch (e) { voiceNote = String(e); }
+    finally { voiceBusy = false; }
+  }
+  /// 录制窗里的实时判定 → 颜色 (与后端语音卡同源, 不搞第二套标准)
+  function voiceLevelColor(v) {
+    if (v === "good") return "var(--wx-green)";
+    if (v === "too_low" || v === "high") return "#d64545";
+    if (v === "low") return "#c88a00";
+    return "var(--text-3)";
+  }
+
   // ── v5.7.0 (老板 9/7 拍板): 软件更新状态 ──
   //   state: idle | checking | downloading | done
   //   cachedInfo: 启动自检缓存的 VersionInfo (前端只展示, 不阻塞 UI)
@@ -881,6 +1092,9 @@
       // A40: KB 加载完触发后, 也刷新 embedding 索引数显示
       loadEmbedCount();
     });
+
+    // v5.9.0 (老板 9/16): 声音素材回显 — 设置页语音卡要显示"已录制 N 秒"
+    loadVoiceMaterial().catch(() => {});
   }
 
   // v5.3 加载统计
@@ -1716,6 +1930,7 @@
 
   onDestroy(() => {
     if (learnTimer) clearInterval(learnTimer);
+    if (voicePollTimer) clearInterval(voicePollTimer);
   });
 
   async function applyKbPack(p) {
@@ -3579,6 +3794,62 @@
         </div>
       </div>
 
+      <!-- v5.9.0 (老板 9/16 拍板): 声音复刻 — 用店主自己的声音接待客户 -->
+      <!-- 老板原话: "用我的声音去接待用户发语音，真假难辨"; 专业/无限专属, 1语音=3文字 -->
+      <div class="card">
+        <div class="setting-row">
+          <span style="display:inline-flex;align-items:center;gap:8px;">
+            <Icon name="mic" size={17} />语音回复
+          </span>
+          <span class="hint">
+            {#if !planAllowsProFeature()}
+              专业版 / 无限版专属
+            {:else if !voiceCable}
+              需要虚拟声卡 (VB-Cable)
+            {:else if voiceProfile?.enabled}
+              开启中 · AI 回复将用「{voiceProfile?.voice_name || "默认音色"}」发语音（按 3 条计费）
+            {:else}
+              关闭中 · 开启后 AI 回复自动转成语音发送
+            {/if}
+          </span>
+          {#if planAllowsProFeature()}
+            <button class="toggle {voiceProfile?.enabled ? 'on' : ''}" disabled={!voiceCable} onclick={() => setVoiceMode(!voiceProfile?.enabled)}>
+              {voiceProfile?.enabled ? "开" : "关"}
+            </button>
+          {:else}
+            <button class="btn btn-secondary btn-sm" onclick={() => requirePro("语音回复")}>升级解锁</button>
+          {/if}
+        </div>
+        {#if planAllowsProFeature()}
+          <div class="setting-row" style="margin-top:8px;">
+            <span class="hint">音色</span>
+            <div class="row" style="display:flex;gap:8px;flex:1;justify-content:flex-end;">
+              {#each VOICE_PRESETS as p}
+                <button
+                  class="btn btn-sm {voiceProfile?.voice === p ? 'btn-primary' : 'btn-secondary'}"
+                  onclick={() => pickVoice(p)}>{p}</button>
+              {/each}
+              <button
+                class="btn btn-sm {voiceProfile?.voice === voiceProfile?.cloned_voice_id && !!voiceProfile?.cloned_voice_id ? 'btn-primary' : 'btn-secondary'}"
+                disabled={!voiceProfile?.cloned_voice_id}
+                title={voiceProfile?.cloned_voice_id ? "" : "先录制并上传自己的声音"}
+                onclick={() => pickVoice("mine")}>我的声音</button>
+            </div>
+          </div>
+          <div class="row" style="display:flex;gap:8px;margin-top:8px;">
+            <button class="btn btn-secondary btn-sm" onclick={openVoiceDlg}>
+              {voiceMaterial?.has_material ? "重录声音" : "录制我的声音"}
+            </button>
+            <button class="btn btn-secondary btn-sm" disabled={voiceBusy || !voiceProfile?.voice} onclick={previewVoice}>试听</button>
+            <button class="btn btn-secondary btn-sm" disabled={voiceBusy || !voiceProfile?.enabled} onclick={testVoiceSend}>测试一条</button>
+          </div>
+        {/if}
+        {#if voiceNote}<p class="hint" style="margin: 8px 0 0;">{voiceNote}</p>{/if}
+        {#if !voiceCable && planAllowsProFeature()}
+          <p class="hint" style="margin: 8px 0 0;">语音回复需要免费的虚拟声卡 VB-Cable（安装一次即可）。可从官网下载安装，装好后重启本软件。</p>
+        {/if}
+      </div>
+
       <!-- v5.6.0 (老板 9/6 拍板): 快捷键卡整张删除 (老板原话"快捷键不需要"; 全局 Ctrl+Enter 早删) -->
       <!-- 9/9 老板拍板: 服务连接卡整张删除; 关于卡整张删除 -->
       <!-- A24(老板 9/3): 问题反馈 — 收集日志+截图, 发邮件给技术支持 -->
@@ -3637,6 +3908,117 @@
           <button class="btn btn-secondary close-btn" onclick={() => chooseClose("minimize")}>最小化</button>
           <button class="btn btn-danger close-btn" onclick={() => chooseClose("exit")}>退出</button>
         </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v5.9.0 (老板 9/16 拍板): 「录制我的声音」弹窗 — 三路入口 -->
+  {#if voiceDlg}
+    <div class="close-overlay" onclick={closeVoiceDlg}>
+      <div class="close-dialog voice-dlg" onclick={(e) => e.stopPropagation()}>
+        <div class="close-title">录制我的声音</div>
+
+        {#if voiceStage === "intro"}
+          <div class="close-text" style="text-align:left;">
+            录一段您平常说话的声音，AI 之后发的语音就用您的声音。
+            <br /><span class="hint">在安静的房间里，用正常语速念完下面的文字即可。</span>
+          </div>
+          <div class="voice-mic-row">
+            <span class="hint">麦克风</span>
+            <select bind:value={voiceMic}>
+              {#each voiceMics as m}
+                <option value={m.name}>{m.name}{m.is_default ? "（系统默认）" : ""}</option>
+              {/each}
+            </select>
+            <button class="btn btn-secondary btn-sm" onclick={rescanMics}>重新检测</button>
+          </div>
+          <div class="voice-script">您好，欢迎光临，请问有什么可以帮您？我们这款商品现在有现货，今天下单明天就能发货，支持七天无理由退换，质量方面您完全可以放心。如果您需要的话，我现在就可以帮您安排，一般两到三天就能送到。</div>
+          {#if voiceNote}<div class="voice-err">{voiceNote}</div>{/if}
+          <div class="close-actions">
+            <button class="btn btn-primary close-btn" disabled={voiceBusy || !voiceMics.length} onclick={startVoiceRec}>开始录音</button>
+            <button class="btn btn-secondary close-btn" disabled={voiceBusy} onclick={importVoiceFile}>已有录音？选择文件上传</button>
+          </div>
+          <div class="voice-alt">
+            <div class="voice-alt-title">想在手机上录？</div>
+            {#if !voiceQr}
+              <div class="hint">用手机录通常比电脑麦克风更清楚。点下面生成二维码，用手机扫码录制，录完自动传回电脑。</div>
+              <button class="btn btn-secondary btn-sm" disabled={voiceBusy} onclick={startVoiceQr}>扫码手机录制</button>
+            {:else}
+              <div style="display:flex;gap:12px;align-items:flex-start;">
+                <img src={voiceQr.qr_data_uri} alt="二维码" width="132" height="132" style="border-radius:8px;" />
+                <div style="flex:1;">
+                  <div class="hint" style="margin-bottom:6px;">用手机<b>微信扫一扫</b>或相机扫码，在手机页面录完会自动传回。</div>
+                  <div class="hint" style="margin-bottom:6px;">
+                    {#if voiceQrState === "ready"}
+                      <span style="color:var(--wx-green);font-weight:600;">✓ 手机录音已传回</span>
+                    {:else if voiceQrState === "expired"}
+                      <span style="color:#d64545;">二维码已过期，请重新生成</span>
+                    {:else if voiceQrState === "error"}
+                      <span style="color:#d64545;">{voiceQrError}</span>
+                    {:else}
+                      等待手机录音中…（二维码 15 分钟内有效）
+                    {/if}
+                  </div>
+                  <button class="btn btn-secondary btn-sm" onclick={startVoiceQr}>重新生成二维码</button>
+                </div>
+              </div>
+            {/if}
+          </div>
+
+        {:else if voiceStage === "recording"}
+          <!-- 实时音量条 + 当场提示够不够 —— 这是"录到能用的素材"的关键 -->
+          <div class="close-text" style="text-align:left;">照着下面的文字自然念完，不要停顿。</div>
+          <div class="voice-script">您好，欢迎光临，请问有什么可以帮您？我们这款商品现在有现货，今天下单明天就能发货，支持七天无理由退换，质量方面您完全可以放心。如果您需要的话，我现在就可以帮您安排，一般两到三天就能送到。</div>
+          <div class="voice-meter">
+            <span class="hint">音量</span>
+            <div class="voice-meter-track">
+              <i style={'width:' + Math.round(voiceSt?.level_pct || 0) + '%; background:' + voiceLevelColor(voiceSt?.verdict)}></i>
+            </div>
+          </div>
+          <div class="voice-live" style="color:{voiceLevelColor(voiceSt?.verdict)}">
+            {voiceSt?.hint || "正在准备麦克风…"}
+          </div>
+          <div class="voice-count">
+            {Math.floor(voiceSt?.secs || 0)} / {voiceSt?.target_secs || 25} 秒
+            {#if (voiceSt?.secs || 0) >= (voiceSt?.target_secs || 25)}　<span style="color:var(--wx-green)">已足够，可以结束</span>{/if}
+          </div>
+          <div class="close-actions">
+            <button class="btn btn-primary close-btn" disabled={voiceBusy} onclick={stopVoiceRec}>结束并保存</button>
+            <button class="btn btn-secondary close-btn" onclick={cancelVoiceRec}>取消</button>
+          </div>
+
+        {:else if voiceStage === "result"}
+          <div class="close-text" style="text-align:left;">
+            {#if voiceQuality?.ok}
+              <span style="color:var(--wx-green);font-weight:600;">✓ 录制成功</span>
+            {:else}
+              <span style="color:#d64545;font-weight:600;">△ 建议重录一次</span>
+            {/if}
+          </div>
+          <div class="voice-report">
+            <div class="voice-report-row"><span>声音时长</span><span>{voiceQuality?.secs ?? "—"} 秒</span></div>
+            <div class="voice-report-row"><span>录音音量</span><span>{voiceQuality?.input_rms_dbfs ?? "—"} dB</span></div>
+            <div class="voice-report-row"><span>已自动优化</span><span>响度 {voiceQuality?.gain_db > 0 ? "+" : ""}{voiceQuality?.gain_db ?? "—"} dB</span></div>
+          </div>
+          {#if !voiceQuality?.ok && voiceQuality?.reason}
+            <div class="voice-err">{voiceQuality.reason}</div>
+          {/if}
+          {#if voiceQuality?.ok}
+            <p class="hint" style="margin:6px 0 0;">录音已经过降噪与响度处理。</p>
+            <div class="close-actions" style="margin-top:0;">
+              <button class="btn btn-primary close-btn" disabled={voiceBusy} onclick={enrollVoice}>
+                {voiceBusy ? "上传复刻中…" : "上传并生成我的声音"}
+              </button>
+            </div>
+            {#if voiceProfile?.cloned_voice_id}
+              <p class="hint" style="margin:0;color:var(--wx-green);">✓ 复刻完成！已自动选用「我的声音」，回到上一页可试听和测试。</p>
+            {/if}
+          {/if}
+          <div class="close-actions">
+            <button class="btn btn-secondary close-btn" onclick={() => { voiceStage = "intro"; voiceQuality = null; voiceNote = ""; }}>重录一次</button>
+            <button class="btn btn-secondary close-btn" onclick={closeVoiceDlg}>完成</button>
+          </div>
+        {/if}
       </div>
     </div>
   {/if}
@@ -4433,8 +4815,8 @@
   display: flex; align-items: center; gap: 10px;
   margin: 8px 16px 0;
   padding: 10px 14px;
-  background: #fffbeb;
-  border: 1px solid #fcd34d;
+  background: var(--warn-dim, #fffbeb);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
   border-radius: 10px;
   font-size: 13px;
   color: var(--warn);
@@ -4743,7 +5125,7 @@
 }
 .qr-expired {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 12px; color: var(--text-secondary, #666); background: #f9fafb;
+  gap: 12px; color: var(--text-2); background: var(--bg-input); border-radius: var(--radius-sm);
 }
 .qr-expired p { margin: 0; font-size: 14px; }
 .qr-tip { font-size: 13px; color: var(--text-secondary, #666); margin: 8px 0; }
@@ -4855,6 +5237,8 @@
   }
   .btn:active { transform: scale(.98); box-shadow: var(--neu-in); background: var(--bg-button-secondary); }
   .btn:disabled { opacity: .45; cursor: not-allowed; }
+  /* 悬停微抬 (只作用于中性键; 主/危险键走 filter 提亮, 避免盖掉品牌投影) */
+  .btn:hover:not(:disabled):not(.btn-primary):not(.btn-danger):not(.btn-cta-primary):not(.btn-cta-danger) { box-shadow: var(--neu-out); }
   .btn-primary {
     background: linear-gradient(180deg, var(--accent-hover), var(--accent));
     color: var(--accent-on);
@@ -5191,20 +5575,27 @@
     background: none; border: none; color: var(--accent, #007AFF);
     font-weight: 600; cursor: pointer; padding: 0; font-size: 13px;
   }
+  /* v5.8.24 立体化: 引导卡凸起, 三步做成可按的小凸块, 完成态凹进 */
   .onboard-card {
-    background: var(--bg-card, #fff); border: 1px solid var(--border, #e5e7eb);
-    border-radius: var(--radius-sm, 8px); padding: 12px 14px; margin-bottom: 10px;
+    background: var(--card); border: none;
+    box-shadow: var(--neu-out);
+    border-radius: var(--radius-lg); padding: 14px 16px; margin-bottom: 10px;
   }
-  .onboard-head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 14px; margin-bottom: 8px; }
-  .onboard-x { background: none; border: none; cursor: pointer; color: #9ca3af; font-size: 14px; padding: 0 2px; }
+  .onboard-head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+  .onboard-x { background: none; border: none; cursor: pointer; color: var(--text-3); font-size: 14px; padding: 0 2px; }
+  .onboard-x:hover { color: var(--text); }
   .onboard-steps { display: grid; gap: 8px; }
   .onboard-step {
     display: flex; gap: 10px; align-items: flex-start; text-align: left; width: 100%;
-    background: transparent; border: 1px dashed var(--border, #e5e7eb);
-    border-radius: var(--radius-sm, 8px); padding: 8px 10px; cursor: pointer;
-    color: var(--fg, #1f2937);
+    background: var(--bg-secondary); border: 1px solid transparent;
+    box-shadow: var(--neu-out-sm);
+    border-radius: var(--radius-sm); padding: 9px 12px; cursor: pointer;
+    color: var(--fg);
+    transition: box-shadow var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out), border-color var(--motion-fast);
   }
-  .onboard-step:hover { border-style: solid; }
+  .onboard-step:hover { border-color: var(--accent-dim); }
+  .onboard-step:active { transform: scale(.99); box-shadow: var(--neu-in); }
+  .onboard-step.done { box-shadow: var(--neu-in); background: var(--bg-input); }
   .onboard-step i {
     flex: 0 0 20px; height: 20px; border-radius: 50%; font-style: normal; font-size: 12px;
     display: grid; place-items: center; background: var(--accent, #007AFF); color: #fff; font-weight: 700;
@@ -5252,13 +5643,16 @@
     border-radius: var(--radius-sm); font-size: 13px; color: var(--warn);
   }
   .todo-banner.red {
-    background: #fdecec; border-color: #e08585; color: var(--danger); font-weight: 600;
+    background: var(--danger-dim); border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+    color: var(--danger); font-weight: 600;
   }
 
   /* 老板 9/10 定稿: 消息处理记录分组卡 — 一次消息一张卡, 完整过程步骤 + 语义色结果行 */
+  /* v5.8.24 立体化: 分组卡嵌在凸起的 .flow 里, 用凹槽 (inset) 表达层级 */
   .flow-group {
-    border: 1px solid var(--border); border-radius: var(--radius-sm);
-    background: var(--bg-card); padding: 8px 12px 9px; margin-bottom: 8px;
+    border: none; border-radius: var(--radius-sm);
+    background: var(--bg-secondary); box-shadow: var(--neu-in);
+    padding: 8px 12px 9px; margin-bottom: 8px;
   }
   .flow-group-head { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 5px; }
   .flow-line { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--text-2); padding: 2.5px 0; min-width: 0; }
@@ -5303,7 +5697,7 @@
   }
   .dry-run-qa {
     margin-top: 8px;
-    background: var(--bg-card); border: 1px solid var(--border);
+    background: var(--bg-secondary); border: none; box-shadow: var(--neu-in);
     border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;
   }
   .dry-run-q { color: var(--text); }
@@ -5381,6 +5775,41 @@
   }
   .close-actions { display: flex; gap: 12px; margin-top: 4px; }
   .close-btn { flex: 1; }
+
+  /* ── v5.9.0 (老板 9/16 拍板): 「录制我的声音」弹窗 ── */
+  .voice-dlg { width: 460px; max-width: 94vw; }
+  .voice-mic-row { display: flex; align-items: center; gap: 8px; }
+  .voice-mic-row select {
+    flex: 1; min-width: 0; font-size: 13px; padding: 6px 8px;
+    border: none; border-radius: var(--radius-sm);
+    background: var(--bg-secondary); box-shadow: var(--neu-in); color: var(--text-1);
+  }
+  .voice-script {
+    font-size: 13px; line-height: 1.65; color: var(--text-1);
+    background: var(--bg-secondary); box-shadow: var(--neu-in);
+    border-radius: var(--radius-sm); padding: 10px 12px; max-height: 110px; overflow-y: auto;
+  }
+  .voice-meter { display: flex; align-items: center; gap: 10px; }
+  .voice-meter-track {
+    flex: 1; height: 18px; border-radius: 9px; overflow: hidden;
+    background: var(--bg-secondary); box-shadow: var(--neu-in);
+  }
+  /* 音量条: 填充宽度由实时电平驱动, 颜色由后端判定驱动 (两处标准同源) */
+  .voice-meter-track i { display: block; height: 100%; border-radius: 9px; transition: width 80ms linear; }
+  .voice-live { font-size: 13px; font-weight: 600; min-height: 20px; }
+  .voice-count { font-size: 13px; color: var(--text-2); text-align: center; }
+  .voice-report {
+    background: var(--bg-secondary); box-shadow: var(--neu-in);
+    border-radius: var(--radius-sm); padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .voice-report-row { display: flex; justify-content: space-between; font-size: 13px; color: var(--text-2); }
+  .voice-err { font-size: 13px; color: #d64545; line-height: 1.5; }
+  .voice-alt {
+    border-top: 1px solid var(--border-color); padding-top: 12px;
+    display: flex; flex-direction: column; gap: 6px; align-items: flex-start;
+  }
+  .voice-alt-title { font-size: 13px; font-weight: 600; color: var(--text-1); }
 
   /* v3.1 老板 8/28 拍"完整全部执行并检验": 联系人画像样式 */
   /* v5.4.4 (老板 8/29 13:56+ 拍板): max-height 280→180, 一屏内完整可见 (与 .flow-profile 主规则一致) */
@@ -5574,9 +6003,11 @@
     transition: background var(--motion-fast), color var(--motion-fast);
   }
   .side-nav button:hover { background: var(--surface-2); color: var(--fg); }
+  /* v5.8.24 立体化: 选中项 = 凸起小药丸 + 保留左侧光条 */
   .side-nav button.active {
     color: var(--accent); font-weight: 600;
-    background: linear-gradient(90deg, var(--accent-dim), transparent 85%);
+    background: linear-gradient(180deg, var(--surface-2), var(--bg-button-secondary));
+    box-shadow: var(--neu-out-sm);
   }
   .side-nav button.active::before {
     content: ""; position: absolute; left: -6px; top: 6px; bottom: 6px; width: 3px;
@@ -5711,10 +6142,14 @@
   .license-banner { background: var(--warn-dim); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); color: var(--warn); }
   .license-banner-text strong { color: var(--warn); }
 
-  /* 计划卡 */
-  .plan-card { background: var(--card-grad), var(--card); border: 2px solid var(--border); }
-  .plan-card:hover { border-color: var(--accent); }
-  .plan-card.selected { border-color: var(--accent); background: var(--accent-dim); }
+  /* 计划卡 — v5.8.24 立体化: 凸起, 选中加品牌描边圈 */
+  .plan-card {
+    background: var(--card-grad), var(--card); border: 2px solid transparent;
+    box-shadow: var(--neu-out); border-radius: var(--radius-lg);
+    transition: transform var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), border-color var(--motion-fast);
+  }
+  .plan-card:hover { transform: translateY(-1px); }
+  .plan-card.selected { border-color: var(--accent); box-shadow: var(--neu-out), 0 0 0 3px var(--accent-dim); }
   .plan-price { color: var(--accent); }
   .highlight { color: var(--accent); }
 
@@ -5757,30 +6192,22 @@
   }
 
   /* M2 额度/套餐 */
-  .quota-banner { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 10px; border: 1px solid #f0c36d; background: #fff8e6; border-radius: 8px; font-size: 13px; }
-  .quota-banner.blocked { border-color: #e08585; background: #fdecec; }
-  .quota-mini { font-size: 12px; padding: 6px 10px; border: 1px solid #e08585; border-radius: 8px; margin-bottom: 10px; display: flex; gap: 10px; align-items: center; }
+  .quota-banner { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 10px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); background: var(--warn-dim); border-radius: var(--radius-sm); font-size: 13px; }
+  .quota-banner.blocked { border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-dim); }
+  .quota-mini { font-size: 12px; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent); background: var(--danger-dim); border-radius: var(--radius-sm); margin-bottom: 10px; display: flex; gap: 10px; align-items: center; }
   .quota-line { font-size: 12px; opacity: 0.75; margin: 4px 0 10px; }
 
-  /* 老板 9/6: 额度按钮 + 详情面板 */
-  .quota-btn {
-    display: inline-flex; align-items: center; gap: 6px;
-    margin: 4px 0 10px; padding: 5px 12px;
-    font-size: 12px; color: #0f766e; background: #ecfdf5;
-    border: 1px solid #a7f3d0; border-radius: 999px; cursor: pointer;
-  }
-  .quota-btn:hover { background: #d1fae5; }
-  .quota-btn-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
-  .quota-btn-sub { color: #059669; font-weight: 600; }
+  /* 老板 9/6: 额度详情面板 (旧 quota-btn 独立大按钮已被 quota-chip 替代, 死样式删除) */
   .quota-panel-mask {
     position: fixed; inset: 0; z-index: 10002;
     background: rgba(0, 0, 0, 0.45);
     display: flex; align-items: center; justify-content: center;
   }
+  /* v5.8.24 立体化 + 深色适配: 弹窗用 token 卡面 + 双向光影 */
   .quota-panel {
-    background: #fff; border-radius: 14px; padding: 16px 18px;
+    background: var(--card); border-radius: var(--radius-lg); padding: 16px 18px;
     width: min(420px, 88vw); max-height: 80vh; overflow: auto;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .35), var(--neu-out);
     font-size: 13px;
   }
   .quota-panel-head {
@@ -5788,24 +6215,27 @@
     font-size: 15px; font-weight: 700; margin-bottom: 12px;
   }
   .quota-panel-close {
-    border: none; background: #f3f4f6; color: #6b7280;
-    width: 26px; height: 26px; border-radius: 8px; cursor: pointer; font-size: 16px;
+    border: none; background: var(--surface-2); color: var(--text-2);
+    width: 26px; height: 26px; border-radius: var(--radius-sm); cursor: pointer; font-size: 16px;
+    box-shadow: var(--neu-out-sm);
   }
+  .quota-panel-close:active { box-shadow: var(--neu-in); }
   .quota-cloud, .quota-local {
-    background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px;
+    background: var(--bg-secondary); border: none; box-shadow: var(--neu-in); border-radius: var(--radius-sm);
     padding: 10px 12px; margin-bottom: 10px;
   }
-  .quota-cloud { background: #ecfdf5; border-color: #a7f3d0; }
-  .quota-cloud-tag { font-size: 11px; color: #6b7280; margin-bottom: 6px; }
-  .quota-cloud .quota-cloud-tag { color: #047857; }
-  .quota-cloud-tier { font-size: 14px; font-weight: 700; color: #065f46; margin-bottom: 6px; }
+  .quota-cloud { background: color-mix(in srgb, var(--success) 8%, var(--bg-secondary)); }
+  .quota-cloud-tag { font-size: 11px; color: var(--text-3); margin-bottom: 6px; }
+  .quota-cloud .quota-cloud-tag { color: var(--success); }
+  .quota-cloud-tier { font-size: 14px; font-weight: 700; color: var(--success); margin-bottom: 6px; }
   .quota-row { display: flex; justify-content: space-between; padding: 3px 0; }
   .quota-cap-hint { font-size: 11px; font-weight: 400; color: #6b7280; margin-left: 4px; }
   .quota-bar {
-    height: 6px; background: #e5e7eb; border-radius: 3px; overflow: hidden; margin: 6px 0 2px;
+    height: 6px; background: var(--bg-input); border-radius: 3px; overflow: hidden; margin: 6px 0 2px;
+    box-shadow: var(--neu-in);
   }
-  .quota-bar i { display: block; height: 100%; background: #10b981; border-radius: 3px; }
-  .quota-panel-hint { color: #6b7280; padding: 6px 0; }
+  .quota-bar i { display: block; height: 100%; background: var(--success); border-radius: 3px; }
+  .quota-panel-hint { color: var(--text-3); padding: 6px 0; }
   .dl-bar {
     height: 8px;
     border-radius: 4px;
@@ -5831,13 +6261,11 @@
   }
   .quota-retry:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
-  .quota-panel-err { color: #dc2626; }
-  .quota-panel-foot { font-size: 11px; color: #9ca3af; margin-top: 4px; }
-  .quota-panel-foot a { color: #0f766e; text-decoration: none; font-weight: 600; }
-  .quota-pack { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px dashed #aaa; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
-  .year-block { border: 1.5px solid #d9a441; background: #fdf6e3; border-radius: 10px; padding: 12px; margin: 10px 0; }
-  .year-tag { font-weight: 600; margin-bottom: 8px; }
-  .year-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .quota-panel-err { color: var(--danger); }
+  .quota-panel-foot { font-size: 11px; color: var(--text-3); margin-top: 4px; }
+  .quota-panel-foot a { color: var(--success); text-decoration: none; font-weight: 600; }
+  /* v5.8.24 立体化: 加油包横条凸起 */
+  .quota-pack { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: none; background: var(--card); box-shadow: var(--neu-out-sm); border-radius: var(--radius); padding: 10px 14px; margin: 10px 0; }
   .plan-card.year { position: relative; }
   .plan-card.hot { border-color: #2f6fed; }
   .plan-badge { position: absolute; top: -9px; right: 8px; background: #2f6fed; color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 9px; }

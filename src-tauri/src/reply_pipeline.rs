@@ -18,7 +18,7 @@ use crate::ai::{self, AiReply};
 use crate::dedup::{DedupFilter, DedupResult};
 use crate::history_store::{HistoryItem, HistoryStore};
 use crate::kb_context_builder::{KbContext, KbContextBuilder, KbMode};
-use crate::kb_matcher::{KbEntry, KbMatcher, KbMatchResult};
+use crate::kb_matcher::{KbEntry, KbMatcher};
 use crate::status::{BotStage, STATUS};
 
 // A30-D16(老板 9/3 拍板): 旧死常量 MAX_TOKENS: usize = 256 已删 —
@@ -192,7 +192,9 @@ pub struct AutoReplyEntry {
 }
 
 /// 回复流水线 (对标 alpha9 ReplyPipeline)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub struct ReplyPipeline {
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     kb_matcher: KbMatcher,
     kb_ctx_builder: KbContextBuilder,
     dedup: DedupFilter,
@@ -229,6 +231,7 @@ impl ReplyPipeline {
 
     /// P10 (老板 8/30 15:56 拍板 B): 热重载白名单
     /// PIPELINE 启动时把白名单拷了一份在自己字段里, 文件改了它不知道 — 这个方法补救
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     pub fn set_whitelist(&mut self, list: Vec<AutoReplyEntry>) {
         crate::runtime_log::info(&format!("[reply_pipeline] 热重载白名单: {} 条", list.len()));
         self.auto_reply_list = list;
@@ -262,6 +265,7 @@ impl ReplyPipeline {
     }
 
     /// 兼容旧 List<String> 白名单 → AutoReplyList (Persona 空)
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
     /// 对标 alpha9 ConvertWhitelistToList (L64-67)
     pub fn from_whitelist(history: HistoryStore, whitelist: Vec<String>) -> Self {
         let entries = whitelist
@@ -541,7 +545,7 @@ impl ReplyPipeline {
         } else {
             // user_text 末尾 = 最新一行; new_lines 是新增行 (保序)
             // 把"新增行 + 最新一行"拼起来给 LLM, 让它感知到"这一波发了多条"
-            let new_count = new_lines.len();
+            let _new_count = new_lines.len();
             let mut all = new_lines;
             let last_line = user_text.lines().last().unwrap_or(user_text).trim().to_string();
             if !last_line.is_empty() && !all.iter().any(|l| l == &last_line) {
@@ -1410,7 +1414,6 @@ fn try_match_and_send_asset(chat_title: &str, user_text: &str) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn temp_history() -> HistoryStore {
         let mut p = std::env::temp_dir();
@@ -1697,7 +1700,7 @@ mod tests {
         // 关键词命中 (score>=0.85) → 直接用 KB 答案
         let h = temp_history();
         let list = vec![AutoReplyEntry { name: "李女士".into(), persona: "".into() }];
-        let mut p = ReplyPipeline::new(h, list);
+        let _p = ReplyPipeline::new(h, list);
         // 直接调内部 KB 匹配逻辑验证 (不依赖真实数据)
         let entries = vec![KbEntry {
             id: 1,

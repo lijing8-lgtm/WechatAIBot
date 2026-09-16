@@ -11,21 +11,26 @@
 //   (named pipe 路径留给后续调试或跨进程调用)
 use std::sync::OnceLock;
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 type InjectTextFn = unsafe extern "C" fn(*const u16, u32) -> i32;
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 type GetVersionFn = unsafe extern "C" fn() -> *const i8;
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 struct ImeHandle {
     _module: libloading::Library,
     inject: InjectTextFn,
     _get_version: GetVersionFn,
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 static IME: OnceLock<Result<ImeHandle, String>> = OnceLock::new();
 
 /// 加载 WechatAIBot.IME.dll (exe 同目录优先, 其次 ime/ 子目录)
 /// 失败时返回错误 (不影响主流程 — 老板 SendInput 是 fallback)
 /// v5.8.2: 旧版只按裸文件名 LoadLibrary → 资源铺在 ime/ 子目录时永远找不到;
 ///   改为**绝对路径**按候选顺序找 (exe 同目录 → exe\ime\), 与 ime_register 的搜索顺序一致。
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn load_ime() -> Result<&'static ImeHandle, &'static str> {
     let result = IME.get_or_init(|| {
         unsafe {
@@ -67,6 +72,7 @@ fn load_ime() -> Result<&'static ImeHandle, &'static str> {
 
 /// 通过 IME DLL 注入文本到焦点窗口
 /// 成功: true; 失败: false (调用方应 fallback 到 mouse_event + 剪贴板)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn inject_text_via_ime(text: &str) -> bool {
     let handle = match load_ime() {
         Ok(h) => h,

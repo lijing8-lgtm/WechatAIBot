@@ -6,14 +6,14 @@
 
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
-use windows::core::{IUnknown, IUnknownImpl, IUnknown_Vtbl, Interface, Ref, HRESULT, Error};
-use windows::Win32::Foundation::{HWND, HGLOBAL, POINT, RECT, HANDLE, BOOL};
+use windows::core::{IUnknown, IUnknown_Vtbl, Interface, HRESULT};
+use windows::Win32::Foundation::{HWND, HGLOBAL, POINT, RECT, BOOL};
 use windows::Win32::System::Com::{
     IDataObject, IDataObject_Vtbl, IEnumFORMATETC, IEnumFORMATETC_Vtbl, FORMATETC, STGMEDIUM,
-    TYMED_HGLOBAL, DVASPECT_CONTENT, IAdviseSink,
+    TYMED_HGLOBAL, DVASPECT_CONTENT,
 };
 use windows::Win32::System::Ole::{
-    DoDragDrop, OleInitialize, OleUninitialize, DROPEFFECT_COPY, DROPEFFECT_NONE,
+    DoDragDrop, OleInitialize, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
@@ -415,8 +415,8 @@ pub fn drag_drop_to_wechat(target_hwnd: HWND, data: &IDataObject) -> Result<(), 
         if GetClientRect(target_hwnd, &mut rect).is_err() {
             return Err("GetClientRect FAIL".into());
         }
-        let cx = (rect.left + rect.right) / 2;
-        let cy = (rect.top + rect.bottom) * 3 / 4;
+        let _cx = (rect.left + rect.right) / 2;
+        let _cy = (rect.top + rect.bottom) * 3 / 4;
         let mut effect = DROPEFFECT_NONE;
         let hr = DoDragDrop(data, None, DROPEFFECT_COPY, &mut effect);
         crate::runtime_log::info(&format!(
@@ -706,17 +706,15 @@ pub mod test_api {
         fmt.dwAspect = DVASPECT_CONTENT.0;
         fmt.lindex = -1;
         fmt.ptd = std::ptr::null_mut();
-        let mut stg = STGMEDIUM::default();
+
         unsafe {
             // 直接调 vtable entry, 用 windows_core 提供的 QueryGetData + GetData 路径
             // 这里用 unsafe 强转 IDataObject 指针, 再调用 vtable.GetData
-            let hr = data.GetData(&fmt);
-            if hr.is_err() { return None; }
             // GetData 返 STGMEDIUM by value, windows crate 把它包成 HRESULT + out param
             // 实际签名: fn GetData(&self, pformatetcin: *const FORMATETC) -> Result<STGMEDIUM>
             let res = data.GetData(&fmt);
             match res {
-                Ok(s) => { stg = s; Some(stg) }
+                Ok(s) => Some(s),
                 Err(_) => None,
             }
         }

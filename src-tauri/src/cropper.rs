@@ -22,6 +22,7 @@ pub const RESIZE_SCALE: f64 = 0.8;
 /// roi_cache: 复用 caller 的 ROI session 缓存
 ///
 /// 返回: 输出图路径
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn crop_and_resize(
     src_png_path: &str,
     out_png_path: Option<&str>,
@@ -29,7 +30,7 @@ pub fn crop_and_resize(
     hwnd: i64,
 ) -> Result<String, String> {
     let src = image::open(src_png_path).map_err(|e| format!("open src: {}", e))?;
-    let (w, h) = src.dimensions();
+    let (_w, _h) = src.dimensions();
 
     // 转灰度给 RoiCache 用 (灰度就够 detect, 节省一次转换)
     let gray = src.to_luma8();
@@ -65,6 +66,7 @@ pub fn crop_and_resize(
 }
 
 /// UUID-like (避免引入 uuid crate)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn uuid_like() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()

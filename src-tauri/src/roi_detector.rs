@@ -70,7 +70,9 @@ pub const CONTACTS_TEMPLATE_PATH: &str = "data/templates/wechat_contacts_icon.pn
 
 /// ROI 检测结果
 #[derive(Clone, Debug)]
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub struct RoiInfo {
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     pub rect: (i32, i32, i32, i32),
     pub top: i32,
     pub bottom: i32,

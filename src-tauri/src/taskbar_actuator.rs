@@ -1,4 +1,4 @@
-// taskbar_actuator.rs - v5.4.4 (老板 8/29 23:33 拍板 P1: 拷 .NET 模板 + 彩色 CCOEFF_NORMED)
+﻿// taskbar_actuator.rs - v5.4.4 (老板 8/29 23:33 拍板 P1: 拷 .NET 模板 + 彩色 CCOEFF_NORMED)
 //
 // v5.4.4 整改 (老板 8/29 23:33 拍板 P1 — 老板原话 "之前 .NET 版本非常稳"):
 //   原因: 之前用 26×26 灰度模板 + imageproc::match_template (CCOEFF_NORMED on gray) 在小模板+弱特征下不稳,
@@ -49,6 +49,7 @@ use crate::runtime_log;
 const MATCH_THRESHOLD: f32 = 0.9;
 
 /// 点击后等待窗口激活 (毫秒) - v5.4.4 (老板 8/29 21:20 拍板 C): 250→100
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 const CLICK_DELAY_MS: u64 = 100;
 
 /// v5.4.4 (老板 8/29 21:20 拍板 C): 门卫最大验证时间 800ms
@@ -74,7 +75,8 @@ const VERIFY_PAD_PX: i32 = 30;
 ///   模板是 30×32 实物 1:1 截图, cap 也是 30×32 实物像素 — 不需要缩放。
 ///   如果以后 DPI 变了, 改 TEMPLATE_DPI_SCALE 常量即可。
 const TEMPLATE_DPI_SCALE: f32 = 1.0;  // 模板原生 DPI 比例 (老板电脑 100% = 1.0)
-const CAP_DPI_SCALE: f32 = 1.0;       // 当前 cap DPI 比例 (老板电脑 100% = 1.0)
+#[allow(dead_code)] // v5.8.26: DPI 改为运行时实测 (get_system_dpi_scale), 此基准常量仅存档
+const CAP_DPI_SCALE: f32 = 1.0;       // 模板制作时的 cap DPI 基准 (历史存档, 已不参与计算)
 
 /// P3 (老板 8/30 00:49 拍板 A): 微信任务栏图标坐标缓存
 ///
@@ -92,6 +94,7 @@ const CAP_DPI_SCALE: f32 = 1.0;       // 当前 cap DPI 比例 (老板电脑 100
 static ICON_CACHE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 /// 模板目录 (跟 unread_jumper.rs 约定一致: data/templates/)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 fn tpl_path(name: &str) -> PathBuf {
     templates_dir().join(name)
 }
@@ -140,6 +143,7 @@ pub fn prewarm_taskbar_icon() {
 
 /// 点击结果
 #[derive(Debug)]
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub enum ClickResult {
     AlreadyInForeground,
     Clicked { x: i32, y: i32, score: f32 },
@@ -551,9 +555,6 @@ pub fn color_ccoeff_normed_first_match(
     // 3) 从下到上扫描: cy 从 max_y-1 到 0, 每行 cx 从 0 到 max_x
     //   第一个 >= threshold 就返回 (该位置就是最下面的一个)
     //   老板原话: "从下到上必须选第一个匹配到的, 选了最新的一个信息"
-    let mut best_fallback: f32 = f32::MIN; // 用于 fallback: 全图无 >= threshold 时, 返回最高分 (跟原版兼容)
-    let mut fallback_x = 0usize;
-    let mut fallback_y = 0usize;
 
     for cy in (0..max_y).rev() {
         let y0 = cy;
@@ -608,12 +609,6 @@ pub fn color_ccoeff_normed_first_match(
             if score >= threshold {
                 return Some((cx as i32, cy as i32, score));
             }
-            // 记录 fallback (虽然全图扫完了也没达到阈值, 至少返回最高分让上层能降级判断)
-            if score > best_fallback {
-                best_fallback = score;
-                fallback_x = cx;
-                fallback_y = cy;
-            }
         }
     }
 
@@ -622,6 +617,7 @@ pub fn color_ccoeff_normed_first_match(
 }
 
 /// 老板原话入口: 点击任务栏微信图标激活窗口
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
     unsafe {
         if GetForegroundWindow() == hwnd {
@@ -953,6 +949,32 @@ fn find_wechat_taskbar_icon() -> Result<Option<(i32, i32, f32)>, String> {
     find_wechat_taskbar_icon_in_range(None)
 }
 
+/// v5.8.26: 按给定 DPI scale 缩放一个任务栏模板 (含遮罩同步缩放)。
+///   scale≈1.0 时原样返回 (与旧行为逐字节等价); 其余档位 CatmullRom 缩 RGB + Nearest 缩遮罩。
+fn resize_taskbar_tpl(tpl: &TaskbarTpl, scale: f32) -> TaskbarTpl {
+    if (scale - 1.0).abs() < 0.01 {
+        return TaskbarTpl { name: tpl.name.clone(), rgb: tpl.rgb.clone(), mask: tpl.mask.clone() };
+    }
+    let new_w = ((tpl.rgb.width() as f32) * scale).round().max(4.0) as u32;
+    let new_h = ((tpl.rgb.height() as f32) * scale).round().max(4.0) as u32;
+    let rgb = image::imageops::resize(
+        &tpl.rgb, new_w, new_h, image::imageops::FilterType::CatmullRom,
+    );
+    // 遮罩必须跟模板同步缩放, 否则遮罩与像素错位 → 又会把背景算进去。
+    //   遮罩是二值的, 用最近邻 (插值会造出 0/1 之外的伪值)
+    let m_img = image::GrayImage::from_raw(
+        tpl.rgb.width(),
+        tpl.rgb.height(),
+        tpl.mask.iter().map(|&b| if b { 255u8 } else { 0u8 }).collect(),
+    )
+    .expect("遮罩长度 == 模板宽*高");
+    let m_r = image::imageops::resize(
+        &m_img, new_w, new_h, image::imageops::FilterType::Nearest,
+    );
+    let mask = m_r.into_raw().into_iter().map(|v| v > 128).collect();
+    TaskbarTpl { name: tpl.name.clone(), rgb, mask }
+}
+
 /// P5 (老板 8/30 11:02 实测反馈 "点立即回复要 5 秒才点任务栏"): 支持限定 X 范围的局部重扫
 ///
 /// 实测铁证:
@@ -973,39 +995,44 @@ fn find_wechat_taskbar_icon_in_range(
 
     // 2) DPI 自适应 (老板电脑 100% DPI 实际不需要缩放, 但保留逻辑)
     let cap_dpi = get_system_dpi_scale();
-    let scale = CAP_DPI_SCALE / TEMPLATE_DPI_SCALE;
-    let tpl_list: Vec<TaskbarTpl> = templates
-        .into_iter()
-        .map(|tpl| {
-            if (scale - 1.0).abs() < 0.01 {
-                return tpl;
+    // v5.8.26 (老板 9/16 "1 万台标准" DPI 根修): 旧代码 scale = CAP_DPI_SCALE/TEMPLATE_DPI_SCALE,
+    //   两个常量都硬编码 1.0 → scale 恒为 1.0, DPI 自适应实际从未生效。
+    //   现在用运行时实测系统 DPI: 125% 机器 → scale 1.25, 模板 30×32 → 38×40, 匹配恢复。
+    //   额外做多尺度: 在 1.0× 实测值之外再试 ±0.25 档 (DPI 感知被系统覆盖 / Win11 缩放取整
+    //   等环境差异), 取最高分 — 正常机器 best 分数不变, 异常 DPI 机器找回匹配。
+    let scale = cap_dpi / TEMPLATE_DPI_SCALE;
+    let multi_scales: Vec<f32> = {
+        let mut v = vec![scale];
+        for s in [scale * 0.75f32, scale * 0.8f32, scale * 1.25f32, scale * 1.5f32] {
+            if (s - scale).abs() > 0.04 && !v.iter().any(|x| (x - s).abs() < 0.02) {
+                v.push(s);
             }
-            let new_w = ((tpl.rgb.width() as f32) * scale).round() as u32;
-            let new_h = ((tpl.rgb.height() as f32) * scale).round() as u32;
-            let rgb = image::imageops::resize(
-                &tpl.rgb, new_w, new_h, image::imageops::FilterType::CatmullRom,
-            );
-            // 遮罩必须跟模板同步缩放, 否则遮罩与像素错位 → 又会把背景算进去。
-            //   遮罩是二值的, 用最近邻 (插值会造出 0/1 之外的伪值)
-            let m_img = image::GrayImage::from_raw(
-                tpl.rgb.width(),
-                tpl.rgb.height(),
-                tpl.mask.iter().map(|&b| if b { 255u8 } else { 0u8 }).collect(),
-            )
-            .expect("遮罩长度 == 模板宽*高");
-            let m_r = image::imageops::resize(
-                &m_img, new_w, new_h, image::imageops::FilterType::Nearest,
-            );
-            let mask = m_r.into_raw().into_iter().map(|v| v > 128).collect();
-            TaskbarTpl { name: tpl.name, rgb, mask }
-        })
-        .collect();
+        }
+        v
+    };
+    let tpl_list: Vec<TaskbarTpl> = {
+        let mut out: Vec<TaskbarTpl> = Vec::new();
+        let templates_all = templates;
+        // 主档: 实测 DPI scale (100% 机器上 = 1.0, 与旧行为逐字节等价)
+        for tpl in templates_all.iter() {
+            out.push(resize_taskbar_tpl(tpl, scale));
+        }
+        // 多尺度档: 异常 DPI 环境的找回路径 (只有主档未命中时才会被真正用到,
+        //   但提前生成避免二次 IO; 模板数量小, 开销可忽略)
+        for s in multi_scales.iter().skip(1) {
+            for tpl in templates_all.iter() {
+                out.push(resize_taskbar_tpl(tpl, *s));
+            }
+        }
+        out
+    };
 
     runtime_log::info(&format!(
-        "[taskbar] DPI cap={:.2} tpl={:.2} scale={:.2} 模板 {} 个 {:?} (彩色 CCOEFF_NORMED, 阈值 {})",
+        "[taskbar] DPI cap={:.2} tpl={:.2} scale={:.2} 多尺度={:?} 模板 {} 个 {:?} (彩色 CCOEFF_NORMED, 阈值 {})",
         cap_dpi,
         TEMPLATE_DPI_SCALE,
         scale,
+        multi_scales,
         tpl_list.len(),
         tpl_list.iter().map(|t| format!("{}({}x{})", t.name, t.rgb.width(), t.rgb.height())).collect::<Vec<_>>(),
         MATCH_THRESHOLD

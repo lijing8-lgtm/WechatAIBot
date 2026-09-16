@@ -210,14 +210,17 @@ fn app_data_dir() -> PathBuf {
     crate::screenshot::rel_path("data")
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn install_here() {
     install(app_data_dir());
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn begin_run_here() -> Option<String> {
     begin_run(&app_data_dir())
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn surface_previous_here() -> Option<String> {
     surface_previous(&app_data_dir())
 }

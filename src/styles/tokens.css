@@ -73,10 +73,10 @@
      --neu-out: 凸起 (卡片/按钮默认态): 右下暗影 + 左上高光
      --neu-in : 凹下 (按压态/输入框): 双向内阴影 */
   --neu-light:     rgba(255,255,255,.05);
-  --neu-dark:      rgba(0,0,0,.55);
-  --neu-out:       6px 6px 16px rgba(0,0,0,.50), -5px -5px 14px rgba(255,255,255,.04);
-  --neu-out-sm:    4px 4px 10px rgba(0,0,0,.45), -3px -3px 9px rgba(255,255,255,.035);
-  --neu-in:        inset 4px 4px 10px rgba(0,0,0,.50), inset -4px -4px 10px rgba(255,255,255,.035);
+  --neu-dark:      rgba(0,0,0,.62);
+  --neu-out:       6px 6px 18px rgba(0,0,0,.60), -5px -5px 16px rgba(255,255,255,.05);
+  --neu-out-sm:    4px 4px 11px rgba(0,0,0,.55), -3px -3px 10px rgba(255,255,255,.045);
+  --neu-in:        inset 4px 4px 11px rgba(0,0,0,.55), inset -4px -4px 11px rgba(255,255,255,.04);
 
   /* 卡片质感: 立体凸起 */
   --card-grad:     none;
@@ -178,12 +178,12 @@
   --bg-hover:      rgba(70,85,110,.07);
   --bg-button-secondary: #E9EDF5;
 
-  /* 立体光影 (浅色: 白高光左上 + 蓝灰暗影右下) */
+  /* 立体光影 (浅色: 白高光左上 + 蓝灰暗影右下) — v5.8.25 加深一档对比, 体积感更强 */
   --neu-light:     rgba(255,255,255,.95);
-  --neu-dark:      rgba(163,177,198,.60);
-  --neu-out:       6px 6px 14px rgba(163,177,198,.55), -6px -6px 14px rgba(255,255,255,.90);
-  --neu-out-sm:    4px 4px 10px rgba(163,177,198,.50), -4px -4px 10px rgba(255,255,255,.85);
-  --neu-in:        inset 4px 4px 9px rgba(163,177,198,.50), inset -4px -4px 9px rgba(255,255,255,.85);
+  --neu-dark:      rgba(163,177,198,.65);
+  --neu-out:       7px 7px 16px rgba(163,177,198,.62), -7px -7px 16px rgba(255,255,255,.95);
+  --neu-out-sm:    4px 4px 11px rgba(163,177,198,.55), -4px -4px 11px rgba(255,255,255,.90);
+  --neu-in:        inset 4px 4px 10px rgba(163,177,198,.55), inset -4px -4px 10px rgba(255,255,255,.90);
 
   --card-grad:     none;
   --card-shadow:   var(--neu-out);

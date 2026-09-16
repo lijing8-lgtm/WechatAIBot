@@ -644,6 +644,7 @@ pub fn is_sendable_ref(rel: &str) -> bool {
         .any(|i| i.source_ref.splitn(2, ':').nth(1) == Some(rel))
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn media_get(source_ref: &str) -> Option<MediaItem> {
     MEDIA_INDEX.read().items.iter().find(|i| i.source_ref == source_ref).cloned()
 }
@@ -1080,7 +1081,7 @@ mod tests {
         // 旧双层层: 装机实证的活跃路径 (9/14 夜)
         let old_profiles = base.join("data/data/profiles");
         std::fs::create_dir_all(&old_profiles).unwrap();
-        std::fs::write(old_profiles.join("wechat_a.json"), b"{\"ledger\":[]}");
+        let _ = std::fs::write(old_profiles.join("wechat_a.json"), b"{\"ledger\":[]}");
         std::fs::write(
             base.join("data/data/quota_state.json"),
             r#"{"week_used":3}"#,

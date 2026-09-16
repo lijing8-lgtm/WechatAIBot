@@ -19,7 +19,6 @@
 // 注意: DLL 必须注册 (v5.5.5 起 ime_register.rs 首启自注册, NSIS 也 regsvr32)
 
 use std::ffi::OsStr;
-use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::time::{Duration, Instant};
 

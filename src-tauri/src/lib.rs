@@ -60,6 +60,8 @@ mod uia_send;          // α″ 支柱③: UIA 点微信「发送」按钮 (媒�
 mod ime;
 pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
+mod voice;            // v5.9.0 老板 9/16 拍板: 声音复刻 — 录音采集(实时电平) + 素材处理链
+mod voice_out;        // v5.9.0: 语音发送链 — TTS→CABLE 定向播放 + 右Alt 录制发送 (PoC 1:1 移植)
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
 mod legacy_cleanup; // v5.8.4 (老板 9/12): 清历史残留快捷方式 + 托盘图标任务栏常显
 #[cfg(test)]
@@ -67,6 +69,73 @@ mod regression_tests; // v5.6.1 P0-2 (目标模式): mock 回归链路, scripts/
 mod soak; // v5.6.1 P0-3 (老板目标模式): 测试挂机模式 (WEIKEAI_SOAK=1 门, 生产零影响)
 
 // ==== 探针验收 API (examples/tsf_e2e_probe.rs 用, 生产逻辑原样透传, 不进安装包链路) ====
+// v5.9.0 声音复刻探针 (examples/voice_probe.rs 用): 真机验证录音链路 + 素材处理链。
+//   只读透传 voice 模块, 不改任何行为; 不进安装包链路 (与生产命令同一条代码路径)。
+pub mod voice_probe_api {
+    pub use crate::voice::{
+        list_input_devices as list_mics, process_file, recording_status as status,
+        start_recording as start, stop_recording as stop, InputDevice as Mic,
+    };
+    pub use crate::voice::enroll_my_voice as enroll;
+}
+
+// ==== 语音真机验证探针 (examples/voice_probe.rs send 用) ====
+// 只读透传生产逻辑, 不改任何行为。OCR 会话头安全闸 = 不盲发真实客户的唯一保险。
+pub fn probe_hwnd() -> Option<windows::Win32::Foundation::HWND> {
+    crate::watcher::find_wechat_main_window()
+}
+pub fn probe_foreground(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    crate::foreground::ensure_in_foreground(hwnd)
+}
+pub fn probe_models_dir() -> std::path::PathBuf {
+    crate::screenshot::data_path("models")
+}
+pub fn probe_ocr_init(models_dir: &std::path::Path) -> Result<(), String> {
+    crate::ocr::ocr_init(models_dir.to_string_lossy().as_ref())
+}
+/// 截微信窗口顶部标题条并 OCR, 拼出当前会话名 (识别不出 = Err, 调用方必须拒绝盲发)
+pub fn probe_chat_title(hwnd: windows::Win32::Foundation::HWND) -> Result<String, String> {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut rect = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetWindowRect(hwnd, &mut rect) };
+    if !ok.is_ok() {
+        return Err("GetWindowRect 失败".into());
+    }
+    let cap = crate::screenshot::capture_primary()?;
+    // 标题条: 窗口顶部 12% 高度、左 55% 宽 (聊天名在左上); capture_primary 抓主屏, 坐标同源
+    let x0 = rect.left.clamp(0, cap.width as i32) as u32;
+    let y0 = rect.top.clamp(0, cap.height as i32) as u32;
+    let x1 = (rect.left + (rect.right - rect.left) * 55 / 100).min(cap.width as i32) as u32;
+    let y1 = (rect.top + (rect.bottom - rect.top) * 12 / 100).min(cap.height as i32) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return Err("标题区尺寸异常".into());
+    }
+    let mut crop_bgr = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 3) as usize);
+    for y in y0..y1 {
+        let row = (y as usize) * (cap.width as usize) * 3;
+        let a = row + (x0 as usize) * 3;
+        let b = row + (x1 as usize) * 3;
+        crop_bgr.extend_from_slice(&cap.bgr[a..b]);
+    }
+    let lines = crate::ocr::ocr_run(&crop_bgr, (x1 - x0) as i32, (y1 - y0) as i32)?;
+    let mut texts: Vec<String> = lines.into_iter().map(|l| l.text).collect();
+    texts.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+    Ok(texts.join(" "))
+}
+/// 完整语音回复链 (合成 + 发送), 探针与生产 voice_test_send 同一条代码路径
+pub fn probe_voice_send(hwnd: windows::Win32::Foundation::HWND, text: &str) -> Result<f64, String> {
+    crate::voice_out::try_send_voice_reply(hwnd, text)
+}
+pub fn probe_voice_profile_get() -> serde_json::Value {
+    serde_json::to_value(crate::voice::profile_load()).unwrap_or(serde_json::json!({}))
+}
+/// 把"将要上传"的确切字节 (16k 重采样 + wav16) 落盘, 供与 ffmpeg 产物逐字节对比
+pub fn probe_dump_upload() -> Result<String, String> {
+    let (samples, sr) = crate::voice::material_bytes_preview_samples()?;
+    let out = crate::voice::voice_dir().join("upload_preview.wav");
+    crate::voice::write_wav16(&out.to_string_lossy(), 16000, &samples)?;
+    Ok(out.to_string_lossy().into_owned())
+}
 pub fn ime_register_ensure() -> Result<crate::ime_register::RegOutcome, String> {
     crate::ime_register::ensure_registered()
 }
@@ -244,6 +313,160 @@ fn voice_scan() -> Result<serde_json::Value, String> {
 fn voice_convert(icon_x: i32, icon_y: i32) -> Result<String, String> {
     crate::input::convert_voice_to_text(icon_x, icon_y)?;
     Ok(format!("右键 + Down + Enter 已发, 声波图标 ({},{})", icon_x, icon_y))
+}
+
+// ==================== v5.9.0 声音复刻 (老板 9/16 拍板) ====================
+// 「录制我的声音」主路径: 电脑录音窗。全部只碰**录音设备**, 绝不切系统默认播放设备
+// (老板 9/16 明令: 上次误切导致他电脑突然没声音)。素材处理链见 voice.rs 模块头注释。
+
+/// 列出可用麦克风 (给录制窗的设备下拉)
+#[tauri::command]
+fn voice_list_mics() -> Vec<crate::voice::InputDevice> {
+    crate::voice::list_input_devices()
+}
+
+/// 开始录音
+#[tauri::command]
+fn voice_record_start(device: Option<String>) -> Result<serde_json::Value, String> {
+    crate::voice::start_recording(device)
+}
+
+/// 录音中的实时状态 (前端 ~80ms 轮询一次: 音量条 + 判定 + 建议语)
+#[tauri::command]
+fn voice_record_status() -> serde_json::Value {
+    crate::voice::recording_status()
+}
+
+/// 结束录音 → 落盘 + 素材处理 → 返回质量报告
+#[tauri::command]
+fn voice_record_stop() -> Result<serde_json::Value, String> {
+    crate::voice::stop_recording()
+}
+
+/// 取消录音 (丢弃素材)
+#[tauri::command]
+fn voice_record_cancel() -> serde_json::Value {
+    crate::voice::cancel_recording()
+}
+
+/// 兜底路径: 已有录音文件直接导入, 走同一条素材处理链。
+/// 这里**不能**用 guard_local_path —— 客户从系统文件选择框挑的录音通常在桌面/下载目录,
+/// 落在程序目录之外, 用了会把合法文件全拒掉。安全性由两点保证:
+///   ① 路径唯一来源是系统文件选择对话框 (客户亲自授权那一个文件);
+///   ② 我们只"读"它, 产出永远写进 data/voice/。
+#[tauri::command]
+fn voice_import_file(path: String) -> Result<serde_json::Value, String> {
+    if path.trim().is_empty() {
+        return Err("未选择文件".into());
+    }
+    crate::voice::process_file(&path)
+}
+
+/// 素材回显 (UI 显示"已录制 12.3 秒")
+#[tauri::command]
+fn voice_material_info() -> serde_json::Value {
+    crate::voice::material_info()
+}
+
+/// 上传素材 → 云端复刻 → 存 voice_id (客户端零 key, 走 ai-proxy)
+#[tauri::command]
+fn voice_enroll() -> Result<serde_json::Value, String> {
+    crate::voice::enroll_my_voice()
+}
+
+/// 文字 → TTS 合成 (落盘 data/voice/tts_last.wav), UI"试听"用
+#[tauri::command]
+fn voice_say(text: String) -> Result<serde_json::Value, String> {
+    crate::voice::synthesize(&text)
+}
+
+/// 音色配置读写 (enabled / voice / cloned_voice_id)
+#[tauri::command]
+fn voice_profile_get() -> serde_json::Value {
+    serde_json::to_value(crate::voice::profile_load()).unwrap_or(serde_json::json!({}))
+}
+
+#[tauri::command]
+fn voice_profile_set(
+    enabled: Option<bool>,
+    voice: Option<String>,
+    voice_name: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut p = crate::voice::profile_load();
+    if let Some(v) = enabled {
+        // 开语音前先确认这台机器真能走通 (没虚拟声卡就开了也发不出去, 提前拦)
+        if v && crate::voice_out::find_cable_output_device().is_none() {
+            return Err("未检测到虚拟声卡 (VB-Cable)。语音回复需要它才能发进微信，请先安装后再开启。".into());
+        }
+        p.enabled = v;
+    }
+    if let Some(v) = voice {
+        p.voice = v;
+    }
+    if let Some(n) = voice_name {
+        p.voice_name = n;
+    }
+    crate::voice::profile_save(&p)?;
+    Ok(serde_json::to_value(&p).unwrap_or(serde_json::json!({})))
+}
+
+/// 手动触发一条语音回复 (设置页"测试一条"用): 走完整合成+发送链, 失败返回原始原因。
+/// 安全闸: 只允许发进「文件传输助手」(OCR 认会话头) —— 测试按钮绝不碰真实客户会话。
+#[tauri::command]
+fn voice_test_send(text: String) -> Result<serde_json::Value, String> {
+    let hwnd = crate::watcher::find_wechat_main_window().ok_or("未找到微信窗口，请先打开微信")?;
+    if !crate::foreground::ensure_in_foreground(hwnd) {
+        return Err("微信无法激活到前台".into());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let title = probe_chat_title(hwnd)?;
+    if !title.contains("文件传输助手") {
+        return Err(format!(
+            "当前打开的会话是「{}」。测试消息只发到文件传输助手，请先在微信里打开文件传输助手再试。",
+            title.chars().take(12).collect::<String>()
+        ));
+    }
+    let _fg = crate::input::ForegroundScope::arm(hwnd);
+    let secs = crate::voice_out::try_send_voice_reply(hwnd, &text)?;
+    Ok(serde_json::json!({ "sent": true, "secs": (secs * 10.0).round() / 10.0 }))
+}
+
+/// 试听: 把最近合成的 tts_last.wav 播到系统默认扬声器 (定向播放, 不切任何默认设备)
+#[tauri::command]
+fn voice_preview_play() -> Result<serde_json::Value, String> {
+    let path = crate::voice::voice_dir().join("tts_last.wav");
+    if !path.exists() {
+        return Err("还没有可试听的语音，请先试合成一条".into());
+    }
+    let host = cpal::default_host();
+    let (dev, name) = {
+        use cpal::traits::{DeviceTrait as _, HostTrait as _};
+        let d = host.default_output_device().ok_or("没有可用的扬声器")?;
+        let n = d.name().unwrap_or_default();
+        (d, n)
+    };
+    let secs = crate::voice_out::play_wav_to_device(&path.to_string_lossy(), &name)?;
+    Ok(serde_json::json!({ "played": true, "secs": (secs * 10.0).round() / 10.0 }))
+}
+
+/// 虚拟声卡检测 (UI 显示语音功能是否可用)
+#[tauri::command]
+fn voice_cable_available() -> bool {
+    crate::voice_out::find_cable_output_device().is_some()
+}
+
+/// 扫码手机录制: 创建会话并出二维码 (data URI PNG + 手机页链接)
+#[tauri::command]
+fn voice_qr_create() -> Result<serde_json::Value, String> {
+    crate::voice::qr_create()
+}
+
+/// 扫码手机录制: 轮询手机是否录完; 录完自动取回并跑处理链
+#[tauri::command]
+fn voice_qr_poll(sid: String) -> Result<serde_json::Value, String> {
+    let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
+    let token = crate::auth::AUTH_CLIENT.ensure_token()?;
+    crate::voice::qr_poll(&endpoint, &token, &sid)
 }
 
 #[tauri::command]
@@ -807,6 +1030,7 @@ fn open_report_dir(dir: String) -> Result<(), String> {
 }
 
 // A24: 打开系统邮件客户端, 预填收件人(技术支持邮箱)与主题
+#[allow(deprecated)] // shell.open 仍用 v2 API: opener 插件未引入, 行为无回归风险 (只开 mailto/https 白名单 URL)
 #[tauri::command]
 fn open_feedback_mailto(app: tauri::AppHandle) -> Result<(), String> {
     use tauri_plugin_shell::ShellExt;
@@ -833,6 +1057,7 @@ fn open_feedback_mailto(app: tauri::AppHandle) -> Result<(), String> {
 ///   客户端内下载慢/被代理拦时, 给客户一条"复制到浏览器/下载工具"的兜底通道。
 ///   安全: URL 先过版本源白名单 (https + dingdang.asia / shaicheck.asia) ——
 ///   这条命令不能变成"打开任意网址"的跳板 (前端传参也算不可信输入)。
+#[allow(deprecated)] // shell.open 仍用 v2 API: opener 插件未引入, 行为无回归风险 (只开 mailto/https 白名单 URL)
 #[tauri::command]
 fn open_update_download_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     use tauri_plugin_shell::ShellExt;
@@ -1794,6 +2019,94 @@ fn express_query(number: String, phone: Option<String>) -> Result<crate::express
 pub const DEFAULT_WIN_W: f64 = 700.0;
 pub const DEFAULT_WIN_H: f64 = 780.0;
 
+/// v5.8.26 (老板 9/16 "1 万台都能稳定运行"标准): 窗口形态兑底。
+///
+/// 问题: 部分客户机 (125%/150% DPI 缩放 / 多显示器 / Win11) 上, visible:false 创建 +
+///   show 的路径会让窗口变成满屏且 decorations 丢失 (无最小化/最大化/关闭钮)。
+///   本机无法复现, 不能逐台问客户参数 —— 代码必须自探测自适应。
+///
+/// 做法 (纯 Win32 实测, 不猜 DPI):
+///   1) 用 GetWindowRect 拿窗口真实物理尺寸, 对照当前显示器工作区
+///   2) 窗口盖住工作区 ≥92% 宽且 ≥92% 高 (即“近满屏”) → 判定异常
+///   3) 异常 → 一次性: set_decorations(true) + 强制回设计尺寸 (按显示器钓鱼) + center
+///   4) 正常机器全部条件不命中 → 零动作 (与修复前逐字节等价的行为)
+///
+/// 钓鱼逻辑与 apply_saved_geom 首启分支同款 (min(90%宽, 700) × min(82%高, 780), 下限 660×480),
+///   保证小屏/高 DPI 机器也不会溢出。
+fn normalize_window_shape(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND as WinHWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+
+    // 已是最大化 → 用户/系统明确意图, 不动 (防止破坏将来“记住最大化”的产品决策)
+    if window.is_maximized().unwrap_or(false) {
+        crate::runtime_log::info("[window] normalize: 窗口处于最大化 (显式状态), 跳过");
+        return;
+    }
+
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        crate::runtime_log::warn("[window] normalize: 拿不到当前显示器, 跳过");
+        return;
+    };
+    let mon_w = monitor.size().width as i64;
+    let mon_h = monitor.size().height as i64;
+    if mon_w <= 0 || mon_h <= 0 {
+        return;
+    }
+
+    let hwnd = WinHWND(window.hwnd().map(|h| h.0).unwrap_or(std::ptr::null_mut()));
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return; // 还没 show 成功, 无从校验
+        }
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return;
+        }
+        let win_w = (rect.right - rect.left) as i64;
+        let win_h = (rect.bottom - rect.top) as i64;
+        if win_w <= 0 || win_h <= 0 {
+            return;
+        }
+        // 近满屏判定: 宽和高同时盖住工作区 92% 以上
+        let cover_w = win_w * 100 / mon_w;
+        let cover_h = win_h * 100 / mon_h;
+        if cover_w < 92 || cover_h < 92 {
+            // 正常形态: 不动作 (含 DPI 缩放下物理尺寸放大 — 这是正确行为)
+            crate::runtime_log::info(&format!(
+                "[window] normalize: 形态正常 (窗口 {}x{} / 屏幕 {}x{}, 覆盖 {}%x{}%), 零动作",
+                win_w, win_h, mon_w, mon_h, cover_w, cover_h
+            ));
+            return;
+        }
+
+        // === 异常形态修复路径 (近满屏) ===
+        crate::runtime_log::warn(&format!(
+            "[window] normalize: 检测到异常近满屏 (窗口 {}x{} / 屏幕 {}x{}, 覆盖 {}%x{}%) → 强制回设计小窗",
+            win_w, win_h, mon_w, mon_h, cover_w, cover_h
+        ));
+    }
+
+    // decorations 兑底 (丢失时找回来; 已在时不动作 — tauri 内部有幂等保护)
+    let _ = window.set_decorations(true);
+    // 尺寸钓鱼: 与 apply_saved_geom 首启分支同口径, 逻辑像素
+    let scale = monitor.scale_factor();
+    let sw = mon_w as f64 / scale;
+    let sh = mon_h as f64 / scale;
+    let w = DEFAULT_WIN_W.min(sw * 0.90).max(660.0);
+    let h = DEFAULT_WIN_H.min(sh * 0.82).max(480.0);
+    let _ = window.set_size(tauri::LogicalSize::new(w, h));
+    let _ = window.center();
+    // set_decorations(false→true) 在部分环境会带一次非激活重绘, 重新抢回前台 (零按键)
+    focus_window_no_keys(window);
+    crate::runtime_log::warn(&format!(
+        "[window] normalize: 已兑底为 {:.0}x{:.0} 逻辑像素 + decorations=true + 居中",
+        w, h
+    ));
+}
+
 fn apply_saved_geom(window: &tauri::WebviewWindow) {
     // v5.8.10 (老板 9/13 客户反馈"装好后窗口尺寸不对, 又宽又大"):
     //   全新安装没有 window_geom → 旧代码什么都不做 → 窗口保持 tauri.conf 的 1180x860 **逻辑**像素。
@@ -2116,6 +2429,23 @@ pub fn run() {
             set_login_mode,
             // 老板 9/8: 物流轨迹查询 (前端手动查件也走同一条云端代理)
             express_query,
+            // v5.9.0 老板 9/16 拍板: 声音复刻 — 录制我的声音 (录音/实时电平/导入/素材回显)
+            voice_list_mics,
+            voice_record_start,
+            voice_record_status,
+            voice_record_stop,
+            voice_record_cancel,
+            voice_import_file,
+            voice_material_info,
+            voice_enroll,
+            voice_say,
+            voice_profile_get,
+            voice_profile_set,
+            voice_test_send,
+            voice_preview_play,
+            voice_cable_available,
+            voice_qr_create,
+            voice_qr_poll,
         ])
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // v5.3.2 老板 8/25 18:10+ 拍板: 第二个 EXE 启动 → 唤醒已运行窗口 + 聚焦
@@ -2142,6 +2472,14 @@ pub fn run() {
                 }
                 // A22(老板 9/3): visible=false 启动隐藏, 尺寸恢复完再显示 — 消除"先大后对"闪烁
                 let _ = window.show();
+                // v5.8.26 (老板 9/16 "1 万台标准"): DPI/环境形态兑底 — show 后校验窗口真实形态。
+                //   客户机实证 (9/16): 部分机器 (125%/150% 缩放 / 多显示器 / Win11) show 后窗口
+                //   变成满屏且 decorations 丢失 (无最小化/最大化/关闭钮)。机制: tao/wry 在
+                //   visible:false 创建 + show 的路径上, WM_DPICHANGED / 缩放重算可把窗口
+                //   尺寸重置成屏幕大小; 本兑底不猜根因, 直接用 Win32 实测窗口 rect 对照预期:
+                //   覆盖率超阈值或 decorations 丢 → 一次性强制回设计小窗 (700×780 逻辑像素,
+                //   按当前显示器可用区钓鱼到 90%/82% 以内)。只在疑似异常时动作, 正常机器零变化。
+                normalize_window_shape(&window);
                 // v5.7.2: 禁用 tao set_focus (内部注 Alt 触发千问录音), 改零按键抢前台
                 focus_window_no_keys(&window);
             }

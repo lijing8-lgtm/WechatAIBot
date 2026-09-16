@@ -94,6 +94,7 @@ pub fn is_in_whitelist(chat_title: &str) -> bool {
 }
 
 /// 查 AutoReply 名单, 返回 (是否在名单, 对应 persona) — 对标 alpha9 LookupAutoReply
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn lookup_auto_reply(chat_title: &str) -> (bool, String) {
     let w = WHITELIST.read();
     if chat_title.is_empty() {
@@ -111,6 +112,7 @@ pub fn lookup_auto_reply(chat_title: &str) -> (bool, String) {
 }
 
 /// 取第一个匹配的 persona (兼容旧 API)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn get_persona() -> String {
     let w = WHITELIST.read();
     w.auto_reply.first().map(|e| e.persona.clone()).unwrap_or_default()
@@ -183,6 +185,7 @@ pub fn wl_save(path: String, list: Vec<String>) -> Result<(), String> {
 }
 
 /// 写回 v2.5.18 完整格式 (含 persona)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn wl_save_entries(path: String, entries: Vec<AutoReplyEntry>) -> Result<(), String> {
     let cfg = WhitelistConfig { auto_reply: entries };
     let s = serde_json::to_string_pretty(&cfg).map_err(|e| format!("serialize: {}", e))?;

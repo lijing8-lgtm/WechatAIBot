@@ -61,8 +61,10 @@ unsafe impl Sync for SendMeter {}
 ///   "恒定峰值" 是通知音本身的特征, 不是 session 创建初始值, 不能再当噪音过滤。
 ///   恢复 v1 纯边沿检测 (老板确认"之前音频检测是很准确的"那个版本): 单一阈值
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 struct TriggerState {
     stop: Arc<AtomicBool>,
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     weixin_pids: Arc<Mutex<HashSet<u32>>>,
     meter: Arc<Mutex<Option<SendMeter>>>,
     polls: Arc<AtomicI64>,
@@ -316,7 +318,7 @@ fn find_existing_session(
                 Ok(c) => c,
                 Err(_) => continue,
             };
-            let pid = match unsafe { ctl2.GetProcessId() } {
+            let pid = match ctl2.GetProcessId() {
                 Ok(p) => p,
                 Err(_) => continue,
             };

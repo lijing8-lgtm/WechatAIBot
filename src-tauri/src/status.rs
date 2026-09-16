@@ -152,16 +152,19 @@ impl StatusBus {
     }
 
     /// 拿历史 (前端 dashboard 信息流展示用)
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
     pub fn history_snapshot(&self) -> Vec<BotStatusEvent> {
         self.history.lock().unwrap().iter().cloned().collect()
     }
 
     /// 清空历史 (测试用)
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
     pub fn clear_history(&self) {
         self.history.lock().unwrap().clear();
     }
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

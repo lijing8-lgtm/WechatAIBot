@@ -26,7 +26,9 @@ CREATE INDEX IF NOT EXISTS idx_history_user_msg ON history(user_msg);
 
 /// 历史条目
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub struct HistoryItem {
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     pub id: i64,
     pub user_msg: String,
     pub bot_reply: String,
@@ -537,6 +539,7 @@ impl HistoryStore {
     }
 
     /// 取最近 N 条 (无关键词场景)
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
         self.search_similar("", top_k)
     }

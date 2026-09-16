@@ -10,14 +10,17 @@
 
 /// 标记 trigger 模式 (跟老板拍板选项一一对应)
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub enum TriggerMode {
     /// Rust 当前主路径 - 事件驱动峰值 (event_source)
     MessagePeak,
     /// 旧版 alpha9 主路径 - FileSystemWatcher 监听 incremental.material mtime (暂未实现, Phase 1 占位)
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     FileSystemWatcher,
 }
 
 /// 当前模式: 事件驱动 (老板 8/25 02:35+ 拍板)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub const MODE: TriggerMode = TriggerMode::MessagePeak;
 
 #[cfg(test)]

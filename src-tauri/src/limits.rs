@@ -65,6 +65,25 @@ pub fn express_feature_enabled() -> bool {
     plan_allows_express(&crate::auth::account_plan_cached())
 }
 
+/// 声音复刻/语音回复是否开放 (老板 9/16 拍板: 与快递同档, **专业版 / 无限版专属**)。
+/// 判档口径与 plan_allows_express 完全一致, 独立成函数是为了将来单独调档不牵连快递。
+pub fn plan_allows_voice(plan: &str) -> bool {
+    plan_allows_express(plan)
+}
+
+pub fn voice_feature_enabled() -> bool {
+    plan_allows_voice(&crate::auth::account_plan_cached())
+}
+
+/// 真实 LLM 回复成功且**以语音发出** → 额外补记 (1语音=3文字: 主链路已记 1, 这里补差额)。
+///   老板 9/16 拍板口径; 语音发送失败降级文字时不调本函数, 只算 1。
+pub fn note_llm_reply_weighted(weight: u32) {
+    let extra = weight.saturating_sub(1);
+    crate::stats::record_llm_reply_weighted(extra);
+    PENDING_MONTH.fetch_add(extra, Ordering::Relaxed);
+    PENDING_WEEK.fetch_add(extra, Ordering::Relaxed);
+}
+
 fn caps() -> (u32, u32, Option<u32>, u64, u32) {
     // (月池, 周释放, 日防刷?, 学习字数, 学习图片)
     match tier() {
@@ -269,6 +288,7 @@ fn refresh_cloud_snap() {
 }
 
 /// 前端云端卡片调用: 取快照原文, 由前端根据字段有无自行渲染
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn cloud_snap() -> Option<serde_json::Value> {
     CLOUD_SNAP.read().clone()
 }
@@ -457,6 +477,7 @@ pub fn reply_blocked() -> Option<&'static str> {
 }
 
 /// 80% 预警 (每周期一次; 展示方调用 ack 后本周期不再出现)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn reply_warn() -> bool {
     roll_if_needed();
     let (month_cap, week_cap, daily, _lc, _li) = caps();
@@ -485,6 +506,7 @@ pub fn ack(kind: &str) {
     });
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn block_ack_done() -> bool {
     QUOTA.read().block_ack
 }
@@ -684,7 +706,7 @@ fn apply_cloud_overlay(j: &mut serde_json::Value, snap: Option<&serde_json::Valu
         return;
     };
     let map = j.as_object_mut().expect("json!() always returns Object");
-    let mut overlay = |m: &mut serde_json::Map<String, serde_json::Value>, k: &str, cloud: &str| {
+    let overlay = |m: &mut serde_json::Map<String, serde_json::Value>, k: &str, cloud: &str| {
         if let Some(v) = snap.get(cloud).and_then(|x| x.as_i64()) {
             m.insert(k.to_string(), serde_json::json!(v.max(0)));
         }
@@ -761,6 +783,7 @@ pub fn cloud_quota_fetch_impl() -> Result<serde_json::Value, String> {
 #[cfg(test)]
 mod tests {
     use super::plan_allows_express;
+    use super::plan_allows_voice;
 
     /// 老板 9/8 拍板: 快递查询是专业版 / 无限版专属
     #[test]
@@ -772,6 +795,17 @@ mod tests {
         // 拒绝
         for p in ["std", "std_monthly", "std_yearly", "trial", "monthly", "yearly", ""] {
             assert!(!plan_allows_express(p), "标准/体验版应拒绝: {p}");
+        }
+    }
+
+    /// 老板 9/16 拍板: 声音复刻/语音回复与快递同档 (专业/无限专属)
+    #[test]
+    fn voice_gate_pro_and_unl_only() {
+        for p in ["pro", "pro_monthly", "PRO", "unl", "unl_yearly", "UNL"] {
+            assert!(plan_allows_voice(p), "专业/无限版应放行: {p}");
+        }
+        for p in ["std", "std_monthly", "trial", "monthly", ""] {
+            assert!(!plan_allows_voice(p), "标准/体验版应拒绝: {p}");
         }
     }
 

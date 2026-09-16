@@ -154,6 +154,7 @@ pub fn record_reply(latency_ms: u64) {
     snap.today.reply_count_for_avg += 1;
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn record_dedup_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.dedup_skips += 1; }
 pub fn record_kb_hit() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.kb_hits += 1; }
 
@@ -192,6 +193,17 @@ pub fn record_llm_reply() {
     ensure_today_fresh();
     let mut s = SNAPSHOT.write();
     s.today.llm_replies += 1;
+}
+
+/// 语音回复加权记账 (1语音=3文字, 老板 9/16 拍板): 主链路 record_llm_reply 记 1 后,
+///   语音发送成功再由 limits::note_llm_reply_weighted 补差额。语音降级文字不补。
+pub fn record_llm_reply_weighted(extra: u32) {
+    if extra == 0 {
+        return;
+    }
+    ensure_today_fresh();
+    let mut s = SNAPSHOT.write();
+    s.today.llm_replies += extra;
 }
 
 pub fn today_llm_replies() -> u32 {

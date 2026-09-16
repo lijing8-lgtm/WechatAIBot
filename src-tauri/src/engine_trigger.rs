@@ -3,7 +3,6 @@
 use libloading::{Library, Symbol};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicI64, AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -24,6 +23,7 @@ type EngineStartPids = unsafe extern "C" fn(*const i32, i32) -> i32;
 type EngineStop = unsafe extern "C" fn();
 type EngineIsRunning = unsafe extern "C" fn() -> i32;
 type EngineSetPeakCallback = unsafe extern "C" fn(Option<unsafe extern "C" fn(f32, i32)>);
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 type EngineGetLastPeak = unsafe extern "C" fn() -> f32;
 type EngineGetVersion = unsafe extern "C" fn() -> *const i8;
 

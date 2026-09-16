@@ -1,0 +1,222 @@
+//! 语音发送链 (v5.9.0) — AI 文字回复 → TTS 音频 → 微信语音消息
+//!
+//! 9/16 PoC 全链实测通过 (D:\build_tmp\wx-voice-send.ps1, 文件传输助手 9 秒语音,
+//! 微信自带"转文字"与喂入文本逐字一致)。本模块把同一条时序移植进 Rust:
+//!   点输入框(拿焦点) → 右Alt按下(微信开始录音) → TTS 定向播进虚拟声卡 →
+//!   右Alt松开(微信自动发送) → 补一次 KEYUP(防粘键)。
+//!
+//! 三条纪律 (9/16 老板明令 + 既有发送链纪律):
+//!   1. **绝不切系统默认音频设备**。TTS 走 cpal 定向播进 CABLE Input (VB-Cable 的播放侧),
+//!      微信从 CABLE Output (录音侧) 拿声音 —— 全程零默认设备切换, 老板电脑照常有声。
+//!   2. 复用文字发送链同款安全闸: 必须微信前台 + ForegroundScope 作用域, 宁可不发不乱点。
+//!   3. 右Alt 无论成败**必须补 KEYUP** (v5.8.13 修饰键残留教训; 千问录音事故就是右Alt)。
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, VIRTUAL_KEY,
+};
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+const VK_RMENU: u16 = 0xA5;
+const KEYEVENTF_EXTENDEDKEY: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0x0001);
+const KEYUP_FLAG: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0x0002);
+
+// 时序常量: 全部来自 9/16 实测通过的 PoC 参数, 未实测前不许改
+const CLICK_SETTLE_MS: u64 = 450; // 点完输入框等焦点稳 (PoC: 120+40+点击+450)
+const ALT_DOWN_LEAD_MS: u64 = 600; // 右Alt按下后等微信真正进入录音态
+const ALT_TAIL_MS: u64 = 1200; // 播完再按住一会儿, 防尾字被截
+const ALT_RELEASE_SETTLE_MS: u64 = 700; // 松开后等微信走发送流程
+
+// ==================== 定向播放 ====================
+/// 找虚拟声卡的**播放侧**设备名 (CABLE In / VB-Audio)。找不到 = 客户机没装 VB-Cable,
+/// 上层据此把语音开关降级并弹引导卡, 绝不 fallback 到默认设备出声 (那会让 AI 的话外放)。
+pub fn find_cable_output_device() -> Option<String> {
+    let host = cpal::default_host();
+    let mut fallback_spdif = None;
+    if let Ok(devs) = host.output_devices() {
+        for d in devs {
+            let name = d.name().unwrap_or_default();
+            let lower = name.to_lowercase();
+            if lower.contains("cable") || lower.contains("vb-audio") {
+                return Some(name);
+            }
+            // 有些驱动把虚拟口叫 "SPDIF"/"Virtual Out", 备而不用 (第一优先仍是 CABLE)
+            if fallback_spdif.is_none() && (lower.contains("virtual") || lower.contains("speaker virtual")) {
+                fallback_spdif = Some(name);
+            }
+        }
+    }
+    fallback_spdif
+}
+
+struct PlayerState {
+    queue: Mutex<VecDeque<f32>>,
+    consumed: AtomicUsize,
+    total: AtomicUsize,
+}
+
+/// 把 wav 定向播进指定设备 (不改系统默认), 阻塞到播完, 返回实际播放秒数。
+/// 自己重采样到设备原生采样率 —— 不赌 cpal/WASAPI 的协商行为, 播放速度永远正确。
+pub fn play_wav_to_device(wav_path: &str, device_name: &str) -> Result<f64, String> {
+    let (samples, sr) = crate::voice::read_wav_mono(wav_path)?;
+    if samples.is_empty() {
+        return Err("音频是空的".into());
+    }
+
+    let host = cpal::default_host();
+    let mut device = None;
+    if let Ok(devs) = host.output_devices() {
+        for d in devs {
+            if d.name().map(|n| n == device_name).unwrap_or(false) {
+                device = Some(d);
+                break;
+            }
+        }
+    }
+    let device = device.ok_or_else(|| format!("播放设备不在了: {device_name}"))?;
+    let cfg = device
+        .default_output_config()
+        .map_err(|e| format!("播放设备不可用: {e}"))?;
+    let dev_rate = cfg.sample_rate().0;
+    let dev_ch = cfg.channels() as usize;
+    let play: Vec<f32> = crate::voice::resample(&samples, sr, dev_rate);
+
+    let st = Arc::new(PlayerState {
+        queue: Mutex::new(play.iter().copied().collect()),
+        consumed: AtomicUsize::new(0),
+        total: AtomicUsize::new(play.len()),
+    });
+    let st2 = st.clone();
+    let stream = device
+        .build_output_stream(
+            &cfg.clone().into(),
+            move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                let mut q = st2.queue.lock();
+                for frame in out.chunks_mut(dev_ch) {
+                    let v = q.pop_front().unwrap_or(0.0);
+                    st2.consumed.fetch_add(1, Ordering::Relaxed);
+                    for c in frame.iter_mut() {
+                        *c = v;
+                    }
+                }
+            },
+            |e| crate::runtime_log::warn(&format!("[voice-out] 播放流错误: {e}")),
+            None,
+        )
+        .map_err(|e| format!("建播放流失败: {e}"))?;
+    stream.play().map_err(|e| format!("启动播放失败: {e}"))?;
+
+    let total = st.total.load(Ordering::Relaxed);
+    let t0 = std::time::Instant::now();
+    // 超时 = 音频时长 + 10s 兜底 (防队列卡死永久占用发送线程)
+    let budget = Duration::from_secs((total as u64 / dev_rate as u64) + 10);
+    loop {
+        let c = st.consumed.load(Ordering::Relaxed);
+        if c >= total {
+            break;
+        }
+        if t0.elapsed() > budget {
+            crate::runtime_log::warn("[voice-out] 播放超时兜底中断");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(stream);
+    let secs = total as f64 / dev_rate as f64;
+    Ok(secs)
+}
+
+// ==================== 右Alt 时序 (PoC 1:1) ====================
+fn ralt_event(down: bool) -> INPUT {
+    let mut i = INPUT::default();
+    i.r#type = INPUT_KEYBOARD;
+    i.Anonymous.ki = KEYBDINPUT {
+        wVk: VIRTUAL_KEY(VK_RMENU),
+        dwFlags: if down {
+            KEYEVENTF_EXTENDEDKEY
+        } else {
+            KEYEVENTF_EXTENDEDKEY | KEYUP_FLAG
+        },
+        ..Default::default()
+    };
+    i
+}
+
+fn ralt(down: bool) -> Result<(), String> {
+    let mut ev = [ralt_event(down)];
+    let n = unsafe { SendInput(&mut ev, std::mem::size_of::<INPUT>() as i32) };
+    if n != 1 {
+        return Err("SendInput 注入右Alt失败 (桌面不可用?)".into());
+    }
+    Ok(())
+}
+
+/// 完整语音发送: 前置条件由调用方保证 (微信前台 + 素材已合成)。
+/// 任何一步失败都会补 KEYUP 再返回 Err —— 绝不让右Alt粘住 (千问录音事故教训)。
+pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str) -> Result<f64, String> {
+    // 前台双保险: 调用方已 arm ForegroundScope, 这里再核一次 (PoC 同款)
+    if unsafe { GetForegroundWindow() } != hwnd {
+        return Err("微信不在前台, 中止语音发送".into());
+    }
+    // v5.38.9 同款纪律: 从点击这一刻起登记"只能进 hwnd"作用域 (防中途切窗后注入串窗)
+    let _fg = crate::input::ForegroundScope::arm(hwnd);
+    let rect = unsafe {
+        let mut r = std::mem::zeroed();
+        let ok = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r);
+        if !ok.is_ok() {
+            return Err("取微信窗口尺寸失败".into());
+        }
+        r
+    };
+    let input_x = rect.right - 100;
+    let input_y = rect.bottom - 100;
+
+    // 1) 点输入框拿焦点 (与文字发送链同款坐标纪律: 右下角偏移 100,100)
+    crate::input::click_at(input_x, input_y)?;
+    std::thread::sleep(Duration::from_millis(CLICK_SETTLE_MS));
+
+    // 2) 右Alt按下 → 微信开始录音
+    ralt(true)?;
+    std::thread::sleep(Duration::from_millis(ALT_DOWN_LEAD_MS));
+
+    // 3) 定向播放 (任何失败都要先补 KEYUP)
+    let played = match play_wav_to_device(wav_path, &find_cable_output_device().ok_or("未检测到虚拟声卡 (VB-Cable), 请先安装")?) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = ralt(false);
+            let _ = ralt(false); // 双保险
+            return Err(e);
+        }
+    };
+    std::thread::sleep(Duration::from_millis(ALT_TAIL_MS));
+
+    // 4) 松开前核前台: 录制中途用户切窗的话, 微信已自行取消录音 —— 此时绝不能报成功,
+    //    必须返回 Err 让上层降级文字 (保 100% 必回; 真机踩过: 误报成功 = 这条回复凭空丢)。
+    //    无论走哪条路都先补 KEYUP, 防粘键。
+    let fg_ok = unsafe { GetForegroundWindow() } == hwnd;
+    ralt(false)?;
+    std::thread::sleep(Duration::from_millis(ALT_RELEASE_SETTLE_MS));
+    let _ = ralt(false);
+    if !fg_ok {
+        return Err("录制中途微信失去前台 (用户切窗), 语音未发出".into());
+    }
+    crate::runtime_log::info(&format!("[voice-out] 语音已发送: {played:.1}s"));
+    Ok(played)
+}
+
+/// 回复链入口: 判定资格 → 合成 → 发送。返回 Err 时调用方**必须降级发文字** (永不丢单)。
+pub fn try_send_voice_reply(hwnd: windows::Win32::Foundation::HWND, text: &str) -> Result<f64, String> {
+    if !crate::voice::voice_reply_eligible(text) {
+        return Err("voice_not_eligible".into());
+    }
+    let synth = crate::voice::synthesize(text)?;
+    let path = synth["path"].as_str().ok_or("synth 返回缺 path")?;
+    send_voice_message(hwnd, path)
+}

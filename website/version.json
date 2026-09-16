@@ -1,7 +1,7 @@
 {
-    "version": "5.8.24",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.24-setup.zip",
-    "sha256": "d052e19436f8812ff100a58770c03cba9a3be45106f7ee7eb640f7c5220c0b96",
-    "changelog": "v5.8.24 更新：修复了在部分电脑上安装后无法启动的问题（运行库组件随安装包携带，不再要求电脑预装）；并修复全新安装时个别组件未正确写入的问题",
+    "version": "5.8.26",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.26-setup.zip",
+    "sha256": "69dfff387af836ebcc732a24a399996ea6e40960250d364843d320ca55c427c0",
+    "changelog": "v5.8.26 更新：优化各类屏幕显示比例下的界面与操作适配（高分屏/系统放大显示下窗口更整齐，不再出现超出屏幕或按钮点不到）；任务栏图标与语音按钮识别更准",
     "mandatory": false
 }

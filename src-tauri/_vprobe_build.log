@@ -1,0 +1,28 @@
+   Compiling wechat-ai-bot v5.8.26 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+warning: unused variable: `sr`
+   --> src\lib.rs:134:19
+    |
+134 |     let (samples, sr) = crate::voice::material_bytes_preview_samples()?;
+    |                   ^^ help: if this is intentional, prefix it with an underscore: `_sr`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `started` is never read
+  --> src\voice.rs:80:5
+   |
+73 | struct RecSession {
+   |        ---------- field in this struct
+...
+80 |     started: Instant,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `material_bytes` is never used
+   --> src\voice.rs:809:8
+    |
+809 | pub fn material_bytes() -> Result<(Vec<u8>, String), String> {
+    |        ^^^^^^^^^^^^^^
+
+warning: `wechat-ai-bot` (lib) generated 3 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 6m 45s

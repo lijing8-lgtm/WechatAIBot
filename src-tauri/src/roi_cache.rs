@@ -12,7 +12,7 @@
 //   - 距离上次 v11 Detect 超过 30 分钟 (兜底)
 
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::GrayImage;
 
@@ -74,6 +74,7 @@ impl RoiCache {
     }
 
     /// 强制失效 (校准后重新检测, 或窗口大改)
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
     pub fn invalidate(&self) {
         if let Ok(mut g) = self.lock.lock() {
             *g = None;

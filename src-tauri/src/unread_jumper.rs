@@ -299,7 +299,7 @@ fn save_debug_badge(
 
 /// v5.8.0: 灰度 ROI → RGB (三通道同值)。生产判据的灰度分支与单测 fixture 走同一条代码路径
 ///   (fixture 就是真机窗口的灰度 ROI), 保证真机实测数字 (0.9998 / 0.6661) 可迁移。
-fn gray_as_rgb(gray: &[u8], w: i32, h: i32, rx: i32, ry: i32, rw: i32, rh: i32) -> RgbImage {
+fn gray_as_rgb(gray: &[u8], w: i32, _h: i32, rx: i32, ry: i32, rw: i32, rh: i32) -> RgbImage {
     let mut buf = Vec::with_capacity((rw * rh * 3) as usize);
     for yy in ry..(ry + rh) {
         for xx in rx..(rx + rw) {

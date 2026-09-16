@@ -132,9 +132,7 @@ pub fn detect_peer_image_bubble(
             stack.clear();
             stack.push((x0, y0));
             let (mut x_min, mut y_min, mut x_max, mut y_max) = (x0, y0, x0, y0);
-            let mut count = 0i32;
             while let Some((cx, cy)) = stack.pop() {
-                count += 1;
                 if cx < x_min { x_min = cx; }
                 if cx > x_max { x_max = cx; }
                 if cy < y_min { y_min = cy; }

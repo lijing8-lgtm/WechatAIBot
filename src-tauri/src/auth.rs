@@ -266,6 +266,7 @@ fn ensure_auth_object_mut(v: &mut Value) -> std::io::Result<&mut serde_json::Map
 // wechatbot-auth 响应
 // ========================================================================
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 struct LoginResp {
     code: i32,
     #[serde(default)]
@@ -273,13 +274,16 @@ struct LoginResp {
     #[serde(default)]
     token: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     user: Option<LoginUser>,
     #[serde(default)]
     account: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 struct LoginUser {
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     id: i64,
     #[serde(default)]
     phone: Option<String>,
@@ -531,7 +535,7 @@ impl AuthClient {
     ///   应让 ensure_token() 直接用缓存 JWT 去 verify (后端 401 再走前端登录)。
     pub fn account_info(&self) -> Result<Value, String> {
         self.ensure_config_loaded();
-        let (auth_url, has_any_creds) = {
+        let (auth_url, _has_any_creds) = {
             let cfg_lock = self.config.lock();
             let cfg = cfg_lock.as_ref().ok_or("auth config missing")?;
             // 判定标准: phone + JWT 至少有一个能用来 verify
@@ -942,6 +946,7 @@ pub fn save_credentials(phone: &str, password: Option<&str>) -> Result<(), Strin
     Ok(())
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn write_field_to_config_int(field: &str, value: i64) -> std::io::Result<()> {
     let path = crate::screenshot::data_path("config.json");
     // v5.7.7: config.json 可能不存在(移出安装包资源+全新安装) → 缺失/损坏时以空对象起步,

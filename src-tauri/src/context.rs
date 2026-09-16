@@ -47,7 +47,8 @@ fn chat_id_to_filename(chat_id: &str) -> String {
     format!("{:x}.json", h.finalize())
 }
 
-fn chat_id_from_filename(name: &str) -> Option<String> {
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
+fn chat_id_from_filename(_name: &str) -> Option<String> {
     // 文件名 → 原 chat_id 需要反向, 但我们直接用 filename 当 key 即可
     // (启动加载时 filename 跟原 chat_id 没关系, 内容里也没有原 ID)
     // → 我们改成在文件里存 {chat_id, messages}
@@ -131,6 +132,7 @@ impl ContextStore {
         s.chats.get(chat_id).map(|q| q.iter().cloned().collect()).unwrap_or_default()
     }
 
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
     pub fn clear(&self, chat_id: &str) {
         let mut s = self.state.lock();
         s.chats.remove(chat_id);
@@ -140,6 +142,7 @@ impl ContextStore {
         }
     }
 
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     pub fn list_chats(&self) -> Vec<String> {
         let s = self.state.lock();
         s.chats.keys().cloned().collect()

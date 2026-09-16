@@ -1,0 +1,7 @@
+    Checking wechat-ai-bot v5.8.26 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+src\lib.rs:134:19: warning: unused variable: `sr`: help: if this is intentional, prefix it with an underscore: `_sr`
+src\lib.rs:442:10: warning: unused variable: `dev`: help: if this is intentional, prefix it with an underscore: `_dev`
+src\voice.rs:80:5: warning: field `started` is never read
+src\voice.rs:920:8: warning: function `material_bytes` is never used
+warning: `wechat-ai-bot` (lib) generated 4 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 2 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.64s

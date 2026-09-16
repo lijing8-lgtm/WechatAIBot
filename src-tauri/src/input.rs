@@ -7,11 +7,9 @@
 // 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR"):
 //   加 send_down + set_cursor_pos + right_click_at (老 .NET alpha22 ConvertVoiceToText 模式)
 //   走 mouse_event 真实鼠标 (老板 8/14 16:41+ 拍"必须真实键盘动作", 鼠标也算真实动作)
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::{GlobalFree, HWND, HGLOBAL, HANDLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_RETURN, VK_V, VIRTUAL_KEY,
+    SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_RETURN, VK_V, VIRTUAL_KEY,
 };
 // v5.38.5 (老板 9/9 拍板 P1-3 键鼠闸门): GetLastInputInfo = 系统距最后一次真实键鼠输入的毫秒数
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -30,11 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::Win32::System::DataExchange::{OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 // v5.38.3 (老板 9/9 12:30+ 拍板: 图片走 CF_BITMAP + 文件走 CF_HDROP + OpenClipboard 用真实 hwnd): GDI 图像构造
-use windows::Win32::Graphics::Gdi::{
-    BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject,
-};
 // 解码图片 → BGRA (image crate v0.25)
-use image::{ImageReader, ImageFormat, ColorType};
 
 /// v5.4.4 (老板 8/29 15:30+ 最优方案): 点击坐标屏幕边界校验 — 兜底防线, 保证永不乱点
 /// 微信最小化时 GetWindowRect 返回 (-32000,-32000), 派生坐标出屏; 系统会 clamp 到屏幕边缘
@@ -88,6 +82,7 @@ fn ensure_on_screen(x: i32, y: i32) -> (i32, i32) {
 
 // 1) 文本 → 剪贴板 (CF_UNICODETEXT)
 // v5.38.3 (老板 9/9 拍板): 加 hwnd 参数, OpenClipboard 用真实微信 hwnd, 防止其他 app 抢剪贴板
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub fn set_clipboard_text(text: &str, hwnd: HWND) -> Result<(), String> {
     crate::runtime_log::info(&format!("[input] set_clipboard_text 长度={}", text.len()));
     unsafe {
@@ -420,6 +415,7 @@ pub fn clear_input_box() -> Result<(), String> {
 
 // 一站式: 写剪贴板 + Ctrl+V + Enter
 // v5.38.3 (老板 9/9 拍板): 加 hwnd 参数, OpenClipboard 用真实 hwnd
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
     // v5.8.1: 发送阶段时间戳 (WARN 级, release 可见) — 9/12 10:51 ZCode 卡死与发送序列时间重合,
     //   留痕后下次卡死可精确判定落在"剪贴板写入 / Ctrl+V / 回车"哪一段 (取证器日志里直接对上)
@@ -543,6 +539,7 @@ pub fn set_clipboard_files(paths: &[&str], hwnd: HWND) -> Result<(), String> {
 /// v5.38.7 (老板 9/10 拍 B 方案): **删除** — CF_BITMAP 是设备相关位图, 跨进程粘贴偏色/被微信拒。
 ///   改走 OLE 拖拽 (ole_dragdrop::DragSource::new_image 直接给 CF_DIB, DoDragDrop 不抢剪贴板锁)
 #[deprecated(note = "v5.38.7 改走 OLE 拖拽; 调用方用 ole_dragdrop::DragSource::new_image + drag_drop_to_wechat")]
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
     Err("v5.38.7 已废弃: 图片发送改走 OLE 拖拽 (CF_DIB + DoDragDrop)".into())
 }
@@ -878,7 +875,9 @@ pub fn right_click_at(x: i32, y: i32) -> Result<(), String> {
 // 老板 8/14 16:41+ 拍板: mouse_event 物理移动 + 真 click (跨 DPI 缩放稳定)
 const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
 const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 const MOUSEEVENTF_MOVE: u32 = 0x0001;
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 // v5.4.4: SM_CXSCREEN/SM_CYSCREEN 改用 windows crate 导入 (原本地 const 与 import 冲突, 已删)
 
@@ -1023,6 +1022,9 @@ pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    // cargo fix 在非 cfg(test) 视角下看不到本模块用法, 曾把这两处类型误从文件顶层删 import (9/16 修回)
+    use image::ImageReader;
+    use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 
     fn fixture(name: &str) -> PathBuf {
         // 仓库根 test_assets/ (test-only)

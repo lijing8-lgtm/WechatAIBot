@@ -7,11 +7,11 @@
 //   - 抽 process_once() 供 事件触发 + 立即回复 复用
 //   - 全流程状态 emit (等待/识别/思考/回复/跳过/失败) 到前端
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
 
 use crate::status::{BotStage, STATUS};
 
 // 加载声波图标模板 (从 data/templates/wechat_voice_icon.png, 30x34 PNG, 679 字节)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn load_voice_icon_template() -> Option<image::GrayImage> {
     let path = crate::screenshot::data_path("templates/wechat_voice_icon.png");
     if !path.exists() {

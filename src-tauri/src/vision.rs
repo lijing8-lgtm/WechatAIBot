@@ -29,6 +29,7 @@ fn endpoint_base() -> Result<String, String> {
         .ok_or_else(|| "config.json ai.endpoint missing (config.json 没 ai 节)".to_string())
 }
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn http_client() -> Result<reqwest::blocking::Client, String> {
     http_client_timeout(30)
 }

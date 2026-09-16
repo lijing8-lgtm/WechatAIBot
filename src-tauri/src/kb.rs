@@ -334,6 +334,7 @@ pub fn kb_stale_ack_all() -> usize {
 // ====== F4: KB 冲突检测 (零 LLM 成本, 纯向量) ======
 
 const KB_CONFLICT_FILE: &str = "kb_conflicts.json";
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 const KB_CONFLICT_SIM_MIN: f64 = 0.85; // cosine 0~1 口径, Top1 ≥ 0.85 视为同题
 
 /// 冲突文件读写锁 (串行化 load-modify-write)
@@ -341,6 +342,7 @@ static CONFLICT_LOCK: once_cell::sync::Lazy<parking_lot::Mutex<()>> =
     once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(()));
 
 /// 答案归一化: 去空白/标点 (含全角→半角后过滤)/大小写, 用于"新旧答案是否真不同"
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn normalize_answer(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -373,6 +375,7 @@ fn save_conflicts(list: &[serde_json::Value]) -> Result<(), String> {
 }
 
 /// 定位 Top1 旧条目所在 store (仅 general / auto 参与冲突解决; packs 只读不参与)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn find_entry_store(q: &str) -> Option<&'static str> {
     if KB_GENERAL.read().entries.iter().any(|e| e.q == q) {
         return Some("general");

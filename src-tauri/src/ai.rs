@@ -194,6 +194,7 @@ impl PersonaStore {
     pub fn get_active(&self) -> Option<&PersonaPreset> {
         self.presets.iter().find(|p| p.id == self.active)
     }
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     pub fn get_by_id(&self, id: &str) -> Option<&PersonaPreset> {
         self.presets.iter().find(|p| p.id == id)
     }
@@ -900,7 +901,7 @@ pub fn parse_llm_kb_reply(reply: &str, fallback_text: &str) -> Result<crate::kb:
     let parsed: Result<crate::kb::KbEntry, _> = serde_json::from_str(&cleaned);
     let mut entry = match parsed {
         Ok(e) => e,
-        Err(e) => {
+        Err(_e) => {
             // 失败: 用原文前 30/200 字作为 q/a
             let q: String = fallback_text.chars().take(30).collect();
             let a: String = fallback_text.chars().take(200).collect();
@@ -1361,8 +1362,9 @@ fn local_time_block_at(now: chrono::DateTime<chrono::Local>) -> String {
 mod phase2_tests {
     use super::*;
     use crate::kb_context_builder::{KbContext, KbMode};
-    use crate::kb_matcher::{KbEntry, KbMatchReason, KbMatchResult};
+    use crate::kb_matcher::KbEntry;
 
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     fn entry(id: i64, q: &str, a: &str, kw: &str) -> KbEntry {
         KbEntry {
             id,

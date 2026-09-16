@@ -9,9 +9,8 @@
 //
 // 全模块无 panic: 网络/IO 错误一律吞错返空
 use parking_lot::RwLock;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -274,6 +273,7 @@ pub fn upsert(source_ref: &str, q: &str, a: &str) {
 }
 
 /// 删除 KB 条目向量 (删除时调用)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn remove(source_ref: &str) {
     if let Some(conn) = open_conn() {
         let _ = conn.execute(

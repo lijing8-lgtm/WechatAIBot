@@ -1,6 +1,6 @@
 [package]
 name = "wechat-ai-bot"
-version = "5.8.24"
+version = "5.9.0"
 description = "Wechat AI Bot - 24h Rust + Tauri 2.0 + Svelte 5"
 authors = ["Mavis"]
 edition = "2021"
@@ -47,6 +47,12 @@ zip = { version = "0.6", default-features = false, features = ["deflate"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 # Phase 2: ISO 8601 时间戳 (对标 alpha9 DateTime.utcNow.ToString("o"))
 chrono = "0.4"
+# v5.9.0 老板 9/16 拍板: 声音复刻录音采集 — 直接走 WASAPI 拉 PCM, 边采边算实时电平。
+#   选 cpal 而非 ffmpeg: 零外部依赖 (客户机不用装东西)、体积小、Rust 侧拿得到原始样点做处理链。
+#   注意: 只用于**录音**(输入设备); 播放 TTS 走定向设备, 绝不切系统默认设备。
+cpal = "0.15"
+# v5.9.0 扫码手机录制: 本地渲染二维码 PNG (纯 Rust, 配 image 编码)
+qrcode = { version = "0.14", default-features = false }
 
 [profile.release]
 opt-level = 3

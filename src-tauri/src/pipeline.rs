@@ -7,6 +7,7 @@ use imageproc::template_matching::{match_template, MatchTemplateMethod};
 use imageproc::filter::gaussian_blur_f32;
 use image::{GrayImage, GenericImageView, imageops::FilterType, RgbImage};
 
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn find_voice_icon(template: &GrayImage, full_img: &GrayImage) -> Option<(i32, i32)> {
     if template.width() > full_img.width() || template.height() > full_img.height() {
         return None;
@@ -65,6 +66,7 @@ pub fn find_voice_icon_inverted_y(
     let blur_sigma = 1.0_f32;
     // J — 聚类半径 (5 px 内算同一 cluster)
     const CLUSTER_EPS_PX: i32 = 5;
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     const MIN_SAMPLES: usize = 2; // 1 个点算 noise
     // thresholds
     const MATCH_THRESHOLD: f32 = 0.85;
@@ -114,7 +116,7 @@ pub fn find_voice_icon_inverted_y(
     // J — DBSCAN-like 简易聚类 (5 px 半径合并, single-point 算 noise)
     let mut clusters: Vec<Vec<(f32, u32, u32)>> = Vec::new();
     for &pt in candidates.iter() {
-        let (v, x, y) = pt;
+        let (_v, x, y) = pt;
         let mut placed = false;
         for cluster in clusters.iter_mut() {
             let (_, cx, cy) = cluster[0];
@@ -221,6 +223,7 @@ pub fn find_voice_icon_color(
     // 为什么分块: 一整块 600px 高全扫 = 572,000 个位置 x 15x21x3 = 5.4 亿次乘加 → 上百秒。
     //   分块后每块只 36px 高, 且命中即停 → 通常第一块就返回 → 几十毫秒。
     const MATCH_THRESHOLD: f32 = 0.9;
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     const BLOCK_H: u32 = 36;        // 每块高度 (一行气泡高度)
     // 8/30 01:20 老板实测 "发了语音没识别": 216px 偏窄, 消息少时气泡在上方会漏
     //   → 放宽到 420px (约 11 块)。命中即停, 通常前 1-3 块就返回, 不影响常规耗时。
@@ -230,6 +233,7 @@ pub fn find_voice_icon_color(
     //   未命中时少扫 5 块 → 减约 40% 时间
     //   风险: 极端多消息 (>= 8 条) 时最旧语音消息会漏, 但那是"翻老账"场景
     //   老板视角 16:14 接受这个折衷
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     const MAX_SCAN_UP: u32 = 280;
 
     // 0) cap.bgr → RgbImage (整图)

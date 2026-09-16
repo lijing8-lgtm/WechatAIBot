@@ -1,0 +1,2 @@
+del "D:\Documents\WindowsPowerShell\Modules\AudioDeviceCmdlets\AudioDeviceCmdlets.dll"
+copy "D:\git\Repos\AudioDeviceCmdlets\SOURCE\bin\Release\AudioDeviceCmdlets.dll" "D:\Documents\WindowsPowerShell\Modules\AudioDeviceCmdlets\AudioDeviceCmdlets.dll"

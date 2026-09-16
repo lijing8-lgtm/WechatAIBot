@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>录制我的声音 · 微客AI助手</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f4f6f9; color: #1e232d; padding: 20px; max-width: 480px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 8px 0 4px; }
+  .sub { font-size: 13px; color: #5a6473; line-height: 1.6; margin-bottom: 14px; }
+  .card { background: #fff; border-radius: 14px; padding: 18px; box-shadow: 0 2px 10px rgba(20,30,50,.06); margin-bottom: 14px; }
+  .script { font-size: 15px; line-height: 1.9; background: #f7f9fc; border-radius: 10px; padding: 14px; }
+  #btn { width: 100%; padding: 16px; font-size: 17px; font-weight: 700; color: #fff; background: #07c160; border: none; border-radius: 12px; }
+  #btn.rec { background: #d64545; }
+  #btn:disabled { background: #b9c2cc; }
+  #meter { height: 16px; background: #edf0f4; border-radius: 8px; overflow: hidden; margin: 12px 0 6px; }
+  #meter i { display: block; height: 100%; width: 0%; background: #07c160; transition: width .1s linear; }
+  #tip { font-size: 14px; font-weight: 600; min-height: 20px; color: #5a6473; }
+  #status { font-size: 14px; color: #5a6473; margin-top: 10px; line-height: 1.6; }
+  .ok { color: #07c160; font-weight: 700; }
+  .err { color: #d64545; }
+</style>
+</head>
+<body>
+  <h1>录制我的声音</h1>
+  <div class="sub">录一段您平常说话的声音，AI 之后发语音就用您的声音。<br>请在<b>安静的房间</b>里，用正常语速念完下面的文字。</div>
+  <div class="card">
+    <div class="script">您好，欢迎光临，请问有什么可以帮您？我们这款商品现在有现货，今天下单明天就能发货，支持七天无理由退换，质量方面您完全可以放心。如果您需要的话，我现在就可以帮您安排，一般两到三天就能送到。</div>
+  </div>
+  <div class="card">
+    <div id="meter"><i></i></div>
+    <div id="tip">点击下方按钮开始</div>
+    <button id="btn">开始录音</button>
+    <div id="status"></div>
+  </div>
+<script>
+const TARGET = 25, MAX = 60;
+const $ = id => document.getElementById(id);
+let sid = new URLSearchParams(location.search).get("sid") || "";
+let media = null, ctx = null, ana = null, rec = null, chunks = [], timer = null, secs = 0, raf = 0;
+
+if (!sid) { $("tip").textContent = "链接缺少会话参数，请回电脑上重新生成二维码"; $("btn").disabled = true; }
+
+$("btn").onclick = async () => {
+  if (media && media.state === "recording") { media.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ana = ctx.createAnalyser(); ana.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(ana);
+    rec = new MediaRecorder(stream);
+    chunks = [];
+    rec.ondataavailable = e => chunks.push(e.data);
+    rec.onstop = () => { stream.getTracks().forEach(t => t.stop()); finish(); };
+    rec.start();
+    media = rec;
+    $("btn").textContent = "结束并上传"; $("btn").classList.add("rec");
+    loop();
+    timer = setInterval(() => {
+      secs++;
+      $("tip").textContent = "录音中… " + secs + " 秒" + (secs >= TARGET ? "（已足够，可点结束）" : "");
+      if (secs >= MAX) media.stop();
+    }, 1000);
+  } catch (e) {
+    $("tip").textContent = "无法打开麦克风: " + e.message;
+  }
+};
+
+function loop() {
+  const buf = new Uint8Array(ana.fftSize);
+  ana.getByteTimeDomainData(buf);
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+  const rms = Math.sqrt(sum / buf.length);
+  $("meter").firstElementChild.style.width = Math.min(100, rms * 600) + "%";
+  $("tip").style.color = rms < 0.02 ? "#d64545" : (rms < 0.055 ? "#c88a00" : "#07c160");
+  if (rms < 0.02) $("tip").textContent = "音量太小 — 请靠近一点、大声一点";
+  else if (rms < 0.055 && media && media.state !== "recording") $("tip").textContent = "偏小 — 再大声一点会更好";
+  raf = requestAnimationFrame(loop);
+}
+
+async function finish() {
+  clearInterval(timer); cancelAnimationFrame(raf);
+  $("btn").disabled = true; $("btn").textContent = "上传中…"; $("btn").classList.remove("rec");
+  try {
+    const blob = new Blob(chunks);
+    const pcm = await toWav16k(await blob.arrayBuffer());
+    const st = await fetch("/ai-proxy/api/voice-relay/upload?sid=" + encodeURIComponent(sid), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ audio: pcm, mime: "audio/wav" })
+    });
+    const j = await st.json();
+    if (st.ok && j.success) {
+      $("meter").firstElementChild.style.width = "0%";
+      $("tip").textContent = "✓ 上传成功";
+      $("status").innerHTML = '<span class="ok">已传回电脑。</span>回到电脑上点「上传并生成我的声音」即可。可以关闭本页面了。';
+    } else {
+      $("status").innerHTML = '<span class="err">上传失败: ' + (j.message || j.error || st.status) + "</span>";
+      $("btn").disabled = false; $("btn").textContent = "重试上传";
+    }
+  } catch (e) {
+    $("status").innerHTML = '<span class="err">上传失败: ' + e.message + "</span>";
+    $("btn").disabled = false; $("btn").textContent = "重试上传";
+  }
+}
+
+// webm/opus → 16k 单声道 16-bit WAV (浏览器原生解码, 免电脑端转码)
+async function toWav16k(ab) {
+  const ac = new AudioContext();
+  const buf = await ac.decodeAudioData(ab);
+  const ch = buf.numberOfChannels;
+  // 降混
+  const mono = new Float32Array(buf.length);
+  for (let c = 0; c < ch; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < d.length; i++) mono[i] += d[i] / ch;
+  }
+  // 重采样 (线性)
+  const from = buf.sampleRate, to = 16000;
+  let out;
+  if (from === to) out = mono;
+  else {
+    out = new Float32Array(Math.round(mono.length * to / from));
+    const r = from / to;
+    for (let i = 0; i < out.length; i++) {
+      const p = i * r, i0 = Math.floor(p), i1 = Math.min(i0 + 1, mono.length - 1);
+      out[i] = mono[i0] * (1 - (p - i0)) + mono[i1] * (p - i0);
+    }
+  }
+  // WAV 打包
+  const b = new ArrayBuffer(44 + out.length * 2), v = new DataView(b);
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, "RIFF"); v.setUint32(4, 36 + out.length * 2, true); ws(8, "WAVEfmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, to, true); v.setUint32(28, to * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  ws(36, "data"); v.setUint32(40, out.length * 2, true);
+  for (let i = 0; i < out.length; i++) {
+    const s = Math.max(-1, Math.min(1, out[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+  }
+  ac.close();
+  let bin = "";
+  const u8 = new Uint8Array(b);
+  for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+</script>
+</body>
+</html>

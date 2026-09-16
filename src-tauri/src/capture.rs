@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SHOW_WINDOW_CMD,
+    GetWindowRect, IsIconic, IsWindow, ShowWindow, SHOW_WINDOW_CMD,
 };
 
 // Win32 constants (老板拍板照搬 alpha9)
@@ -99,9 +99,9 @@ pub fn capture_window(hwnd: HWND) -> Result<WindowCapture, String> {
         let printed = PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT);
         if !printed.as_bool() {
             crate::runtime_log::err("[capture] PrintWindow 失败");
-            SelectObject(mem_dc, old_obj);
-            DeleteObject(bitmap);
-            DeleteDC(mem_dc);
+            let _ = SelectObject(mem_dc, old_obj);
+            let _ = DeleteObject(bitmap);
+            let _ = DeleteDC(mem_dc);
             ReleaseDC(hwnd, hdc_screen);
             return Err("PrintWindow 失败".into());
         }
@@ -134,9 +134,9 @@ pub fn capture_window(hwnd: HWND) -> Result<WindowCapture, String> {
         );
 
         // cleanup
-        SelectObject(mem_dc, old_obj);
-        DeleteObject(bitmap);
-        DeleteDC(mem_dc);
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(bitmap);
+        let _ = DeleteDC(mem_dc);
         ReleaseDC(hwnd, hdc_screen);
 
         if scan_lines == 0 {

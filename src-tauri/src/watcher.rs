@@ -16,15 +16,17 @@ use std::sync::Mutex;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible,
+    IsIconic, IsWindow,
 };
 
 use crate::ocr::OcrLine;
 use crate::status::{BotStage, STATUS};
 
 /// 微信主窗口类名 (微信 4.1, Qt 渲染)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 const WECHAT_CLASS_QT: &str = "Qt51514QWindowIcon";
 /// 微信 4.0 主窗口类名
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 const WECHAT_CLASS_OLD: &str = "WeChatMainWndForPC";
 
 /// 微信进程名 (wechat.exe → "Weixin")
@@ -41,6 +43,7 @@ static LAST_CHAT_TITLE: Mutex<Option<String>> = Mutex::new(None);
 /// 注意: HWND 不是 Send, 静态存 i64 (raw pointer), 用前转 HWND
 pub struct WatcherState {
     /// 上次对方最新一条 (防抖, 对标 alpha9 _lastPeerLatest L52)
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     last_peer_latest: Mutex<String>,
     /// 微信主窗口 hwnd (raw i64, 对标 alpha9 _wechatHwnd L50)
     wechat_hwnd: Mutex<Option<i64>>,
@@ -91,6 +94,7 @@ impl WatcherState {
         }
     }
 
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     pub fn set_error(&self, e: String) {
         *self.last_error.lock().unwrap() = e;
     }
@@ -119,7 +123,7 @@ pub fn find_wechat_main_window() -> Option<HWND> {
         if cls_len == 0 {
             return true.into(); // 继续
         }
-        let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+        let _cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
 
         // 2) 进程名必须 Weixin (排除其他 Qt 窗口)
         let mut pid = 0u32;
@@ -189,6 +193,7 @@ pub fn find_wechat_main_window() -> Option<HWND> {
 ///   (与 calibrate_now 合理性检查同阈值); 还原尺寸最小化时也有效, 不打扰微信。
 pub enum WechatLoginState {
     /// 主窗在 (已登录, 含最小化)
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     LoggedIn(HWND),
     /// 只有扫码窗 (未登录)
     ScanQr,
@@ -1050,12 +1055,66 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
     final_result
 }
 
+/// v5.9.0 语音回复闸 (老板 9/16 拍板"用我的声音接待客户"): 全部条件满足才走语音。
+///   任何一条不满足 → Err (走文字)。语音是加分项, **绝不因为它丢一条回复**。
+fn voice_reply_gate(bubble: &str) -> Result<(), &'static str> {
+    if !crate::limits::voice_feature_enabled() {
+        return Err("非专业/无限版");
+    }
+    let p = crate::voice::profile_load();
+    if !p.enabled {
+        return Err("语音开关未开");
+    }
+    if p.voice.is_empty() {
+        return Err("未选择音色");
+    }
+    if crate::voice_out::find_cable_output_device().is_none() {
+        return Err("未检测到虚拟声卡");
+    }
+    // 带方括号标记的气泡是机器协议 ([表情:..]/[SEND_FILE:..] 类), 语音念出来是灾难
+    if bubble.contains('[') || bubble.contains(']') {
+        return Err("含标记不适合语音");
+    }
+    // 30 秒上限 (voice plan §04): 超长自动降级文字
+    if crate::voice::estimate_voice_secs(bubble) > 30 {
+        return Err("超30秒降级文字");
+    }
+    Ok(())
+}
+
 /// A27→α″ (老板 9/10 拍板): 单条气泡发送 **不再自动重试**。
 ///   旧版失败 → 重新激活 + 重试, 重试成功前若第一次其实已送达 (TSF Committed 但回执丢失类
 ///   场景), 客户会收到两条重复消息; 且"重试前的重新激活"会再点任务栏 = 二次抢焦点。
 ///   现在: 失败一次立即中止本轮, 错误串经 main_loop Err 分支 → STATUS 红条人话化展示失败原因,
 ///   由老板/用户决定下一步 (宁可少发, 不可重发/乱发)。
+/// v5.9.0: 语音优先 —— 过闸的气泡先试语音, 失败**静默**降级文字 (降级原因进日志, 客户无感)。
 fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str) -> Result<(), String> {
+    match voice_reply_gate(text) {
+        Ok(()) => match crate::voice_out::try_send_voice_reply(hwnd, text) {
+            Ok(secs) => {
+                // 1语音=3文字: 主链路已记 1, 语音发送成功补 2 (老板 9/16 拍板口径)
+                crate::limits::note_llm_reply_weighted(3);
+                crate::runtime_log::info(&format!(
+                    "[watcher] 步骤9 语音发送成功 ({secs:.1}s), chat='{}'",
+                    chat_title
+                ));
+                return Ok(());
+            }
+            Err(e) => {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤9 语音失败→降级文字 (永不丢单): {e}"
+                ));
+            }
+        },
+        Err(reason) => {
+            // 高频原因 (开关没开/超长/非PRO) 打 debug 防日志噪音, 低频异常打 warn
+            if reason.contains("未开") || reason.contains("超30") || reason.contains("非专业") {
+                crate::runtime_log::debug(&format!("[watcher] 步骤9 语音跳过: {reason}"));
+            } else {
+                crate::runtime_log::warn(&format!("[watcher] 步骤9 语音跳过: {reason}"));
+            }
+        }
+    }
     send_reply_to_wechat(hwnd, text).map_err(|e| {
         let msg = format!("发送未成功: {e}");
         crate::runtime_log::warn(&format!("[watcher] 步骤9 send 失败, 不重试 (α″): {e}"));
@@ -1171,6 +1230,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     let full_h = roi.bottom - ocr_top;                    // 619
     // v5.8.9: 标题带高度同样是 100% DPI 实测值 → 按当前会话 DPI 缩放 (96 DPI 下恒为 60)
     let title_band_h: i32 = crate::roi_detector::scaled_cur(60);
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     const TITLE_BAND_H: i32 = 60; // 保留原常量供日志文案用
     let split_y = ocr_top + full_h / 2;                   // 下半部分起点 ≈ 324
     let bottom_h = roi.bottom - split_y;                  // ≈ 310
@@ -1293,7 +1353,24 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     let mut voice_icon_y: Option<i32> = None;
     let tmpl_path = crate::screenshot::data_path("templates/wechat_voice_icon.png");
     if tmpl_path.exists() {
-        if let Ok(tmpl) = image::open(&tmpl_path).map(|i| i.to_rgb8()) {
+        if let Ok(tmpl_raw) = image::open(&tmpl_path).map(|i| i.to_rgb8()) {
+            // v5.8.26 (老板 9/16 "1 万台标准"): 语音图标模板按窗口 DPI 缩放。
+            //   15×21 是 100% DPI 实测值; 125%/150% 机器上微信气泡图标物理尺寸等比放大,
+            //   原尺寸模板匹配分数直接掉下阈值 → "找不到声波图标" → 语音转文字整条链失效。
+            //   缩放系数复用 roi_detector::current_dpi_scale (步骤 3.5 已由 ROI detect 注入),
+            //   同一个会话内 ROI 常量与模板缩放共用同一系数, 不会错位。
+            let vs = crate::roi_detector::current_dpi_scale() as f32;
+            let tmpl = if (vs - 1.0).abs() < 0.01 {
+                tmpl_raw
+            } else {
+                let nw = ((tmpl_raw.width() as f32) * vs).round().max(4.0) as u32;
+                let nh = ((tmpl_raw.height() as f32) * vs).round().max(4.0) as u32;
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤4.5: 语音图标模板按 DPI 缩放 {:.2} → {}x{}",
+                    vs, nw, nh
+                ));
+                image::imageops::resize(&tmpl_raw, nw, nh, image::imageops::FilterType::CatmullRom)
+            };
             // v5.21 (老板 8/31 19:37+ 拍板): 复用 chat ROI, 声波扫描范围缩小到左下 25%
             //   老板画斜杠区域: chat ROI 左下 1/4 (左半 × 下半)
             //   实际语音气泡都在左下 (最新消息在底部 + 对方气泡在左侧), 25% 足够覆盖
@@ -2056,13 +2133,11 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                             ));
                             peer_latest = p2;
                             blocks = nb;
-                            cap = recapped;
                         } else if p2.trim().is_empty() && !peer_latest.trim().is_empty() {
                             // 新一波以图片/表情包收尾: 文字路拿不到 → 保留原结果交给队列下一轮图片路
                             crate::runtime_log::info("[watcher] 步骤6.5: 重 OCR 无对方文字 (可能图片消息), 按现有结果继续");
                         } else {
                             blocks = nb;
-                            cap = recapped;
                         }
                     }
                     Err(e) => {
@@ -2696,6 +2771,7 @@ fn is_group_chat(chat_title: &str) -> bool {
 /// (内部 reason 仍保留英文供 runtime_log/debug 用, 这里只翻译展示用文本)
 /// v5.11: 从 config.json 读 bool 开关 (缺失/解析失败 → None)
 /// 用于 use_ime_inject 等可选特性开关
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 fn read_config_bool(key: &str) -> Option<bool> {
     let path = crate::screenshot::data_path("config.json");
     let s = std::fs::read_to_string(&path).ok()?;
@@ -4112,7 +4188,7 @@ mod tests {
     #[test]
     fn position_beats_color() {
         let w = 1400;
-        let h = 400;
+        let _h = 400;
         let chat_left = 280;
         // 贴右 (自己的位置), 但像素是深色主题的对方灰 → 仍判自己
         let b_own = line("x", 1100, 300, 250, 20);
@@ -4547,6 +4623,7 @@ mod live_send_image_tests {
         inputs[1].Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
         SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
     }
+    #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     unsafe fn chord_ctrl(vk: u16) {
         use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY};
         let mut inputs: [INPUT; 4] = std::mem::zeroed();

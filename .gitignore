@@ -92,3 +92,7 @@ src-tauri/check*.log
 src-tauri/*_out.log
 src-tauri/*_exit.txt
 src-tauri/build_*.bat
+
+# 发布 zip 是部署产物 (ECS downloads + 固定入口), 不进 git (37MB 大对象推送被杀教训 9/17)
+release_artifacts/*.zip
+release-artifacts/*.zip

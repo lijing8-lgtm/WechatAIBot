@@ -551,6 +551,7 @@ pub fn should_self_update() -> bool {
 }
 
 /// v5.7.0: 旧 API 保留 (向后兼容, 但已不再被任何调用方使用 — 老板 9/7 拍板 v5.4.5 P1-1)
+#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn start_new_version(exe_path: &str) -> Result<(), String> {
     // P1-1 备注: 调用方必须先完成 sha256 校验, 不得直接运行未校验的落地文件
     Command::new(exe_path)

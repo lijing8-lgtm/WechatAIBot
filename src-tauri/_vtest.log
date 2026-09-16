@@ -1,0 +1,55 @@
+   Compiling wechat-ai-bot v5.9.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+warning: unused variable: `sr`
+   --> src\lib.rs:134:19
+    |
+134 |     let (samples, sr) = crate::voice::material_bytes_preview_samples()?;
+    |                   ^^ help: if this is intentional, prefix it with an underscore: `_sr`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dev`
+   --> src\lib.rs:442:10
+    |
+442 |     let (dev, name) = {
+    |          ^^^ help: if this is intentional, prefix it with an underscore: `_dev`
+
+warning: field `started` is never read
+  --> src\voice.rs:80:5
+   |
+73 | struct RecSession {
+   |        ---------- field in this struct
+...
+80 |     started: Instant,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `material_bytes` is never used
+   --> src\voice.rs:920:8
+    |
+920 | pub fn material_bytes() -> Result<(Vec<u8>, String), String> {
+    |        ^^^^^^^^^^^^^^
+
+warning: `wechat-ai-bot` (lib test) generated 4 warnings (run `cargo fix --lib -p wechat-ai-bot --tests` to apply 2 suggestions)
+    Finished `release` profile [optimized] target(s) in 5m 39s
+     Running unittests src\lib.rs (target\release\deps\wechat_ai_bot_lib-1ac3002e09817888.exe)
+
+running 15 tests
+test voice::tests::estimate_secs_matches_five_chars_per_second_plus_margin ... ok
+test voice::tests::gate_flags_too_short ... ok
+test voice::tests::highpass_kills_low_rumble_and_keeps_speech_band ... ok
+test voice::tests::gate_flags_clipped_recording ... ok
+test voice::tests::gate_accepts_reasonable_recording ... ok
+test voice::tests::process_file_rejects_missing_file ... ok
+test voice::tests::process_file_rejects_non_wav_with_actionable_message ... ok
+test voice::tests::normalize_hits_target_for_quiet_material_without_silence_gaps ... ok
+test voice::tests::normalize_does_not_amplify_pure_silence_into_noise ... ok
+test voice::tests::verdict_buckets_are_ordered ... ok
+test voice::tests::trim_removes_leading_and_trailing_silence ... ok
+test voice::tests::normalize_lifts_quiet_material_to_target ... ok
+test voice::tests::gate_rejects_too_quiet_recording ... ok
+test voice::tests::resample_keeps_duration_and_energy ... ok
+test voice::tests::wav_roundtrip_preserves_signal ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 377 filtered out; finished in 0.02s
+
