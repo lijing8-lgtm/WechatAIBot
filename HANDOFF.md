@@ -44,7 +44,7 @@
 - **功能**: 设置页录声音(实时音量条) → 云端复刻专属音色 → AI 回复自动转成店主声音发微信语音; 客户语音走微信自带转文字 (既有 voice_scan/voice_convert)。专业/无限专属, 1语音=3文字, 30秒超长自动降级文字, 语音失败静默降级文字永不丢单。三路录入: 电脑录音窗 / 扫码手机录制(ECS HTTPS 中转) / WAV 文件上传。
 - **云端新增** (wechatbot-ai, systemd 单元 wechatbot-ai.service, 端口 6000): /api/tts/enroll|synthesize|voices + /api/voice-relay/* (扫码中转, 一票一用 15min TTL)。备份: server.js.bak-voice-20260917 / .bak-voicerelay-20260917。已知边界: 云端 quota.consume 未加语音 weight (客户端本地×3, 快照刷新后额度显示上浮=保守向), 待老板拍板单独批。
 - **发布链**: NSIS exe FileVersion 5.9.0 实测 (静默安装自检过); zip SHA 991e4446664a6fbe3621eb06549a269937e854192aa5f1f73897e0e8e468371a 与云端逐字节对账一致; 官网 23 页已同步; 固定入口已覆盖。测试 390/0。
-- **待老板晨间验收**: ①听 A/B 对比音 D:uild_tmpAB_new.wav(新处理链) vs AB_old.wav(旧手法), 拍板素材方向 ②手机真机扫码测手机录制 (电脑打开设置页→录制我的声音→扫码手机录制) ③旧客户端检查更新升 5.9.0, 开语音开关点「测试一条」(只发文件传输助手)。
+- **待老板晨间验收**: ①~~听 A/B 对比音~~ **已拍板 (9/17 晨): AB_new 声音质量可以, 新处理链定案** ②手机真机扫码测手机录制 (电脑打开设置页→录制我的声音→扫码手机录制) ③旧客户端检查更新升 5.9.0, 开语音开关点「测试一条」(只发文件传输助手)。
 - **夜班抓出的坑** (都根治并有验收物): NSIS 打的是 staging 旧 exe — 必须走 tools/build_installer.ps1; enroll 上传裸 PCM 漏 44 字节 WAV 头 → 云端 DecoderError; 噪声门每帧增益重置=200Hz 颤音; PowerShell .ps1 无 BOM 中文乱码 (又踩两次, 一律 BOM); git 里堆了 9/14 起的安装包 zip (一个 239MB) 导致推送被 GitHub 拒 — 已全部摘出 + .gitignore。
 
 ## 3. 阻塞在老板侧的事（接手 AI 无法代做，不要自行推进）
