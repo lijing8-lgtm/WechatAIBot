@@ -78,6 +78,8 @@ AI 回复自动转成店主声音的微信语音消息发出; 客户发来的语
 
 ## 05 状态日志 (倒序追加)
 
+- 09-17 04:5x **看护会话收尾巡检 (主会话已收工, 心跳过期接管)**: 全栈复核通过 — wechatbot-ai active/health ok/配额 ok, 内存 1.65G 可用无回归; version.json 200; 线上 zip 可下载 (206 range); 固定入口在位。**结论: v5.9.0 已完整交付发布, M1-M5 全部完成, 无未竟事项。** 后续任何看护触发一律按"已交付, 只汇报即结束"处理, 不要开工、不要重部署、不要动任何文件。剩余四项全部阻塞在老板本人: ①听 AB 对比音 (D:\build_tmp\AB_new.wav vs AB_old.wav) ②真机扫码测手机录制 ③升级 5.9.0 实测语音回复 ④拍板云端 quota weight。
+
 - 09-17 04:1x **交付完成**。M4 正规打包走 tools/build_installer.ps1 (抓出 staging 旧 exe 大坑, 两次假 5.9.0 包拦在部署前); 静默安装自检 FileVersion 5.9.0; zip SHA 991e4446… 云端对账一致; 官网 23 页同步; 固定入口覆盖; git 推送完成 (顺带清掉 9/14 起堆积的安装包 zip, 根治 GitHub 100MB 限拒收)。M5: HANDOFF 快照 + PROGRESS 验收物 + memory 就绪。**剩余待老板: 听 AB 对比音 / 真机扫码 / 升级实测 / 拍板云端 quota weight。**
 
 - 09-17 03:2x M4 发布链启动: 版本号三处对齐 5.9.0 + commit 937177e (先 commit 后 build 保 mtime 链) + 官方 run-tests + MSVC 构建 + NSIS + make-zip。物料就绪: scripts/site-590-replace.cjs (版本+日期+SHA 三遍守恒替换), scripts/gen-version-json-590.cjs (对外话术 changelog), scripts/deploy-v590.ps1 (zip 原子上传→远端 sha 对账→才推页面→固定入口覆盖)。
