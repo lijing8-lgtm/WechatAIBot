@@ -1127,8 +1127,13 @@ pub fn synthesize(text: &str) -> Result<serde_json::Value, String> {
         return Err("没有要合成的文字".into());
     }
     let p = profile_load();
-    // v5.9.1 (老板 9/17 拍板): 预设音色切 Qwen-Audio-3.0-TTS-Plus 系统音色 (灵心=女/鲁风=男)
-    let voice = if p.voice.is_empty() { "longanlingxin".to_string() } else { p.voice };
+    // v5.9.2 (老板 9/17): 默认音色 = plus 基础音色「虹沫 · 温柔亲和(女)」, 与前端默认一致。
+    //   兜底值只在 profile 里 voice 为空时用 (正常路径下前端选完就会写进 profile)。
+    let voice = if p.voice.is_empty() {
+        "qwen-audio-3.0-tts-plus-longlanghongmo".to_string()
+    } else {
+        p.voice
+    };
     let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
     let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     let url = format!("{}/api/tts/synthesize", endpoint.trim_end_matches('/'));

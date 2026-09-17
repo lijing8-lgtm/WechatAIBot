@@ -1,16 +1,54 @@
-# MSVC 原生链构建 (rustup gnu 默认链 ort-sys 无预编译包, 必须 msvc)
+﻿# MSVC 原生链构建 (rustup gnu 默认链 ort-sys 无预编译包, 必须 msvc)
+#
+# ⚠ v5.9.2 (老板 9/17 拍板 "修复"): 本脚本**必须先构建前端再編譯 Rust**。
+#   事故复盘: 原脚本只跑 `cargo build --release`, 而 `src-tauri/tauri.conf.json` 的
+#   `beforeBuildCommand: "npm run build"` 只在 `tauri build`/`tauri dev` 时生效 ——
+#   我们走裸 cargo, 于是 vite 从不执行: `dist/` 停在最后一次手工构建的时刻, 之后
+#   所有 `src/App.svelte` 改动**一个字节都进不了 exe**。
+#   9/17 实锤: dist 是 02:59 (内容是 5.9.0 的 Cherry/Ethan/Nofish/Jennifer 四音色),
+#   App.svelte 是 08:39 (已改成 2 音色 + 弹窗修复), exe 09:30 → 老板看到的还是旧界面,
+#   而汇报里说"前端已修"。这是**假交付**, 必须用硬闸堵死。
 $ErrorActionPreference = "Stop"
 $msvcVer = "14.44.35207"
 $msvcRoot = "C:\msvc\VC\Tools\MSVC\$msvcVer"
 $sdk = "C:\kits"
 $sdkVer = "10.0.22621.0"
 
+# ---- 前端构建 (npm 不在 PATH, 用绝对 node) ----
+$ProjectRoot = "D:\minimax_backup\workspace\WechatAIBot-Rust"
+$NodeExe = "D:\nodejs\node.exe"
+$ViteJs  = Join-Path $ProjectRoot "node_modules\vite\bin\vite.js"
+$DistJs  = Join-Path $ProjectRoot "dist\assets"
+$AppSvelte = Join-Path $ProjectRoot "src\App.svelte"
+
+if (-not (Test-Path $NodeExe)) { throw "找不到 node.exe: $NodeExe" }
+if (-not (Test-Path $ViteJs))  { throw "找不到 vite: $ViteJs (先 npm install)" }
+
+Write-Host "[frontend] 构建前端 (vite build)..."
+& $NodeExe $ViteJs build
+if ($LASTEXITCODE -ne 0) { throw "前端构建失败 (vite build exit=$LASTEXITCODE) — 拒绝继续出包" }
+
+# ---- 硬闸: dist 产物必须比 App.svelte 新 ----
+#   为什么必须查: 上面那条命令只要没报错就会往下走, 但如果有人把 vite build 注释掉/
+#   路径写错, dist 还是旧的 —— 光看退出码看不出来。用时间戳把"前端确实重新构建了"钉死。
+$newestDist = Get-ChildItem $DistJs -Filter "*.js" -ErrorAction SilentlyContinue |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $newestDist) { throw "dist\assets 下没有 .js 产物 — 前端构建没生效" }
+$srcTime = (Get-Item $AppSvelte).LastWriteTime
+if ($newestDist.LastWriteTime -lt $srcTime) {
+  throw ("前端产物比源码旧, 拒绝出包！`n  App.svelte : {0}`n  dist/{1} : {2}`n" -f `
+    $srcTime, $newestDist.Name, $newestDist.LastWriteTime)
+}
+Write-Host ("[frontend] OK: {0} ({1}) 新于 App.svelte ({2})" -f `
+  $newestDist.Name, $newestDist.LastWriteTime, $srcTime)
+
+# ---- Rust 构建 ----
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-msvc"
 $env:PATH = "$msvcRoot\bin\Hostx64\x64;$sdk\bin\$sdkVer\x64;$env:PATH"
 $env:INCLUDE = "$msvcRoot\include;$sdk\Include\$sdkVer\ucrt;$sdk\Include\$sdkVer\um;$sdk\Include\$sdkVer\shared;$sdk\Include\$sdkVer\winrt;$sdk\Include\$sdkVer\cppwinrt"
 $env:LIB = "$msvcRoot\lib\x64;$sdk\Lib\$sdkVer\ucrt\x64;$sdk\Lib\$sdkVer\um\x64"
 
-Set-Location "D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri"
+Set-Location (Join-Path $ProjectRoot "src-tauri")
 cmd /c "cargo build --release > build_msvc.log 2>&1"
 $code = $LASTEXITCODE
 Get-Content build_msvc.log -Tail 5

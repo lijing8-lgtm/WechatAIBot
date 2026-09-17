@@ -60,7 +60,22 @@ if (-not (Test-Path $WebView2Dll)) {
 if (-not (Test-Path $ExeFile)) {
   throw ('EXE not found: ' + $ExeFile + ' - run cargo build --release first')
 }
-Write-Host ('[1/4] EXE ready: ' + $ExeFile + ' (' + [math]::Round((Get-Item $ExeFile).Length / 1MB, 2) + ' MB)')
+
+# v5.9.2 (老板 9/17 "修复"): 陈旧产物硬闸 —— 9/17 事故里 NSIS 打的是旧 exe, 汇报却按新代码说,
+#   属于假交付。这里把"exe 必须比所有 Rust 源码/前端产物/NSI 新"钉死, 让这类事故结构性不可能:
+#   只要改了代码没重新构建, 出包这一步直接抛错, 而不是静默打出一个旧包。
+$srcFiles = @(Get-ChildItem (Join-Path $SrcTauri 'src') -Filter '*.rs' -Recurse -ErrorAction SilentlyContinue) +
+            @(Get-ChildItem (Join-Path $ProjectRoot 'src') -Filter '*.svelte' -Recurse -ErrorAction SilentlyContinue) +
+            @(Get-Item $NsiPath -ErrorAction SilentlyContinue) +
+            @(Get-ChildItem (Join-Path $ProjectRoot 'dist') -Recurse -File -ErrorAction SilentlyContinue)
+$exeTime = (Get-Item $ExeFile).LastWriteTime
+$stale = $srcFiles | Where-Object { $_ -and $_.LastWriteTime -gt $exeTime } |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 3
+if ($stale) {
+  $names = ($stale | ForEach-Object { $_.Name + ' (' + $_.LastWriteTime + ')' }) -join '; '
+  throw ('EXE 比源码旧, 拒绝出包 (先跑 build-msvc.ps1)！ 更新的文件: ' + $names + '  而 exe 是 ' + $exeTime)
+}
+Write-Host ('[1/4] EXE ready: ' + $ExeFile + ' (' + [math]::Round((Get-Item $ExeFile).Length / 1MB, 2) + ' MB, ' + $exeTime + ')')
 
 if (-not (Test-Path $Ime32Dll) -or -not (Test-Path $Ime64Dll)) {
   throw ('IME DLL 缺失: ' + $Ime32Dll + ' 或 ' + $Ime64Dll + ' - v5.5.2 必须打包这两个 DLL (老板 9/5 拍板)')

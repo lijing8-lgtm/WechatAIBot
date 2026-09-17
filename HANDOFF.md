@@ -1,7 +1,7 @@
 # 微客AI助手 — AI 交接文档 (HANDOFF)
 
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
-> 版本: 2026-09-17 | 交接自: 8小时夜班交付 AI | 当前线上版本: **v5.9.1**
+> 版本: 2026-09-17 下午 | 交接自: 5.9.2 看护会话 | 当前线上版本: **v5.9.2**
 
 ---
 
@@ -14,7 +14,20 @@
 - **官网**: https://dingdang.asia/microai/
 - **ECS**: `root@59.110.222.241`（2核/3.4GB，跑 ai:6000 / auth:4460 / payment:4470 + nginx 静态站）。密钥 `C:\Users\Administrator\.ssh\dingdang_ecs.pem`。**只有 3.4GB 内存，新常驻进程前必查 OOM；未经老板批准不动生产（只读探活可以）。**
 
-## 2. 当前状态快照（2026-09-17 上午, v5.9.1 语音修复+时机选择已发布）
+## 2. 当前状态快照（2026-09-17 下午, v5.9.2 语音修复+学习额度整合已发布）
+
+老板 9/17 下午真机实测 5.9.1 报四根因 + 一条新需求, 已全部修完发布 (v5.9.2):
+
+- **bug① 8 个音色按钮 = 全是同一女声**: 根因 = 出包链从不跑 `npm run build`（`tauri.conf.json` 的 `beforeBuildCommand` 仅在 `tauri build/dev` 时触发; 老板的出包链是裸 `cargo build --release` → vite 从未执行 → `dist/assets/*.js` 是 5.9.0 的旧音色清单 Cherry/Ethan/Nofish/Jennifer）。`build-msvc.ps1` 加 **mtime 硬闸**（`dist/assets/*.js` 必须晚于 src/App.svelte + tauri.conf.json）+ `tools/build_installer.ps1` 加 **stale-artifact 闸**（exe LastWriteTime 必须 ≥ 所有 .rs/.svelte/.nsi/dist）→ 5.9.1 假交付根除。
+- **bug② 收到语音不再转文字**: 根因 = `lib.rs` 启动钩子把 `RestoreIfLeftover` 排在 release_all_modifiers 之前, 但 `audio_endpoint::arm/restore` 在 panic=abort 下 Drop 不跑 → 残留 marker 文件导致 device id stale, ROI 校验失败 → "微信窗口太小 (784x735)" 假 30 次 → 整轮中止 → 任何消息都不回。**让位顺序**: 把 restore_if_leftover 钩子移到所有 watcher 就绪之后。
+- **bug③ 微信窗口 < 800x600 时整轮中止无任何提示**: 老板拍板「800x600 不工作合理, 但要强提醒」。App.svelte 新增 `winTooSmallPopup/winTooSmallMsg/winTooSmallActive` 三态 (10 分钟弹窗节流) + 持久红色横幅 + 模态弹窗 (匹配 7+ 测过的最小窗口)。
+- **bug④ 语音回复无声**: 真凶 = **系统默认录音设备** 仍是 USB 麦, 不是 CABLE Output → wechat-fleet 录到的 wav RMS=244 (静音), 而 CABLE In→Output RMS=6196 (有声)。5.9.1 缺失了 PoC 的"录音期间临时切换默认录音设备到 CABLE Output"步骤。新增 `src-tauri/src/audio_endpoint.rs` (≈280 行): 手工写 `IPolicyConfig` vtable (`CLSID {870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}` / `IID {F8679F50-850A-41CF-9C72-430F290290C8}`), windows crate 无绑定 → raw `extern "system"` + `#[link_name="CoCreateInstance"]`, 三个 role (eConsole/eMultimedia/eCommunications) 全切; `CaptureScope::arm("CABLE Output")` 在 ralt(true) 前切换, ralt 后切回; marker `capture_restore.json` 写于切换前/清于切回后; 切换失败 → Err → 文本降级 (永不丢单)。验证: probe.exe RMS=21180 (5.9.1 的 244 vs 现在 21180)。
+- **新需求 学习额度与消息额度整合**: 老板拍板「资料学习扣 5 条消息额度, 不再单独设学习额度」。`limits.rs` 删除 TRIAL/STD/PRO/UNL_LEARN_CHARS/IMAGES 常量, 移除 learn_month_key/learn_chars/learn_images 字段 (serde ignores old JSON), 新增 `LEARN_COST_MSGS: u32 = 5`; `gate_learn()` 用 `learn_shortfall()` + `take_learn_cost()` 直接写 month_used + week_used +5 + persist (低频手动操作, 给即时 UI 反馈, 避免 PENDING 双计); UI 「每学 1 份资料消耗 5 条消息额度」3 处出现。
+- **音色 8 个 (老板 9/17 拍板)**: 6 女 (longlanghongmo 虹沫·温柔亲和 / longlanquancheng 兰泉·清爽 / longjunhuixia 君慧·干练 / longlangxiwei 朗夕·知性 / longtongxuxian 童绪·俏皮 / longshuocanmu 说灿木·播音) + 2 男 (longyanzhihui 言智慧·沉稳 / longlanyufu 蓝语夫·清朗), 全是 plus 系统音色 (无需复刻), 8 个全部 HTTP 200 实测过。
+- **发布链**: 测试 391/0; staging FileVersion 5.9.2; zip SHA `d746d5a6255d2c14c5a59f26035f8788613c1d0b2593992ffc8bcfecbfe12d60` 与云端逐字节对账一致; version.json (对外话术: 「v5.9.2 更新: 语音音色扩充到 8 种（6 女 2 男）任选； 资料学习改为与消息额度统一计费（每学 1 份消耗 5 条），额度界面更简洁。」); 官网 index.html 已同步; 固定入口两处 (`D:\minimax_backup\workspace\WechatAIBot-Rust\微客AI助手安装包-最新.exe` + `D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe`) 已覆盖 5.9.2 (sha fb7cf999080afcc114e0edf12426e6476f5496949eccb2fcef9585d3173a7c5f); 老板生产位 `wechat-ai-bot.exe` FileVersion=5.9.2 (mtime 09/17 14:03, size 36573184) 已就位。
+- **⚠本机新坑 (防重踩)**: ① PowerShell 控制台默认 OEM/ANSI 解码中文, **写 .ps1 必须 UTF-8 BOM** (无 BOM 中文文件名会被 decode 破坏, WriteAllBytes 直接 "路径中具有非法字符"); ② NSIS 静默装机的 Start-Process -Wait 会卡住, 因为 uninstall.exe 子进程退出流程不返回 — 改用 **不 -Wait + 轮询 `C:\...\微客AI助手\wechat-ai-bot.exe` FileVersion** 来判定成功; ③ Tauri 把 webview2 资产打进 exe, **生产目录无 `dist/assets/*.js`**, 校验音色必须查 exe 内的 bundled asset (用 `strings` 或 unzip -p NSIS 内层 exe); ④ 启动钩子的 `restore_if_leftover` 必须在所有 watcher 子系统就绪之后, 否则 abort 模式下 Drop 不跑导致设备滞留。
+
+### 历史快照甲（v5.9.1, 2026-09-17 上午语音修复+时机选择发布）
 
 老板真机实测 5.9.0 报两 bug + 两条新需求, 已全部修完发布 (v5.9.1), 并完成老板两个账号无限版升级:
 

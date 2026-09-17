@@ -62,6 +62,7 @@ pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
 mod voice;            // v5.9.0 老板 9/16 拍板: 声音复刻 — 录音采集(实时电平) + 素材处理链
 mod voice_out;        // v5.9.0: 语音发送链 — TTS→CABLE 定向播放 + 右Alt 录制发送 (PoC 1:1 移植)
+mod audio_endpoint;   // v5.9.2 老板 9/17 真机 "语音有气泡没声音" 根治: 录音期间临时切默认录音→CABLE Output
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
 mod legacy_cleanup; // v5.8.4 (老板 9/12): 清历史残留快捷方式 + 托盘图标任务栏常显
 #[cfg(test)]
@@ -77,6 +78,77 @@ pub mod voice_probe_api {
         start_recording as start, stop_recording as stop, InputDevice as Mic,
     };
     pub use crate::voice::enroll_my_voice as enroll;
+}
+
+// ==== v5.9.2 音频端点切换探针 (examples/audio_endpoint_probe.rs 用) ====
+//   验证"录音期间切默认录音→CABLE Output"这条修复真的生效 (不是只看代码)。
+pub mod audio_endpoint_probe_api {
+    pub use crate::audio_endpoint::{
+        current_default_capture_id as current_capture_id, find_capture_id as find_capture,
+        CaptureScope,
+    };
+    /// 语音素材目录 (探针默认找 tts_last.wav 用)
+    pub fn voice_dir() -> std::path::PathBuf {
+        crate::voice::voice_dir()
+    }
+
+    pub fn arm(dev: &str) -> Result<CaptureScope, String> {
+        CaptureScope::arm(dev)
+    }
+
+    /// 播 wav 进 CABLE In, 用**当前默认录音设备**录制, 返回 (RMS, 播放秒数)。
+    ///   用来证明"切换后微信到底能不能录到声音" —— 这是修复是否生效的直接判据。
+    pub fn probe_mapper_rms(wav: &str) -> Result<(f64, f64), String> {
+        let dev_name = crate::voice_out::find_cable_output_device()
+            .ok_or("未检测到虚拟声卡 (VB-Cable)")?;
+        let host = cpal::default_host();
+        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+        // 1) 用默认录音设备起一路录音 (与微信取端点的方式一致)
+        let rec = host.default_input_device().ok_or("没有可用的录音设备")?;
+        let rec_name = rec.name().unwrap_or_default();
+        println!("  (录制的默认设备 = {rec_name})");
+        let cfg = rec.default_input_config().map_err(|e| format!("录音配置: {e}"))?;
+        let sr = cfg.sample_rate().0;
+        let ch = cfg.channels() as usize;
+
+        let peak = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let peak2 = peak.clone();
+        let stream = rec
+            .build_input_stream(
+                &cfg.into(),
+                move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                    let mut m = 0f64;
+                    for v in data.iter() {
+                        let a = (*v as f64).abs();
+                        if a > m {
+                            m = a;
+                        }
+                    }
+                    let cur = f64::from_bits(peak2.load(std::sync::atomic::Ordering::Relaxed));
+                    if m > cur {
+                        peak2.store(m.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let _ = ch;
+                },
+                |e| eprintln!("  录音流错误: {e}"),
+                None,
+            )
+            .map_err(|e| format!("建录音流失败: {e}"))?;
+        stream.play().map_err(|e| format!("启动录音失败: {e}"))?;
+        std::thread::sleep(std::time::Duration::from_millis(250));
+
+        // 2) 播一段 (定向播进虚拟声卡)
+        let secs = crate::voice_out::play_wav_to_device(wav, &dev_name)?;
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        drop(stream);
+
+        // 峰值 → 等效 16bit RMS 量级 (与离线实验的 RMS 口径可比: peak*32767/sqrt(2))
+        let p = f64::from_bits(peak.load(std::sync::atomic::Ordering::Relaxed));
+        let rms = p * 32767.0 / std::f64::consts::SQRT_2;
+        let _ = sr;
+        Ok((rms, secs))
+    }
 }
 
 // ==== 语音真机验证探针 (examples/voice_probe.rs send 用) ====
@@ -2195,6 +2267,13 @@ pub fn run() {
     //   放在最前面: 越早清越好, 且必须在任何键鼠注入之前。
     crate::input::release_all_modifiers();
     crate::runtime_log::warn("[input] 启动自检: 已补发全部修饰键 KEYUP (清残留粘键)");
+    // v5.9.2 同类兜底 (老板 9/17 "语音有气泡没声音"整改): 语音发送期间会把**默认录音设备**
+    //   临时切到虚拟声卡, 正常路径由 RAII 还原; 但 panic=abort 下若在录制窗口内崩掉/被强杀,
+    //   Drop 不跑 → 客户机默认录音会一直停在虚拟声卡 (对方听不到店主说话)。
+    //   这里查上次是否留下还原标记, 有就立刻还原。与上面清粘键同一时机 (越早越好)。
+    if let Some(line) = crate::audio_endpoint::restore_if_leftover() {
+        crate::runtime_log::warn(&line);
+    }
     // v5.7.7: config.json 已移出安装包资源(防升级覆盖用户登录/设置); 全新安装缺失则种子写入默认。
     //   必须在任何 auth/AI 读盘前 (persona_migrate 之前)。
     crate::ai::ensure_config_seed();

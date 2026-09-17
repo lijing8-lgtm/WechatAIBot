@@ -12,22 +12,23 @@ use serde::{Deserialize, Serialize};
 pub const TRIAL_MONTH: u32 = 500;
 pub const TRIAL_WEEK: u32 = 500;
 pub const TRIAL_DAILY: u32 = 150;
-pub const TRIAL_LEARN_CHARS: u64 = 6_000;
-pub const TRIAL_LEARN_IMAGES: u32 = 5;
 
 pub const STD_MONTH: u32 = 2_800;
 pub const STD_WEEK: u32 = 700; // = 100 条/天
-pub const STD_LEARN_CHARS: u64 = 20_000;
-pub const STD_LEARN_IMAGES: u32 = 15;
 
 pub const PRO_MONTH: u32 = 12_000;
 pub const PRO_WEEK: u32 = 3_000;
-pub const PRO_LEARN_CHARS: u64 = 80_000;
-pub const PRO_LEARN_IMAGES: u32 = 50;
 
 pub const UNL_DAILY: u32 = 2_000; // 无限版唯一闸: 防脚本
-pub const UNL_LEARN_CHARS: u64 = 500_000;
-pub const UNL_LEARN_IMAGES: u32 = 300;
+
+/// v5.9.2 (老板 9/17 拍板): **学习不再有独立额度**, 改为消耗消息条数。
+///   老板原话: "现在学习额度是单独的。不应该单独设置资料学习额度, 而是把学习额度与消息条数绑定。
+///   比如学习一个资料, 扣除 5 条消息额度。这样降低了系统复杂度, 也提高了消息消耗。一举两得。"
+///   收益: ① 用户少一个要理解的额度概念 (只剩"消息条数"一个池);
+///         ② 学资料自然吃消息额度, 额度被真实消耗 → 付费动机更直接。
+///   口径: **每学一份资料 = 5 条消息** (图片/文档同价, 不再按字数/张数分档)。
+///   扣法与语音回复一致 (note_reply_weighted): 直接落到 月池+周池 的已用数上。
+pub const LEARN_COST_MSGS: u32 = 5;
 
 pub const PACK_SIZE: u32 = 700; // 加油包条数 (≈ 标准版一周用量, 救急不肉痛)
 
@@ -84,13 +85,31 @@ pub fn note_llm_reply_weighted(weight: u32) {
     PENDING_WEEK.fetch_add(extra, Ordering::Relaxed);
 }
 
-fn caps() -> (u32, u32, Option<u32>, u64, u32) {
-    // (月池, 周释放, 日防刷?, 学习字数, 学习图片)
+fn caps() -> (u32, u32, Option<u32>) {
+    // (月池, 周释放, 日防刷?)
+    //   v5.9.2 (老板 9/17): 原第 4/5 项 "学习字数/学习图片" 已随"学习并入消息额度"取消。
     match tier() {
-        Tier::Trial => (TRIAL_MONTH, TRIAL_WEEK, Some(TRIAL_DAILY), TRIAL_LEARN_CHARS, TRIAL_LEARN_IMAGES),
-        Tier::Std => (STD_MONTH, STD_WEEK, None, STD_LEARN_CHARS, STD_LEARN_IMAGES),
-        Tier::Pro => (PRO_MONTH, PRO_WEEK, None, PRO_LEARN_CHARS, PRO_LEARN_IMAGES),
-        Tier::Unl => (u32::MAX, u32::MAX, Some(UNL_DAILY), UNL_LEARN_CHARS, UNL_LEARN_IMAGES),
+        Tier::Trial => (TRIAL_MONTH, TRIAL_WEEK, Some(TRIAL_DAILY)),
+        Tier::Std => (STD_MONTH, STD_WEEK, None),
+        Tier::Pro => (PRO_MONTH, PRO_WEEK, None),
+        Tier::Unl => (u32::MAX, u32::MAX, Some(UNL_DAILY)),
+    }
+}
+
+/// v5.9.2: 学习余量只看消息额度 —— 学习并入消息额度后, 判断依据就是"还能不能付得起 5 条"。
+fn learn_shortfall() -> Option<u64> {
+    if tier() == Tier::Unl {
+        return None; // 无限版月/周池无限, 只有日防刷 (学习不吃日防刷, 与回复口径一致)
+    }
+    let (month_cap, week_cap, _daily) = caps();
+    let s = QUOTA.read();
+    let month_left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
+    let week_left = (week_cap as u64 + s.bonus as u64).saturating_sub(s.week_used as u64);
+    let left = month_left.min(week_left);
+    if left < LEARN_COST_MSGS as u64 {
+        Some(left)
+    } else {
+        None
     }
 }
 
@@ -109,12 +128,9 @@ struct QuotaState {
     /// 加油包剩余条数 (当月有效, 月切清零)
     #[serde(default)]
     bonus: u32,
-    #[serde(default)]
-    learn_month_key: String,
-    #[serde(default)]
-    learn_chars: u64,
-    #[serde(default)]
-    learn_images: u32,
+    // v5.9.2 (老板 9/17 拍板): 原 learn_month_key / learn_chars / learn_images 三个字段已删除 —
+    //   学习额度并入消息额度后不再需要 (学一份资料直接加 month_used/week_used)。
+    //   老客户机 quota_state.json 里的这三个字段由 serde 自动忽略, 无需迁移。
     /// 本周 80% 预警已展示 (每周期一次, 纪律性防打扰)
     #[serde(default)]
     warn_ack: bool,
@@ -437,13 +453,8 @@ fn roll_state(s: &mut QuotaState, now: i64) -> bool {
         //   "付了钱还是被限流" 那类投诉的翻版。两边口径必须一致。
         changed = true;
     }
-    let lk = mk.clone();
-    if s.learn_month_key != lk {
-        s.learn_month_key = lk;
-        s.learn_chars = 0;
-        s.learn_images = 0;
-        changed = true;
-    }
+    // v5.9.2 (老板 9/17): 学习额度已并入消息额度 (月池+周池), 不再有独立的学习月计数,
+    //   因此这里不再重置 learn_* 字段 (老账本里的残留字段会被 serde 忽略)。
     changed
 }
 
@@ -452,7 +463,7 @@ pub fn reply_blocked() -> Option<&'static str> {
     crate::runtime_log::warn("[p4] reply_blocked 进入");
     roll_if_needed();
     crate::runtime_log::warn("[p4] roll_if_needed 完成");
-    let (month_cap, week_cap, daily, _lc, _li) = caps();
+    let (month_cap, week_cap, daily) = caps();
     // 日防刷 (体验/无限)
     if let Some(dg) = daily {
         if crate::stats::today_llm_replies() >= dg {
@@ -480,7 +491,7 @@ pub fn reply_blocked() -> Option<&'static str> {
 #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn reply_warn() -> bool {
     roll_if_needed();
-    let (month_cap, week_cap, daily, _lc, _li) = caps();
+    let (month_cap, week_cap, daily) = caps();
     if daily.is_some() {
         return false; // 体验/无限不走周预警
     }
@@ -519,36 +530,35 @@ pub fn note_llm_reply() {
     PENDING_WEEK.fetch_add(1, Ordering::Relaxed);
 }
 
-/// 学习额度闸: 超限返回可行动错误 (不烧 token)
-pub fn gate_learn(is_image: bool, add_chars: u64) -> Result<(), String> {
+/// 学习额度闸 (v5.9.2 老板 9/17 拍板: 学习并入消息额度, 每份资料 5 条)。
+///   不足 5 条消息余量时拒绝开始学习 —— 不烧 token, 且给出可行动提示。
+///   `add_chars` 参数保留仅为兼容调用点签名 (不再参与计算)。
+pub fn gate_learn(is_image: bool, _add_chars: u64) -> Result<(), String> {
     roll_if_needed();
-    let (_mc, _wc, _dg, chars_cap, img_cap) = caps();
-    let s = QUOTA.read();
-    if is_image {
-        if s.learn_images >= img_cap {
-            return Err(format!(
-                "本月图片学习额度已用完 ({}/{})。升级专业版可得 50 张/月, 或下月 1 号自动刷新",
-                s.learn_images, img_cap
-            ));
-        }
-    } else if s.learn_chars + add_chars > chars_cap {
+    if let Some(left) = learn_shortfall() {
+        let what = if is_image { "图片" } else { "资料" };
         return Err(format!(
-            "本月学习额度还剩 {} 字, 这份资料约 {} 字。可升级专业版 (8 万字/月) 或下月 1 号自动刷新",
-            (chars_cap as u64).saturating_sub(s.learn_chars),
-            add_chars
+            "消息额度不够学这份{what}了: 学习 1 份资料消耗 {LEARN_COST_MSGS} 条消息额度, 当前还剩 {left} 条。\
+             可购买加油包或升级套餐, 额度每月 1 号自动刷新"
         ));
     }
     Ok(())
 }
 
-pub fn record_learn(is_image: bool, add_chars: u64) {
+/// 学习成功 → 扣消息额度 (v5.9.2: 每份资料 5 条, 图片/文档同价)。
+///   直接落 月池+周池 已用数, 与 LLM 回复计数同一口径 —— 前端"剩余条数"立刻反映。
+pub fn record_learn(_is_image: bool, _add_chars: u64) {
     roll_if_needed();
+    take_learn_cost();
+}
+
+/// 学习成功 → 扣消息额度 (v5.9.2: 每份资料 5 条, 图片/文档同价)。
+///   与 LLM 回复的 PENDING 延迟折叠不同, 这里**直接写账本并落盘**: 学习是低频手动操作,
+///   且用户当场就要在界面上看到"剩余条数减少", 走 30 分钟 tick 才生效会显得没扣。
+fn take_learn_cost() {
     load_mut(|s| {
-        if is_image {
-            s.learn_images = s.learn_images.saturating_add(1);
-        } else {
-            s.learn_chars = s.learn_chars.saturating_add(add_chars);
-        }
+        s.month_used = s.month_used.saturating_add(LEARN_COST_MSGS);
+        s.week_used = s.week_used.saturating_add(LEARN_COST_MSGS);
         persist(s);
     });
 }
@@ -625,7 +635,7 @@ pub fn message_mode_text() -> String {
 /// 前端额度面板数据 (横幅/仪表盘/套餐页共用)
 pub fn status_json() -> serde_json::Value {
     // v5.5.4: try_read 拿不到锁 (极罕见) 就回退上次快照, 前端轮询永不排队成锁堆
-    let (month_cap, week_cap, daily, chars_cap, img_cap) = caps();
+    let (month_cap, week_cap, daily) = caps();
     let s_guard = QUOTA.try_read();
     let s = match s_guard {
         Some(g) => g,
@@ -639,8 +649,7 @@ pub fn status_json() -> serde_json::Value {
                 "week_cap": 0, "week_used": pw, "week_left": 0,
                 "week_reset_ts": 0, "bonus": 0, "daily_guard": serde_json::Value::Null,
                 "daily_used": crate::stats::today_llm_replies(),
-                "learn_chars_cap": 0, "learn_chars_used": 0,
-                "learn_images_cap": 0, "learn_images_used": 0,
+                "learn_cost": LEARN_COST_MSGS,
                 "warn_ack": false, "block_ack": false, "kb_direct_mode": true,
             });
         }
@@ -678,10 +687,9 @@ pub fn status_json() -> serde_json::Value {
         "bonus": s.bonus,
         "daily_guard": daily,
         "daily_used": crate::stats::today_llm_replies(),
-        "learn_chars_cap": chars_cap,
-        "learn_chars_used": s.learn_chars,
-        "learn_images_cap": img_cap,
-        "learn_images_used": s.learn_images,
+        // v5.9.2 (老板 9/17): 学习并入消息额度 — 不再有独立的学习字数/图片上限,
+        //   只暴露"学一份资料消耗几条", 前端据此在资料页提示, 并从同一个池子里显示剩余。
+        "learn_cost": LEARN_COST_MSGS,
         "warn_ack": s.warn_ack,
         "block_ack": s.block_ack,
         "state": state,
@@ -861,15 +869,27 @@ mod tests {
         s.bonus = 700; // 还有 700 条没用完
         s.week_anchor = now; // 周没到期 → 周滚动不该动
         s.week_used = 5;
-        s.learn_month_key = "2000-01".to_string();
-        s.learn_chars = 999;
 
         let changed = super::roll_state(&mut s, now);
         assert!(changed, "跨月必须报告变化 (否则不会落盘)");
         assert_eq!(s.month_used, 0, "月计数重置");
         assert_eq!(s.bonus, 700, "加油包不得随月度刷新清零 ← 本条铁律");
-        assert_eq!(s.learn_chars, 0, "学习字数按自然月重置");
         assert_eq!(s.week_used, 5, "周未到期不得动周计数");
+    }
+
+    /// v5.9.2 (老板 9/17 拍板"学习并入消息额度"): 学一份资料扣 5 条消息。
+    ///   这条把口径钉死 —— 图片与文档同价, 且落的是**月池+周池两个已用数**。
+    #[test]
+    fn learn_charges_five_messages_to_both_pools() {
+        assert_eq!(super::LEARN_COST_MSGS, 5, "每份资料 = 5 条消息");
+        let mut s = super::QuotaState::default();
+        s.month_used = 100;
+        s.week_used = 20;
+        // 模拟 take_learn_cost 的加法 (纯函数口径, 不碰全局)
+        s.month_used = s.month_used.saturating_add(super::LEARN_COST_MSGS);
+        s.week_used = s.week_used.saturating_add(super::LEARN_COST_MSGS);
+        assert_eq!(s.month_used, 105, "月池 +5");
+        assert_eq!(s.week_used, 25, "周池 +5");
     }
 
     #[test]

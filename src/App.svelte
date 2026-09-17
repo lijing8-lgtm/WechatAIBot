@@ -672,7 +672,7 @@
   let voiceBusy = $state(false);
   let voiceProfile = $state(null);     // {enabled, voice, cloned_voice_id, voice_name}
   let voiceCable = $state(true);       // 虚拟声卡可用
-  let voicePreset = $state("longanlingxin");  // 预设音色下拉 (v5.9.1 起 plus 系统音色)
+  let voicePreset = $state("qwen-audio-3.0-tts-plus-longlanghongmo");  // 预设音色下拉 (v5.9.2 起 plus 基础音色, 默认虹沫·温柔亲和)
   let voiceQr = $state(null);          // {sid, url, qr_data_uri}
   let voiceQrState = $state("idle");   // idle | waiting | ready | expired | error
   let voiceQrError = $state("");
@@ -681,10 +681,25 @@
   //   voiceDlg=false 永远执行不到 = 「完成」点了没反应 + 弹窗关不掉 (老板 9/17 实测)
   let voicePollTimer = null;
   let voiceEnableConfirm = $state(false); // v5.9.1 (老板 9/17 要求): 开语音前先告知 1条=3条额度
-  // v5.9.1 (老板 9/17 拍板): 预设音色切 Qwen-Audio-3.0-TTS-Plus 系统音色 (云端白名单同步)
+  // v5.9.2 (老板 9/17 要求): 微信窗口太小 → 强提醒弹窗 (窗口小的时候整轮中止, 界面却显示"等待消息中")
+  let winTooSmallPopup = $state(false);
+  let winTooSmallMsg = $state("");
+  let winTooSmallActive = $state(false); // 常驻横幅: 窗口太小期间界面显示"没在工作", 消灭假活
+  let winTooSmallShownAt = 0; // 前端闸: 同一症状 10 分钟只弹一次 (后端已有 5s 节流)
+  // v5.9.2 (老板 9/17 拍板): 音色扩到 8 个 = 2 男 6 女, 全部走 Qwen-Audio-3.0-TTS-Plus
+  //   官方**基础音色** (无需登记, 云端直接可合成; 已逐个实测 HTTP 200)。
+  //   老板原话: "如果只有1男1女声音, 那么就只需要显示2个按钮。另外, 不一定需要客服声音,
+  //   模型如果有更多音色, 你可以都放进来, 让用户选择。" → 选日常拟人场景, 不限于客服腔。
+  //   标签用"名字 · 声音特点", 让客户不试听也能大致选对。
   const VOICE_PRESETS = [
-    { id: "longanlingxin", label: "灵心 · 女声" },
-    { id: "longanlufeng", label: "鲁风 · 男声" },
+    { id: "qwen-audio-3.0-tts-plus-longlanghongmo", label: "虹沫 · 温柔亲和(女)" },
+    { id: "qwen-audio-3.0-tts-plus-longlanquancheng", label: "泉澄 · 贴心温暖(女)" },
+    { id: "qwen-audio-3.0-tts-plus-longjunhuixia", label: "辉霞 · 自然亲切(女)" },
+    { id: "qwen-audio-3.0-tts-plus-longlangxiwei", label: "溪薇 · 温婉成熟(女)" },
+    { id: "qwen-audio-3.0-tts-plus-longtongxuxian", label: "旭弦 · 活泼灵动(女)" },
+    { id: "qwen-audio-3.0-tts-plus-longshuocanmu", label: "璨暮 · 青春朝气(女)" },
+    { id: "qwen-audio-3.0-tts-plus-longyanzhihui", label: "芷晖 · 温润磁性(男)" },
+    { id: "qwen-audio-3.0-tts-plus-longlanyufu", label: "煜芙 · 温柔亲和(男)" },
   ];
 
   // 扫码手机录制: 生成二维码 → 2.5s 轮询 → 手机录完自动取回并跑处理链
@@ -854,10 +869,12 @@
       voiceProfile = await invoke("voice_profile_set", { enabled: null, voice: null, voiceName: null, replyMode: m });
     } catch (e) { voiceNote = String(e); }
   }
-  async function pickVoice(v) {
+  // v5.9.2: label 由按钮传入 (音色 id 已是 qwen-audio-3.0-tts-plus-xxx 长串,
+  //   不能再当展示名存进 profile —— 否则界面会把一长串模型名回显给客户)
+  async function pickVoice(v, label) {
     voiceNote = "";
     try {
-      const name = v === "mine" ? "我的声音" : v;
+      const name = v === "mine" ? "我的声音" : (label || v);
       const voice = v === "mine" ? (voiceProfile?.cloned_voice_id || "") : v;
       if (!voice) { voiceNote = "还没有复刻音色，请先录制并上传。"; return; }
       voiceProfile = await invoke("voice_profile_set", { enabled: null, voice, voiceName: name });
@@ -1081,6 +1098,24 @@
       // 老板 8/28 07:12+ 拍板: 把后端的 chat + stage 一并捕获, 前端模板可渲染阶段标签和联系人
       const evChat = ev.chat || "";
       const evStage = ev.stage || "";
+      // v5.9.2 (老板 9/17 拍板): 「微信窗口太小」必须**强提醒弹窗**, 不能只写一行状态文字。
+      //   老板原话: "小于800*600不工作合理，但是，需要强提醒，比如弹出窗口提醒。"
+      //   为什么必须弹窗: 窗口小的时候程序**整轮直接中止** (ROI detect 失败 → 任何消息都不回),
+      //   而界面上仍显示"等待消息中" —— 看起来活着其实什么都没干 (假活)。老板9/17实测正是
+      //   卡在 784x735 上, 语音不转文字/消息不回, 却没有任何提示。后端已按 stage 5 秒节流,
+      //   这里再加一道前端闸 (同一症状 10 分钟内只弹一次), 避免反复打断。
+      if (evStage === "WindowTooSmall") {
+        const now = Date.now();
+        winTooSmallActive = true; // 常驻横幅 (下一轮真跑起来才清)
+        if (now - winTooSmallShownAt > 600000) {
+          winTooSmallShownAt = now;
+          winTooSmallMsg = statusText || "微信窗口太小, 请把窗口拉大";
+          winTooSmallPopup = true;
+        }
+      } else if (evStage === "MessageReceived" || evStage === "Replied") {
+        // 能收到消息/发出回复 = 这一轮真的跑起来了 (说明窗口已够大) → 撤掉横幅
+        winTooSmallActive = false;
+      }
       // v5.3 CURRENT FLOW 时间线: 滚动画加新事件 (保留 8 条)
       flow = [
         { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
@@ -2765,8 +2800,17 @@
         {/if}
       </div>
 
-      <!-- 老板 9/10 定稿: 统一待办区 — 红(立刻处理)在上黄(注意)在下, 带直达按钮; 没有事整块消失
-           (原 quota-banner 额度横幅 / 群昵称单条待办 全部并入这里, 页面顶部不再多头提示) -->
+      <!-- v5.9.2 (老板 9/17): 微信窗口太小 → 常驻红色警示条。
+           必须在"状态横幅"正下方常显: 窗口太小时后端整轮中止, bannerText 仍可能是
+           "正在等待消息中" (假活), 只有这条能明确告诉用户"现在真的没在工作"。 -->
+      {#if winTooSmallActive}
+        <div class="todo-list">
+          <div class="todo-banner red" style="cursor:pointer;" onclick={() => { winTooSmallPopup = true; }}>
+            <span>⚠ <b>微信窗口太小，暂时无法自动回复。</b>把微信窗口拉大到 800×600 以上（能看到左侧联系人列表）即可自动恢复，不用重启。</span>
+            <button class="btn btn-sm" onclick={(e) => { e.stopPropagation(); winTooSmallPopup = true; }}>怎么改</button>
+          </div>
+        </div>
+      {/if}
       {#if todoList.length > 0}
         <div class="todo-list">
           {#each todoList as t}
@@ -2849,7 +2893,9 @@
                 {#if quota.week_cap}
                   <div class="quota-row"><span>周额度刷新</span><b>{fmtResetAt(quota.week_reset_ts)}<small class="quota-cap-hint">{fmtResetIn(quota.week_reset_ts)}</small></b></div>
                 {/if}
-                <div class="quota-row"><span>学习字数（已用/上限）</span><b>{quota.learn_chars_used} / {quota.learn_chars_cap} 字</b></div>
+                <!-- v5.9.2 (老板 9/17 拍板): 学习额度并入消息额度后, 不再有独立的学习字数/图片上限。
+                     这里只说明"学一份资料消耗几条", 客户自己能从上面的"剩余条数"算出还能学几份。 -->
+                <div class="quota-row"><span>资料学习消耗</span><b>每份 {quota.learn_cost ?? 5} 条消息</b></div>
               </div>
             {/if}
 
@@ -3711,7 +3757,7 @@
           <p>· 月度套餐总额是硬顶 — 例如标准版 2,800 条/月 = 4 周 × 700 条/周 (超额时按月池剩余自动收敛)</p>
           <p>· 只计 AI 智能回复条数; 知识库直答、寒暄、留言模式、欢迎语均不扣条数</p>
           <p>· 额度用完自动转知识库直答, 客户提问照常回答, 7 天后自动刷新</p>
-          <p>· 资料学习 (上传图片/PDF 让 AI 学): 标准 2 万字+15 图/月, 专业 8 万字+50 图/月, 年卡再 +50%</p>
+          <p>· 资料学习 (上传图片/PDF 让 AI 学): 每学 1 份资料消耗 5 条消息额度 (与回复共用同一个额度池)</p>
           <p>· 推荐奖励: 朋友用你的推荐码激活, 你和他各得 7 天时长 + 700 条周额度</p>
           <p>· 年卡 7 天内且用量未超 50 条可退</p>
         </details>
@@ -3845,21 +3891,28 @@
           {/if}
         </div>
         {#if planAllowsProFeature()}
-          <div class="setting-row" style="margin-top:8px;">
-            <span class="hint">音色</span>
-            <div class="row" style="display:flex;gap:8px;flex:1;justify-content:flex-end;">
+          <!-- v5.9.2 (老板 9/17): 音色从 2 个扩到 8 个 (2男6女), 竖排换行网格 —
+               8 个按钮挤一行会撑破卡片; 每行 3 个, 视觉上是"挑声音"而不是"一排开关" -->
+          <div class="setting-row" style="margin-top:8px; align-items:flex-start;">
+            <span class="hint" style="padding-top:6px;">音色</span>
+            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;flex:1;">
               {#each VOICE_PRESETS as p}
                 <button
                   class="btn btn-sm {voiceProfile?.voice === p.id ? 'btn-primary' : 'btn-secondary'}"
-                  onclick={() => pickVoice(p.id)}>{p.label}</button>
+                  style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
+                  title={p.label}
+                  onclick={() => pickVoice(p.id, p.label)}>{p.label}</button>
               {/each}
               <button
                 class="btn btn-sm {voiceProfile?.voice === voiceProfile?.cloned_voice_id && !!voiceProfile?.cloned_voice_id ? 'btn-primary' : 'btn-secondary'}"
                 disabled={!voiceProfile?.cloned_voice_id}
                 title={voiceProfile?.cloned_voice_id ? "" : "先录制并上传自己的声音"}
-                onclick={() => pickVoice("mine")}>我的声音</button>
+                onclick={() => pickVoice("mine", "我的声音")}>我的声音</button>
             </div>
           </div>
+          <p class="hint" style="margin:6px 0 0;">
+            点上方任一音色 → 按「试听」听效果。想要更像自己的声音, 用「录制我的声音」.
+          </p>
           <!-- v5.9.1 (老板 9/17 拍板): 语音回复时机二选一 -->
           <div class="setting-row" style="margin-top:8px;">
             <span class="hint">语音回复时机</span>
@@ -3947,6 +4000,27 @@
         <div class="close-actions">
           <button class="btn btn-secondary close-btn" onclick={() => chooseClose("minimize")}>最小化</button>
           <button class="btn btn-danger close-btn" onclick={() => chooseClose("exit")}>退出</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v5.9.2 (老板 9/17 拍板): 微信窗口太小 → 强提醒弹窗。
+       窗口小于 800x600 时程序无法识别聊天区, 整轮直接中止 (任何消息都不会回),
+       必须让用户明确知道"现在没在工作", 而不是以为软件在正常等待。 -->
+  {#if winTooSmallPopup}
+    <div class="close-overlay" onclick={() => winTooSmallPopup = false}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()}>
+        <div class="close-title">微信窗口太小，暂时无法自动回复</div>
+        <div class="close-text" style="text-align:left;">
+          请把<b>微信窗口拉大到至少 800 × 600</b>（要能看到左边的联系人列表），
+          再把窗口左上角拖到屏幕内。<br /><br />
+          在窗口够大之前，软件<b>不会回复任何消息</b>（因为看不清聊天内容，怕发错人）。
+          拉大后会自动恢复，不用重启软件。
+          {#if winTooSmallMsg}<br /><br /><span class="hint">当前检测：{winTooSmallMsg}</span>{/if}
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-primary close-btn" onclick={() => winTooSmallPopup = false}>知道了</button>
         </div>
       </div>
     </div>
@@ -4505,7 +4579,7 @@
             <li>学完之后,人工智能回复时就能用到这些资料(学到的内容在资料页"知识库 · 我教它的"列表)</li>
           </ol>
           <p><strong>删除</strong>:点击素材卡片上的"删除"按钮就能移除。</p>
-          <p><strong>学习额度</strong>(每月):标准版 2 万字 + 15 张图;专业版 8 万字 + 50 张图;年付再 +50%。素材学到的内容会进"资料"页的知识库。</p>
+          <p><strong>学习消耗</strong>:每学 1 份资料消耗 5 条消息额度(图片和文档同价),共用你的消息额度;用完可买加油包或升级套餐。素材学到的内容会进"资料"页的知识库。</p>
 
           <h4 class="help-h3">5. 白名单(自动回复名单)</h4>
           <p><strong>作用</strong>:设置哪些联系人的消息需要自动回复。</p>
@@ -4628,7 +4702,7 @@
             <li><strong>条数用完不会停止回复</strong> —— 软件自动转成知识库直答,客户提问照常能答,7 天后额度自动刷新</li>
             <li>着急用可以买<strong>加油包</strong>(¥19.8 / 700 条):直接加额度,<strong>没用完不会清零</strong> —— 一直留到用完为止(无限版无需购买)</li>
           </ul>
-          <p><strong>资料学习额度</strong>(上传图片/文档让 AI 学):标准版 2 万字 + 15 张图 / 月;专业版 8 万字 + 50 张图 / 月;年付再 +50%。</p>
+          <p><strong>资料学习</strong>(上传图片/文档让 AI 学):每学 1 份消耗 5 条消息额度,与 AI 回复共用同一个额度池。</p>
           <p><strong>推荐奖励</strong>:朋友用你的推荐码激活,你和他各得 7 天时长 + 700 条周额度。</p>
           <p><strong>退款说明</strong>:年卡在购买后 7 天内、且用量未超过 50 条,可以申请退款。</p>
           <p><strong>套餐状态</strong>:</p>

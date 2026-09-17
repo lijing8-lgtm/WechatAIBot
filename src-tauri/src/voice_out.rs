@@ -33,6 +33,11 @@ const CLICK_SETTLE_MS: u64 = 450; // 点完输入框等焦点稳 (PoC: 120+40+�
 const ALT_DOWN_LEAD_MS: u64 = 600; // 右Alt按下后等微信真正进入录音态
 const ALT_TAIL_MS: u64 = 1200; // 播完再按住一会儿, 防尾字被截
 const ALT_RELEASE_SETTLE_MS: u64 = 700; // 松开后等微信走发送流程
+/// v5.9.2: 默认录音设备切到虚拟声卡后, 等 Windows/微信重新枚举端点。
+///   实测切完立刻录音会有约 300-500ms 的端点重绑窗口, 这期间微信可能仍抓旧端点。
+const CAPTURE_SWITCH_SETTLE_MS: u64 = 600;
+/// v5.9.2: 虚拟声卡**录音侧**的名字片段 (VB-Cable 的录音端叫 "CABLE Output")。
+const CABLE_CAPTURE_MATCH: &str = "CABLE Output";
 
 // ==================== 定向播放 ====================
 /// 找虚拟声卡的**播放侧**设备名 (CABLE In / VB-Audio)。找不到 = 客户机没装 VB-Cable,
@@ -182,11 +187,21 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
     crate::input::click_at(input_x, input_y)?;
     std::thread::sleep(Duration::from_millis(CLICK_SETTLE_MS));
 
-    // 2) 右Alt按下 → 微信开始录音
+    // 2) v5.9.2 根治"语音有气泡没声音": 微信「按住说话」是从**系统默认录音设备**取音的,
+    //    所以必须在按右Alt之前把默认录音临时切到虚拟声卡的录音侧 (CABLE Output)。
+    //    PoC (9/16) 里本来有这步, 移植时漏了 → 声音播进了虚拟声卡、微信却录的麦克风 = 静音。
+    //    只切录音、绝不碰播放 (老板 9/16 铁律); RAII 保证任何路径都还原。
+    let mut cap_scope = match crate::audio_endpoint::CaptureScope::arm(CABLE_CAPTURE_MATCH) {
+        Ok(s) => s,
+        Err(e) => {
+            return Err(format!("切换录音设备失败 (语音未发出): {e}"));
+        }
+    };
+    std::thread::sleep(Duration::from_millis(CAPTURE_SWITCH_SETTLE_MS));
+
+    // 3) 右Alt按下 → 微信开始录音
     ralt(true)?;
     std::thread::sleep(Duration::from_millis(ALT_DOWN_LEAD_MS));
-
-    // 3) 定向播放 (任何失败都要先补 KEYUP)
     let played = match play_wav_to_device(wav_path, &find_cable_output_device().ok_or("未检测到虚拟声卡 (VB-Cable), 请先安装")?) {
         Ok(s) => s,
         Err(e) => {
@@ -202,6 +217,10 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
     //    无论走哪条路都先补 KEYUP, 防粘键。
     let fg_ok = unsafe { GetForegroundWindow() } == hwnd;
     ralt(false)?;
+    // 4.5) v5.9.2 录音已结束 → 立刻还原默认录音设备 (老板 9/16: "必须只在录音的时候
+    //      调用虚拟声卡, 录完音恢复")。放在松开之后、settle 之前: 微信已拿到音频数据,
+    //      此刻还原不会影响这条语音; 而尽早还原能让老板的麦克风尽快回到正常状态。
+    cap_scope.restore();
     std::thread::sleep(Duration::from_millis(ALT_RELEASE_SETTLE_MS));
     let _ = ralt(false);
     if !fg_ok {
