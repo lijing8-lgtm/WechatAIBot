@@ -96,3 +96,8 @@ src-tauri/build_*.bat
 # 发布 zip 是部署产物 (ECS downloads + 固定入口), 不进 git (37MB 大对象推送被杀教训 9/17)
 release_artifacts/*.zip
 release-artifacts/*.zip
+
+# 测试/构建日志 (5.9.4 起不入库)
+tests/last-run/
+src-tauri/build_msvc.log
+src-tauri/tools/build_installer.log
