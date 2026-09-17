@@ -12,7 +12,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.9.4"
+!define APP_VERSION "5.9.5"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -155,6 +155,25 @@ FunctionEnd
 ; ==== 安装 Section ====
 Section "${APP_NAME} (必须)" SecMain
   SectionIn RO
+
+  ; === v5.9.5 (老板 9/17 晚 · 客户反馈"更新一直停在正在校验"根因第二道闸) ===
+  ;   静默升级时旧客户端可能仍在运行 → exe 被锁 → NSIS 覆盖失败 → **隐藏的"重试/取消"框死等**
+  ;   (隔离实验实证: 装 45s+ 不退出、安装段未跑完、文件未替换)。客户端侧已改为装前优雅退出,
+  ;   这里是兜底: 段首对仍在运行的官方进程名 taskkill。
+  ;   顺序即安全: 先查存在才 Sleep (正常路径客户端的优雅退出已先完成, 这里 0 秒通过,
+  ;   不会把"正常退出"拖成"被强杀", run-state 仍是 clean=1); 只有真残留时才等 2.5s 再杀。
+  ;   进程名钉死 wechat-ai-bot.exe (产品进程), 不碰任何其他程序。
+  nsExec::ExecToStack 'tasklist /FI "IMAGENAME eq wechat-ai-bot.exe" /NH'
+  Pop $0
+  Pop $1
+  ${If} $1 != ""
+  ${AndIf} $1 != "INFO: No tasks are running which match the specified criteria."
+    DetailPrint "[install] 检测到旧版仍在运行 → 等待其退出 (最多 2.5s)"
+    Sleep 2500
+    nsExec::ExecToLog 'taskkill /IM wechat-ai-bot.exe /F'
+    Pop $0
+    Sleep 800
+  ${EndIf}
 
   ; 写安装日志 (调试用)
   SetOutPath "$INSTDIR"

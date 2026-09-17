@@ -1,7 +1,7 @@
 {
-    "version": "5.9.4",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.4-setup.zip",
-    "sha256": "61f87ee6472cfb0dd4cb555d2bb5c5c10bbba6455efcd4244a0ad5e3306e8c89",
-    "changelog": "v5.9.4 更新：回复改为像真人一样逐字敲出（打字节奏+微信自带「正在输入中」状态，接待更像真人、更不易被识别为机器人）；打字速度采用极速档，几乎不增加等待；上一版拟人输入引擎一次性授权、窗口激活优化等全部保留。多项细节优化，运行更稳定。",
+    "version": "5.9.5",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.5-setup.zip",
+    "sha256": "d5071725041fbf44f91bff2684bde84b476d8a03606bf2d53a4fcdffef71b6cf",
+    "changelog": "v5.9.5 更新：修复部分电脑上升级卡住不动的问题（现在会明确显示「正在安装，软件将自动重启」，不再让人干等）；较长语音消息的转文字识别更完整（此前部分长语音会漏读，现在会多等一会儿确保文字读全）；升级流程增加超时保护与手动下载兜底。多项细节优化，运行更稳定。",
     "mandatory": false
 }

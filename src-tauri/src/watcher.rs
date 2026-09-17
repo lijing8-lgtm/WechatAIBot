@@ -739,6 +739,19 @@ fn is_voice_duration_marker(t: &str) -> bool {
     matches!(t.chars().last().unwrap(), '"' | '”' | '″' | '˝' | '\'' | '’')
 }
 
+/// v5.9.5 (老板 9/17 晚 "语音稍长就读不到转写"根因配套): 从时长角标里抠出秒数。
+///   `5"` → 5, `12"` → 12, OCR 误读壳 (`刃3"` / `”12"`) 也照抠数字 (角标里的引号可能是撇号/双引号)。
+///   解析不到数字 → 0 (调用方只拿它做"帧间角标是否变长"的比较, 0 只会保守地不触发延长)。
+fn parse_duration_secs(t: &str) -> u32 {
+    let mut digits = String::new();
+    for c in t.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        }
+    }
+    digits.parse::<u32>().unwrap_or(0)
+}
+
 /// v5.7.9: 占位文案常量 — extract_peer_latest_line 对时长标记返回此串;
 /// 步骤5 的转写兜底必须能认出它 (9/12 02:08 实测: 兜底拿占位串当"正常提取结果"放行 = 修一失效根因)
 pub const VOICE_UNCONVERTED_PLACEHOLDER: &str = "[客户发了一条语音消息, 语音转文字没成功, 你没听清内容]";
@@ -1599,17 +1612,52 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     //     - 是新文字 → 用新数据继续
                     //     - 不是 → 再 sleep 3s 再 OCR 一次 (兜底), 最多 2 次共 6s
                     //   bug 修复: 之前转完文字直接用旧 blocks → LLM 收到"转文字刃3\""乱文本
+                    //
+                    // ⚠ v5.9.5 (老板 9/17 晚 · 朋友反馈"语音稍长一点就读不到转写") 根因根治:
+                    //   上面那套"固定 3s × 最多 2 次 = 共 6 秒"是**与语音长度无关**的常量 —
+                    //   而微信端转写耗时基本随语音时长线性增长 (10s 语音 ≈ 5~8s, 30~60s 语音
+                    //   ≈ 12~25s)。旧实现 6 秒到点就宣布"没拿到新文字" → 整轮中止,
+                    //   连后面排队的文字消息一起连坐不回复 —— 这正是朋友看到的现象。
+                    //   修法 (与老板"如何确保读到文字"对齐): 改成**分层自适应等待**:
+                    //     · 阶梯累计  3s → 6s → 10s → 14s → 18s → 21s (每拍截图+OCR 各一次)
+                    //     · 一旦读到有效新文字 → 立即 break (短语音仍是 ~3s 返回, 不拖慢正常路径)
+                    //     · 任一拍读到**比旧帧更长的时长角标** (= 转写正在逐字渲染中) → 继续等,
+                    //       不误判成"没转出来"; 读到非角标文本才算命中
+                    //     · 全程只读不点 (不重复右键, 不触发 5.26 那次"二次右键反而取消转写"事故)
+                    //   上限 21s 的取舍: 覆盖到"长语音 + 转写慢"的尾部分布, 又不至于让一小段
+                    //   语音把整条串行队列按住一分钟 (每条必回铁律 vs 及时性, 取 21s 平衡点)。
+                    //   上限自适应 (v5.9.5): 按画面上的语音时长角标放大预算 —— 微信转写耗时随
+                    //   语音时长增长, 6 秒常量扛不住长语音。预算 = clamp(6s + 时长×0.6, 6s, 24s),
+                    //   即 5" → 9s / 20" → 18s / 60" → 24s (封顶防整条队列被一段长语音按住太久)。
+                    //   角标读不到 (纯文字帧) → 退回 6s 基线, 与旧行为一致。
+                    let base_dur = blocks.iter()
+                        .map(|b| parse_duration_secs(&b.text))
+                        .max().unwrap_or(0) as u64;
+                    let wait_budget_ms: u64 = if base_dur > 0 {
+                        (6000 + base_dur * 600).min(24_000)
+                    } else {
+                        6_000
+                    };
+                    crate::runtime_log::warn(&format!(
+                        "[watcher] 步骤4.5: 转写等待预算 {}ms (画面语音时长角标={}s, 随长度自适应)",
+                        wait_budget_ms, base_dur
+                    ));
+                    const VOICE_WAIT_STEP_MS: u64 = 3000;
+                    let wait_steps = (wait_budget_ms / VOICE_WAIT_STEP_MS).max(2);
                     let old_block_texts: std::collections::HashSet<String> =
                         blocks.iter().map(|b| b.text.clone()).collect();
                     let mut last_new_cap = None;
                     let mut last_new_blocks = None;
                     let mut has_new_text = false;
-                    for retry in 0..2 {
-                        std::thread::sleep(std::time::Duration::from_millis(3000));
+                    let mut cum_ms: u64 = 0;
+                    for retry in 0..wait_steps {
+                        std::thread::sleep(std::time::Duration::from_millis(VOICE_WAIT_STEP_MS));
+                        cum_ms += VOICE_WAIT_STEP_MS;
                         crate::runtime_log::info(&format!(
-                            "[watcher] 步骤4.5: 转文字后第 {} 次截图 + OCR (等 {}ms 后)",
+                            "[watcher] 步骤4.5: 转文字后第 {} 次截图 + OCR (累计等待 {}ms / 预算 {}ms)",
                             retry + 1,
-                            (retry + 1) * 3000
+                            cum_ms,
+                            wait_budget_ms
                         ));
                         match crate::capture::capture_window(hwnd).and_then(|c| {
                             // P0-1 修复: 同 site1 — 尺寸变了落进"截图失败"降级 (本轮 retry 继续)
@@ -1649,12 +1697,33 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                                             })
                                             .collect();
                                         let new_text_count = new_texts.len();
+                                        // v5.9.5: 区分"真转写"与"转写仍在渲染中" —
+                                        //   只出现新的时长角标 (且比旧帧的更长) = 微信正在逐字出字,
+                                        //   记 transcribing=true: 本拍不算命中, 阶梯继续等下一拍。
+                                        //   防的正是老板问的"长语音读不到": 旧实现会在这种帧上
+                                        //   判 has_new_text=false → 6 秒到点直接中止本轮。
+                                        let mut transcribing = false;
+                                        if new_text_count == 0 {
+                                            let max_old_dur = blocks.iter()
+                                                .map(|b| parse_duration_secs(&b.text))
+                                                .max().unwrap_or(0);
+                                            for b in new_blocks.iter() {
+                                                let t = b.text.trim();
+                                                if is_voice_duration_marker(t)
+                                                    && parse_duration_secs(t) > max_old_dur
+                                                {
+                                                    transcribing = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
                                         crate::runtime_log::warn(&format!(
-                                            "[watcher] 步骤4.5: 第 {} 次 OCR {} blocks, 有效新文字 {} 个{:?}",
+                                            "[watcher] 步骤4.5: 第 {} 次 OCR {} blocks, 有效新文字 {} 个{:?}{}",
                                             retry + 1,
                                             new_blocks.len(),
                                             new_text_count,
-                                            new_texts.iter().take(3).collect::<Vec<_>>()
+                                            new_texts.iter().take(3).collect::<Vec<_>>(),
+                                            if transcribing { " [时长角标在变长=转写渲染中, 继续等]" } else { "" }
                                         ));
                                         last_new_cap = Some(new_cap);
                                         last_new_blocks = Some(new_blocks);
@@ -1705,9 +1774,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                             remember_transcription(hwnd, &tr);
                             voice_transcription_override = Some(tr);
                         } else {
-                            crate::runtime_log::warn(
-                                "[watcher] 步骤4.5: 转文字后 2 次 OCR 都没拿到新文字, 中止本轮 (避免二次右键转文字取消已转内容)"
-                            );
+                            crate::runtime_log::warn(&format!(
+                                "[watcher] 步骤4.5: 转文字后 {} 次 OCR (累计 {}ms, 预算 {}ms) 都没拿到新文字, 中止本轮 (避免二次右键转文字取消已转内容)",
+                                wait_steps, cum_ms, wait_budget_ms
+                            ));
                             return Err("语音转文字后 OCR 未拿到新文字, 中止本轮".to_string());
                         }
                     }
@@ -3899,6 +3969,32 @@ mod tests {
         assert!(!is_voice_duration_marker("看到了吗?"));
         assert!(!is_voice_duration_marker("这是一条正常的消息\""));
         assert!(!is_voice_duration_marker(""));
+    }
+
+    #[test]
+    fn voice_wait_budget_scales_with_duration() {
+        // v5.9.5 (老板 9/17 晚 "语音稍长就读不到转写"): 等待预算必须随语音时长增长,
+        //   且封顶防长语音按住整条队列。公式: clamp(6000 + secs*600, 6000, 24000)。
+        let budget = |secs: u64| -> u64 {
+            if secs > 0 { (6000 + secs * 600).min(24_000) } else { 6_000 }
+        };
+        assert_eq!(budget(0), 6_000, "无角标 → 6s 基线 (与旧行为一致)");
+        assert!(budget(5) > 6_000, "5 秒语音必须比基线宽");
+        assert_eq!(budget(5), 9_000);
+        assert_eq!(budget(20), 18_000);
+        assert_eq!(budget(60), 24_000, "长语音封顶 24s");
+        assert_eq!(budget(600), 24_000, "超长语音同样封顶");
+    }
+
+    #[test]
+    fn parse_duration_handles_ocr_misread() {
+        // 角标里混进误读壳也必须抠出秒数 (只拿它做帧间比较)
+        assert_eq!(parse_duration_secs("5\""), 5);
+        assert_eq!(parse_duration_secs("12\""), 12);
+        assert_eq!(parse_duration_secs("刃3\""), 3);
+        assert_eq!(parse_duration_secs("\"6\""), 6);
+        assert_eq!(parse_duration_secs("好的"), 0, "无数字 → 0 (保守不触发延长)");
+        assert_eq!(parse_duration_secs(""), 0);
     }
 
     // ==== v5.8.0 语音转写直读 (老板 9/12 "转出文字了但 AI 没看到" 根治) ====

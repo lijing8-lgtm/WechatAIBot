@@ -490,23 +490,53 @@ pub fn silent_install(zip_path: &PathBuf, inst_dir: &PathBuf) -> Result<(), Stri
         setup_exe.display(),
         inst_dir.display()
     ));
-    // NSIS /S = 静默, /D=安装目录 (老板 9/1 拍板 LOCALAPPDATA) —— **/D= 必须是最后一个参数** (NSIS 要求)
-    // v5.8.4 (老板 9/12 "更新完软件不见了"): 补 `/R` + `/ARGS --update`。
-    //   实测生成的 NSIS 脚本里 .onInstSuccess 只在命令行带 /R 时才重开程序 (静默/被动模式),
-    //   旧代码只传 /S /D= → 装完不自动起来, 客户以为"更新完软件没了"。
-    //   `--update` 是客户端自己的标志 (lib.rs should_self_update): 新进程起来会清 pending 缓存。
-    let status = Command::new(&setup_exe)
+    // v5.9.5 (老板 9/17 晚 · 客户反馈"更新一直停在正在校验"根因根治):
+    //   旧实现用 `.status()` **同步死等** NSIS —— 而此刻本进程还在运行, 锁着 wechat-ai-bot.exe:
+    //   NSIS 覆盖写失败 → 静默模式下弹一个**隐藏的"重试/取消"框**死等人工点击 (本机隔离实验:
+    //   45s+ 不退出、安装段未跑完、文件未替换) → 客户端永远不返回, 界面永远停在"正在校验"。
+    //   注意: 老代码注释写着"当前进程必须退出", 但实现里从没有哪一步真的退出过 —— 描述与实现脱节。
+    //   修法 (与 NSI 侧双保险):
+    //     ① 改为 spawn **不等待** → 立刻进入"正在安装"进度态 (界面文案不再误导);
+    //     ② 调用方拿到 Ok 后 ~1.5s 触发本进程**优雅退出** (释放 exe 锁);
+    //     ③ NSI 段首对仍在运行的旧进程 taskkill 兜底 (优雅退出失败时的第二道闸)。
+    //   顺序保证: 优雅退出先于 taskkill (NSI 里先查进程存在才 Sleep 2.5s 再杀),
+    //   所以正常路径 run-state 仍是 clean=1, 不会被记成"非正常退出"。
+    set_progress(DownloadProgress {
+        phase: "installing".to_string(),
+        msg: "正在安装更新，软件将自动重启…".to_string(),
+        percent: 100.0,
+        ..Default::default()
+    });
+    let mut child = Command::new(&setup_exe)
         .arg("/S")
         .arg("/R")
         .arg("/ARGS")
         .arg("--update")
         .arg(format!("/D={}", inst_dir.display()))
-        .status()
+        .spawn()
         .map_err(|e| format!("spawn setup.exe: {}", e))?;
-    if !status.success() {
-        return Err(format!("NSIS 静默装失败: {:?}", status.code()));
+    // 硬闸: 装机进程必须"活着"(不能秒退)。秒退=onInit 拒绝(系统过旧/非64位)或包损坏,
+    //   此时**不能**让客户端退出 (否则客户看到软件凭空消失)。1.5s 内退出 → 报人话并中止。
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    match child.try_wait() {
+        Ok(Some(st)) => {
+            let code = st.code().unwrap_or(-1);
+            crate::runtime_log::err(&format!(
+                "[updater] 装机进程启动后 {}ms 内即退出 (code={}), 中止升级 (本进程不退出)",
+                1500, code
+            ));
+            return Err(
+                "更新安装未能启动（安装包可能不完整或系统不满足要求）。请点「手动下载」到浏览器下载后重装，软件现可继续正常使用。"
+                    .to_string(),
+            );
+        }
+        Ok(None) => {
+            crate::runtime_log::info("[updater] 装机进程已启动并在运行, 本进程即将优雅退出让出 exe 锁");
+        }
+        Err(e) => {
+            crate::runtime_log::warn(&format!("[updater] 装机进程状态读取失败 ({e}), 继续按已启动处理"));
+        }
     }
-    crate::runtime_log::info("[updater] NSIS 静默装完成");
     Ok(())
 }
 

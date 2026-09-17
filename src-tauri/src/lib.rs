@@ -1382,7 +1382,10 @@ fn updater_get_cached_update() -> Option<serde_json::Value> {
 //   叠加"同步命令占界面线程"→ 用户看到的就是"点更新, 软件卡死"。
 //   现在: 命令出界面线程; 下载直连优先+超时兜底 (见 updater.rs)。
 #[tauri::command(async)]
-fn updater_download_and_install(version_info: serde_json::Value) -> Result<String, String> {
+fn updater_download_and_install(
+    app: tauri::AppHandle,
+    version_info: serde_json::Value,
+) -> Result<String, String> {
     // v5.7.2 hardening: 前端传入的可能是面板上的陈旧缓存 (云端已换包时 SHA 对不上),
     //   下载前强制重新拉一次 version.json, 拉取失败才退回前端传入的信息
     let info: crate::updater::VersionInfo = match updater::check_update(updater::DEFAULT_VERSION_URL) {
@@ -1407,9 +1410,23 @@ fn updater_download_and_install(version_info: serde_json::Value) -> Result<Strin
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     updater::silent_install(&zip_path, &inst_dir)?;
-    // 写缓存: NSIS 装完调 ExecShell "$INSTDIR\微客AI助手.exe" --update
-    // 当前进程必须退出才能让 NSIS 覆盖 exe
+    // 写缓存: NSIS 装完调 ExecShell "$INSTDIR\wechat-ai-bot.exe" --update
     updater::write_cached_update(&info)?;
+    // v5.9.5 (老板 9/17 晚 · "更新一直停在正在校验"根因): NSIS 已在跑, 但本进程还锁着
+    //   wechat-ai-bot.exe —— 不退出的话 NSIS 会在**隐藏的"文件被占用"对话框**上死等 (隔离实验实证)。
+    //   这里延迟 ~1.5s 触发优雅退出: 留出窗口把"正在安装"这一帧渲染给用户看;
+    //   退出走既有 app.exit(0) (含全部清理), run-state 正常置 clean=1, 不算异常退出。
+    //   NSI 段首另有 taskkill 兜底 (优雅退出若被打断, 安装仍能完成)。
+    {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            crate::runtime_log::info(
+                "[updater] 让位升级: 本进程优雅退出, 释放 exe 锁给安装程序 (随后由安装器自动拉起)",
+            );
+            app.exit(0);
+        });
+    }
     Ok(zip_path.to_string_lossy().to_string())
 }
 

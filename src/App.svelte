@@ -953,6 +953,7 @@
   let dlLastMoveAt = 0;
   let dlStalled = $state(false);
   let dlTimer = null;
+  let dlWatchStartAt = 0; // v5.9.5: 更新流程整体超时兜底 (15 分钟无结果 → 停轮询+人话提示)
 
   function fmtSize(n) {
     if (!n || n <= 0) return "0 KB";
@@ -988,6 +989,7 @@
     dlLastGot = 0;
     dlLastMoveAt = Date.now();
     dlStalled = false;
+    dlWatchStartAt = Date.now();
     dlTimer = setInterval(async () => {
       try {
         const p = await invoke("updater_progress");
@@ -995,8 +997,17 @@
       } catch (_) { /* 命令失败不影响下载本身 */ }
       const ph = dlProgress?.phase;
       if (ph === "downloading" && Date.now() - dlLastMoveAt > 60000) dlStalled = true;
-      // 下载/校验阶段结束就停轮询 (失败时 updater.state 已回到 idle)
-      if (updater.state !== "downloading" && ph !== "downloading" && ph !== "verifying") stopDlWatch();
+      // v5.9.5 (老板 9/17 · 朋友反馈"一直停在正在校验"防呆): 更新流程整体超时兜底。
+      //   客户机曾因"安装文件被占用"卡在隐藏对话框上 (根因已修), 但任何未来的未知卡点
+      //   都不该让界面永远转圈 —— 15 分钟无结果 → 停止轮询 + 人话提示 + 给手动下载。
+      if (Date.now() - dlWatchStartAt > 15 * 60 * 1000) {
+        stopDlWatch();
+        updater.state = "idle";
+        updater.error = "更新过程超时未完成。若软件仍可用，请点「手动下载」到浏览器下载，关闭本软件后双击安装；或重启电脑后重试更新。";
+        return;
+      }
+      // 下载/校验/安装阶段结束就停轮询 (失败时 updater.state 已回到 idle)
+      if (updater.state !== "downloading" && ph !== "downloading" && ph !== "verifying" && ph !== "installing") stopDlWatch();
     }, 1000);
   }
   function stopDlWatch() {
@@ -3820,7 +3831,11 @@
             {#if updater.state === "checking"}
               正在检查…
             {:else if updater.state === "downloading"}
-              {dlProgress?.phase === "verifying" ? "正在校验安装包…" : (dlProgress?.total ? `正在下载 ${Math.round(dlProgress.percent)}%` : (dlProgress?.got ? `正在下载 ${fmtSize(dlProgress.got)}` : "正在下载安装包…"))}
+              {#if dlProgress?.phase === "installing"}正在安装更新，软件将自动重启…
+              {:else if dlProgress?.phase === "verifying"}正在校验安装包…
+              {:else if dlProgress?.total}正在下载 {Math.round(dlProgress.percent)}%
+              {:else if dlProgress?.got}正在下载 {fmtSize(dlProgress.got)}
+              {:else}正在下载安装包…{/if}
             {:else if updater.cachedInfo && updater.cachedInfo.version !== appVersion}
               发现新版 v{updater.cachedInfo.version}（当前 v{appVersion || "未知"}）
             {:else if updater.lastCheckAt}
@@ -3847,9 +3862,11 @@
         {#if updater.state === "downloading"}
           <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:6px;">
             <!-- v5.8.16: 让客户看见"在动" —— 百分比 + 已下载/总量 + 速度 + 剩余时间 -->
-            <div class="dl-bar"><i style={'width:' + (dlProgress?.total ? Math.min(100, dlProgress.percent) : (dlProgress?.phase === "verifying" ? 100 : 0)) + '%'}></i></div>
+            <div class="dl-bar"><i style={'width:' + (dlProgress?.total ? Math.min(100, dlProgress.percent) : ((dlProgress?.phase === "verifying" || dlProgress?.phase === "installing") ? 100 : 0)) + '%'}></i></div>
             <span class="hint">
-              {#if dlProgress?.phase === "verifying"}
+              {#if dlProgress?.phase === "installing"}
+                正在安装更新，软件将自动重启…
+              {:else if dlProgress?.phase === "verifying"}
                 下载完成，正在校验安装包…
               {:else if dlProgress?.got}
                 已下载 {fmtSize(dlProgress.got)}{dlProgress.total ? ` / ${fmtSize(dlProgress.total)}` : ""} · 速度 {fmtSpeed(dlProgress.speed_bps)} · 预计剩余 {fmtEta(dlProgress.eta_secs)}
