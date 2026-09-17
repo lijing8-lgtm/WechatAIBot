@@ -443,6 +443,31 @@ pub fn paste_and_send(text: &str, hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+/// v5.9.7 (老板 9/17 客户实报 "用户安装了, TSF 输入法有问题: 一句都没发出去"):
+///   拟人输入引擎**未启用**时的兜底通道 —— 只把文本放进输入框 (写剪贴板 + Ctrl+V), **不发回车**。
+///   回车仍交给 watcher 步骤6 (那里有"真人正在打字就别回车"的护栏 + 有界等停手), 绝不绕过。
+///   ⚠ 只在 `ime_register::engine_enabled()==false` (用户没同意/没启用) 时调用 —— 这是安装器授权
+///     说明里写明"点否 = 改用系统粘贴方式"的口径; 引擎**已启用**时的瞬时故障仍守 9/12 红线
+///     (不降级, 宁可漏发一条也不动抗风控通道)。
+pub fn paste_text_only(text: &str, hwnd: HWND) -> Result<(), String> {
+    let t0 = std::time::Instant::now();
+    // v5.38.9: 登记"这一轮的按键只能进这个窗口" (Ctrl+V 会被严格闸检查)
+    let _fg = ForegroundScope::arm(hwnd);
+    set_clipboard_text(text, hwnd)?;
+    crate::runtime_log::warn(&format!(
+        "[input] 粘贴通道: 剪贴板写入完成 {}ms ({} 字)",
+        t0.elapsed().as_millis(),
+        text.chars().count()
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    send_paste()?;
+    crate::runtime_log::warn(&format!(
+        "[input] 粘贴通道: Ctrl+V 完成 {}ms (回车由发送链步骤6 带护栏执行)",
+        t0.elapsed().as_millis()
+    ));
+    Ok(())
+}
+
 // 批 B: 发图片 (CF_HDROP) + Ctrl+V + Enter
 // 老板 v2.5.7.121 DemoSender 没发图, 老板 v5 走 clipboard file drop (CF_HDROP) 一次拖 N 个
 // 微信 4.1 4.1.13.6 接收 file drop, 我们 CF_HDROP + Ctrl+V + Enter

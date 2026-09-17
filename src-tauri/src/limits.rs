@@ -76,6 +76,18 @@ pub fn voice_feature_enabled() -> bool {
     plan_allows_voice(&crate::auth::account_plan_cached())
 }
 
+/// 天气查询是否开放 (老板 9/17 拍板: 与语音/快递同档, **专业版 / 无限版专属**;
+///   高德 key 放云端, 标准版不能白嫖老板的免费额度)。
+/// 判档口径同样复用 plan_allows_express, 独立成函数是为了将来单独调档不牵连快递/语音。
+pub fn plan_allows_weather(plan: &str) -> bool {
+    plan_allows_express(plan)
+}
+
+/// 天气查询本地门禁 (客户端第一道; 云端 /api/weather/query 还有纵深防御)
+pub fn weather_feature_enabled() -> bool {
+    plan_allows_weather(&crate::auth::account_plan_cached())
+}
+
 /// 真实 LLM 回复成功且**以语音发出** → 额外补记 (1语音=3文字: 主链路已记 1, 这里补差额)。
 ///   老板 9/16 拍板口径; 语音发送失败降级文字时不调本函数, 只算 1。
 pub fn note_llm_reply_weighted(weight: u32) {

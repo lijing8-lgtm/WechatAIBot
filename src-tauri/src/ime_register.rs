@@ -24,13 +24,21 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY,
+    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+use windows::Win32::UI::Shell::{
+    ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+/// v5.9.7: 提权子进程的入口开关 — `wechat-ai-bot.exe --ime-enable` 只写常量注册表数据后立即退出。
+///   lib.rs 的 run() 第一行就拦这个开关 (不进 Tauri、不开窗口、不碰单实例/托盘)。
+pub const IME_ELEVATE_FLAG: &str = "--ime-enable";
 
 /// CLSID (tsf-ime/src/guids.h CLSID_WechatAIBotTextService) — InprocServer32 注册点
 const INPROC_KEY: &str =
@@ -324,48 +332,160 @@ pub fn ensure_registered_elevated() -> Result<RegOutcome, String> {
     })
 }
 
-/// 生成 `reg.exe add` 常量操作序列 (纯函数, 可单测)。
-///
-/// 抽成纯函数的原因: 这是整个根治里**最容易写错**的一环 —— 多写一个键/少写一个键都会让
-/// TSF 静默失效, 而"静默失效"在真机上很难发现。单测把它逐字符锁死,
-/// 并与本机一处**已验证可用**的注册表现场逐键比对过 (7 个叶子键, 无缺失无多余)。
-fn ctf_reg_add_ops() -> Vec<String> {
-    let mut ops: Vec<String> = Vec::with_capacity(8);
-    ops.push(format!(
-        "reg add {}\\{} /v Enable /t REG_DWORD /d 1 /f",
-        TIP_ROOT, CLSID_IME
-    ));
-    for cat in CTF_CATEGORIES {
-        ops.push(format!(
-            "reg add {}\\{}\\Category\\Category\\{}\\{} /f",
-            TIP_ROOT, CLSID_IME, cat, CLSID_IME
-        ));
-        ops.push(format!(
-            "reg add {}\\{}\\Category\\Item\\{}\\{} /f",
-            TIP_ROOT, CLSID_IME, CLSID_IME, cat
-        ));
-    }
-    ops.push(format!(
-        "reg add {}\\{}\\LanguageProfile\\{}\\{} /f",
-        TIP_ROOT, CLSID_IME, LANG_PROFILE_SUBKEY, PROFILE_GUID
-    ));
-    ops
+/// 一条机器级常量写入 (单一事实源, 提权子进程直接照它执行)
+struct RegWrite {
+    /// HKLM 下的键路径 (不含 HKLM\ 前缀)
+    path: String,
+    /// 值名 (None = 默认值)
+    name: Option<&'static str>,
+    /// REG_DWORD 值 (None = 只建键, 默认值留空 —— 等价于 `reg add <key> /f`)
+    dword: Option<u32>,
 }
 
-/// 提权**只写**机器级 CTF 语言档案的注册表数据 (v5.8.9 根治, 取代旧的 runas regsvr32)。
+/// v5.9.7: 机器级 CTF 语言档案的**常量写入表** (8 条, 7 个叶子键)。
 ///
-/// 为什么必须换掉 regsvr32: 本程序装在 `%LOCALAPPDATA%\微客AI助手` —— **同用户可写**。
-///   `runas regsvr32 "<安装目录>\WechatAIBotIme64.dll"` 等于请管理员去 LoadLibrary 一个
-///   攻击者可随时替换的文件: 本机已有用户级代码执行的人, 替换 DLL 后等我们自愈弹一次 UAC,
-///   用户点"是"就把管理员交出去。而机器级注册实际只需要写下面这些**常量数据** (里面没有 DLL 路径)。
+/// 这是整个根治里**最容易写错**的一环 —— 多写一个键/少写一个键都会让 TSF 静默失效,
+///   而"静默失效"在真机上很难发现。所以做成纯数据 + 单测逐键锁死, 并与本机一处
+///   **已验证可用**的注册表现场逐键比对过 (7 个叶子键, 无缺失无多余)。
+/// ⚠ 表里**永远不许出现 DLL 路径 / exe / 安装目录 / 脚本文件** —— 提权面必须保持"只写数据"。
+fn ctf_reg_writes() -> Vec<RegWrite> {
+    let mut v: Vec<RegWrite> = Vec::with_capacity(8);
+    v.push(RegWrite {
+        path: format!("{}\\{}", TIP_ROOT_SUB, CLSID_IME),
+        name: Some("Enable"),
+        dword: Some(1),
+    });
+    for cat in CTF_CATEGORIES {
+        v.push(RegWrite {
+            path: format!(
+                "{}\\{}\\Category\\Category\\{}\\{}",
+                TIP_ROOT_SUB, CLSID_IME, cat, CLSID_IME
+            ),
+            name: None,
+            dword: None,
+        });
+        v.push(RegWrite {
+            path: format!(
+                "{}\\{}\\Category\\Item\\{}\\{}",
+                TIP_ROOT_SUB, CLSID_IME, CLSID_IME, cat
+            ),
+            name: None,
+            dword: None,
+        });
+    }
+    v.push(RegWrite {
+        path: format!(
+            "{}\\{}\\LanguageProfile\\{}\\{}",
+            TIP_ROOT_SUB, CLSID_IME, LANG_PROFILE_SUBKEY, PROFILE_GUID
+        ),
+        name: None,
+        dword: None,
+    });
+    v
+}
+
+/// 把常量表渲染成 `reg.exe add` 命令行 (仅单测/审计用: 逐键锁死 + 与历史行为比对)。
+///   运行期不再走 reg.exe (v5.9.7 起提权子进程直接调 Win32 写), 所以这里只在 test 里编译。
+#[cfg(test)]
+fn ctf_reg_add_ops() -> Vec<String> {
+    ctf_reg_writes()
+        .iter()
+        .map(|w| match w.dword {
+            Some(d) => format!(
+                "reg add {}\\{} /v {} /t REG_DWORD /d {} /f",
+                TIP_ROOT,
+                w.path.trim_start_matches(&format!("{}\\", TIP_ROOT_SUB)),
+                w.name.unwrap_or(""),
+                d
+            ),
+            None => format!(
+                "reg add {}\\{} /f",
+                TIP_ROOT,
+                w.path.trim_start_matches(&format!("{}\\", TIP_ROOT_SUB))
+            ),
+        })
+        .collect()
+}
+
+/// v5.9.7: 提权子进程真正干活的一步 —— 把 8 条常量写进 HKLM。
+///   **只写常量数据**: 键路径/值名/值全来自 `ctf_reg_writes()` 常量表, 不接受任何参数、
+///   不读任何文件、不联网、不落脚本。返回 true = 全部成功。
+///   故意**不写任何日志文件** (提权进程创建的文件属主是管理员, 会把普通用户的日志文件写坏)。
+pub fn elevated_reg_write() -> bool {
+    let mut ok = true;
+    for w in ctf_reg_writes() {
+        if let Err(e) = reg_apply(&w) {
+            eprintln!("[ime-elev] 写入 HKLM\\{} 失败: {}", w.path, e);
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// 单条常量写入 (建键 + 可选 REG_DWORD)
+fn reg_apply(w: &RegWrite) -> Result<(), String> {
+    let path_w = wide(&w.path);
+    let mut hkey = HKEY::default();
+    unsafe {
+        let rc = RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(path_w.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            // KEY_WOW64_64KEY: 显式钉真实路径 (我们是 x64 进程, 不受重定向; 显式写死防将来踩坑)
+            KEY_SET_VALUE | KEY_WOW64_64KEY,
+            None,
+            &mut hkey,
+            None,
+        );
+        if rc != ERROR_SUCCESS {
+            return Err(format!("RegCreateKeyExW rc={}", rc.0));
+        }
+        let r = if let Some(d) = w.dword {
+            let bytes = d.to_le_bytes();
+            let name_w = w.name.map(wide);
+            let nptr = name_w
+                .as_ref()
+                .map(|v| PCWSTR(v.as_ptr()))
+                .unwrap_or(PCWSTR::null());
+            let rc2 = RegSetValueExW(hkey, nptr, 0, REG_DWORD, Some(&bytes));
+            if rc2 == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("RegSetValueExW rc={}", rc2.0))
+            }
+        } else {
+            Ok(()) // 只建键 (默认值留空) = reg add <key> /f
+        };
+        let _ = RegCloseKey(hkey);
+        r
+    }
+}
+
+/// 提权**只写**机器级 CTF 语言档案的注册表数据。
 ///
-/// 现在被提权执行的只有 `%SystemRoot%\System32\cmd.exe` → `System32\reg.exe`, 参数全部来自
-///   本文件的常量 —— 无用户输入、无 DLL 路径、**不落任何临时脚本文件**
-///   (落脚本 = 让管理员执行一个用户可写文件 = 又把洞打开, 所以命令一律走命令行常量)。
-///   ⇒ 提权面从"执行代码"降为"写数据": 攻击者替换我们的 DLL 不再获得任何提权收益。
+/// 历史 (为什么不能回退成"提权跑我们的 DLL"):
+///   本程序装在 `%LOCALAPPDATA%\微客AI助手` —— **同用户可写**。早期用
+///   `runas regsvr32 "<安装目录>\WechatAIBotIme64.dll"`, 等于请管理员去 LoadLibrary 一个
+///   攻击者可随时替换的文件: 本机已有用户级代码执行的人, 替换 DLL 后等我们弹一次 UAC,
+///   用户点"是"就把管理员交出去。而机器级注册实际只需要写常量数据 (里面没有 DLL 路径)。
 ///
-/// 限流: 这条链路在"TSF 管道不可达"时会被自愈触发, 每次都弹 UAC 既烦又会把用户训练成无脑点"是";
-///   每进程 10 分钟最多真正提权一次, 其余直接返 Err (上层走"COM 指向已补回"的降级路径)。
+/// v5.9.7 (老板 9/17 客户实拍 UAC 弹窗后拍板): 提权目标从 `cmd.exe /c reg add ...` 换成
+///   **本程序自己** (`wechat-ai-bot.exe --ime-enable`, 处理逻辑在 `elevated_reg_write`)。
+///
+///   旧做法的致命问题不是安全而是**客户看不懂**: 系统窗口标题是"Windows 命令处理程序",
+///   内容是一大屏 `reg add HKLM\...` 命令 —— 客户直接点"否" → 机器级档案没写成 →
+///   TSF 通道不可用 → **一句回复都发不出去** (9/17 客户实报)。
+///   换成我们自己的 exe 后, 那个窗口显示的就是「微客AI助手」+ 程序路径, 客户一眼就明白
+///   "是刚装的这个软件在要权限, 我在安装器里已经点过同意"。
+///
+///   ⚠ 取舍 (如实记录): 被提权的映像从系统签名的 cmd.exe 变成我们自己的 exe (同用户可写)。
+///     缓解措施: ① 提权子进程只做 8 条常量写入, 不收参数/不读文件/不联网;
+///     ② 运行链绝不自弹 UAC —— 提权入口只有两处用户显式同意 (安装完成页 / 设置页按钮);
+///     ③ 每进程 10 分钟限流, 防反复弹窗把用户训练成无脑点"是"。
+///
+/// 限流: 每进程 10 分钟最多真正提权一次, 其余直接返 Err (上层走降级路径)。
 fn register_ctf_profile_elevated() -> Result<(), String> {
     static LAST_ELEV: once_cell::sync::Lazy<std::sync::Mutex<Option<std::time::Instant>>> =
         once_cell::sync::Lazy::new(|| std::sync::Mutex::new(None));
@@ -382,43 +502,53 @@ fn register_ctf_profile_elevated() -> Result<(), String> {
         *g = Some(std::time::Instant::now());
     }
 
-    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    let cmd = PathBuf::from(&sysroot).join("System32").join("cmd.exe");
-    if !cmd.is_file() {
-        return Err(format!("系统 cmd.exe 不存在: {}", cmd.display()));
+    let exe = std::env::current_exe().map_err(|e| format!("取自身路径失败: {e}"))?;
+    if !exe.is_file() {
+        return Err(format!("自身 exe 路径异常: {}", exe.display()));
     }
 
-    // 常量操作序列: 与 tsf-ime/src/registry.cpp 的 RegisterLanguageProfile /
-    //   RegisterKeyboardCategory 写入内容逐条对应, 并与**本机一处已验证可用**的注册表现场
-    //   (HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID}) 逐键核对过。
-    //   键路径不含空格 → 无需内层引号, 命令行长这样是安全的。
-    let ops = ctf_reg_add_ops();
-    let script = ops.join(" & ");
-    let params = format!("/c \"{}\"", script);
-
     crate::runtime_log::warn(
-        "[ime] 机器级输入法档案缺失 → 请求一次管理员权限写入注册表数据 (不执行本目录任何文件)",
+        "[ime] 机器级输入法档案缺失 → 请求一次管理员权限写常量注册表数据 (提权目标=本程序 --ime-enable)",
     );
     unsafe {
         let verb = wide("runas");
-        let file = wide(&cmd.to_string_lossy());
-        let params_w = wide(&params);
-        let hr = ShellExecuteW(
-            HWND::default(),
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(file.as_ptr()),
-            PCWSTR(params_w.as_ptr()),
-            PCWSTR::null(),
-            SW_HIDE,
-        );
-        if (hr.0 as usize) <= 32 {
-            return Err(format!(
-                "ShellExecuteW runas 失败 (code={:#x}, 用户取消 UAC?)",
-                hr.0 as usize
-            ));
+        let file = wide(&exe.to_string_lossy());
+        let params = wide(IME_ELEVATE_FLAG);
+        let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+        sei.lpVerb = PCWSTR(verb.as_ptr());
+        sei.lpFile = PCWSTR(file.as_ptr());
+        sei.lpParameters = PCWSTR(params.as_ptr());
+        sei.nShow = SW_HIDE.0 as i32;
+        if let Err(e) = ShellExecuteExW(&mut sei) {
+            // 用户点"否"/关窗 = ERROR_ACCESS_DENIED(5) 或 ERROR_CANCELLED(1223)
+            return Err(format!("提权请求被拒绝或失败 ({e}), 用户未同意"));
+        }
+        // 等子进程写完再走 —— 这样调用方拿到的是**真的结果**, 不再靠猜 (旧版 fire-and-forget)
+        let h = sei.hProcess;
+        if h.is_invalid() {
+            return Err("提权进程句柄无效".into());
+        }
+        let _ = WaitForSingleObject(h, 120_000);
+        let mut code: u32 = 1;
+        let got = GetExitCodeProcess(h, &mut code).is_ok();
+        let _ = CloseHandle(h);
+        if !got {
+            return Err("读提权进程退出码失败".into());
+        }
+        if code != 0 {
+            return Err(format!("提权写入未成功 (子进程退出码 {code})"));
         }
     }
     Ok(())
+}
+
+/// 机器级档案是否已就位 (机器级输入法可否被 Windows 加载) —— 发送链用它决定走 TSF 还是粘贴兜底。
+///   true  = 拟人输入引擎已启用 (TSF 通道必须用; 瞬时故障守 9/12 红线不降级)
+///   false = 用户没同意/没装成 → 走 `paste_text_only` 兜底 (安装器授权说明里的约定)
+pub fn engine_enabled() -> bool {
+    ctf_profile_registered()
 }
 
 /// 启动后台注册 (不阻塞启动; 新注册/失败 WARN 落日志供验收)
@@ -508,11 +638,23 @@ mod tests {
     fn ctf_template_has_exactly_seven_keys_and_no_dll_path() {
         // v5.8.9 根治回归: 提权写入的**必须只有注册表数据** —— 一旦这里混进 DLL 路径,
         //   "提权面从执行代码降为写数据" 这个结论就不成立了, 洞会回来。
-        let ops = ctf_reg_add_ops();
-        // Enable(1) + 分类×3×2 个形态(6) + LanguageProfile(1) = 8 条命令, 其中 7 个叶子键
-        assert_eq!(ops.len(), 8, "命令条数应为 8: {:?}", ops);
+        // v5.9.7: 单一事实源改成 `ctf_reg_writes()` (提权子进程照它执行), 这里直接核它。
+        let writes = ctf_reg_writes();
+        // Enable(1) + 分类×3×2 个形态(6) + LanguageProfile(1) = 8 条, 其中 7 个叶子键
+        assert_eq!(writes.len(), 8, "写入条数应为 8");
+        for w in &writes {
+            let low = w.path.to_lowercase();
+            assert!(low.starts_with("software\\microsoft\\ctf\\tip\\"),
+                "只允许写 CTF TIP 下的键: {}", w.path);
+            assert!(!low.contains(".dll") && !low.contains(".exe") && !low.contains("localappdata"),
+                "提权写入里不许出现 DLL/exe/安装目录: {}", w.path);
+            assert!(!low.contains(".cmd") && !low.contains(".bat") && !low.contains(".ps1"),
+                "不许引用脚本文件: {}", w.path);
+        }
 
-        // 不许出现任何 DLL / exe / 安装目录 / 脚本文件字样
+        // 渲染成 reg add 命令行后再验一遍历史断言 (回归: 键形状没变)
+        let ops = ctf_reg_add_ops();
+        assert_eq!(ops.len(), 8, "命令条数应为 8: {:?}", ops);
         for op in &ops {
             let low = op.to_lowercase();
             assert!(!low.contains(".dll"), "提权命令里不许出现 DLL: {}", op);

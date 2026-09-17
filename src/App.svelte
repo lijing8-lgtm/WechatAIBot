@@ -692,6 +692,12 @@
   let imeDlg = $state(false);     // 说明窗
   let imeBusy = $state(false);
   let imeNote = $state("");
+  // v5.9.6 (老板 9/17 拍板): 天气查询 — 城市存在 config.json, 高德 key 在云端 (客户端零密钥)
+  let weatherCity = $state("");
+  let weatherCityInput = $state("");
+  let weatherBusy = $state(false);
+  let weatherNote = $state("");
+  let weatherNoteOk = $state(false);
   // v5.9.2 (老板 9/17 拍板): 音色扩到 8 个 = 2 男 6 女, 全部走 Qwen-Audio-3.0-TTS-Plus
   //   官方**基础音色** (无需登记, 云端直接可合成; 已逐个实测 HTTP 200)。
   //   老板原话: "如果只有1男1女声音, 那么就只需要显示2个按钮。另外, 不一定需要客服声音,
@@ -751,9 +757,67 @@
     try { voiceCable = await invoke("voice_cable_available"); } catch { voiceCable = false; }
     if (voiceProfile && VOICE_PRESETS.some(p => p.id === voiceProfile.voice)) voicePreset = voiceProfile.voice;
     loadImeStatus(); // v5.9.3: 拟人输入引擎状态 (顺带这个已有多处刷新时机走)
+    loadWeatherCity(); // v5.9.6: 天气城市回填 (同上)
   }
   async function loadImeStatus() {
     try { imeStatus = await invoke("ime_status"); } catch { imeStatus = null; }
+    // v5.9.7 (老板 9/17 客户实报): 引擎没启用 → 主页提示一次 (7 天内点过"暂不"就不再打扰,
+    //   但要保证每个新客户装完都能看见 —— 否则回复全走粘贴方式, 客户并不知道可以更好)
+    try {
+      if (imeStatus && imeStatus.profile_ok === false) {
+        const until = Number(localStorage.getItem("imeBannerSnoozeUntil") || 0);
+        if (Date.now() > until) imeBannerOn = true;
+      } else if (imeStatus && imeStatus.profile_ok === true) {
+        imeBannerOn = false;
+      }
+    } catch (_) { /* localStorage 不可用就算了, 不影响主流程 */ }
+  }
+  /// 点"暂不" = 7 天内不再主动提示 (仍然会在真的走了粘贴通道时提示一次)
+  function snoozeImeBanner() {
+    imeBannerOn = false;
+    try { localStorage.setItem("imeBannerSnoozeUntil", String(Date.now() + 7 * 86400000)); } catch (_) {}
+  }
+
+  // ══ v5.9.6 天气 (老板 9/17 拍板) ══
+  async function loadWeatherCity() {
+    try {
+      weatherCity = await invoke("weather_get_city");
+      weatherCityInput = weatherCity || "";
+    } catch { weatherCity = ""; }
+  }
+  async function saveWeatherCity() {
+    weatherBusy = true; weatherNote = "";
+    try {
+      await invoke("weather_set_city", { city: (weatherCityInput || "").trim() });
+      weatherCity = (weatherCityInput || "").trim();
+      weatherNote = weatherCity ? `已保存：${weatherCity}` : "已清空（天气功能关闭）";
+      weatherNoteOk = true;
+    } catch (e) { weatherNote = String(e); weatherNoteOk = false; }
+    finally { weatherBusy = false; }
+  }
+  async function testWeather() {
+    weatherBusy = true; weatherNote = "查询中…"; weatherNoteOk = false;
+    try {
+      const t = await invoke("weather_test", { offset: 0 });
+      weatherNote = t; weatherNoteOk = true;
+    } catch (e) { weatherNote = String(e); weatherNoteOk = false; }
+    finally { weatherBusy = false; }
+  }
+  // v5.9.7 (老板 9/17 客户实报): 引擎未启用 → 主页常驻横幅 + 一键启用 (不用去翻设置页找按钮)
+  let imeBannerOn = $state(false);
+  let imeBannerMsg = $state("");
+  async function quickEnableIme() {
+    imeBusy = true;
+    imeBannerMsg = "";
+    try {
+      const r = await invoke("ime_enable");
+      imeBannerMsg = r === "enabled" ? "已启用 ✓" : "此前已启用 ✓";
+      await loadImeStatus();
+      imeBannerOn = false;
+    } catch (e) {
+      // 取消 UAC / 提权被拒 = 用户选择, 说人话, 不吓人
+      imeBannerMsg = "未完成授权。软件会继续用「粘贴方式」正常回复；想启用随时点「一键启用」。";
+    } finally { imeBusy = false; }
   }
   // v5.9.3 (老板 9/17 拍板): 用户显式点「启用」才请求一次管理员 (运行期唯一 UAC 入口)
   async function enableIme() {
@@ -1157,6 +1221,14 @@
         // 能收到消息/发出回复 = 这一轮真的跑起来了 (说明窗口已够大) → 撤掉横幅
         winTooSmallActive = false;
       }
+      // v5.9.7 (老板 9/17 客户实报"TSF 输入法有问题→一句都没发出去"):
+      //   后端在"引擎没启用/通道异常"时发这个阶段 → 主页立刻出现一键启用横幅 (无视 7 天暂不,
+      //   因为这时候是"真的出事了", 不是"建议优化")。
+      if (evStage === "InputEngineOff") {
+        imeBannerOn = true;
+        imeBannerMsg = statusText || "";
+        loadImeStatus();
+      }
       // v5.3 CURRENT FLOW 时间线: 滚动画加新事件 (保留 8 条)
       flow = [
         { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
@@ -1188,7 +1260,9 @@
     //   修: 后端 init 完 emit → 前端 listen 自动 refreshKb() → UI 立刻显示 38+25
     await listenTracked("kb_ready", () => {
       console.log("[v5.34.1] kb_ready 事件 → 自动 refreshKb()");
-      refreshKb();
+      // v5.9.6: 加 catch —— 事件回调里裸调用 async 函数失败会变成未捕获的 Promise rejection
+      //   (UI 静默不更新, 只有控制台报错), 至少留下可排查的记录
+      refreshKb().catch((e) => console.warn("[kb_ready] refreshKb 失败:", e));
       // A40: KB 加载完触发后, 也刷新 embedding 索引数显示
       loadEmbedCount();
     });
@@ -1798,6 +1872,16 @@
   // v5.4.4 (老板 8/29 13:01+ 铁令): 函数名去 audio 字样 (exe 内嵌 JS 字符串会暴露)
   async function startBot() {
     try {
+      // v5.9.7 (老板 9/17 "开始运行按钮好像没有作用"): 点的时候**现查一次**微信进程 ——
+      //   用户常见顺序是"先开软件, 后开微信", 缓存的 pids 还是空的, 点开始运行会直接失败;
+      //   现在先自查, 空就给人话提示 (不写内部术语), 不为空再启动。
+      await refreshWechat();
+      if (!wechatPids.length) {
+        statusKind = "error";
+        statusText = "没找到微信窗口，请先打开并登录微信";
+        pushFlow("error", "启动", "没找到微信窗口，请先打开并登录微信");
+        return;
+      }
       await invoke("trigger_start_pids", { pids: wechatPids });
       running = true;
       statusKind = "idle";
@@ -2237,8 +2321,48 @@
   }
 
   async function removeManualKb(q) {
+    // v5.9.6: 删除前确认 (知识是老板一条条教出来的, 误点就没了)
+    if (!confirm(`确定删除这条知识吗？\n\n问题：${q}\n\n删除后 AI 不再知道这个答案，且无法恢复。`)) return;
     try {
       await invoke("kb_manual_remove", { q });
+      await refreshKb();
+    } catch (e) { console.error(e); }
+  }
+
+  // ══ v5.9.6 (老板 9/17 反馈"知识库条目不能编辑/删除") ══
+  // 编辑状态: { kind: "manual"|"auto", q, sourceRef, a } — 同一时刻只编辑一条
+  let kbEditing = $state(null);
+  let kbEditA = $state("");
+  let kbEditBusy = $state(false);
+
+  function startEditKb(kind, q, sourceRef, a) {
+    kbEditing = { kind, q, sourceRef: sourceRef || "" };
+    kbEditA = a || "";
+  }
+  function cancelEditKb() { kbEditing = null; kbEditA = ""; }
+
+  async function saveEditKb() {
+    if (!kbEditing) return;
+    const a = kbEditA.trim();
+    if (!a) { kbNote = "答案不能为空"; return; }
+    kbEditBusy = true;
+    try {
+      if (kbEditing.kind === "manual") {
+        await invoke("kb_manual_update", { q: kbEditing.q, a });
+      } else {
+        await invoke("kb_auto_entry_update", { q: kbEditing.q, sourceRef: kbEditing.sourceRef, a });
+      }
+      kbNote = "已保存修改";
+      cancelEditKb();
+      await refreshKb();
+    } catch (e) { kbNote = "保存失败: " + e; }
+    finally { kbEditBusy = false; }
+  }
+
+  async function removeAutoKb(q, sourceRef) {
+    if (!confirm(`确定删除这条 AI 学到的知识吗？\n\n问题：${q}\n\n删除后 AI 不再使用它，且无法恢复。`)) return;
+    try {
+      await invoke("kb_auto_entry_remove", { q, sourceRef: sourceRef || "" });
       await refreshKb();
     } catch (e) { console.error(e); }
   }
@@ -2849,6 +2973,19 @@
           <div class="todo-banner red" style="cursor:pointer;" onclick={() => { winTooSmallPopup = true; }}>
             <span>⚠ <b>微信窗口太小，暂时无法自动回复。</b>把微信窗口拉大到 800×600 以上（能看到左侧联系人列表）即可自动恢复，不用重启。</span>
             <button class="btn btn-sm" onclick={(e) => { e.stopPropagation(); winTooSmallPopup = true; }}>怎么改</button>
+          </div>
+        </div>
+      {/if}
+
+      <!-- v5.9.7 (老板 9/17 客户实报"用户安装了, TSF 输入法有问题"): 拟人输入未启用 → 常驻提示 + 一键启用。
+           为什么必须常显: 引擎没启用时回复要么走"粘贴方式"(弱), 要么通道异常直接发不出去 ——
+           客户只会觉得"这软件不回消息", 却不知道点一下就能修好。 -->
+      {#if imeBannerOn}
+        <div class="todo-list">
+          <div class="todo-banner">
+            <span>⚙ <b>建议启用「拟人输入」引擎：</b>打字会像真人一样一个字一个字敲进微信，降低被判定为机器人操作的风险。{imeBannerMsg}</span>
+            <button class="btn btn-sm btn-primary" disabled={imeBusy} onclick={quickEnableIme}>{imeBusy ? "启用中…" : "一键启用"}</button>
+            <button class="btn btn-sm" onclick={snoozeImeBanner}>暂不</button>
           </div>
         </div>
       {/if}
@@ -3488,16 +3625,39 @@
       {#each kbGeneral as e}
         <div class="kb-item">
           <div class="kb-q">{e.q}</div>
-          <div class="kb-a">{e.a}</div>
-          <div class="kb-tag">手写</div>
-          <button class="btn btn-danger btn-sm" onclick={() => removeManualKb(e.q)}>删除</button>
+          {#if kbEditing?.kind === "manual" && kbEditing.q === e.q}
+            <textarea bind:value={kbEditA} rows="3" placeholder="修改后的答案"></textarea>
+            <div class="row" style="gap:6px;">
+              <button class="btn btn-primary btn-sm" onclick={saveEditKb} disabled={kbEditBusy}>{kbEditBusy ? "保存中…" : "保存"}</button>
+              <button class="btn btn-secondary btn-sm" onclick={cancelEditKb} disabled={kbEditBusy}>取消</button>
+            </div>
+          {:else}
+            <div class="kb-a">{e.a}</div>
+            <div class="kb-tag">手写</div>
+            <div class="row" style="gap:6px;">
+              <button class="btn btn-secondary btn-sm" onclick={() => startEditKb("manual", e.q, "", e.a)}>编辑</button>
+              <button class="btn btn-danger btn-sm" onclick={() => removeManualKb(e.q)}>删除</button>
+            </div>
+          {/if}
         </div>
       {/each}
       {#each kbAuto as e}
         <div class="kb-item">
           <div class="kb-q">{e.q}</div>
-          <div class="kb-a">{e.a}</div>
-          <div class="kb-tag">学到</div>
+          {#if kbEditing?.kind === "auto" && kbEditing.q === e.q && kbEditing.sourceRef === (e.source_ref || "")}
+            <textarea bind:value={kbEditA} rows="3" placeholder="修改后的答案"></textarea>
+            <div class="row" style="gap:6px;">
+              <button class="btn btn-primary btn-sm" onclick={saveEditKb} disabled={kbEditBusy}>{kbEditBusy ? "保存中…" : "保存"}</button>
+              <button class="btn btn-secondary btn-sm" onclick={cancelEditKb} disabled={kbEditBusy}>取消</button>
+            </div>
+          {:else}
+            <div class="kb-a">{e.a}</div>
+            <div class="kb-tag">学到</div>
+            <div class="row" style="gap:6px;">
+              <button class="btn btn-secondary btn-sm" onclick={() => startEditKb("auto", e.q, e.source_ref || "", e.a)}>编辑</button>
+              <button class="btn btn-danger btn-sm" onclick={() => removeAutoKb(e.q, e.source_ref || "")}>删除</button>
+            </div>
+          {/if}
         </div>
       {/each}
       {#if kbGeneral.length + kbAuto.length === 0}
@@ -4005,6 +4165,48 @@
             <button class="btn btn-secondary" onclick={() => { imeNote = ""; imeDlg = true; }}>启用</button>
           {/if}
         </div>
+      </div>
+      <!-- v5.9.6 (老板 9/17 拍板): 天气查询 — 所在城市 + pro/unl 专属;
+           让 AI 掌握真实世界信息(时间+天气) → 回复更拟人 -->
+      <div class="card">
+        <div class="setting-row">
+          <span>天气查询</span>
+          <span class="hint">
+            {#if !planAllowsProFeature()}
+              专业版功能 — 升级后 AI 回复可结合本地天气
+            {:else if !weatherCity}
+              填写所在城市后，AI 会知道当地天气（更拟人）
+            {:else}
+              已设置：{weatherCity}
+            {/if}
+          </span>
+        </div>
+        {#if planAllowsProFeature()}
+          <div class="setting-row">
+            <span class="hint">所在城市（天气查询使用）</span>
+            <div class="row" style="display:flex;gap:8px;flex:1;justify-content:flex-end;">
+              <input
+                bind:value={weatherCityInput}
+                placeholder="如：杭州"
+                style="width:140px;"
+                disabled={weatherBusy} />
+              <button class="btn btn-secondary btn-sm" onclick={saveWeatherCity} disabled={weatherBusy}>
+                {weatherBusy ? "保存中…" : "保存"}
+              </button>
+              <button class="btn btn-secondary btn-sm" onclick={testWeather} disabled={weatherBusy || !weatherCity}>
+                {weatherBusy ? "查询中…" : "试查一下"}
+              </button>
+            </div>
+          </div>
+          {#if weatherNote}
+            <div class="setting-row">
+              <span class="hint" style={weatherNoteOk ? "color:#16a34a;" : "color:#c0392b;"}>{weatherNote}</span>
+            </div>
+          {/if}
+          <p class="hint" style="margin:6px 0 0;">
+            填了城市后，客户问"今天热不热""下雨吗"这类话，AI 能结合实时天气回答；不填则完全不影响正常使用。
+          </p>
+        {/if}
       </div>
       <!-- A24(老板 9/3): 问题反馈 — 收集日志+截图, 发邮件给技术支持 -->
       <div class="card">

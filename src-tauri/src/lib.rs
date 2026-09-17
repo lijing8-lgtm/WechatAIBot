@@ -62,6 +62,7 @@ pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
 mod voice;            // v5.9.0 老板 9/16 拍板: 声音复刻 — 录音采集(实时电平) + 素材处理链
 mod voice_out;        // v5.9.0: 语音发送链 — TTS→CABLE 定向播放 + 右Alt 录制发送 (PoC 1:1 移植)
+mod weather;          // v5.9.6 老板 9/17 拍板: 天气查询 (高德 key 在云端, pro/unl 专属, 与快递同构)
 mod audio_endpoint;   // v5.9.2 老板 9/17 真机 "语音有气泡没声音" 根治: 录音期间临时切默认录音→CABLE Output
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
 mod legacy_cleanup; // v5.8.4 (老板 9/12): 清历史残留快捷方式 + 托盘图标任务栏常显
@@ -248,8 +249,19 @@ fn trigger_status() -> String {
     else { "stopped".to_string() }
 }
 
+/// v5.9.7 (老板 9/17 铁令): 未登录一律拒绝启动 —— "还没有正式登录...不能进行任何的动作"。
+///   返回人话错误, 前端原样提示 (不暴露内部实现)。
+fn login_gate() -> Result<(), String> {
+    if crate::auth::is_logged_in() {
+        return Ok(());
+    }
+    crate::runtime_log::warn("[gate] 未登录 → 拒绝启动监控 (老板 9/17 铁令: 未登录不得有任何动作)");
+    Err("请先登录软件, 登录后才能开始运行".to_string())
+}
+
 #[tauri::command]
 fn trigger_start(_app: tauri::AppHandle, pid: i32) -> Result<String, String> {
+    login_gate()?;
     let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
     crate::main_loop::start_loop(rx);
     // v5.2.3: 事件驱动触发器 (C++ DLL 轮询抓不到微信 4.1 临时 session, 判死刑)
@@ -258,6 +270,7 @@ fn trigger_start(_app: tauri::AppHandle, pid: i32) -> Result<String, String> {
 
 #[tauri::command]
 fn trigger_start_pids(_app: tauri::AppHandle, pids: Vec<i32>) -> Result<String, String> {
+    login_gate()?;
     let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
     crate::main_loop::start_loop(rx);
     // v5.2.3: 事件驱动触发器 (老板 8/25 14:07+ 拍 A)
@@ -963,6 +976,26 @@ fn kb_manual_add(q: String, a: String) -> Result<kb::KbEntry, String> {
 #[tauri::command]
 fn kb_manual_remove(q: String) -> Result<usize, String> {
     kb::kb_general_remove(&q)
+}
+
+/// v5.9.6 (老板 9/17 "知识库条目不能编辑"): 改一条**手写**条目的答案
+#[tauri::command]
+fn kb_manual_update(q: String, a: String) -> Result<usize, String> {
+    kb::kb_general_update(&q, &a)
+}
+
+/// v5.9.6: 删一条**学到**的条目 (按 q + source_ref 精确定位, 防误删同名知识)。
+///   命名说明: 既有的 `kb_auto_remove(source_ref)` 是"按来源整批删"(删资料时用),
+///   这里是"按条目精删" —— 语义不同故各自独立, 不改老命令的行为。
+#[tauri::command]
+fn kb_auto_entry_remove(q: String, source_ref: String) -> Result<usize, String> {
+    kb::kb_auto_remove_entry(&q, &source_ref)
+}
+
+/// v5.9.6: 改一条**学到**的条目答案
+#[tauri::command]
+fn kb_auto_entry_update(q: String, source_ref: String, a: String) -> Result<usize, String> {
+    kb::kb_auto_update(&q, &source_ref, &a)
 }
 
 // A13(老板 9/2 拍板 A): 行业 KB 套包命令 (前端契约: apply→number, unload→null, list→PackMeta[], active→string|null)
@@ -2116,6 +2149,26 @@ fn express_query(number: String, phone: Option<String>) -> Result<crate::express
     crate::express::express_query_throttled(&number, phone.as_deref())
 }
 
+// ══ v5.9.6 天气 (老板 9/17 拍板: 高德 key 放云端, pro/unl 专属, 设置页填所在城市) ══
+
+/// 读所在城市 (设置页回填用)
+#[tauri::command]
+fn weather_get_city() -> String {
+    crate::weather::configured_city()
+}
+
+/// 保存所在城市 (设置页输入; 空串 = 关闭天气功能)
+#[tauri::command]
+fn weather_set_city(city: String) -> Result<(), String> {
+    crate::weather::set_configured_city(&city)
+}
+
+/// 测试查询 (设置页"试查一下"按钮): 返回云端播报文案, 失败把原因带回去给人看
+#[tauri::command(async)]
+fn weather_test(offset: Option<u32>) -> Result<String, String> {
+    crate::weather::query(offset.unwrap_or(0))
+}
+
 /// v5.6: 启动时恢复窗口位置/大小
 /// A6(老板 9/2 09:51 拍板 #1): 打开软件窗口必须居中 —
 ///   旧版恢复上次 x/y, 老板上次拖到右边 (1108,198) 被记住 → 每次打开都贴边
@@ -2254,8 +2307,29 @@ fn apply_saved_geom(window: &tauri::WebviewWindow) {
     crate::runtime_log::info("[window] 启动居中 (A6)");
 }
 
+/// v5.9.7 (老板 9/17 拍板): 提权子进程模式 —— `wechat-ai-bot.exe --ime-enable`。
+///
+/// 谁拉起它: `ime_register::register_ctf_profile_elevated()` 用 runas 拉起。触发点只有两处,
+///   都是**用户显式同意之后**才发生 —— 安装完成页的说明窗 / 设置页「启用拟人输入」按钮
+///   (v5.9.3 铁律: 运行链绝不自弹 UAC)。
+/// 为什么用自己而不是 cmd.exe: 系统 UAC 窗口的标题显示 exe 的 FileDescription, 我们的
+///   exe 是「微客AI助手」→ 客户一眼看懂; 旧版显示"Windows 命令处理程序" + 一屏 reg add 命令,
+///   客户直接点"否" → 引擎没启用 → **一条回复都发不出去** (9/17 客户实报)。
+/// 安全性: 这条路径只写 8 条常量注册表数据 (键路径/值全在 ime_register.rs 常量表里,
+///   不收参数/不读文件/不联网/不落脚本), 写完立刻退出 —— 退出码 0=成功, 2=有失败。
+/// 时序: 必须在**一切之前** (不通 Tauri、不开窗口、不碰单实例/托盘/数据目录)。
+fn maybe_run_ime_elevated_mode() {
+    if !std::env::args().any(|a| a == crate::ime_register::IME_ELEVATE_FLAG) {
+        return;
+    }
+    let ok = crate::ime_register::elevated_reg_write();
+    std::process::exit(if ok { 0 } else { 2 });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // v5.9.7: 提权子进程模式 (见上) —— 最早拦截, 写完成即退出
+    maybe_run_ime_elevated_mode();
     // v5.7.9 (老板 9/12 "聊天会导致zcode卡死"): bot 是后台自动化, OCR/模板扫描的 CPU 尖峰
     //   不该跟老板前台应用 (ZCode/微信) 抢核 — 整进程降到低于正常优先级, 前台永远先调度。
     //   WER AppHang_ZCode ×5 与 bot 聊天爆发时段吻合 (9/12 02:10/02:17), 此为无副作用缓解。
@@ -2406,6 +2480,9 @@ pub fn run() {
             kb_list,
             kb_manual_add,
             kb_manual_remove,
+            kb_manual_update,
+            kb_auto_entry_remove,
+            kb_auto_entry_update,
             kb_pack_apply,
             kb_pack_unload,
             kb_pack_list_available,
@@ -2546,6 +2623,9 @@ pub fn run() {
             set_login_mode,
             // 老板 9/8: 物流轨迹查询 (前端手动查件也走同一条云端代理)
             express_query,
+            weather_get_city,
+            weather_set_city,
+            weather_test,
             // v5.9.0 老板 9/16 拍板: 声音复刻 — 录制我的声音 (录音/实时电平/导入/素材回显)
             voice_list_mics,
             voice_record_start,
@@ -2931,76 +3011,18 @@ pub fn run() {
                     }
                 }
 
-                // 6) 自动启动智能监控 (v5.4 改名隐藏核心机密)
-                //    v5.2.3 (老板 8/25 14:07+ 拍 A): C++ DLL 轮询抓不到, 判死刑
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                crate::runtime_log::info("[init] 自动启动智能监控 (v5.4)...");
-                // v5.4.4 (老板 17:27+ 铁令): 单实例绑定 — 只监听主窗口实例 (多开时副号声音不触发)
-                let pids = active_wechat_pid();
-                if pids.is_empty() {
-                    crate::runtime_log::warn("[init] 没找到 Weixin 进程, 智能监控未自动启动 (可手动点开始运行)");
-                } else if event_source::is_running() {
-                    crate::runtime_log::info("[init] 智能监控已在运行 (用户手动启动过), 跳过");
-                } else {
-                    let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
-                    crate::main_loop::start_loop(rx);
-                    match event_source::try_start(tx, pids.clone()) {
-                        Ok(msg) => {
-                            crate::runtime_log::info(&format!(
-                                "[init] 智能监控启动 OK, pids={:?}", pids
-                            ));
-                            let _ = msg;
-                            // 通知前端更新 running 状态
-                            if let Some(app) = APP_HANDLE.lock().unwrap().as_ref() {
-                                use tauri::Emitter;
-                                let _ = app.emit("trigger-auto-started", serde_json::json!({ "pids": pids }));
-                            }
-                        }
-                        Err(e) => {
-                            crate::runtime_log::warn(&format!(
-                                "[init] 智能监控启动失败: {} (可手动点开始运行)", e
-                            ));
-                        }
-                    }
-                }
+                // 6) v5.9.7 (老板 9/17 铁令, 客户实报"还在安装的时候就开始点击微信了"):
+                //    **绝不自动启动智能监控**。旧版这里(以及下面那段 15s 守护线程)只要发现微信进程
+                //    就自动把监控拉起来 —— 于是"装完自动启动的软件"在用户还没登录、还没点「开始运行」
+                //    的时候就开始读屏/点微信/回消息, 客户直接炸毛。
+                //    现在的口径 (与界面帮助页写的一致): 每次打开软件都要用户**自己点「开始运行」**,
+                //    软件才动一个字节; 不点 = 纯静态程序 (只加载素材/知识库)。
+                crate::runtime_log::warn(
+                    "[init] v5.9.7: 不自动启动监控 — 等用户登录后手动点「开始运行」(老板 9/17 铁令)",
+                );
 
                 eprintln!("[init] v5.2.1 后台初始化完成");
                 crate::runtime_log::info("[init] v5.2.1 后台初始化完成");
-
-                // 7) v5.4.4 (老板 8/29 14:37 反馈) 微信后开自动补启守护线程
-                //    场景: 先开 bot 后开微信 → init 时智能监控没启动 → 微信后开永远没人监听 → 消息不触发
-                //    修复: 每 15s 检查一次, Weixin 进程存在且监控未运行 → 自动补启 (幂等, 已运行则跳过)
-                std::thread::spawn(|| {
-                    crate::runtime_log::info("[guard] 微信后开自动补启守护线程启动 (15s 周期)");
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(15));
-                        if event_source::is_running() {
-                            continue;
-                        }
-                        // v5.4.4: 单实例绑定 (同上, 防多开副号声音触发)
-                        let pids = active_wechat_pid();
-                        if pids.is_empty() {
-                            continue;
-                        }
-                        crate::runtime_log::info(&format!(
-                            "[guard] 检测到微信进程但智能监控未运行, 自动补启 pids={:?}", pids
-                        ));
-                        let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
-                        crate::main_loop::start_loop(rx);
-                        match event_source::try_start(tx, pids.clone()) {
-                            Ok(_) => {
-                                crate::runtime_log::info("[guard] 智能监控补启 OK");
-                                if let Some(app) = APP_HANDLE.lock().unwrap().as_ref() {
-                                    use tauri::Emitter;
-                                    let _ = app.emit("trigger-auto-started", serde_json::json!({ "pids": pids }));
-                                }
-                            }
-                            Err(e) => {
-                                crate::runtime_log::warn(&format!("[guard] 智能监控补启失败: {}", e));
-                            }
-                        }
-                    }
-                });
             });
 
             Ok(())

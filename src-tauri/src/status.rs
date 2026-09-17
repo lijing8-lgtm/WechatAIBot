@@ -48,6 +48,11 @@ pub enum BotStage {
     /// 老板 8/28 07:12+ 拍板 F-1: 收到的语音消息正在转文字 (working, 不是 Success)
     /// 区别于 VoiceSent (已发送语音消息, Success)
     VoiceConverting,
+
+    /// v5.9.7 (老板 9/17 "用户安装了, TSF 输入法有问题"): 拟人输入引擎未启用 → 本次发送走了
+    /// 粘贴兜底 (或引擎已启用但通道异常, 那条根本没发出去)。
+    ///   kind=Error, 前端据此弹"一键启用拟人输入"横幅 —— 客户不用去翻设置页找按钮。
+    InputEngineOff,
 }
 
 impl BotStage {
@@ -65,6 +70,7 @@ impl BotStage {
             BotStage::VoiceSent => BotStatusKind::Success,
             BotStage::WindowTooSmall => BotStatusKind::Error,
             BotStage::VoiceConverting => BotStatusKind::Working,
+            BotStage::InputEngineOff => BotStatusKind::Error,
         }
     }
 }

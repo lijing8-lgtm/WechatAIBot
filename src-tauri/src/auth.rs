@@ -783,6 +783,29 @@ pub fn reset_password(phone: &str, sms_code: &str, new_password: &str) -> Result
 //   - 不持久化 password (安全考虑, 明文密码不存盘)
 // ===========================================================================
 
+/// v5.9.7 (老板 9/17 铁令 "还没有正式登录...不能进行任何的动作"): 后端登录闸。
+///   未登录 → 拒绝启动监控 (前端登录页本来也到不了「开始运行」, 这里是防绕过前端入口的兜底)。
+/// 判据与 auth_status().logged_in **完全一致** (有手机号 + 有 JWT + JWT < 23h),
+///   两处口径不许漂移 —— 前端按 logged_in 显示登录页, 后端按这里放行, 必须是同一把尺子。
+pub fn is_logged_in() -> bool {
+    let (has_phone, has_jwt, age_h) = {
+        let cfg_lock = AUTH_CLIENT.config.lock();
+        match cfg_lock.as_ref() {
+            Some(c) => (
+                !c.phone.is_empty(),
+                !c.auth_jwt.is_empty(),
+                if c.auth_jwt.is_empty() {
+                    -1.0
+                } else {
+                    (now_unix() - c.auth_jwt_at) as f64 / 3600.0
+                },
+            ),
+            None => (false, false, -1.0),
+        }
+    };
+    has_phone && has_jwt && age_h >= 0.0 && age_h < 23.0
+}
+
 /// 检查当前登录状态
 /// 修复 2026-08-26 老板拍板: parking_lot::Mutex 不可重入, 连续 4 次 lock 会 panic; 改为一次性 lock 复制所有字段
 pub fn auth_status() -> Value {

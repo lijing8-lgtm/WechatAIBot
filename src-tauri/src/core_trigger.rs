@@ -184,16 +184,35 @@ pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, Str
     Ok("event-driven trigger started".to_string())
 }
 
+/// v5.9.7 (老板 9/17 "开始运行-停止运行按钮好像没有作用: 按了停止运行, 但并没有停止回答"):
+///   旧版在这里**逐个 join 线程** —— 只要有一个线程卡在 COM 调用里 (会话枚举/通知回调),
+///   `trigger_stop` 就永久阻塞 → 前端 await 不返回 → 按钮看着"没作用"(其实是在等)。
+///   现在: 立刻置停止位并清空 STATE (= is_running() 马上 false, 触发链不再产生新轮次),
+///   线程回收丢后台做。卡住的线程最多留到进程退出, 但**用户点了停止就是立即停**。
 pub fn try_stop() -> Result<(), String> {
     let mut guard = STATE.lock().unwrap();
     if let Some(mut state) = guard.take() {
+        STOP_EPOCH.fetch_add(1, Ordering::SeqCst);
         state.stop.store(true, Ordering::SeqCst);
-        for t in state.threads.drain(..) {
-            let _ = t.join();
-        }
-        crate::runtime_log::info("[core] 已停止");
+        let handles = std::mem::take(&mut state.threads);
+        let _ = std::thread::Builder::new()
+            .name("es-stop-reap".into())
+            .spawn(move || {
+                for t in handles {
+                    let _ = t.join();
+                }
+            });
+        crate::runtime_log::info("[core] 已停止 (线程回收转入后台, 不阻塞 UI)");
     }
     Ok(())
+}
+
+/// v5.9.7: 停止次数 (每次 try_stop +1) — 诊断/测试用。
+static STOP_EPOCH: AtomicI64 = AtomicI64::new(0);
+
+#[allow(dead_code)] // 诊断接口, 保留
+pub fn stop_epoch() -> i64 {
+    STOP_EPOCH.load(Ordering::SeqCst)
 }
 
 pub fn is_running() -> bool {

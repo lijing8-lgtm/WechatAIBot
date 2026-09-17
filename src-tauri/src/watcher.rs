@@ -912,6 +912,35 @@ fn inbound_already_answered(
         .any(|(t, w)| now.saturating_duration_since(*w) < window && *t == n)
 }
 
+/// v5.9.7 (老板 9/17 反馈 "AI 经常回复上一个问题, 而不是最新的一条信息"): 查询
+///   "这条对方消息在我们这本账里回过没有"。
+///
+/// 三态返回 (调用方必须按语义分支, 别把 None 当 false):
+///   None        = **无从判断** → 调用方从严 (保持旧行为)。触发条件: 账本为空 (本次运行还没成功回过本会话,
+///                 例如刚重启) / 文本 <2 字 ("在"/"好" 这类跨轮复用的短句不该判重) /
+///                 空串 / 语音占位或时长标记 (它们的"身份"不等于气泡文本)
+///   Some(true)  = 账本命中了同样文本 → 这条已经回过了
+///   Some(false) = 账本非空但没有这条 → 这条是**新到的、还没回过**
+///
+/// 不加时间窗: 账本每窗口只留最近 12 条且仅存在于本次运行; 语义是"同一窗口内最近回过这句",
+///   加窗反而会把"刚回过"判成"没回过" → 复读。
+fn answered_inbound_state(hwnd: HWND, text: &str) -> Option<bool> {
+    let t = text.trim();
+    if t.is_empty() || t == VOICE_UNCONVERTED_PLACEHOLDER || is_voice_duration_marker(t) {
+        return None;
+    }
+    let n = normalize_inbound(t);
+    if n.chars().count() < 2 {
+        return None;
+    }
+    let m = WATCHER.answered_inbound.lock().unwrap();
+    let e = m.get(&(hwnd.0 as i64))?;
+    if e.texts.is_empty() {
+        return None;
+    }
+    Some(e.texts.iter().any(|(s, _)| *s == n))
+}
+
 /// v5.8.1: 记一条已回复的客户消息 + 更新最近发送时刻 (每窗口最多 12 条)
 fn remember_answered_inbound(hwnd: HWND, text: &str) {
     let n = normalize_inbound(text);
@@ -1013,6 +1042,14 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
 
     for round in 1..=max_rounds {
         crate::runtime_log::info(&format!("[watcher] === 循环第 {}/{} 轮 ===", round, max_rounds));
+
+        // v5.9.7 (老板 9/17 停止按钮无作用): 监控已停 (且本轮不是手动「立即回复」) → 不再开新一轮。
+        //   队列里可能还压着停止前的触发, 这条把它们全部作废 —— 省掉无用的读屏/点击/LLM, 也保证
+        //   "点了停止, 鼠标就真的不再动微信"。
+        if !crate::core_trigger::is_running() && !crate::main_loop::manual_round_active() {
+            crate::runtime_log::warn("[watcher] 停止闸: 用户已停止运行 → 中止后续轮次 (不再读屏/点击微信)");
+            break;
+        }
 
         // 每轮: 激活 → 切未读 → 处理当前 chat
         let round_result = process_one_round(hwnd);
@@ -1860,10 +1897,25 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   (真机日志铁证 21:06:37 与 21:06:44 连着两轮生成同一句 '高二 [咖啡]')。
     let chat_left_for_side = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
     if newest_bubble_is_own(&blocks, &cap.bgr, w, h, chat_left_for_side, roi.bottom) {
-        crate::runtime_log::warn(
-            "[watcher] 步骤5 P0 修复: 画面最下面一条是**我们自己发的** → 没有新客户消息要回, 跳过本轮 (防复读)",
-        );
-        return Err("最新一条是自己发的 (无新客户消息), 跳过".to_string());
+        // v5.9.7 (老板 9/17 反馈 "AI 经常回复上一个问题, 而不是最新的一条信息"): 旧逻辑一刀切跳过。
+        //   "最下面一条是我们自己发的" ≠ "没有新客户消息": 客户完全可能在我们**生成/打字**期间又发一条
+        //   (画面顺序 Q1, Q2, 我们的回复A1 — A1 在最下面)。此时 Q2 从没被回复过, 旧逻辑直接 return,
+        //   Q2 永远没人回 → 客户看到的正是"它答的是我上一条, 最新这条没人管"。
+        //   新判据: 取画面里最下面的**对方**气泡 (extract_peer_latest_line 天然只挑对方块),
+        //     命中已回过账本 → 跳过 (防复读, 保持 v5.8.12 行为);
+        //     账本为空/无从判断 → 也跳过 (从严: 重启后首轮宁可漏一轮, 也不复读);
+        //     **明确没回过 → 不跳过**, 落下去正常回它 (每条必回铁律)。
+        let peer_now = extract_peer_latest_line(&blocks, &cap.bgr, w, h, roi.bottom);
+        if answered_inbound_state(hwnd, &peer_now) != Some(false) {
+            crate::runtime_log::warn(
+                "[watcher] 步骤5 P0 修复: 画面最下面一条是**我们自己发的** → 没有新客户消息要回, 跳过本轮 (防复读)",
+            );
+            return Err("最新一条是自己发的 (无新客户消息), 跳过".to_string());
+        }
+        crate::runtime_log::warn(&format!(
+            "[watcher] 步骤5 v5.9.7 补救: 最下面是我方气泡, 但对方最新一条 '{}' 尚未回过 (生成期间新到) → 继续处理, 不跳过",
+            peer_now.trim()
+        ));
     }
 
     // 5) 提取"对方最新一条" (颜色判断 v3.1 + v5.8.12 位置判据)
@@ -3507,6 +3559,17 @@ fn finish_stream(rest: &str, wechat_pid: u32, beats_done: usize) -> Result<usize
 pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     crate::runtime_log::info(&format!("[send] send_reply_to_wechat 内容长度={}", content.len()));
 
+    // v5.9.7 (老板 9/17 "开始运行-停止运行按钮好像没有作用: 按了停止运行, 但并没有停止回答"):
+    //   点停止那一刻, 本轮往往已经跑到"AI 想好了, 正要打字" —— 用户看到的还是"它接着回"。
+    //   这条闸门放在**唯一的文字发送出口**上: 监控已停 且 本轮不是用户主动点的「立即回复」
+    //   → 直接丢弃, 一个字都不发 (宁可少回一条, 也不能让用户觉得"停了还在回")。
+    if !crate::core_trigger::is_running() && !crate::main_loop::manual_round_active() {
+        crate::runtime_log::warn(
+            "[send] 停止闸: 用户已停止运行 → 丢弃本条已生成的回复 (不发送)",
+        );
+        return Err("已停止运行, 本条未发送".to_string());
+    }
+
     // v5.13 (老板 8/31 16:17+ 拍板): 100% 自动切换 IME
     //   进入函数瞬间 → 切到「微客 AI 输入」(TSF 管道可用)
     //   函数退出 / panic → guard 自动 Drop → 恢复老板原 IME
@@ -3576,19 +3639,41 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     if wechat_pid == 0 {
         return Err("取微信进程 PID 失败, 中止发送 (TSF 无处可注)".to_string());
     }
+    // v5.9.7 (老板 9/17 客户实报 "用户安装了, TSF 输入法有问题: 一句回复都没发出去"):
+    //   拟人输入引擎**没启用** (机器级输入法档案缺失 = 用户在安装器里点了"否"/取消了 UAC/没装成)
+    //   → 直接走粘贴通道, 不再白试 TSF (省 ~1s, 也绝不会弹任何提权)。
+    //   这正是安装器授权说明里写明的约定: "点否软件照常工作, 打字改用系统粘贴方式"。
+    //   ⚠ 引擎**已启用**时通道瞬时故障仍守 9/12 红线 (重试后宁愿漏发一条也不降级剪贴板)。
+    if !crate::ime_register::engine_enabled() {
+        crate::runtime_log::warn(
+            "[send] 拟人输入引擎未启用 → 本条走粘贴通道 (安装器授权说明的约定); 建议提示用户一键启用",
+        );
+        crate::input::paste_text_only(content, hwnd)?;
+        injected = true;
+        STATUS.publish(
+            BotStage::InputEngineOff,
+            "",
+            "回复已用「粘贴方式」发出。点这里启用「拟人输入」: 打字像真人一样一个字一个字敲, 降低被微信限制的风险",
+        );
+    }
+
     // v5.9.4 (老板 9/17 拍板): 流式打字 — 先探针拍 (2~4字), 成功=逐拍"敲"进去,
     //   失败=退回整段一次提交 (此刻输入框零字符, 与旧路径完全等价, 无残留风险)。
-    if let Some(stream) = typing_stream_inject(content, wechat_pid) {
-        match stream {
-            Ok(beats) => {
-                crate::runtime_log::info(&format!(
-                    "[send] 步骤4-5: 流式打字完成 ({} 拍, {} 字符, 输入法通道抗指纹)",
-                    beats,
-                    content.chars().count()
-                ));
-                injected = true;
+    // v5.9.7: 必须挂 `!injected` —— 上面粘贴通道已经把整条放进输入框了, 这里再走 TSF 会把同一句
+    //   打进第二次 (输入框里变 "内容内容")。
+    if !injected {
+        if let Some(stream) = typing_stream_inject(content, wechat_pid) {
+            match stream {
+                Ok(beats) => {
+                    crate::runtime_log::info(&format!(
+                        "[send] 步骤4-5: 流式打字完成 ({} 拍, {} 字符, 输入法通道抗指纹)",
+                        beats,
+                        content.chars().count()
+                    ));
+                    injected = true;
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
         }
     }
     if !injected {
@@ -3676,8 +3761,15 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
             }
         }
         if !injected {
-            let msg = "TSF 输入通道不可用 (按老板 9/12 拍板不降级剪贴板) → 本轮不发送".to_string();
+            // v5.9.7: 走到这里说明引擎**已启用**但输入通道此刻真的不可用 (DLL 缺失/注册漂移/管道断)。
+            //   守 9/12 红线不降级, 但必须让用户**看得见、点得动** —— 旧的纯日志文案客户根本不知道怎么办。
+            let msg = "输入通道异常, 本条未发出 (拟人输入引擎已启用, 按红线不降级粘贴方式)".to_string();
             crate::runtime_log::err(&format!("[send] {}", msg));
+            STATUS.publish(
+                BotStage::InputEngineOff,
+                "",
+                "输入引擎异常, 这一条没能发出。请到「设置 → 拟人输入引擎」点一次「启用」修复 (只需确认一次)",
+            );
             return Err(msg);
         }
     }
@@ -3713,13 +3805,23 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         }
         wait_for_human_pause();
         // 框已清空 → 把我们的回复重新注入 (等不到空闲也照注: 上面的第二次判据仍会拦 Enter)
-        match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
-            crate::tsf_client::TsfResult::Committed => crate::runtime_log::warn(&format!(
+        // v5.9.7: 重新注入也要跟主注入走**同一条通道** —— 引擎没启用时这里必须用粘贴通道,
+        //   否则"真人动过键鼠"这一支每次都会重注入失败 → 白丢一条回复 (客户实报那类"没回复")。
+        let reinjected: Result<(), String> = if crate::ime_register::engine_enabled() {
+            match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
+                crate::tsf_client::TsfResult::Committed => Ok(()),
+                other => Err(format!("{:?}", other)),
+            }
+        } else {
+            crate::input::paste_text_only(content, hwnd)
+        };
+        match reinjected {
+            Ok(()) => crate::runtime_log::warn(&format!(
                 "[send] 回车带: 已重新注入回复 ({} 字符), 准备回车",
                 content.chars().count()
             )),
-            other => {
-                let msg = format!("等待停手期间输入框被清空, 重新注入失败: {:?} → 本轮不发送", other);
+            Err(e) => {
+                let msg = format!("等待停手期间输入框被清空, 重新注入失败: {} → 本轮不发送", e);
                 crate::runtime_log::err(&format!("[send] {}", msg));
                 return Err(msg);
             }
@@ -4942,6 +5044,44 @@ mod login_state_tests {
         assert!(login_size_ok(1069, 849), "主窗必须判已登录");
         assert!(login_size_ok(800, 600), "小屏主窗也要过");
         assert!(!login_size_ok(0, 0));
+    }
+}
+
+#[cfg(test)]
+mod answered_inbound_tests {
+    use super::*;
+
+    /// 测试用假窗口句柄 (远离真实 hwnd, 也远离别的用例)
+    const FAKE: isize = 0x5EED_0001;
+
+    fn h() -> HWND {
+        HWND(FAKE as *mut _)
+    }
+
+    #[test]
+    fn test_answered_state_three_valued() {
+        // 1) 账本为空 (刚重启) → 无从判断 (None) → 调用方从严跳过
+        assert_eq!(answered_inbound_state(h(), "这个多少钱"), None);
+
+        // 2) 回过一条 → 同文本命中 true; 另一条文本 → false (新到, 该回)
+        remember_answered_inbound(h(), "这个多少钱");
+        assert_eq!(answered_inbound_state(h(), "这个多少钱"), Some(true));
+        // 归一化: 标点/空白差异不影响身份判定
+        assert_eq!(answered_inbound_state(h(), "这个多少钱？"), Some(true));
+        assert_eq!(answered_inbound_state(h(), "发什么快递"), Some(false));
+
+        // 3) 短句/占位/时长标记 → 无从判断 (不判重, 保持旧行为)
+        assert_eq!(answered_inbound_state(h(), "在"), None);
+        assert_eq!(answered_inbound_state(h(), ""), None);
+        assert_eq!(
+            answered_inbound_state(h(), VOICE_UNCONVERTED_PLACEHOLDER),
+            None
+        );
+        assert_eq!(answered_inbound_state(h(), "5\""), None);
+
+        // 4) 别的窗口互不影响 (账本按 hwnd 分)
+        let other = HWND(0x5EED_0002 as *mut _);
+        assert_eq!(answered_inbound_state(other, "这个多少钱"), None);
     }
 }
 

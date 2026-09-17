@@ -12,7 +12,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.9.5"
+!define APP_VERSION "5.9.7"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -40,18 +40,19 @@ RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
 
-; ==== v5.9.3 (老板 9/17 拍板): 拟人输入组件授权前移到"安装完成页" ====
-; 根治客户投诉"正用着突然弹 UAC 吓一跳": 运行期链路已改为绝不自动提权 (ime_register.rs),
+; ==== v5.9.3 / v5.9.7 (老板 9/17 拍板): 拟人输入组件授权前移到"安装完成页" ====
+; 根治客户投诉"正用着突然弹 UAC 吓一跳": 运行期链路绝不自动提权 (ime_register.rs),
 ;   启用只剩两个**用户显式同意**的入口 — 本安装完成说明窗 + 设置页「启用拟人输入」按钮。
-; 与 src-tauri/src/ime_register.rs 的 ctf_reg_add_ops() **逐字同常量** (改一边必改另一边,
-;   那边有单测逐键锁死)。提权只执行系统自带 reg.exe 写常量注册表数据, 不跑我们任何文件。
+;
+; v5.9.7 (老板 9/17 客户实拍系统窗口后拍板): 旧版提权跑 `cmd.exe /c reg add ...` ——
+;   系统窗口标题是"Windows 命令处理程序", 内容是一大屏注册表命令, 客户看不懂 → 直接点"否"
+;   → 输入引擎没启用 → **一条回复都发不出去** (客户实报"用户安装了, TSF输入法有问题")。
+;   现在改成提权跑**本程序自己** ($INSTDIR\wechat-ai-bot.exe --ime-enable):
+;   同一个系统窗口上显示的就是「微客AI助手」+ 程序路径, 客户一眼明白"是刚装的软件在要权限"。
+;   子进程只写 8 条常量注册表数据后立即退出 (src-tauri/src/ime_register.rs::elevated_reg_write,
+;   常量表有单测逐键锁死: 不许出现 DLL 路径/脚本/安装目录)。写完全部在 Rust 侧, 本文件不复制键。
+; 本文件只留这一个常量: 读回校验用的 Enable 键。
 !define IME_CLSID "{A5A433DA-FADE-416A-A17F-9C0E57975F14}"
-!define IME_PROFILE "{E7CBEB67-C058-48CA-B5D9-F13037B8E194}"
-!define IME_CAT1 "{34745C63-B2F0-4784-8B67-5E12C8701A31}"
-!define IME_CAT2 "{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
-!define IME_CAT3 "{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}"
-!define TIP_ROOT "HKLM\SOFTWARE\Microsoft\CTF\TIP"
-!define IME_REG_CMDLINE '/c "reg add ${TIP_ROOT}\${IME_CLSID} /v Enable /t REG_DWORD /d 1 /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Category\${IME_CAT1}\${IME_CLSID} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Item\${IME_CLSID}\${IME_CAT1} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Category\${IME_CAT2}\${IME_CLSID} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Item\${IME_CLSID}\${IME_CAT2} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Category\${IME_CAT3}\${IME_CLSID} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Item\${IME_CLSID}\${IME_CAT3} /f & reg add ${TIP_ROOT}\${IME_CLSID}\LanguageProfile\0x00000804\${IME_PROFILE} /f"'
 
 ; ==== 现代 UI ====
 !define MUI_ABORTWARNING
@@ -96,10 +97,25 @@ Function ImeConsentOnFinish
   ; 说明窗: "是" → 顺序执行下一行点击; "否"/关闭 → 相对跳 +2 越过点击行。
   ; (NSIS 不允许 Function 内放标签; 且相对跳转**按物理行数**算 —— MessageBox 与
   ;   ExecShell 之间不得插任何行 (含注释), 否则跳偏。/SD IDNO = 默认不弹提权)
-  ; 点击行语义: 请求一次管理员写系统输入法档案 (异步, UAC 停留不卡安装器退出;
-  ;   用户取消 UAC = 等同点"否", 无任何副作用)
-  MessageBox MB_YESNO|MB_ICONINFORMATION `安装完成! 最后一步确认: 启用"拟人输入"组件$\r$\n$\r$\n${APP_NAME} 用 Windows 输入法同款系统通道 (TSF) 逐字打字, 和真人一模一样 — 这是让微信把软件当真人的必要条件, 回复最稳、最自然。$\r$\n$\r$\n按 Windows 安全规定, 任何输入法装进系统都要管理员确认一次 (微软自家输入法也一样)。点"是"后系统会弹一次确认框, 请选"允许": 我们只往系统登记几项固定的输入法配置, 不执行任何额外程序、不读取您的任何资料、不联网。确认一次, 永久生效, 之后不再打扰。$\r$\n$\r$\n点"否"软件照常工作, 打字改用系统"粘贴"方式 — 但微信对粘贴类自动化更敏感, 存在被判定为机器操作而限制功能的风险。之后随时可在软件「设置 → 拟人输入引擎 → 启用」里补上。` /SD IDNO IDNO +2
-  ExecShell "runas" "$WINDIR\System32\cmd.exe" '${IME_REG_CMDLINE}'
+  ; 点击行语义: 请求一次管理员写系统输入法档案 (异步; 用户取消 UAC = 等同点"否", 无副作用)
+  MessageBox MB_YESNO|MB_ICONINFORMATION `安装完成! 最后一步确认: 启用"拟人输入"组件$\r$\n$\r$\n${APP_NAME} 用 Windows 输入法同款系统通道 (TSF) 逐字打字, 和真人一模一样 — 这是让微信把软件当真人的必要条件, 回复最稳、最自然。$\r$\n$\r$\n按 Windows 安全规定, 任何输入法装进系统都要管理员确认一次 (微软自家输入法也一样)。点"是"后系统会弹出一个确认窗口, 那个窗口上显示的就是我们的软件名「${APP_NAME}」— 请点"是"允许。我们只往系统登记几项固定的输入法配置, 不执行任何额外程序、不读取您的任何资料、不联网。确认一次, 永久生效, 之后不再打扰。$\r$\n$\r$\n点"否"也能用: 打字改用系统"粘贴"方式 (软件会在主界面上提示您随时补启用)。但粘贴方式更容易被微信判定为机器操作, 可能限制功能 —— 建议点"是"。` /SD IDNO IDNO +2
+  ExecShell "runas" "$INSTDIR\${APP_EXE}" "--ime-enable"
+  ; ── 读回校验 (v5.9.7): 写没写成不再靠猜 —— 最多等 10 秒 (用户在系统窗口上要读要选),
+  ;    验到就明确告诉用户"已启用"；没验到也不吓人 (可能只是用户还在看那个窗口/点了否)。
+  StrCpy $1 0
+  ${While} $1 < 20
+    Sleep 500
+    SetRegView 64
+    ReadRegDWORD $0 HKLM "SOFTWARE\Microsoft\CTF\TIP\${IME_CLSID}" "Enable"
+    SetRegView lastused
+    ${If} $0 == 1
+      ; ⚠ 文案里含中文引号/书名号, 一律用反引号定界 (双引号会被 NSIS 当字符串结束)
+      MessageBox MB_OK|MB_ICONINFORMATION `「拟人输入」已启用 ✓$\r$\n$\r$\n以后打字会像真人一样一个字一个字敲进微信, 不用再做任何设置。`
+      Return
+    ${EndIf}
+    IntOp $1 $1 + 1
+  ${EndWhile}
+  MessageBox MB_OK|MB_ICONINFORMATION `还没检测到启用 (可能刚才的系统窗口点了取消, 或还在等待确认)。$\r$\n$\r$\n不影响使用: 软件会用「粘贴方式」正常回复, 并在主界面上提示您一键补启用 —— 也可以随时到「设置 → 拟人输入引擎」里点「启用」。`
 FunctionEnd
 
 Function LaunchAppAfterFinish

@@ -104,11 +104,34 @@ pub static PROCESS_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 ///   manual=true  → 立即回复按钮触发 → max_rounds=1 (只处理当前窗口 1 次)
 ///   manual=false → 事件触发 → max_rounds=2 (扫多个未读消息, row1 hash 退出)
 ///   老板原话: "我点击了一次立即回复, 为什么回了两句话" → 旧版硬编码 2 轮导致 run_now 也跑 2 轮
+/// v5.9.7 (老板 9/17 "按了停止运行, 但并没有停止回答"): 标记"本轮是用户主动点的「立即回复」"。
+///   watcher 的停止闸靠它区分: 监控已停时, 手动轮照发 (用户就是要这一条), 事件轮一个字都不发。
+static MANUAL_ROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn manual_round_active() -> bool {
+    MANUAL_ROUND.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+struct ManualRoundGuard;
+impl ManualRoundGuard {
+    fn enter(manual: bool) -> Self {
+        MANUAL_ROUND.store(manual, std::sync::atomic::Ordering::SeqCst);
+        ManualRoundGuard
+    }
+}
+impl Drop for ManualRoundGuard {
+    fn drop(&mut self) {
+        MANUAL_ROUND.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub fn process_once(manual: bool) -> Result<(String, String), String> {
     crate::runtime_log::info(&format!(
         "[loop] process_once START (manual={}, v5.2.4 排队串行)",
         manual
     ));
+    // v5.9.7: 挂"手动轮"标记 —— 必须覆盖整轮 (含 watcher 发送), 退出/提前 return 都要清掉 (RAII)
+    let _manual_guard = ManualRoundGuard::enter(manual);
 
     // v5.2.4 排队串行: 老 fire 没结束就阻塞等 (保证 fire 不被吞 + 不并发 race)
     // A45b (老板 9/5 卡死二次修复): 排队等待加 180s 上限 — 上轮线程卡死时

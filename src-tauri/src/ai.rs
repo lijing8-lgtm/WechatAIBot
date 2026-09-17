@@ -1311,10 +1311,37 @@ pub fn build_prompt_v2(
     //   LLM 本身不知道几点 — 此前 prompt 里只有"上次回复时间"没有"现在"。
     //   注入本机当前时间块 (北京时间, 含日期/星期/时段提示) 进 **user 段尾部**:
     //   每轮都变, 绝不能进 system (A30: system 会话内恒定是前缀缓存不变量)。
-    //   时间感知用途: 问几点/约时间/深夜轻声/饭点寒暄, 都能对上真实钟点。
-    user.push_str(&local_time_block());
+    //
+    // v5.9.7 (老板 9/17 晚 "同样的，只有客户聊到时间相关问题的时候，才提示时间？"):
+    //   从"每轮都注入"改为**按需注入** —— 只有客户消息命中时间相关词时才给。
+    //   命中的场景: 问几点 / 约时间 / 问日期星期 / 说"马上到""几点关门" / 提吃饭睡觉等。
+    //   未命中 → 一个字都不加 (省 token, 也避免 LLM 在不相关话题里硬提时间)。
+    if mentions_time(user_msg) {
+        user.push_str(&local_time_block());
+    }
+
+    // v5.9.7 (老板 9/17 晚 "只有关键词命中有天气...才给它提示"):
+    //   天气同样按需 —— 只有客户消息聊到天气时才注入 (闸在 weather.rs, 纯函数可单测)。
+    //   查询失败/未配置/非 pro/未命中 → 静默不注入, AI 照常回复。
+    if let Some(line) = crate::weather::realtime_context_line(user_msg) {
+        user.push_str(&format!("\n{}\n", line));
+    }
 
     (sys, user)
+}
+
+/// v5.9.7 (老板 9/17 晚): 客户消息是否聊到"时间相关"话题 — 命中才注入时间块。
+///   词表刻意收窄, 只要**真会用到钟点/日期**的表述 (问几点/问日期/早晚问候/深夜话题/上下班打烊)。
+///   刻意不收的过宽词: "现在"("现在有货吗"是问库存)、"多久"、"今天"(太常见)。
+///   宁少勿滥: 少注入只损失"AI 不知道几点", 乱注入会烧 token 且让 AI 在不相关话题里硬提时间。
+pub fn mentions_time(msg: &str) -> bool {
+    const TIME_HINT_WORDS: [&str; 25] = [
+        "几点", "几号", "周几", "星期几", "礼拜几", "什么时候",
+        "早上好", "上午好", "中午好", "下午好", "晚上好", "晚安", "早安",
+        "熬夜", "这么晚", "半夜", "凌晨", "还没睡", "睡了", "起床", "早点休息",
+        "下班", "上班", "打烊", "营业时间",
+    ];
+    TIME_HINT_WORDS.iter().any(|w| msg.contains(w))
 }
 
 /// v5.8.22: 本机当前时间块 (纯函数化便于单测; now_ms 作参数注入)。
@@ -1379,6 +1406,25 @@ mod phase2_tests {
     }
 
     #[test]
+    fn time_hint_gated_by_keywords() {
+        // v5.9.7 (老板 9/17 晚 "只有客户聊到时间相关问题才提示时间"): 闸的正确性
+        // 命中: 真在问时间/聊时段
+        assert!(mentions_time("现在几点了"));
+        assert!(mentions_time("今天几号"));
+        assert!(mentions_time("你们几点下班"));
+        assert!(mentions_time("这么晚还没休息呀"));
+        assert!(mentions_time("早上好"));
+        assert!(mentions_time("大概什么时候到"));
+        assert!(mentions_time("周末营业时间几点到几点"));
+        // 不命中: 电商高频语一个都不许误伤
+        assert!(!mentions_time("这个多少钱"), "问价格不含时间");
+        assert!(!mentions_time("多久能发货"), "发货时效归KB管, 不需要钟点");
+        assert!(!mentions_time("现在有货吗"), "'现在'太宽, 不收");
+        assert!(!mentions_time("我要退货"), "普通售后零命中");
+        assert!(!mentions_time(""), "空串零命中");
+    }
+
+    #[test]
     fn test_local_time_block_shape() {
         // v5.8.22 (老板 9/15: 深夜/吃饭/问几点 都要真实钟点): 时间块格式钉死
         let dt = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 9, 15, 23, 47, 0).unwrap();
@@ -1403,11 +1449,16 @@ mod phase2_tests {
 
     #[test]
     fn test_prompt_v2_injects_time_in_user_segment() {
-        // 时间必须进 user 段 (逐轮变), 绝不能进 system (A30 前缀缓存不变量)
+        // v5.9.7 (老板 9/17 晚): 时间块改为**按需注入** — 只有客户聊到时间才给。
+        //   本测试钉死两条: ①命中时间词 → 时间块在 user 段 (绝不在 system, 保 A30 前缀缓存);
+        //   ②不命中 → 一个字都不加 (省 token)。
         let kb_ctx = KbContext::empty();
-        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None, &[]);
-        assert!(user.contains("现在的时间"), "user 段必须有时间块: {}", user);
+        let (sys, user) = build_prompt_v2("你是小助手", "现在几点了", &kb_ctx, &[], None, None, &[]);
+        assert!(user.contains("现在的时间"), "命中时间词时 user 段必须有时间块: {}", user);
         assert!(!sys.contains("现在的时间"), "system 段绝不允许出现逐轮变的时间块 (毁前缀缓存)");
+
+        let (_, user2) = build_prompt_v2("你是小助手", "这个多少钱", &kb_ctx, &[], None, None, &[]);
+        assert!(!user2.contains("现在的时间"), "没聊时间就一个字都不加: {}", user2);
     }
 
     #[test]

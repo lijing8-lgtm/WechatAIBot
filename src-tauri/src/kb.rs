@@ -160,6 +160,32 @@ pub fn kb_general_add(q: String, a: String) -> Result<KbEntry, String> {
     Ok(entry)
 }
 
+/// v5.9.6 (老板 9/17 反馈"知识库条目不能编辑"): 修改一条**手写**条目的答案。
+///   按 q 定位 (手写库 q 唯一, 与 kb_general_add 的"同 q 覆盖"语义一致)。
+///   只改答案: 问题变了就是另一条知识, 让用户删了重加更清晰。
+///   改完刷新 checked_at —— 改过的内容视为"刚核对过", 从 30 天过期清单里消失。
+pub fn kb_general_update(q: &str, new_a: &str) -> Result<usize, String> {
+    let new_a = new_a.trim();
+    if new_a.is_empty() {
+        return Err("答案不能为空".into());
+    }
+    let mut k = KB_GENERAL.write();
+    let mut changed = 0;
+    for e in k.entries.iter_mut() {
+        if e.q == q {
+            e.a = new_a.to_string();
+            e.checked_at = now();
+            changed = 1;
+            break;
+        }
+    }
+    drop(k);
+    if changed > 0 {
+        kb_general_save()?;
+    }
+    Ok(changed)
+}
+
 /// 手动删除一条通用 KB (按 q 匹配), 持久化
 pub fn kb_general_remove(q: &str) -> Result<usize, String> {
     let mut k = KB_GENERAL.write();
@@ -205,6 +231,66 @@ pub fn kb_auto_add(entry: KbEntry) -> Result<(), String> {
     // F4: 写入成功后做冲突检测 (零 LLM 成本, 覆盖 ai 总结/事实卡盖章/建议采纳全部入口)
     conflict_check_and_record(&entry.q, &entry.a, "auto", &entry.source_ref);
     Ok(())
+}
+
+/// v5.9.6 (老板 9/17 反馈"学到的条目既不能删也不能改"): 删除一条**学到**的条目。
+///   精确定位用 (q + source_ref): 学到的条目 q 可能重复 (不同资料里都有"价格"),
+///   只按 q 删会把另一个文件学到的同名知识一起误删。
+///   source_ref 为空的旧条目 → 退化为按 q 删 (兼容老数据)。
+pub fn kb_auto_remove_entry(q: &str, source_ref: &str) -> Result<usize, String> {
+    let mut k = KB_AUTO.write();
+    let before = k.entries.len();
+    k.entries.retain(|e| {
+        if source_ref.is_empty() {
+            !(e.q == q && e.source_ref.is_empty())
+        } else {
+            !(e.q == q && e.source_ref == source_ref)
+        }
+    });
+    let removed = before - k.entries.len();
+    if removed > 0 {
+        k.last_updated = now();
+    }
+    drop(k);
+    if removed > 0 {
+        // 与全库其余写点 (ai.rs/kb_suggest.rs/fact_card.rs) 一致: data/kb_auto.json
+        let path = crate::screenshot::data_path("kb_auto.json");
+        kb_auto_save(&path.to_string_lossy())?;
+    }
+    Ok(removed)
+}
+
+/// v5.9.6: 修改一条**学到**的条目的答案 (同上按 q+source_ref 精确定位)。
+///   改完刷新 checked_at (视为刚核对过)。
+pub fn kb_auto_update(q: &str, source_ref: &str, new_a: &str) -> Result<usize, String> {
+    let new_a = new_a.trim();
+    if new_a.is_empty() {
+        return Err("答案不能为空".into());
+    }
+    let mut k = KB_AUTO.write();
+    let mut changed = 0;
+    for e in k.entries.iter_mut() {
+        let hit = if source_ref.is_empty() {
+            e.q == q && e.source_ref.is_empty()
+        } else {
+            e.q == q && e.source_ref == source_ref
+        };
+        if hit {
+            e.a = new_a.to_string();
+            e.checked_at = now();
+            changed = 1;
+            break;
+        }
+    }
+    if changed > 0 {
+        k.last_updated = now();
+    }
+    drop(k);
+    if changed > 0 {
+        let path = crate::screenshot::data_path("kb_auto.json");
+        kb_auto_save(&path.to_string_lossy())?;
+    }
+    Ok(changed)
 }
 
 /// 列出所有自动 KB 条目
@@ -688,6 +774,54 @@ mod tests {
         let hit = kb_search("在吗");
         assert!(hit.is_some());
         assert_eq!(hit.unwrap().a, "在的");
+    }
+
+    // ══ v5.9.6 (老板 9/17 "知识库条目不能编辑/删除") ══
+    #[test]
+    fn general_update_changes_answer_and_marks_checked() {
+        KB_GENERAL.write().entries.clear();
+        kb_general_add("退货政策".into(), "7天无理由".into()).unwrap();
+        // 改答案
+        let n = kb_general_update("退货政策", "15天无理由, 需保持包装完好").unwrap();
+        assert_eq!(n, 1, "应命中 1 条");
+        let e = kb_search("退货政策").expect("条目应在");
+        assert_eq!(e.a, "15天无理由, 需保持包装完好");
+        assert!(e.checked_at > 0, "改过 = 视为刚核对过 (脱离 30 天过期清单)");
+        // 空答案拒绝
+        assert!(kb_general_update("退货政策", "   ").is_err());
+        // 不存在的问题 → 0 条 (不报错, 前端可提示)
+        assert_eq!(kb_general_update("不存在的问题", "x").unwrap(), 0);
+    }
+
+    #[test]
+    fn auto_entry_remove_and_update_are_precise() {
+        KB_AUTO.write().entries.clear();
+        // 两份不同资料学出同名知识: 只删/改目标那份, 另一份必须原样保留
+        let mut a = mk("价格", &["价格"], "199元", "auto_doc");
+        a.source_ref = "doc:1.pdf".into();
+        let mut b = mk("价格", &["价格"], "299元", "auto_doc");
+        b.source_ref = "doc:2.pdf".into();
+        kb_auto_add(a).unwrap();
+        kb_auto_add(b).unwrap();
+        assert_eq!(kb_auto_count(), 2);
+
+        // 改 doc:1.pdf 的答案 → 2.pdf 不受影响
+        let n = kb_auto_update("价格", "doc:1.pdf", "189元(活动价)").unwrap();
+        assert_eq!(n, 1);
+        let list = kb_auto_list();
+        let one = list.iter().find(|e| e.source_ref == "doc:1.pdf").expect("1.pdf 在");
+        let two = list.iter().find(|e| e.source_ref == "doc:2.pdf").expect("2.pdf 在");
+        assert_eq!(one.a, "189元(活动价)");
+        assert_eq!(two.a, "299元", "另一份资料的条目不能被牵连");
+
+        // 删 doc:1.pdf → 只剩 2.pdf
+        let _ = kb_auto_remove_entry("价格", "doc:1.pdf");
+        let left = kb_auto_list();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].source_ref, "doc:2.pdf");
+
+        // 空答案拒绝
+        assert!(kb_auto_update("价格", "doc:2.pdf", "").is_err());
     }
 
     #[test]
