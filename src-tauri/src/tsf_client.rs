@@ -342,6 +342,105 @@ fn extract_field(json: &str, field: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// v5.9.4 流式打字节奏规划 (老板 2026-09-17 拍板: "执行, 不怕慢. 我们要的就是
+//   模拟真人. 但是速度可以尽量极速, 减少停顿")
+//
+// 把一段回复切成一串"敲击" (beats): 每拍 = 一次 TSF 提交 (真人用输入法选词,
+//   本来就是一跳 2~4 字出现在输入框; 表情一次上屏)。逐拍提交之间 sleep 间隔,
+//   微信端观感 = 字一个个往外蹦 + 自带的"正在输入中"状态。
+// 节奏刻意**偏快** (老板令): 拍长 2~4 字, 基础间隔 55~80ms, 标点只留小停顿。
+// 确定性旋转 (不用 rand): 单测可锁死, 行为可复现。
+// 红线: [微笑] 类官方表情**必须整拍一次上屏** — 拆成 "[微"+"笑]" 两拍微信不会
+//   渲染成表情, 会把字面字符串贴进框里。
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// 流式打字总开关 (v5.9.4 老板拍板默认开; 真机若需退路, 这里改 false 重编)
+pub const TYPING_STREAM_ENABLED: bool = true;
+
+/// 拍长 (字符/拍) 与基础间隔 (ms) 的旋转表
+const BEAT_LEN: [usize; 6] = [3, 2, 4, 2, 3, 4];
+const BEAT_GAP_MS: [u64; 6] = [55, 70, 60, 80, 65, 55];
+
+/// 拍尾字符的加时 (真人标点前会顿一下 — 按老板令压到最小)
+fn extra_pause(c: Option<char>) -> u64 {
+    match c {
+        Some('，') | Some('；') | Some('、') | Some('：') => 60,
+        Some('。') | Some('？') | Some('！') | Some('…') => 120,
+        Some(',') | Some(';') => 60,
+        Some('.') | Some('?') | Some('!') => 120,
+        Some('\n') => 200,
+        _ => 0,
+    }
+}
+
+/// 规划器: "好的[微笑]马上发" → [("好的",55),("[微笑]",165),("马上",60),("发",55)]
+/// (第二项 = 该拍**提交后**距下一拍的间隔 ms)
+/// emoji_names = 官方表情白名单 (emoji_codes::load_whitelist()), 空表 = 表情不特判
+pub fn plan_typing_rhythm(text: &str, emoji_names: &[String]) -> Vec<(String, u64)> {
+    let chars: Vec<char> = text.chars().collect();
+    // 1) 切成单元: 白名单表情 = 整单元, 其余 = 单字符单元
+    let mut units: Vec<(String, bool)> = Vec::with_capacity(chars.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            let mut hit = false;
+            for name in emoji_names {
+                let nch: Vec<char> = name.chars().collect();
+                if nch.is_empty() {
+                    continue;
+                }
+                let end = i + 1 + nch.len();
+                if end + 1 <= chars.len()
+                    && chars[i + 1..end] == nch[..]
+                    && chars[end] == ']'
+                {
+                    units.push((format!("[{}]", name), true));
+                    i = end + 1;
+                    hit = true;
+                    break;
+                }
+            }
+            if hit {
+                continue;
+            }
+        }
+        units.push((String::from(chars[i]), false));
+        i += 1;
+    }
+    // 2) 普通字按旋转拍长聚拍; 表情独占一拍
+    let mut out: Vec<(String, u64)> = Vec::new();
+    let mut cur = String::new();
+    let mut beat = 0usize; // 已产出拍数 (取旋转表下标)
+    for (s, is_emoji) in units {
+        if is_emoji {
+            if !cur.is_empty() {
+                let last = cur.chars().next_back();
+                let gap = BEAT_GAP_MS[beat % BEAT_GAP_MS.len()] + extra_pause(last);
+                out.push((std::mem::take(&mut cur), gap));
+                beat += 1;
+            }
+            // 表情 = 输入法一次选词上屏, 停顿稍长于常规拍 (极速版: 110ms 量级)
+            out.push((s, 110));
+            beat += 1;
+            continue;
+        }
+        let last_char = s.chars().next();
+        cur.push_str(&s);
+        if cur.chars().count() >= BEAT_LEN[beat % BEAT_LEN.len()] {
+            let gap = BEAT_GAP_MS[beat % BEAT_GAP_MS.len()] + extra_pause(last_char);
+            out.push((std::mem::take(&mut cur), gap));
+            beat += 1;
+        }
+    }
+    if !cur.is_empty() {
+        let last = cur.chars().next_back();
+        let gap = BEAT_GAP_MS[beat % BEAT_GAP_MS.len()] + extra_pause(last);
+        out.push((cur, gap));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,5 +502,97 @@ mod tests {
         // 前缀必须带 "-pid-", 防止 100 撞 1000
         let tricky: Vec<String> = vec!["WechatAIBotImeSubmit-1000-1".into()];
         assert_eq!(pick_pipe_for_pid(&tricky, 100), None);
+    }
+
+    // ══ v5.9.4 流式打字节奏规划器 ══
+    fn wl() -> Vec<String> {
+        ["微笑", "呲牙"].iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn rhythm_reassembles_to_original() {
+        // 铁律: 拼接所有拍 = 原文 (不丢字不重字)
+        for src in [
+            "你好，欢迎光临本店",
+            "好的[微笑]马上给您发报价单。",
+            "a",
+            "价格199元/件[呲牙][微笑]包邮哦～～",
+            "多行\n第二行内容",
+        ] {
+            let plan = plan_typing_rhythm(src, &wl());
+            let joined: String = plan.iter().map(|(s, _)| s.as_str()).collect();
+            assert_eq!(joined, src, "重组不一致: {:?}", plan);
+        }
+    }
+
+    #[test]
+    fn rhythm_emoji_never_split() {
+        // [微笑] 必须整拍上屏 — 拆开微信不认表情, 会把字面 "[微笑]" 贴进框
+        let plan = plan_typing_rhythm("好的[微笑]马上", &wl());
+        assert!(
+            plan.iter().any(|(s, _)| s == "[微笑]"),
+            "表情未成整拍: {:?}",
+            plan
+        );
+        for (s, _) in &plan {
+            assert!(
+                !(s.contains("[微笑") && s != "[微笑]"),
+                "表情被拆散: {:?}",
+                plan
+            );
+        }
+    }
+
+    #[test]
+    fn rhythm_empty_whitelist_splits_bracket_normally() {
+        // 白名单空 = 表情功能关闭 (与 emoji 渲染无关), 按普通字符拍切不特殊处理
+        let plan = plan_typing_rhythm("好的[微笑]", &[]);
+        let joined: String = plan.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(joined, "好的[微笑]");
+        assert!(!plan.iter().any(|(s, _)| s == "[微笑]"));
+    }
+
+    #[test]
+    fn rhythm_beat_len_and_gaps() {
+        // 极速版 (老板 9/17 "尽量极速, 减少停顿"): 每拍最多 4 字; 间隔全在 40~340ms
+        let plan = plan_typing_rhythm("这是一段比较长的中文回复内容，用来检查拍长与间隔。", &wl());
+        assert!(plan.len() >= 8);
+        for (s, g) in &plan {
+            assert!(s.chars().count() <= 4, "拍超长: {:?}", s);
+            assert!((40..=340).contains(g), "间隔异常: {} {:?}", g, s);
+        }
+        // 节奏体感: 50 字回复总打字时间 ≤ 3s (极速令的回归锁 —— 哪天改慢了这里先红)
+        let total: u64 = plan.iter().map(|(_, g)| *g).sum();
+        assert!(
+            total <= 3000,
+            "总停顿预算被撑大 (改节奏请过老板): {}ms / {} 字",
+            total,
+            plan.iter().map(|(s, _)| s.chars().count()).sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn rhythm_punctuation_pauses_longer_than_plain() {
+        // 同拍位对照: 拍长旋转 [3,2,4,2,3,4] → 前 5 拍吃掉 3+2+4+2+3=14 字,
+        //   第 6 拍 (idx=5) 从第 15 字起吃 4 字。构造两串只差该拍尾字符 (平字 vs 逗号):
+        //   plain 拍5 尾 = '八'(平字) gap=55;  comma 拍5 尾 = '，' gap=55+60
+        let plain = plan_typing_rhythm("一二三四五六七八九十一二三五六七八九", &wl());
+        let comma = plan_typing_rhythm("一二三四五六七八九十一二三五六七八，", &wl());
+        assert_eq!(plain[5].0.chars().count(), 4, "拍5 未被 4 字拍长截满: {:?}", plain[5]);
+        assert!(plain[5].0.ends_with('九'));
+        assert!(comma[5].0.ends_with('，'));
+        assert!(
+            comma[5].1 > plain[5].1,
+            "逗号拍尾未加停顿: plain={:?} comma={:?}",
+            plain[5],
+            comma[5]
+        );
+    }
+
+    #[test]
+    fn rhythm_single_char_one_beat() {
+        let plan = plan_typing_rhythm("好", &wl());
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].0, "好");
     }
 }

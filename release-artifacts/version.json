@@ -1,7 +1,7 @@
 {
-    "version": "5.9.3",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.3-setup.zip",
-    "sha256": "38d66431cdb2927087d6d86d1e5a0c13ea902e219a5065f8edfbc0c0b451cd74",
-    "changelog": "v5.9.3 更新：拟人输入组件改为安装时一次性确认（Windows 规定输入法注册需管理员确认一次，之后永不打扰；未在安装的电脑上也可随时在 设置→拟人输入引擎 里一键启用）；语音回复支持带表情的消息内容（此前这类回复一律走文字）；优化微信窗口激活逻辑，窗口不再反复弹跳；语音回复时机设置增加保存校验；多项细节优化，运行更稳定。",
+    "version": "5.9.4",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.4-setup.zip",
+    "sha256": "61f87ee6472cfb0dd4cb555d2bb5c5c10bbba6455efcd4244a0ad5e3306e8c89",
+    "changelog": "v5.9.4 更新：回复改为像真人一样逐字敲出（打字节奏+微信自带「正在输入中」状态，接待更像真人、更不易被识别为机器人）；打字速度采用极速档，几乎不增加等待；上一版拟人输入引擎一次性授权、窗口激活优化等全部保留。多项细节优化，运行更稳定。",
     "mandatory": false
 }

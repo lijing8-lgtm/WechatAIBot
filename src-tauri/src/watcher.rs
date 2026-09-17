@@ -3336,6 +3336,104 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
 ///   理由: 人类客服也这样 — 回复的是上一条问题, 新问题下一条继续回复 (事件驱动会触发第二次处理)
 ///   v5.6.1 P0-1: 该拍板不覆盖"会话身份"校验 — 步骤9 每条气泡发送前由调用方
 ///   verify_send_session 校验 chat_title 锚点 (只防串聊, 不校验消息新旧)
+/// v5.9.4 流式打字编排 (老板 9/17 拍板: "执行, 不怕慢. 要的就是模拟真人.
+///   速度尽量极速, 减少停顿") — 把人回复像真人一样一拍一拍敲进微信输入框。
+///
+/// 返回值:
+///   None        = 未走流式 (开关关 / 回复只一拍 / 探针拍失败) → 调用方走整段旧路径,
+///                 此刻输入框**零字符**, 行为与旧版完全等价, 无残留
+///   Some(Ok(_)) = 全文已逐拍注完 (或中途失败后**一次性补完残段** — TSF 插入在光标处,
+///                 天然拼接不重字), Enter 由调用方步骤6 走既有回车带护栏
+///   Some(Err)   = 中途断且 3 次补完仍败 → 尽力 clear_input_box 清残留, 本轮不发送
+///
+/// 护栏:
+///   ① 探针拍先行: 失败面从"全文重发竞态"缩到 2~4 字未注 (框空回退)
+///   ② 每拍前查 is_human_recent: 老板近 5s 动过真键鼠 (TSF 注入不更新
+///      GetLastInputInfo, 判据只认真人) → 立即放弃节奏、一次性补完剩余全文
+///      —— "绝不丢单"优先于"拟人节奏"
+///   ③ 补完也失败 → 清框 (v5.8.14 原语, 内含严格前台闸) + 不发送; 绝不把半截话
+///      或"半截+下轮堆叠"发给客户
+fn typing_stream_inject(content: &str, wechat_pid: u32) -> Option<Result<usize, String>> {
+    if !crate::tsf_client::TYPING_STREAM_ENABLED {
+        return None;
+    }
+    let plan = crate::tsf_client::plan_typing_rhythm(content, &crate::emoji_codes::load_whitelist());
+    if plan.len() < 2 {
+        return None; // 一拍到位 = 旧路径一次提交即可
+    }
+    // ① 探针拍
+    match crate::tsf_client::submit_text_via_tsf(&plan[0].0, wechat_pid) {
+        crate::tsf_client::TsfResult::Committed => {}
+        other => {
+            crate::runtime_log::warn(&format!(
+                "[send] 流式打字探针拍未成 ({:?}) → 回退整段一次提交 (框内零字符, 无残留)",
+                other
+            ));
+            return None;
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(plan[0].1));
+    for idx in 1..plan.len() {
+        // ② 老板动键鼠 = 拟人让位于绝不丢单: 剩余全文一次性补完
+        if is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms()) {
+            let rest: String = plan[idx..].iter().map(|(t, _)| t.as_str()).collect();
+            crate::runtime_log::warn(&format!(
+                "[send] 流式打字中检测到真人操作 → 剩余 {} 字一次性补完 (保回复不保节奏)",
+                rest.chars().count()
+            ));
+            return Some(finish_stream(rest.as_str(), wechat_pid, idx));
+        }
+        let (tok, gap) = (&plan[idx].0, plan[idx].1);
+        match crate::tsf_client::submit_text_via_tsf(tok, wechat_pid) {
+            crate::tsf_client::TsfResult::Committed => {
+                std::thread::sleep(std::time::Duration::from_millis(gap));
+            }
+            other => {
+                let rest: String = plan[idx..].iter().map(|(t, _)| t.as_str()).collect();
+                crate::runtime_log::warn(&format!(
+                    "[send] 流式打字第 {}/{} 拍断 ({:?}) → 补完剩余 {} 字",
+                    idx + 1,
+                    plan.len(),
+                    other,
+                    rest.chars().count()
+                ));
+                return Some(finish_stream(rest.as_str(), wechat_pid, idx));
+            }
+        }
+    }
+    Some(Ok(plan.len()))
+}
+
+/// 流式中途失败/提前收尾: 把剩余全文补完 (3×200ms 有界重试)。
+/// 全败 → 尽力清框并报错本轮不发。返回 Some(Ok)=注完, Some(Err)=放弃本轮。
+fn finish_stream(rest: &str, wechat_pid: u32, beats_done: usize) -> Result<usize, String> {
+    for attempt in 1..=3u32 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if let crate::tsf_client::TsfResult::Committed =
+            crate::tsf_client::submit_text_via_tsf(rest, wechat_pid)
+        {
+            crate::runtime_log::warn(&format!(
+                "[send] 流式打字残段补完成功 (第 {} 次, {} 字, 零重字拼接)",
+                attempt,
+                rest.chars().count()
+            ));
+            return Ok(beats_done + 1);
+        }
+    }
+    // 极端: 框里挂着我们打的半截话且补不进去。清框后本轮放弃 (回车带护栏不会放行半截话)。
+    match crate::input::clear_input_box() {
+        Ok(()) => crate::runtime_log::err(&format!(
+            "[send] 流式打字断链且补完失败 → 已清空输入框, 本轮不发送 (前 {} 拍的字不会发给客户)",
+            beats_done
+        )),
+        Err(e2) => crate::runtime_log::err(&format!(
+            "[send] 流式打字断链且清框失败 ({}): 输入框可能残留已注文字! 本轮不发送, 请检查",
+            e2
+        )),
+    }
+    Err("流式打字中途断链 (TSF 管道不可达), 本条未发送 (消息保留, 下轮自动重试)".to_string())
+}
+
 pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     crate::runtime_log::info(&format!("[send] send_reply_to_wechat 内容长度={}", content.len()));
 
@@ -3408,93 +3506,110 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     if wechat_pid == 0 {
         return Err("取微信进程 PID 失败, 中止发送 (TSF 无处可注)".to_string());
     }
-    let t0 = std::time::Instant::now();
-    let tsf_outcome = crate::tsf_client::submit_text_via_tsf(content, wechat_pid);
-    let tsf_cost_ms = t0.elapsed().as_millis() as u64;
-    match &tsf_outcome {
-        crate::tsf_client::TsfResult::Committed => {
-            crate::runtime_log::info(&format!(
-                "[send] 步骤4-5: TSF DLL 注入 OK ({} 字符, 耗时 {}ms, 抗指纹)",
-                content.chars().count(),
-                tsf_cost_ms
-            ));
-            injected = true;
+    // v5.9.4 (老板 9/17 拍板): 流式打字 — 先探针拍 (2~4字), 成功=逐拍"敲"进去,
+    //   失败=退回整段一次提交 (此刻输入框零字符, 与旧路径完全等价, 无残留风险)。
+    if let Some(stream) = typing_stream_inject(content, wechat_pid) {
+        match stream {
+            Ok(beats) => {
+                crate::runtime_log::info(&format!(
+                    "[send] 步骤4-5: 流式打字完成 ({} 拍, {} 字符, 输入法通道抗指纹)",
+                    beats,
+                    content.chars().count()
+                ));
+                injected = true;
+            }
+            Err(e) => return Err(e),
         }
-        crate::tsf_client::TsfResult::Rejected(code) => {
-            crate::runtime_log::warn(&format!(
-                "[send] TSF DLL rejected: {} ({}ms) → fallback 剪贴板",
-                code, tsf_cost_ms
-            ));
+    }
+    if !injected {
+        let t0 = std::time::Instant::now();
+        let tsf_outcome = crate::tsf_client::submit_text_via_tsf(content, wechat_pid);
+        let tsf_cost_ms = t0.elapsed().as_millis() as u64;
+        match &tsf_outcome {
+            crate::tsf_client::TsfResult::Committed => {
+                crate::runtime_log::info(&format!(
+                    "[send] 步骤4-5: TSF DLL 注入 OK ({} 字符, 耗时 {}ms, 抗指纹)",
+                    content.chars().count(),
+                    tsf_cost_ms
+                ));
+                injected = true;
+            }
+            crate::tsf_client::TsfResult::Rejected(code) => {
+                crate::runtime_log::warn(&format!(
+                    "[send] TSF DLL rejected: {} ({}ms) → fallback 剪贴板",
+                    code, tsf_cost_ms
+                ));
+            }
+            crate::tsf_client::TsfResult::TransportError(err) => {
+                // 常见原因: DLL 未注册 / 输入法未激活 / 焦点窗口非 TSF-aware
+                // v5.5.5: 未注册类错误 → 自注册后重试一次 (客户机首启自愈, 10s 节流)
+                let mut healed = false;
+                if crate::ime_register::selfheal_after_transport_error(err) {
+                    let t1 = std::time::Instant::now();
+                    match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
+                        crate::tsf_client::TsfResult::Committed => {
+                            crate::runtime_log::warn(&format!(
+                                "[send] 步骤4-5: TSF DLL 注入 OK (自愈重试, {} 字符, 耗时 {}ms, 抗指纹)",
+                                content.chars().count(),
+                                t1.elapsed().as_millis() as u64
+                            ));
+                            injected = true;
+                            healed = true;
+                        }
+                        other => {
+                            crate::runtime_log::warn(&format!(
+                                "[send] TSF 自愈重试仍失败: {:?} → fallback 剪贴板",
+                                other
+                            ));
+                        }
+                    }
+                }
+                if !healed {
+                    crate::runtime_log::warn(&format!(
+                        "[send] TSF DLL 不可用: {} ({}ms) → fallback 剪贴板",
+                        err, tsf_cost_ms
+                    ));
+                }
+            }
         }
-        crate::tsf_client::TsfResult::TransportError(err) => {
-            // 常见原因: DLL 未注册 / 输入法未激活 / 焦点窗口非 TSF-aware
-            // v5.5.5: 未注册类错误 → 自注册后重试一次 (客户机首启自愈, 10s 节流)
-            let mut healed = false;
-            if crate::ime_register::selfheal_after_transport_error(err) {
-                let t1 = std::time::Instant::now();
+        if !injected {
+            // v5.8.2 (老板 9/12 拍板): **TSF 必须用, 绝不降级剪贴板** (TSF 是抗封号通道, 红线)。
+            //   DLL 侧已改为不再阻塞宿主 UI 线程 → 管道就绪有个极短窗口期,
+            //   这里用有界重试兜住 (3 次 × 200ms, 每次顺带试一次注册自愈);
+            //   全部失败则本轮不发送 + 前台明文报错 (宁可漏发一条, 也不破坏抗风控通道)。
+            for attempt in 1..=3u32 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if let crate::tsf_client::TsfResult::TransportError(e) = &tsf_outcome {
+                    if crate::ime_register::selfheal_after_transport_error(e) {
+                        crate::runtime_log::warn("[send] TSF 通道: 已触发注册自愈, 继续重试");
+                    }
+                }
+                let t = std::time::Instant::now();
                 match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
                     crate::tsf_client::TsfResult::Committed => {
                         crate::runtime_log::warn(&format!(
-                            "[send] 步骤4-5: TSF DLL 注入 OK (自愈重试, {} 字符, 耗时 {}ms, 抗指纹)",
+                            "[send] 步骤4-5: TSF 注入 OK (第 {} 次重试, {} 字符, {}ms, 抗指纹)",
+                            attempt,
                             content.chars().count(),
-                            t1.elapsed().as_millis() as u64
+                            t.elapsed().as_millis() as u64
                         ));
                         injected = true;
-                        healed = true;
+                        break;
                     }
-                    other => {
-                        crate::runtime_log::warn(&format!(
-                            "[send] TSF 自愈重试仍失败: {:?} → fallback 剪贴板",
-                            other
-                        ));
-                    }
-                }
-            }
-            if !healed {
-                crate::runtime_log::warn(&format!(
-                    "[send] TSF DLL 不可用: {} ({}ms) → fallback 剪贴板",
-                    err, tsf_cost_ms
-                ));
-            }
-        }
-    }
-    if !injected {
-        // v5.8.2 (老板 9/12 拍板): **TSF 必须用, 绝不降级剪贴板** (TSF 是抗封号通道, 红线)。
-        //   DLL 侧已改为不再阻塞宿主 UI 线程 → 管道就绪有个极短窗口期,
-        //   这里用有界重试兜住 (3 次 × 200ms, 每次顺带试一次注册自愈);
-        //   全部失败则本轮不发送 + 前台明文报错 (宁可漏发一条, 也不破坏抗风控通道)。
-        for attempt in 1..=3u32 {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            if let crate::tsf_client::TsfResult::TransportError(e) = &tsf_outcome {
-                if crate::ime_register::selfheal_after_transport_error(e) {
-                    crate::runtime_log::warn("[send] TSF 通道: 已触发注册自愈, 继续重试");
-                }
-            }
-            let t = std::time::Instant::now();
-            match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
-                crate::tsf_client::TsfResult::Committed => {
-                    crate::runtime_log::warn(&format!(
-                        "[send] 步骤4-5: TSF 注入 OK (第 {} 次重试, {} 字符, {}ms, 抗指纹)",
+                    other => crate::runtime_log::warn(&format!(
+                        "[send] TSF 第 {} 次重试未成: {:?} ({}ms)",
                         attempt,
-                        content.chars().count(),
+                        other,
                         t.elapsed().as_millis() as u64
-                    ));
-                    injected = true;
-                    break;
+                    )),
                 }
-                other => crate::runtime_log::warn(&format!(
-                    "[send] TSF 第 {} 次重试未成: {:?} ({}ms)",
-                    attempt,
-                    other,
-                    t.elapsed().as_millis() as u64
-                )),
             }
         }
-    }
-    if !injected {
-        let msg = "TSF 输入通道不可用 (按老板 9/12 拍板不降级剪贴板) → 本轮不发送".to_string();
-        crate::runtime_log::err(&format!("[send] {}", msg));
-        return Err(msg);
+        if !injected {
+            let msg = "TSF 输入通道不可用 (按老板 9/12 拍板不降级剪贴板) → 本轮不发送".to_string();
+            crate::runtime_log::err(&format!("[send] {}", msg));
+            return Err(msg);
+        }
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
 
