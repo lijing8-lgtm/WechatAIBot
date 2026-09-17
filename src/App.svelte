@@ -1289,9 +1289,20 @@
   let authPwdInput = $state("");
   let authPwdInput2 = $state("");           // 老板 8/27 P3 拍板: 确认密码 (重置密码视图)
   let authSmsCode = $state("");
-  // v5.14 (老板 8/31 16:56+ 拍板): 注册推荐码 (选填, 双方各得 7 天时长)
+  // v5.14 (老板 8/31 16:56+ 拍板): 注册推荐码 (选填, 云端绑定后按 9/18 规则返佣)
   let authReferralCode = $state("");
   let authBusy = $state(false);
+  // 推荐返佣 + 激活码 (上市批 9/18): 账号页两卡片
+  let refData = $state(null);               // referral_summary 的 data: ref_code/balance/commissions/payouts
+  let refBusy = $state(false);
+  let refNote = $state("");
+  let bindCodeInput = $state("");
+  let bindBusy = $state(false);
+  let bindDone = $state(false);             // 补绑成功后收起输入行
+  let redeemInput = $state("");
+  let redeemBusy = $state(false);
+  let redeemNote = $state("");
+  let redeemOkMsg = $state("");
   let authErr = $state("");
   // A23(老板 9/3 拍板): 注册协议勾选 + 协议文档弹窗
   let agreeTerms = $state(false);
@@ -1410,7 +1421,8 @@
       // 老板 8/26 12:59 拍板: 登录成功即进 UI, 不看 active
       // active 只影响 AI 回复 (未激活走兜底), 不拦截登录
       authed = true;
-      authPhone = authPhoneInput;
+      // 输入框为空时不回写 (激活码兑换等场景也会刷新账号, 不能把已显示的手机号冲掉)
+      if (authPhoneInput) authPhone = authPhoneInput;
       licenseActive = !!acct?.active;
     } catch (e) {
       // 只有"确实未登录 / 令牌失效"才踢回登录页。
@@ -1422,6 +1434,78 @@
       } else {
         authNote = "网络异常, 状态刷新失败, 稍后自动重试";
       }
+    }
+  }
+
+  // 老板 8/26 12:59 拍板: 套餐激活状态 (未激活 → AI 走兜底, UI 显示横幅)
+// 老板 8/28 12:00+ 拍板: 启动 10 分钟静默期内不调云端 verify (避免启动期网络抖动污染缓存)
+  // ==================== 推荐返佣 + 激活码 (上市批 9/18) ====================
+  async function loadReferral() {
+    try {
+      const r = await invoke("referral_summary");
+      refData = r?.data ?? r;
+      refNote = "";
+    } catch (e) {
+      refNote = String(e);
+    }
+  }
+
+  async function copyRefLink() {
+    const link = refData?.ref_link || refData?.ref_code || "";
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      refNote = "推荐链接已复制, 可以发给朋友了";
+    } catch {
+      refNote = "复制失败, 请手动长按复制: " + link;
+    }
+  }
+
+  async function bindReferral() {
+    if (bindBusy) return;
+    bindBusy = true; refNote = "";
+    try {
+      await invoke("referral_bind", { code: bindCodeInput });
+      bindDone = true;
+      refNote = "绑定成功";
+      bindCodeInput = "";
+    } catch (e) {
+      refNote = String(e);
+    } finally {
+      bindBusy = false;
+    }
+  }
+
+  async function withdrawReferral() {
+    if (refBusy) return;
+    refBusy = true; refNote = "";
+    try {
+      const r = await invoke("referral_withdraw");
+      const amount = r?.data?.requested ?? "";
+      refNote = amount !== "" ? `提现申请已提交 (¥${amount}), 转账后会直接到你的微信` : "提现申请已提交";
+      await loadReferral();
+    } catch (e) {
+      refNote = String(e);
+    } finally {
+      refBusy = false;
+    }
+  }
+
+  async function redeemActivation() {
+    if (redeemBusy) return;
+    redeemBusy = true; redeemNote = ""; redeemOkMsg = "";
+    try {
+      const r = await invoke("pay_redeem_code", { code: redeemInput });
+      const expires = r?.data?.expires_at ?? "";
+      redeemOkMsg = expires ? `兑换成功! 套餐已开通到 ${String(expires).slice(0, 10)}` : "兑换成功!";
+      redeemNote = "";
+      redeemInput = "";
+      await refreshAccount();
+      await refreshLicense();
+    } catch (e) {
+      redeemNote = String(e);
+    } finally {
+      redeemBusy = false;
     }
   }
 
@@ -2296,7 +2380,7 @@
     }
     try {
       await invoke("profile_set_user", { chatId: profileEditing, userProfile: profileUserInput.trim() });
-      profileNote = "已保存老板补充";
+      profileNote = "已保存备注";
       profileUserInput = "";
       await refreshProfiles();
     } catch (e) { profileNote = "保存失败: " + e; }
@@ -2756,7 +2840,7 @@
           </div>
           <!-- v5.14 (老板 8/31 16:56+ 拍板): 注册表单加推荐码输入框 -->
           <div class="auth-field">
-            <label>推荐码 (选填, 双方各得 7 天时长)</label>
+            <label>推荐码 (选填, 填上帮朋友拿返佣)</label>
             <input type="text" placeholder="朋友的推荐码, 留空跳过" bind:value={authReferralCode} maxlength="32" />
           </div>
           <!-- 老板 8/26 16:46+ 拍板: 记住账号密码 (去"30天") -->
@@ -2907,7 +2991,7 @@
           class="badge-account-btn"
           class:badge-active={licenseActive}
           class:badge-inactive={!licenseActive}
-          onclick={() => { page = "account"; }}
+          onclick={() => { page = "account"; loadReferral(); }}
           title={licenseActive ? (trialSoon ? `套餐${trialSoonText}, 点击续费` : "账号 (已激活)") : "账号 (未激活)"}
           class:badge-soon={trialSoon}
         >
@@ -2942,7 +3026,7 @@
       <button class:active={page === "contacts"} onclick={() => page = "contacts"}><Icon name="persona" size={17} />联系人</button>
       <div class="side-nav-sep"></div>
       <button class="side-nav-minor" class:active={page === "whitelist"} onclick={() => page = "whitelist"}><Icon name="shield" size={15} />名单</button>
-      <button class="side-nav-minor" class:active={page === "account"} onclick={() => page = "account"}><Icon name="persona" size={15} />账号</button>
+      <button class="side-nav-minor" class:active={page === "account"} onclick={() => { page = "account"; loadReferral(); }}><Icon name="persona" size={15} />账号</button>
       {#if !account?.active}
         <button class="side-nav-minor side-nav-highlight" class:active={page === "plans"} onclick={() => page = "plans"}><Icon name="cart" size={15} />购买套餐</button>
       {/if}
@@ -3387,13 +3471,68 @@
         <div class="account-row"><span class="account-label">套餐状态</span><span class:ok-text={account?.active}>{account?.active ? "已激活" : "未激活"}</span></div>
         <div class="account-row"><span class="account-label">有效期至</span><span>{account?.expires_at ?? "—"}</span></div>
         <div class="account-row"><span class="account-label">剩余时长</span><span>{account?.days_left ?? "—"} 天</span></div>
-        <div class="account-row"><span class="account-label">我的推荐码</span><span class="mono">{account?.referral_code ?? "—"}</span></div>
-        <div class="account-row"><span class="account-label">已推荐用户</span><span>{account?.referral_count ?? 0} 人</span></div>
-        <div class="account-row"><span class="account-label">推荐奖励时长</span><span>{account?.referral_bonus_days ?? 0} 天</span></div>
       </div>
       <div class="row">
         <button class="btn btn-primary" onclick={() => { const cur = String(account?.plan || ""); selectedPlan = ["std_monthly","std_quarterly","std_yearly","pro_monthly","pro_quarterly","pro_yearly","unl_monthly","unl_quarterly","unl_yearly"].includes(cur) ? cur : "pro_yearly"; page = "plans"; }}>购买 / 续费套餐</button>
         <button class="btn btn-secondary" onclick={refreshLicense}>刷新状态</button>
+      </div>
+
+      <!-- 推荐返佣 (上市批 9/18): 首单20%/续费10%, 冻结7天, 满¥50提现 -->
+      <div class="rule-card" style="margin-top: 12px;">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="persona" size={18} /></span>
+          <span class="rule-card-title">推荐返佣</span>
+        </div>
+        <p class="rule-card-desc">把推荐码分享给朋友, 朋友买套餐后: 首单你拿 20%, 他续费你再拿 10%。佣金满 ¥50 可以申请提现 (加微信转账, 提交后 1~2 天到账)。</p>
+        <div class="account-row"><span class="account-label">我的推荐码</span><span class="mono">{refData?.ref_code ?? "—"}</span></div>
+        <div class="account-row"><span class="account-label">可提现余额</span><span>¥{refData?.balance?.available ?? "0.00"}</span></div>
+        <div class="account-row"><span class="account-label">解冻中</span><span>¥{refData?.balance?.frozen ?? "0.00"} (朋友付款 7 天后自动解冻)</span></div>
+        <div class="account-row"><span class="account-label">累计佣金</span><span>¥{refData?.balance?.total_earned ?? "0.00"}</span></div>
+        <div class="row" style="margin-top: 8px;">
+          <button class="btn btn-secondary btn-sm" onclick={copyRefLink}>复制推荐链接</button>
+          <button class="btn btn-primary btn-sm" onclick={withdrawReferral} disabled={refBusy || !refData || !(refData?.balance?.available > 0)}>
+            {refBusy ? "提交中..." : "申请提现"}
+          </button>
+        </div>
+        {#if !bindDone}
+          <div class="row" style="margin-top: 8px;">
+            <input type="text" placeholder="有朋友的推荐码? 填这里" bind:value={bindCodeInput} maxlength="32" style="max-width: 220px;" />
+            <button class="btn btn-secondary btn-sm" onclick={bindReferral} disabled={bindBusy}>
+              {bindBusy ? "绑定中..." : "绑定推荐码"}
+            </button>
+          </div>
+          <p class="hint" style="margin: 4px 0 0;">只在第一次付费前有效; 绑过或已付费后会提示绑不了</p>
+        {/if}
+        {#if refData?.commissions?.length}
+          <p class="hint" style="margin: 8px 0 2px;">最近佣金:</p>
+          {#each refData.commissions.slice(0, 3) as c}
+            <p class="hint" style="margin: 2px 0;">{String(c.CreatedAt || "").slice(0, 10)} · {c.FromPhone || "朋友"} · ¥{c.Amount} · {c.Status === "FROZEN" ? "解冻中" : c.Status === "AVAILABLE" ? "已解冻" : "已冲销"}</p>
+          {/each}
+        {/if}
+        {#if refNote}
+          <p class="hint" style="margin: 8px 0 0;">{refNote}</p>
+        {/if}
+      </div>
+
+      <!-- 激活码兑换 (上市批 9/18): 渠道卡/客服补偿卡 -->
+      <div class="rule-card" style="margin-top: 12px;">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="cart" size={18} /></span>
+          <span class="rule-card-title">激活码兑换</span>
+        </div>
+        <p class="rule-card-desc">从客服或渠道拿到激活码? 在这里兑换开通套餐。</p>
+        <div class="row">
+          <input type="text" placeholder="例如: 2A3B-4C5D-6E7F-8G9H" bind:value={redeemInput} maxlength="32" style="max-width: 260px;" class="mono" />
+          <button class="btn btn-primary" onclick={redeemActivation} disabled={redeemBusy || !redeemInput.trim()}>
+            {redeemBusy ? "兑换中..." : "立即兑换"}
+          </button>
+        </div>
+        {#if redeemOkMsg}
+          <p class="hint" style="margin: 8px 0 0; color: var(--ok, #2e9e5b);">{redeemOkMsg}</p>
+        {/if}
+        {#if redeemNote}
+          <p class="hint" style="margin: 8px 0 0;">{redeemNote}</p>
+        {/if}
       </div>
 
       <!-- F1: 会话导出 (history_export_csv → 路径; open_exports_dir → 打开目录) -->
@@ -3418,9 +3557,6 @@
           <p class="hint" style="margin: 8px 0 0;">{exportNote}</p>
         {/if}
       </div>
-      {#if account?.referral_code}
-        <p class="hint">把推荐码分享给朋友, 朋友激活套餐后, 你和他各得 7 天时长 + 700 条周额度 (云端自动到账)</p>
-      {/if}
 
       <!-- 老板 8/28 16:25+ 拍板: 账号页加未激活说明 (主页不放横幅, 详情只在这里看) -->
       <!-- v5.6.0 (老板 9/6 拍板): 已激活文案改写, 强调云端多模态 AI + 走图片理解 -->
@@ -3959,7 +4095,7 @@
           <p>· 只计 AI 智能回复条数; 知识库直答、寒暄、留言模式、欢迎语均不扣条数</p>
           <p>· 额度用完自动转知识库直答, 客户提问照常回答, 7 天后自动刷新</p>
           <p>· 资料学习 (上传图片/PDF 让 AI 学): 每学 1 份资料消耗 5 条消息额度 (与回复共用同一个额度池)</p>
-          <p>· 推荐奖励: 朋友用你的推荐码激活, 你和他各得 7 天时长 + 700 条周额度</p>
+          <p>· 推荐返佣: 朋友用你的推荐码注册, 他买套餐你拿首单 20%、续费 10%, 满 ¥50 可提现 (「账号」页查看)</p>
           <p>· 年卡 7 天内且用量未超 50 条可退</p>
         </details>
         <p class="plans-tip">支付完成后套餐自动激活, 无须刷新页面; 未激活前回复走兜底话术 (知识库命中即直出, 未命中即友好留言)</p>
@@ -4992,7 +5128,7 @@
             <li>着急用可以买<strong>加油包</strong>(¥19.8 / 700 条):直接加额度,<strong>没用完不会清零</strong> —— 一直留到用完为止(无限版无需购买)</li>
           </ul>
           <p><strong>资料学习</strong>(上传图片/文档让 AI 学):每学 1 份消耗 5 条消息额度,与 AI 回复共用同一个额度池。</p>
-          <p><strong>推荐奖励</strong>:朋友用你的推荐码激活,你和他各得 7 天时长 + 700 条周额度。</p>
+          <p><strong>推荐返佣</strong>:朋友用你的推荐码注册后买套餐,首单你拿 20%、之后续费拿 10%,满 ¥50 可以申请提现 (软件「账号」页查看和提现)。</p>
           <p><strong>退款说明</strong>:年卡在购买后 7 天内、且用量未超过 50 条,可以申请退款。</p>
           <p><strong>套餐状态</strong>:</p>
           <p>顶部小图标显示当前套餐:</p>

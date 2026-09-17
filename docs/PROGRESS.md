@@ -1410,3 +1410,37 @@ Win11 默认把新托盘图标折进 "^" 溢出区(该注册表项无 `IsPromote
 发布链: 414 测/0; zip `0ebf1633e31f3f18813582cc5757fb5a7b05a2f1dd6e303a415fa9fa661582c8` (EFS+逐字节回读);
 云端对账一致 (5.9.6 老包已删); 官网 + version.json + 固定入口两处 + 生产位 5.9.7 (23:48) 全就位;
 commit `0ef4bbd` 已推 GitHub。
+
+---
+
+## 2026-09-18 凌晨轮: v5.9.8 — 文案中文化 + 语音拟人 + 手机原音 + 分销分佣/激活码集成 + 上市安全核查
+
+**做了什么**
+
+1. **客户可见文案全面中文化** (老板令: 不能有英文/不能有乱七八糟的话):
+   watcher 步骤2/9/素材链、main_loop humanize_skip_err、auth 登录链、express 快递链、
+   updater 下载链全部重写为纯中文行为指引; 兜底规则 = 文案含 ASCII 字母 → 换统一话术
+   (原文仅进 runtime_log)。voice WAV 错误同步中文化。
+2. **语音拟人化**: `reply_pipeline::inject_spoken_style_hint` (口语稿: 短句/语气助词/停顿/
+   禁书面语序号表情/数字口语化) + `voice::tts_clean_text` (剥表情块/符号/标点连排取最强)
+   + watcher voice_hint 分线 (`process_with_voice`)。单测 ×2。
+3. **手机录音原音**: voice-rec 页重写 (AudioWorklet PCM 直采/EC-NS-AGC 全关/ScriptProcessor
+   兜底/OfflineAudioContext 16k/16bit WAV) 并部署 ECS; 客户端链路核对无损。
+4. **分销分佣+激活码集成** (接手另一对话 weikeai-ref-20260918):
+   - 云端核验: referral 三端点 + payment 佣金入账已在生产 (md5 对账一致); 佣金三套测试
+     重跑全绿 (activation 14 + pack 3 + sandbox 11)。
+   - 激活码新建: `ActivationCodes` 表 (dump 先行) + `POST /api/payment/redeem`
+     (JWT/锁码占码/0元订单/与付款同 activateLicense 链/异常退码) + admin
+     `gen-codes/codes/code-void`; 部署 + 14/14 E2E 绿 (含重复兑/乱码/宽容输入/续费顺延/
+     降级拒+退码/作废)。
+   - 客户端: referral_summary/bind/withdraw + redeem_code 四命令; 账号页「推荐返佣」
+     「激活码兑换」两卡片; 注册/帮助/协议 7 天奖励旧文案 → 返佣口径; refreshAccount
+     authPhone 守卫。
+   - 官网: 首页新增「推荐赚钱」板块 + 激活码提示; changelog 双脚本更新。
+5. **上市前安全核查**: 新端点公网 401 ✓ (JWT 闸); 6000/4460/4470 外网不可达 ✓;
+   nginx 暴露面 = 设计内路由; SQL 全参数化; redeem 并发闸/退码补偿在位; SMS 限流在位。
+6. **测试**: cargo 418/418 绿。发布链产物见部署输出 (zip SHA/官网/version.json)。
+
+**证据**: tests/last-run/cargo-test-20260918-*.log; ECS /opt/wechatbot-payment/src
+(server.js bak-20260918-preactivation 等); /root/backups/weikeai_license-preactivation-*.sql.gz;
+官网 https://dingdang.asia/microai/ (推荐赚钱板块)。

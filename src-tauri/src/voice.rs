@@ -705,9 +705,12 @@ pub fn write_wav16(path: &str, sr: u32, s: &[f32]) -> Result<(), String> {
 
 /// 读 16-bit PCM WAV 为 f32 单声道 (兜底路径: 客户自带的录音文件)
 pub fn read_wav_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
-    let b = std::fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
+    let b = std::fs::read(path).map_err(|e| {
+        crate::runtime_log::warn(&format!("[voice] 读取录音文件失败: {e}"));
+        "读取文件失败, 请确认文件存在后重试".to_string()
+    })?;
     if b.len() < 44 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
-        return Err("这不是有效的 WAV 文件".into());
+        return Err("这个音频文件格式不支持, 请换一个标准录音文件".into());
     }
     // 扫描 chunk 找 fmt / data (不假设固定 44 字节头)
     let mut p = 12usize;
@@ -728,9 +731,10 @@ pub fn read_wav_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
         }
         p = body + sz + (sz & 1);
     }
-    let data = data.ok_or_else(|| "WAV 文件里没有音频数据".to_string())?;
+    let data = data.ok_or_else(|| "这个音频文件里没有声音内容".to_string())?;
     if bits != 16 {
-        return Err(format!("只支持 16 位 WAV（该文件是 {bits} 位），请换一个文件"));
+        // v5.9.8 (老板 9/18 令): 提示禁英文/技术参数 — 格式细节只说"格式不支持"
+        return Err("这个音频文件格式不支持, 请换一个标准录音文件".to_string());
     }
     let chn = ch.max(1) as usize;
     let total = data.len() / 2 / chn;
@@ -1119,9 +1123,80 @@ pub fn enroll_my_voice() -> Result<serde_json::Value, String> {
     }))
 }
 
+/// v5.9.8 (老板 9/18 "语音 100% 拟人"): 送给 TTS 的文本净化。
+///   ① 剥残余协议/装饰符号 — `* # \` | > _ ~ ^` 这类读不出来但会打乱韵律;
+///   ② 剥残余方括号段 (未知协议/表情名, 绝不把「微笑」两个字念出来);
+///   ③ 剥 emoji/箭头/制表符号 (合成器对它们的处理不可控);
+///   ④ 换行 → 逗号 (读的时候自然停一口气);
+///   ⑤ 连续标点收敛 (。。。→。 ！！！→！ ？？？→？ ～～→单逗), 避免怪停顿;
+///   ⑥ ASCII 句点不动 (3.5 这类小数不能被拆成 "3。5")。
+///   纯函数 + 单测锁死。
+pub fn tts_clean_text(raw: &str) -> String {
+    // 第一步: 剥符号/括号/换行
+    let mut s = String::with_capacity(raw.len());
+    let mut in_bracket = false;
+    for ch in raw.chars() {
+        match ch {
+            '[' => in_bracket = true,
+            ']' => {
+                in_bracket = false;
+                s.push('，');
+            }
+            c if in_bracket => {}
+            '*' | '#' | '`' | '|' | '>' | '<' | '_' | '~' | '\u{FF5E}' | '^' => {}
+            '\n' | '\r' => s.push('，'),
+            // emoji 及符号区 (含表情修饰符/箭头/制表图形) — 合成不可控, 全剥
+            c if ('\u{1F000}'..='\u{1FAFF}').contains(&c)
+                || ('\u{2600}'..='\u{27BF}').contains(&c)
+                || ('\u{2190}'..='\u{21FF}').contains(&c)
+                || ('\u{2500}'..='\u{25FF}').contains(&c)
+                || c == '\u{FE0F}'
+                || c == '\u{200D}' => {}
+            c => s.push(c),
+        }
+    }
+    // 第二步: 连续标点收敛 (强度优先: ！＞？＞。＞…＞，)
+    fn rank(c: char) -> Option<u8> {
+        match c {
+            '！' | '!' => Some(5),
+            '？' | '?' => Some(4),
+            '。' => Some(3),
+            '…' => Some(2),
+            '，' | ',' | '、' | '；' | ';' | '：' | ':' => Some(1),
+            _ => None,
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut last_rank: u8 = 0;
+    for ch in s.chars() {
+        if let Some(r) = rank(ch) {
+            if r > last_rank {
+                out.push(match r {
+                    5 => '！',
+                    4 => '？',
+                    3 => '。',
+                    2 => '…',
+                    _ => '，',
+                });
+            }
+            last_rank = r.max(last_rank);
+        } else {
+            last_rank = 0;
+            out.push(ch);
+        }
+    }
+    // 第三步: 去首尾残标点/空白
+    out.trim()
+        .trim_start_matches(|c: char| matches!(c, '，' | '。' | '！' | '？' | '…' | '、'))
+        .trim_end()
+        .to_string()
+}
+
 /// 文字 → 语音 WAV (落盘 data/voice/tts_last.wav), 返回音频时长与文件路径。
 /// 当前音色从 profile 读; 云端限 300 字 (30 秒语音)。
 pub fn synthesize(text: &str) -> Result<serde_json::Value, String> {
+    // v5.9.8: 先净化再送合成 (符号/协议段/emoji 会让韵律发怪, 换行没有停顿语义)
+    let text = tts_clean_text(text);
     let text = text.trim();
     if text.is_empty() {
         return Err("没有要合成的文字".into());
@@ -1197,6 +1272,33 @@ mod tests {
         (0..n)
             .map(|i| amp * (2.0 * std::f32::consts::PI * freq * i as f32 / sr as f32).sin())
             .collect()
+    }
+
+    // ── v5.9.8: TTS 文本净化 ──
+
+    #[test]
+    fn tts_clean_strips_symbols_brackets_emoji() {
+        // 协议括号段整个剥掉 (绝不把表情名念出来), 但留一个停顿
+        assert_eq!(tts_clean_text("好的[微笑]，马上发您"), "好的，马上发您");
+        // markdown/装饰符号剥掉
+        assert_eq!(tts_clean_text("**重点**内容"), "重点内容");
+        assert_eq!(tts_clean_text("点这里~"), "点这里");
+        // emoji / 箭头 / 制表符号剥掉
+        assert_eq!(tts_clean_text("好的😀下次聊"), "好的下次聊");
+        assert_eq!(tts_clean_text("A→B 步骤"), "AB 步骤");
+        // 换行当停顿
+        assert_eq!(tts_clean_text("第一句\n第二句"), "第一句，第二句");
+    }
+
+    #[test]
+    fn tts_clean_collapses_punct_runs_keeps_decimal() {
+        assert_eq!(tts_clean_text("您好！！！在吗？？？"), "您好！在吗？");
+        assert_eq!(tts_clean_text("等等…………好了"), "等等…好了");
+        assert_eq!(tts_clean_text("好的，，，行"), "好的，行");
+        // ASCII 句点不动 (小数不能拆)
+        assert_eq!(tts_clean_text("价格是3.5元"), "价格是3.5元");
+        // 首尾残标点清掉
+        assert_eq!(tts_clean_text("，开头别停顿。"), "开头别停顿。");
     }
 
     #[test]

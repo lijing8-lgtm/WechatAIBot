@@ -233,6 +233,29 @@ fn humanize_skip_err(e: &str) -> String {
     if e.contains("ai send") || e.contains("ai read") || e.contains("connect") || e.contains("timeout") {
         return "网络有点问题 (可能断网/慢), 这条没回出去, 网络恢复后下一条会自动重试".to_string();
     }
+    // ── v5.9.8 (老板 9/18 令: 事件流提示禁英文/禁内部话术) 收口 ──
+    // 内部防线的**代号**先翻成人话 (它们的错误串是中文+英文代号混排, 必须在英文兜底之前判)
+    if e.contains("已停止运行") {
+        return "已停止运行, 本条未发送".to_string();
+    }
+    if e.contains("死循环剔除") || e.contains("回环剔除") || e.contains("回声闸") || e.contains("单飞闸")
+        || e.contains("刚回复过") || e.contains("重复发送") {
+        return "相同内容刚回复过, 已自动去重".to_string();
+    }
+    if e.contains("回复内容为空") {
+        return "这次没能生成合适的回复, 已跳过".to_string();
+    }
+    if e.contains("输入通道异常") || e.contains("拟人输入") {
+        return "打字引擎暂时不可用, 这条没能发出。请到「设置 → 拟人输入引擎」点一次「启用」".to_string();
+    }
+    if e.contains("上一条消息处理异常") || e.contains("processing_lock_stale") {
+        return "上一条消息处理异常, 已恢复接收新消息".to_string();
+    }
+    // 最后防线: 只要错误串里带英文字母 = 内部细节 (函数名/错误码/字段名), 绝不原样端给客户;
+    // 细节已在运行日志里, 界面上只给人话。纯中文的原因 (如"在黑名单, 跳过") 保留原样。
+    if e.chars().any(|c| c.is_ascii_alphabetic()) {
+        return "这条消息暂时没能回复, 软件会自动继续处理后续消息".to_string();
+    }
     format!("跳过: {}", e)
 }
 
@@ -381,6 +404,31 @@ mod humanize_tests {
     #[test]
     fn test_unknown_err_keeps_original() {
         assert_eq!(humanize_skip_err("某个未知错误"), "跳过: 某个未知错误");
+    }
+
+    // ── v5.9.8 (老板 9/18 令: 事件流禁英文/禁内部话术) ──
+
+    #[test]
+    fn test_english_error_never_leaks() {
+        // 带英文字母的未知错误 = 内部细节, 绝不原样透出
+        let out = humanize_skip_err("peer_latest matches last LLM reply (死循环剔除)");
+        assert!(!out.contains("peer_latest"), "不得泄露英文字段名: {}", out);
+        assert!(!out.contains("LLM"), "不得泄露 LLM: {}", out);
+        assert!(out.contains("已自动去重"), "内部防线应翻译成人话: {}", out);
+
+        let out2 = humanize_skip_err("GetWindowRect: 操作完成");
+        assert!(!out2.contains("GetWindowRect"), "不得泄露函数名: {}", out2);
+        assert!(out2.contains("暂时没能回复"), "应给通用人话: {}", out2);
+
+        let out3 = humanize_skip_err("processing_lock_stale");
+        assert!(out3.contains("已恢复接收新消息"), "锁接管应有人话: {}", out3);
+    }
+
+    #[test]
+    fn test_stop_and_engine_branches() {
+        assert_eq!(humanize_skip_err("已停止运行, 本条未发送"), "已停止运行, 本条未发送");
+        let out = humanize_skip_err("输入通道异常, 本条未发出");
+        assert!(out.contains("拟人输入引擎"), "应引导启用: {}", out);
     }
 
     // v5.38.1 (老板 9/9 拍板): 四条异常路径全覆盖 — 断网/额度耗尽/云端限流

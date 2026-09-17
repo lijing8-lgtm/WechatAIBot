@@ -239,11 +239,20 @@ pub fn download_and_verify(info: &VersionInfo) -> Result<PathBuf, String> {
     //   失败则留一帧 failed, 让界面立刻从"正在下载"切成错误提示 (不用等命令返回)。
     match &r {
         Ok(_) => clear_progress(),
-        Err(e) => set_progress(DownloadProgress {
-            phase: "failed".to_string(),
-            msg: e.clone(),
-            ..Default::default()
-        }),
+        Err(e) => {
+            // v5.9.8 (老板 9/18 令): 更新进度条上的失败原因禁英文/禁内部话术 —
+            // 带英文字母 (网络库错误/校验细节) 一律换人话, 原始错误在返回值与日志里保留。
+            let shown = if e.chars().any(|c| c.is_ascii_alphabetic()) {
+                "下载更新失败, 请检查网络后重试".to_string()
+            } else {
+                e.clone()
+            };
+            set_progress(DownloadProgress {
+                phase: "failed".to_string(),
+                msg: shown,
+                ..Default::default()
+            });
+        }
     }
     r
 }

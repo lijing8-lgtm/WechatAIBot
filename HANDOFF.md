@@ -43,7 +43,57 @@
 - **官网**: https://dingdang.asia/microai/
 - **ECS**: `root@59.110.222.241`（2核/3.4GB，跑 ai:6000 / auth:4460 / payment:4470 + nginx 静态站）。密钥 `C:\Users\Administrator\.ssh\dingdang_ecs.pem`。**只有 3.4GB 内存，新常驻进程前必查 OOM；未经老板批准不动生产（只读探活可以）。**
 
-## 2. 当前状态快照（2026-09-17 深夜, **v5.9.7** 已发布 + 已装机）
+## 2. 当前状态快照（2026-09-18 凌晨, **v5.9.8** 发布中: 文案洁癖 + 语音拟人 + 分销分佣 + 激活码）
+
+老板 9/17 深夜~9/18 凌晨三连指令, 全部落地:
+
+- **提示信息全面中文化 (老板: "提示信息竟然写老板9.10拍板之类的话…不能有英文, 不能有乱七八糟的话")**:
+  全软件客户可见文案审计: watcher/管道/main_loop/auth/express/updater 全部改为纯中文;
+  铁规则 = **凡兜底文案含 ASCII 字母一律替换为行为指引** (英文原文只进 runtime_log)。
+  快递查询失败、素材未入库、发送失败、微信窗口无法激活、登录/更新失败等全部重写。
+- **语音拟人化 (老板: "机械感太重…说话自由一些…适当加语气助词和停顿, 需要100%拟人化")**:
+  ① 口语稿提示词 `reply_pipeline::inject_spoken_style_hint` (voice_hint 命中时拼 user 段, A30 缓存友好):
+  短句/语气助词(呢哈呀啦哦, 不每句带)/标点停顿/禁书面语序号符号表情/数字口语化;
+  ② `voice::tts_clean_text` 合成前清洗: 剥 `[表情]`/`*#` 等符号/换行转逗号/标点连排取最强;
+  ③ watcher 按 `reply_mode==all_voice || 本条是语音` 决定 hint, `process_with_voice` 进管道。
+- **手机录音原音保真 (老板: "确保是原音, 没有经过任何压缩")**:
+  手机页 voice-rec 重写: MediaRecorder(webm/opus 有损+EC/NS 染色) → **AudioWorklet 直采 PCM**
+  (getUserMedia 关 echoCancellation/noiseSuppression/autoGainControl) + ScriptProcessor 兜底,
+  OfflineAudioContext 16k 重采样 → 16bit WAV → base64 上传; 客户端链路 (qr_poll 原始字节 →
+  process_file 仅 PCM/WAV → 登记前 16k 重采样) 本就无损, 已核对。已部署 ECS。
+- **分销分佣 + 激活码体系 (另一对话 weikeai-ref-20260918 交付, 本会话集成收口)**:
+  云端 (另一对话已部署, 本会话核验+补全):
+  - 推荐返佣: auth 4460 `/api/referral/summary|bind|withdraw`; 首单20%/续费10%/冻结7天/满¥50提现/
+    加油包不计佣; payment 回调 `accrueReferralCommission` (OrderId 唯一幂等);
+    佣金/提现/抵扣余额口径三处一致 (referral-common + auth referralBalances + admin)。
+  - **激活码 (本会话新建)**: 表 `ActivationCodes` (migration-activation-20260918.sql, 全库 dump 先行);
+    payment `POST /api/payment/redeem` (JWT; FOR UPDATE 锁码+占码 affectedRows 并发闸; 落 0 元订单
+    → `activateLicense` 与付款同链 (顺延/升级/降级拒); 异常/被拒**退码+订单 FAILED**; 0 元单不计佣);
+    referral-admin 新命令 `gen-codes <plan> <数量> [备注] / codes / code-void`
+    (16位大写去0O1I, 展示 XXXX-XXXX-XXXX-XXXX)。
+    云端测试: ref-activation-test 14/14 + ref-pack 3/3 + ref-sandbox 11/11 全绿, 临时数据已清。
+  - 客户端 (本会话): `auth::referral_summary/bind/withdraw` (400 中文 message 透传) +
+    `payment::redeem_code`; 账号页两卡片「推荐返佣」(余额/解冻/累计/提现/复制链接/补绑/明细) +
+    「激活码兑换」(兑换成功回显新到期日+自动刷新套餐); 注册页/帮助页/协议页 7 天奖励旧文案
+    全部改为返佣口径; `refreshAccount` 加 authPhoneInput 空值守卫。
+  - ⚠ **已踩坑 (CDP 冒烟实测抓出)**: 账号页用了 `bindBusy` 却没声明 (状态块整理时漏掉) →
+    Svelte 不报编译错, 运行时 `ReferenceError` 且**整个账号页导航失效**。修 = 补声明;
+    以后凡改账号页必须过一遍 §5 的 CDP 冒烟检查 (装机后 remote-debugging-port 驱动点导航+读异常)。
+  - 官网: 首页新增「推荐赚钱」三步板块 + 激活码提示行; register.html 早已是返佣版 (md5 同)。
+- **上市前安全核查 (本会话)**: 新端点全部 JWT 闸 (公网探测 401 ✓); SQL 全参数化; 内部端口
+  6000/4460/4470 外网不可达 (SG 拦截, curl 实测超时); nginx 只暴露设计内路由; SMS 限流在位。
+- 发布链: 418 测/0 失败 (含 tts_clean 2 条新测); **v5.9.8 终版 zip SHA
+  `252860225e3d1831d01d8d9284e47954b657a53fac25a7971719a6726ba92e39`** (首发的 211c7595… 包
+  含 bindBusy 缺陷, 已被覆盖删除, 以终版为准); 官网/version.json/固定入口/装机位全部对齐终版。
+- **真机实测 (9/18 03:42, 全绿)**: 装机后 CDP 冒烟 — 账号页正常导航, 推荐返佣卡片读云真实数据
+  (推荐码 B8JP5Q, 余额/解冻/累计), 激活码兑换卡片在位, 全页无 stale 文案; 「开始运行」→
+  运行中·微信在线; 「立即回复」全链 — 识别→AI 思考→TSF 输入→消息落 文件传输助手
+  ("这啥意思 咱还是说正事吧 架子装哪", 按画像续聊); 运行日志 init 标签已改 v5.9.8。
+- **待老板真机验收**: ①手机发消息到 文件传输助手 → AI 自动回 (软件已在运行位); ②语音回复
+  听感 (口语稿+语气助词生效与否); ③手机录一段声音 → 复刻音色是否明显更原声; ④推荐码/提现/
+  激活码三流程过目; ⑤v5.9.7 遗留五项 (停止立即生效/未登录零动作/UAC 可懂/连发两条都回/天气门控)。
+
+### 历史快照 (v5.9.7, 2026-09-17 深夜)
 
 老板 9/17 夜里连报 5 条 (其中 2 条 P0, 均为客户实报), 全部根治并发布 v5.9.7:
 

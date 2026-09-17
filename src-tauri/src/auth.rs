@@ -502,18 +502,37 @@ impl AuthClient {
         let resp = self
             .client
             .as_ref()
-            .ok_or_else(|| "登录通道不可用 (HTTP 客户端构造失败)".to_string())?
-            .post(&url).json(&body).send().map_err(|e| format!("login send: {}", e))?;
+            .ok_or_else(|| "登录通道不可用, 请重启软件再试".to_string())?
+            .post(&url).json(&body).send().map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
         let status = resp.status();
-        let text = resp.text().map_err(|e| format!("login read: {}", e))?;
+        let text = resp.text().map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
         if !status.is_success() {
-            return Err(format!("login HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
+            // v5.9.8 (老板 9/18 令): 登录页错误文案禁英文/禁内部代号, 原始返回只进日志
+            crate::runtime_log::warn(&format!(
+                "[auth] 登录服务返回异常: HTTP {} {}",
+                status.as_u16(),
+                &text.chars().take(200).collect::<String>()
+            ));
+            return Err(format!("登录服务暂时不可用 (错误码 {}), 请稍后重试", status.as_u16()));
         }
-        let parsed: LoginResp = serde_json::from_str(&text).map_err(|e| format!("login parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
+        let parsed: LoginResp = serde_json::from_str(&text).map_err(|_| {
+            crate::runtime_log::warn(&format!(
+                "[auth] 登录服务返回无法解析: {}",
+                &text.chars().take(200).collect::<String>()
+            ));
+            "登录服务返回异常, 请稍后重试".to_string()
+        })?;
         if parsed.code != 0 {
-            return Err(format!("login biz failed: {:?}", parsed.message));
+            // v5.9.8: 云端的业务提示(如"手机号或密码错误")直接给人看; 万一是英文/空, 用人话兜底
+            let m = parsed.message.unwrap_or_default();
+            let zh = if m.is_empty() || m.chars().any(|c| c.is_ascii_alphabetic()) {
+                "手机号或密码不正确".to_string()
+            } else {
+                m
+            };
+            return Err(zh);
         }
-        let token = parsed.token.ok_or("login no token")?;
+        let token = parsed.token.ok_or("登录服务返回异常, 请稍后重试")?;
 
         // 缓存到内存
         let mut s = self.state.lock();
@@ -550,10 +569,10 @@ impl AuthClient {
         let resp = self
             .client
             .as_ref()
-            .ok_or_else(|| "登录通道不可用 (HTTP 客户端构造失败)".to_string())?
-            .get(&url).bearer_auth(&token).send().map_err(|e| format!("verify send: {}", e))?;
+            .ok_or_else(|| "登录通道不可用, 请重启软件再试".to_string())?
+            .get(&url).bearer_auth(&token).send().map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
         let status = resp.status();
-        let text = resp.text().map_err(|e| format!("verify read: {}", e))?;
+        let text = resp.text().map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
         // v5.8.10: 必须判 HTTP 状态。
         //   旧码把任何响应正文都当成功返回, 于是令牌过期(401)时正文是 {"code":401,...} 没有 account,
         //   上层 account_plan_cached 拿到空 plan → 回落 "std"、active 回落 true →
@@ -562,16 +581,24 @@ impl AuthClient {
         //   错误原样抛给上层 → 上层保留上次缓存, 不用脏数据覆盖。
         if status.as_u16() == 401 || status.as_u16() == 403 {
             self.invalidate();
-            return Err(format!("登录已过期 (HTTP {}), 请重新登录", status.as_u16()));
+            return Err(format!("登录已过期 (错误码 {}), 请重新登录", status.as_u16()));
         }
         if !status.is_success() {
-            return Err(format!(
-                "云端返回 HTTP {} body={}",
+            // v5.9.8 (老板 9/18 令): 原始 body 只进日志, 给上层的错误不带英文/内部代号
+            crate::runtime_log::warn(&format!(
+                "[auth] 账号服务返回 HTTP {}: {}",
                 status.as_u16(),
                 &text.chars().take(200).collect::<String>()
             ));
+            return Err(format!("服务暂时不可用 (错误码 {}), 请稍后重试", status.as_u16()));
         }
-        let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("verify parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
+        let parsed: Value = serde_json::from_str(&text).map_err(|_| {
+            crate::runtime_log::warn(&format!(
+                "[auth] 账号服务返回无法解析: {}",
+                &text.chars().take(200).collect::<String>()
+            ));
+            "服务返回异常, 请稍后重试".to_string()
+        })?;
         Ok(parsed)
     }
 
@@ -642,7 +669,8 @@ fn call_wechatbot_auth(method: &str, path: &str, body: Option<&Value>, token: Op
     let mut req = match method {
         "GET" => client.get(&url),
         "POST" => client.post(&url),
-        _ => return Err(format!("unsupported method: {}", method)),
+        // 理论不可达 (调用点全部写死 GET/POST); 文案按客户可见标准写
+        _ => return Err("请求方式不受支持, 请升级软件".to_string()),
     };
     if let Some(b) = body {
         req = req.json(b);
@@ -650,12 +678,24 @@ fn call_wechatbot_auth(method: &str, path: &str, body: Option<&Value>, token: Op
     if let Some(t) = token {
         req = req.bearer_auth(t);
     }
-    let resp = req.send().map_err(|e| format!("send: {}", e))?;
+    let resp = req.send().map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
     let status = resp.status();
-    let text = resp.text().map_err(|e| format!("read: {}", e))?;
-    let parsed: Value = serde_json::from_str(&text).map_err(|e| format!("parse: {} body={}", e, &text.chars().take(200).collect::<String>()))?;
+    let text = resp.text().map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|_| {
+        crate::runtime_log::warn(&format!(
+            "[auth] 服务返回无法解析: {}",
+            &text.chars().take(200).collect::<String>()
+        ));
+        "服务返回异常, 请稍后重试".to_string()
+    })?;
     if !status.is_success() {
-        return Err(format!("HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
+        // v5.9.8 (老板 9/18 令): 客户可见错误禁英文 — 原始返回进日志, 给人的只留错误码
+        crate::runtime_log::warn(&format!(
+            "[auth] 服务返回 HTTP {}: {}",
+            status.as_u16(),
+            &text.chars().take(200).collect::<String>()
+        ));
+        return Err(format!("服务暂时不可用 (错误码 {}), 请稍后重试", status.as_u16()));
     }
     Ok(parsed)
 }
@@ -1244,6 +1284,79 @@ pub fn auth_logout_full() -> Result<(), String> {
         *AUTH_CLIENT.config.lock() = Some(cfg);
     }
     Ok(())
+}
+
+// ===========================================================================
+// 推荐返佣 (老板 9/18 拍板: 首单20%/续费10%, 满¥50提现) — 走 wechatbot-auth 4460
+//   服务端的 400 message 是给用户看的行为指引 (如「满 ¥50 才能提现」), 与 call_wechatbot_auth
+//   不同: 这里把中文 message 透传给界面; 英文/原始报错依旧只进日志 (v5.9.8 客户可见禁英文)。
+// ===========================================================================
+fn call_referral_api(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    let token = AUTH_CLIENT.ensure_token()?;
+    let base = read_auth_url();
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
+    let mut req = match method {
+        "GET" => client.get(&url),
+        "POST" => client.post(&url),
+        _ => return Err("请求方式不受支持, 请升级软件".to_string()),
+    };
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let resp = req
+        .bearer_auth(&token)
+        .send()
+        .map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
+    let status = resp.status();
+    let text = resp.text().map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|_| {
+        crate::runtime_log::warn(&format!(
+            "[referral] 服务返回无法解析: {}",
+            &text.chars().take(200).collect::<String>()
+        ));
+        "服务返回异常, 请稍后重试".to_string()
+    })?;
+    if !status.is_success() {
+        crate::runtime_log::warn(&format!(
+            "[referral] 服务返回 HTTP {}: {}",
+            status.as_u16(),
+            &text.chars().take(200).collect::<String>()
+        ));
+        // 优先透传服务端的中文行为指引 (如「已绑定过推荐人, 不能修改」)
+        let msg = parsed
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && !m.chars().any(|c| c.is_ascii_alphabetic()));
+        return Err(msg.map(String::from).unwrap_or_else(|| {
+            format!("服务暂时不可用 (错误码 {}), 请稍后重试", status.as_u16())
+        }));
+    }
+    Ok(parsed)
+}
+
+/// 我的推荐码 + 佣金余额 + 明细 (GET /api/referral/summary)
+pub fn referral_summary() -> Result<Value, String> {
+    call_referral_api("GET", "/api/referral/summary", None)
+}
+
+/// 补绑推荐人 (注册时没填的老用户; 云端校验: 已绑过/已有付费记录都会拒绝)
+pub fn referral_bind(code: &str) -> Result<Value, String> {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return Err("请先输入推荐码".to_string());
+    }
+    let body = serde_json::json!({ "code": trimmed });
+    call_referral_api("POST", "/api/referral/bind", Some(&body))
+}
+
+/// 申请提现 (默认全额; 云端校验满 ¥50 且无进行中的申请)
+pub fn referral_withdraw() -> Result<Value, String> {
+    call_referral_api("POST", "/api/referral/withdraw", Some(&serde_json::json!({})))
 }
 
 #[cfg(test)]

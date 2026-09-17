@@ -19,12 +19,17 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// 云端未配置快递查询时的错误码标记 (上层据此静默降级, 不刷 WARN)
+/// 云端未配置快递查询时的错误码标记 (云端返回体里用; 客户可见错误用下面的中文版)
 pub const ERR_NOT_CONFIGURED: &str = "express_not_configured";
+/// v5.9.8 (老板 9/18 令): 客户可见的错误文案 — 纯中文, 上层 matcher 也改认这句
+pub const ERR_NOT_CONFIGURED_ZH: &str = "快递查询暂未开通, 请联系客服";
 
 /// 云端返回「该快递要手机号后四位才查得到」的标记 (老板 9/8 方案 B: 查不到时才向客户补问尾号,
 /// 不预先问所有客户 — 预问太啰嗦)。上层据此改注入"请客户补发尾号"的提示块而不是静默跳过。
+/// 云端返回体里用英文码; 客户可见错误用下面的中文版。
 pub const ERR_NEED_PHONE_TAIL: &str = "need_phone_tail";
+/// v5.9.8: 客户可见的"缺手机尾号"文案 (is_need_phone_tail_err 认它, 也兼容旧英文码)
+pub const ERR_NEED_PHONE_TAIL_ZH: &str = "这类快递需要手机号后四位才能查询";
 
 /// 同一单号的查询节流窗口 (老板 9/8 拍板, 依据快递100 官方文档: 低于 30 分钟会锁单)
 pub const THROTTLE_TTL: Duration = Duration::from_secs(30 * 60);
@@ -219,13 +224,13 @@ pub fn express_query_throttled(number: &str, phone: Option<&str>) -> Result<Expr
     // 返回 Err 而非 panic: reply_pipeline 对非 need_phone_tail 的 Err 一律静默跳过,
     //   客户侧不会看到任何"套餐/版本"字样, AI 照常走普通物流话术。
     if !crate::limits::express_feature_enabled() {
-        return Err("express: 当前档位不含快递查询".to_string());
+        return Err("当前套餐不含快递查询".to_string());
     }
     let key = number.trim().to_string();
     match throttle_check(&key) {
         ThrottleState::Reuse(info) => return Ok(info),
         ThrottleState::Skip => {
-            return Err("throttle: 30 分钟内该单号已查询失败, 跳过以防锁单".to_string())
+            return Err("这个单号刚查询失败过, 请 30 分钟后再试".to_string())
         }
         ThrottleState::Fresh => {}
     }
@@ -300,9 +305,9 @@ pub fn extract_tail_for_pending(text: &str) -> Option<String> {
 pub fn express_query_impl(number: &str, phone: Option<&str>) -> Result<ExpressInfo, String> {
     let number = number.trim();
     if number.is_empty() {
-        return Err("express: empty number".to_string());
+        return Err("请先输入快递单号".to_string());
     }
-    let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
+    let endpoint = crate::ai::read_config_endpoint().ok_or("查询通道未配置, 请重启软件".to_string())?;
     let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     let url = format!("{}/api/express/query", endpoint.trim_end_matches('/'));
 
@@ -315,42 +320,53 @@ pub fn express_query_impl(number: &str, phone: Option<&str>) -> Result<ExpressIn
         }
     }
 
+    // v5.9.8 (老板 9/18 令): 这些错误会显示在快递查询页/进事件流 — 一律纯中文,
+    // 原始技术细节 (HTTP 码/云端返回体) 只进运行日志。
     let resp = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
-        .map_err(|e| format!("express http build: {e}"))?
+        .map_err(|e| {
+            crate::runtime_log::warn(&format!("[express] client build 失败: {e}"));
+            "查询通道异常, 请稍后重试".to_string()
+        })?
         .post(&url)
         .bearer_auth(&token)
         .json(&serde_json::Value::Object(body))
         .send()
-        .map_err(|e| format!("express send: {e}"))?;
+        .map_err(|e| {
+            crate::runtime_log::warn(&format!("[express] 请求失败: {e}"));
+            "查询超时或网络异常, 请稍后重试".to_string()
+        })?;
     let status = resp.status();
-    let text = resp.text().map_err(|e| format!("express read: {e}"))?;
+    let text = resp.text().map_err(|e| {
+        crate::runtime_log::warn(&format!("[express] 读响应失败: {e}"));
+        "查询失败, 请稍后重试".to_string()
+    })?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
-        format!(
-            "express parse: {e} body={}",
+        crate::runtime_log::warn(&format!(
+            "[express] 返回无法解析: {e} body={}",
             text.chars().take(120).collect::<String>()
-        )
+        ));
+        "快递服务返回异常, 请稍后重试".to_string()
     })?;
 
     let ok = status.is_success() && v.get("success").and_then(|s| s.as_bool()) == Some(true);
     if !ok {
         let code = v.get("error").and_then(|e| e.as_str()).unwrap_or("");
         let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
-        // 云端没配快递供应商是常态 (不是故障): 带 ERR_NOT_CONFIGURED 标记,
-        // 上层据此只打 debug, 不刷 WARN
-        if code == ERR_NOT_CONFIGURED {
-            return Err(format!("{ERR_NOT_CONFIGURED}: 云端未配置快递查询 ({msg})"));
-        }
-        if code == ERR_NEED_PHONE_TAIL {
-            return Err(format!(
-                "{ERR_NEED_PHONE_TAIL}: 该快递需手机号后四位才能查 ({msg})"
-            ));
-        }
-        return Err(format!(
-            "express query failed HTTP {} error={} msg={}",
+        crate::runtime_log::warn(&format!(
+            "[express] 查询失败: HTTP {} code={} msg={}",
             status.as_u16(), code, msg
         ));
+        // 云端没配快递供应商是常态 (不是故障): 错误串以固定中文标记开头,
+        // 上层 (reply_pipeline) 据此只打 debug, 不刷 WARN
+        if code == ERR_NOT_CONFIGURED {
+            return Err(ERR_NOT_CONFIGURED_ZH.to_string());
+        }
+        if code == ERR_NEED_PHONE_TAIL {
+            return Err(ERR_NEED_PHONE_TAIL_ZH.to_string());
+        }
+        return Err("快递查询失败, 请稍后重试".to_string());
     }
 
     let data = v.get("data").cloned().unwrap_or(serde_json::Value::Null);
@@ -389,8 +405,9 @@ pub fn express_query_impl(number: &str, phone: Option<&str>) -> Result<ExpressIn
 }
 
 /// 该错误是不是"缺手机尾号" (老板 9/8 方案 B): 是 → 让 AI 向客户补问尾号; 否 → 静默跳过
+/// v5.9.8: 认中文新文案, 兼容旧英文码 (历史日志/测试回放)
 pub fn is_need_phone_tail_err(e: &str) -> bool {
-    e.contains(ERR_NEED_PHONE_TAIL)
+    e.contains(ERR_NEED_PHONE_TAIL) || e.contains(ERR_NEED_PHONE_TAIL_ZH)
 }
 
 /// 查不到时注入的"请客户补发手机尾号"提示块 (与 format_express_block 同风格)
@@ -621,7 +638,8 @@ mod tests {
         seed(no, None, Duration::from_secs(60));
         assert_eq!(throttle_check(no), ThrottleState::Skip);
         let err = express_query_throttled(no, None).expect_err("失败窗口内应直接跳过");
-        assert!(err.contains("throttle"), "err={}", err);
+        // v5.9.8: 错误文案已改纯中文 ("这个单号刚查询失败过, 请 30 分钟后再试")
+        assert!(err.contains("30 分钟后再试"), "err={}", err);
     }
 
     #[test]
@@ -650,7 +668,7 @@ mod tests {
     fn t17_need_phone_tail_not_throttled() {
         // 408 被拒 = 没真正查询 → 不进节流表, 客户补尾号后能再查
         let no = "NEED_TAIL_NOT_THROTTLED";
-        note_query_result(no.to_string(), &Err("need_phone_tail: 该快递需手机号后四位才能查".to_string()));
+        note_query_result(no.to_string(), &Err(ERR_NEED_PHONE_TAIL_ZH.to_string()));
         assert_eq!(
             throttle_check(no),
             ThrottleState::Fresh,
@@ -658,7 +676,7 @@ mod tests {
         );
         // 对照: 普通失败照旧进表
         let no2 = "NORMAL_FAIL_STILL_THROTTLED";
-        note_query_result(no2.to_string(), &Err("express send: 连接超时".to_string()));
+        note_query_result(no2.to_string(), &Err("查询超时或网络异常, 请稍后重试".to_string()));
         assert_eq!(throttle_check(no2), ThrottleState::Skip);
         // 对照: 成功照旧记复用
         let no3 = "OK_STILL_REUSED";
@@ -773,9 +791,14 @@ mod tests {
             "express_not_configured: 云端未配置快递查询 ()"
         ));
         assert!(!is_need_phone_tail_err(
-            "throttle: 30 分钟内该单号已查询失败, 跳过以防锁单"
+            "这个单号刚查询失败过, 请 30 分钟后再试"
         ));
-        assert!(!is_need_phone_tail_err("express send: 连接超时"));
+        assert!(!is_need_phone_tail_err("查询超时或网络异常, 请稍后重试"));
+        // v5.9.8: 中文新文案必须命中 (这是实际会返回给客户/链路的形态)
+        assert!(is_need_phone_tail_err(ERR_NEED_PHONE_TAIL_ZH));
+        assert!(is_need_phone_tail_err(
+            "这类快递需要手机号后四位才能查询 (缺尾号)"
+        ));
     }
 
     #[test]

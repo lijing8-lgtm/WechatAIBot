@@ -284,6 +284,30 @@ impl ReplyPipeline {
         user_text: &str,
         bubble_png: Option<&[u8]>,
     ) -> ReplyResult {
+        self.process_inner(chat_title, user_text, bubble_png, false)
+    }
+
+    /// v5.9.8 (老板 9/18 "语音要 100% 拟人, 适当加语气助词和停顿"):
+    ///   voice_hint=true = 本轮回复将被转成语音读给对方听 (对方发语音 / 全语音模式)
+    ///   → 给 LLM 注入「口语稿」写作指令。文本写得像说话, 合成出来才有人味;
+    ///   写成书面语, 什么音色读出来都是播报腔。
+    pub fn process_with_voice(
+        &mut self,
+        chat_title: &str,
+        user_text: &str,
+        bubble_png: Option<&[u8]>,
+        voice_hint: bool,
+    ) -> ReplyResult {
+        self.process_inner(chat_title, user_text, bubble_png, voice_hint)
+    }
+
+    fn process_inner(
+        &mut self,
+        chat_title: &str,
+        user_text: &str,
+        bubble_png: Option<&[u8]>,
+        voice_hint: bool,
+    ) -> ReplyResult {
         let sw = std::time::Instant::now();
         let mut result = ReplyResult::new();
         crate::runtime_log::info(&format!(
@@ -649,6 +673,13 @@ impl ReplyPipeline {
         // A30(老板 9/3 拍板): hint 含当轮 OCR 文本, 属动态段 — 改拼 user 而不是 system,
         //   保住"system 会话内恒定"的前缀缓存不变量
         let (system_prompt, user_prompt) = inject_ambiguous_msg_hint(system_prompt, &final_user_text, user_prompt);
+        // v5.9.8 (老板 9/18): 本轮发语音 → 让 AI 直接写「说的话」。
+        //   只拼 user 段 (A30: system 会话内恒定), 由调用方按 reply_mode + 对方是否语音决定。
+        let user_prompt = if voice_hint {
+            inject_spoken_style_hint(&user_prompt)
+        } else {
+            user_prompt
+        };
         // 3.5 快递轨迹注入 (老板 9/8): 实时事实 → 只准拼 user 段尾部 (system 恒定才吃前缀缓存)。
         //   在 call_llm 之前同步跑完 (自带 3s 超时), 不吃 LLM 的 45s 硬超时预算;
         //   失败/超时/云端未配置 → 静默跳过, 不注入, 继续正常回复 (A9 铁令: 每条消息都必须回复)
@@ -699,8 +730,9 @@ impl ReplyPipeline {
                             format!("{}{}", user_prompt, crate::express::format_need_phone_block(no))
                         } else {
                             // 未配置是常态不是故障 → debug; 其它错误也不 block 回复, 只记 info
-                            if e.starts_with(crate::express::ERR_NOT_CONFIGURED) {
-                                crate::runtime_log::debug(&format!("[pipeline] 步骤3.5: 跳过 ({}): {}", crate::express::ERR_NOT_CONFIGURED, e));
+                            // (v5.9.8: express 返回的错误已改纯中文, matcher 认新中文文案)
+                            if e.starts_with(crate::express::ERR_NOT_CONFIGURED_ZH) {
+                                crate::runtime_log::debug(&format!("[pipeline] 步骤3.5: 跳过 (未配置): {}", e));
                             } else {
                                 crate::runtime_log::info(&format!("[pipeline] 步骤3.5: 轨迹查询失败, 静默跳过: {}", e));
                             }
@@ -1105,6 +1137,19 @@ pub fn is_smalltalk(user_text: &str) -> bool {
         "收到", "嗯", "嗯嗯", "哦", "噢", "行", "ok", "辛苦了", "麻烦你了", "晚安",
     ];
     SMALLTALK.contains(&norm.as_str())
+}
+
+/// v5.9.8 (老板 9/18 "语音要 100% 拟人, 适当加语气助词和停顿"): 口语稿写作指令。
+///   为什么拼 user 段: 它描述"这一轮怎么写", 逐轮可能变 (A30: system 会话内恒定才吃前缀缓存)。
+///   要点来自老板拍板: 口语化 / 短句 / 适当语气助词 / 用标点控制停顿 / 禁书面语与符号。
+fn inject_spoken_style_hint(user_prompt: &str) -> String {
+    format!(
+        "{}\n(这条回复会转成你的语音消息发给对方, 请直接写成「说的话」: 像平时和人聊天那样口语化, 多用短句; \
+适当带一点语气助词, 比如「呢、哈、呀、啦、哦」, 自然就好, 不要每句都带; \
+该停顿的地方用逗号、句号断开, 读起来有呼吸感; \
+不要书面语, 不要罗列条目, 不要序号和特殊符号, 不要表情文字; 数字尽量用口语说法)",
+        user_prompt
+    )
 }
 
 /// v5.34 (老板 9/1 11:09+ 拍 C): 检测 user_text 模糊 (短/只是时间戳), 给 LLM 加 hint

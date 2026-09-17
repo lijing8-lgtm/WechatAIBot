@@ -108,3 +108,29 @@ pub fn get_license() -> Result<Value, String> {
 pub fn get_orders() -> Result<Value, String> {
     call_wechatbot_payment("GET", "/api/payment/orders", None)
 }
+/// 激活码兑换 (上市批 9/18): 卡密由运营发放, 用户在「账号」页输入兑换。
+///   服务端 400 的 message 是中文行为指引 (如「这个激活码已被使用」), 直接透传;
+///   其余 (网络/底层) 一律统一中文话术, 不暴露原始报错 (v5.9.8 客户可见禁英文)。
+pub fn redeem_code(code: &str) -> Result<Value, String> {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return Err("请先输入激活码".to_string());
+    }
+    let body = serde_json::json!({ "code": trimmed });
+    match call_wechatbot_payment("POST", "/api/payment/redeem", Some(&body)) {
+        Ok(v) => Ok(v),
+        Err(raw) => {
+            // 错误格式 "HTTP <状态>: <body>" → 取服务端 JSON 里的中文 message 给用户
+            let msg = raw
+                .split_once("HTTP ")
+                .and_then(|(_, rest)| rest.split_once(": "))
+                .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok())
+                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(String::from))
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty());
+            Err(msg.unwrap_or_else(|| {
+                "兑换失败, 请检查网络后重试; 若持续失败请联系客服 (激活码未消耗)".to_string()
+            }))
+        }
+    }
+}

@@ -1235,7 +1235,13 @@ fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) 
         }
     }
     send_reply_to_wechat(hwnd, text).map_err(|e| {
-        let msg = format!("发送未成功: {e}");
+        // v5.9.8 (老板 9/18 令): 事件流禁英文/禁内部话术 — 错误串带英文字母 (函数名/错误码)
+        // 就用通用人话替代, 原始错误只进运行日志; 纯中文原因 (如"微信窗口已不在前台") 原样展示。
+        let msg = if e.chars().any(|c| c.is_ascii_alphabetic()) {
+            "发送未成功 (微信窗口暂时无法操作), 下一条消息会自动重试".to_string()
+        } else {
+            format!("发送未成功: {e}")
+        };
         crate::runtime_log::warn(&format!("[watcher] 步骤9 send 失败, 不重试 (α″): {e}"));
         // 老板 9/10 拍板: 拦截/失败必须在前台提示原因 → 立即 publish (不等 main_loop 兜底,
         // 兜底那条没有 chat 上下文)
@@ -1278,7 +1284,12 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //    激活不成功 → 中止本轮 (旧版"跳过激活继续"是乱点根源: 后续窗口内点击落到用户正在用的窗口上)
     crate::runtime_log::info("[watcher] 步骤2: prepare_wechat_foreground (统一门卫, 失败即中止)");
     if let Err(e) = crate::taskbar_actuator::prepare_wechat_foreground(hwnd) {
-        let msg = format!("微信窗口无法激活: {}", e);
+        // v5.9.8 (老板 9/18 令): 事件流禁英文 — 带英文字母的内部错误换人话
+        let msg = if e.chars().any(|c| c.is_ascii_alphabetic()) {
+            "微信窗口暂时无法激活, 请确认微信已打开并登录".to_string()
+        } else {
+            format!("微信窗口无法激活: {}", e)
+        };
         crate::runtime_log::warn(&format!("[watcher] 步骤2: {} (本轮中止)", msg));
         STATUS.publish(BotStage::Skipped, "", msg);
         return Err("微信窗口无法激活".to_string());
@@ -2479,7 +2490,13 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             })?;
         crate::runtime_log::info("[watcher] 步骤7: pipeline.process (已持锁, 用完即放)");
         pipe.sync_whitelist_if_stale();
-        pipe.process(&chat_title, &peer_latest, bubble_png_for_llm.as_deref())
+        // v5.9.8 (老板 9/18 "语音 100% 拟人"): 本轮会发语音时 (对方发语音 或 全语音模式),
+        //   提前告诉 LLM 写「口语稿」(语气助词+标点停顿) — 读出来才有人味, 不然是播报腔。
+        let voice_hint = {
+            let vp = crate::voice::profile_load();
+            crate::voice::reply_mode_of(&vp) == "all_voice" || in_voice
+        };
+        pipe.process_with_voice(&chat_title, &peer_latest, bubble_png_for_llm.as_deref(), voice_hint)
     };
     crate::runtime_log::info(&format!(
         "[watcher] 步骤8: pipeline action={} reason='{}' confidence={:.2} latency={}ms",
@@ -2784,7 +2801,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             STATUS.publish(
                 BotStage::Skipped,
                 chat_title.clone(),
-                format!("素材 {} 未在发送库 (老板拍板双库物理隔绝, 学习库不进客户窗口)", file_name),
+                format!("素材 {} 不在发送库, 已跳过 (可在「资料 → 发送素材」里添加)", file_name),
             );
             continue;
         }
@@ -2839,12 +2856,13 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 //   阻断 main_loop.rs 的 STATUS.publish(Replied), 让前端只看到 Skipped,
                 //   不再像旧版一样 "看起来回复了但啥都没发" (老板原话: "你发的图片, 文件, 全部就是这样一串, 根本没有真正发过去")
                 crate::runtime_log::err(&format!("[watcher] 步骤9.5 FAIL: 素材 {} 发送失败: {}", abs_path.display(), e));
+                // v5.9.8 (老板 9/18 令): 给客户看的只说"哪个素材没发出去"; 技术原因进日志
                 STATUS.publish(
                     BotStage::Skipped,
                     chat_title.clone(),
-                    format!("素材 {} 发送失败: {}", file_name, e),
+                    format!("素材 {} 发送失败, 已跳过 (其余内容不受影响)", file_name),
                 );
-                return Err(format!("素材 {} 发送失败: {}", file_name, e));
+                return Err(format!("素材 {} 发送失败 (详情见运行日志)", file_name));
             }
         }
     }
@@ -3763,8 +3781,9 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         if !injected {
             // v5.9.7: 走到这里说明引擎**已启用**但输入通道此刻真的不可用 (DLL 缺失/注册漂移/管道断)。
             //   守 9/12 红线不降级, 但必须让用户**看得见、点得动** —— 旧的纯日志文案客户根本不知道怎么办。
-            let msg = "输入通道异常, 本条未发出 (拟人输入引擎已启用, 按红线不降级粘贴方式)".to_string();
-            crate::runtime_log::err(&format!("[send] {}", msg));
+            // v5.9.8: Err 文案去掉内部话术 ("红线"等), 人话进事件流 (humanize 会认这个串)。
+            let msg = "输入通道异常, 本条未发出".to_string();
+            crate::runtime_log::err(&format!("[send] 输入通道异常 (引擎已启用, 守红线不降级): 本条未发出"));
             STATUS.publish(
                 BotStage::InputEngineOff,
                 "",

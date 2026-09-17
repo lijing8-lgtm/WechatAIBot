@@ -765,6 +765,37 @@ fn pay_get_license() -> Result<serde_json::Value, String> {
     payment::get_license()
 }
 
+// ===========================================================================
+// 推荐返佣 + 激活码 (上市批 9/18): 账号页「推荐返佣」「激活码兑换」两卡片
+// ===========================================================================
+
+#[tauri::command(async)]
+fn referral_summary() -> Result<serde_json::Value, String> {
+    auth::referral_summary()
+}
+
+#[tauri::command(async)]
+fn referral_bind(code: String) -> Result<serde_json::Value, String> {
+    if code.len() > 64 {
+        return Err("推荐码格式不对, 请核对后重试".to_string());
+    }
+    auth::referral_bind(&code)
+}
+
+#[tauri::command(async)]
+fn referral_withdraw() -> Result<serde_json::Value, String> {
+    auth::referral_withdraw()
+}
+
+#[tauri::command(async)]
+fn pay_redeem_code(code: String) -> Result<serde_json::Value, String> {
+    if code.len() > 64 {
+        return Err("激活码格式不对, 请核对后重试".to_string());
+    }
+    payment::redeem_code(&code)
+}
+
+
 #[tauri::command(async)]
 fn pay_get_orders() -> Result<serde_json::Value, String> {
     let v = payment::get_orders()?;
@@ -1852,7 +1883,13 @@ fn run_now() -> Result<String, String> {
         };
         if let Err(e) = crate::taskbar_actuator::prepare_wechat_foreground(hwnd) {
             crate::runtime_log::warn(&format!("[run_now] 门卫未通过: {} (中止)", e));
-            crate::status::STATUS.publish(crate::status::BotStage::Skipped, "", format!("无法激活微信窗口: {}", e));
+            // v5.9.8 (老板 9/18 令): 事件流禁英文 — 错误串带英文字母就用人话替代
+            let shown = if e.chars().any(|c| c.is_ascii_alphabetic()) {
+                "微信窗口暂时无法激活, 请确认微信已打开, 稍后自动重试".to_string()
+            } else {
+                format!("无法激活微信窗口: {}", e)
+            };
+            crate::status::STATUS.publish(crate::status::BotStage::Skipped, "", shown);
             return;
         }
         // 2) 完整链路 (v5.30 老板 8/31 23:06+ 拍 A: 立即回复传 manual=true → 1 轮不回两句话)
@@ -2527,6 +2564,10 @@ pub fn run() {
             pay_create_order,
             pay_get_quote,
             pay_get_license,
+            referral_summary,
+            referral_bind,
+            referral_withdraw,
+            pay_redeem_code,
             pay_get_orders,
             persona_list,
             persona_active,
@@ -3018,7 +3059,7 @@ pub fn run() {
                 //    现在的口径 (与界面帮助页写的一致): 每次打开软件都要用户**自己点「开始运行」**,
                 //    软件才动一个字节; 不点 = 纯静态程序 (只加载素材/知识库)。
                 crate::runtime_log::warn(
-                    "[init] v5.9.7: 不自动启动监控 — 等用户登录后手动点「开始运行」(老板 9/17 铁令)",
+                    "[init] v5.9.8: 不自动启动监控 — 等用户登录后手动点「开始运行」(老板 9/17 铁令)",
                 );
 
                 eprintln!("[init] v5.2.1 后台初始化完成");
