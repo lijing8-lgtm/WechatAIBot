@@ -1,0 +1,544 @@
+   Compiling wechat-ai-bot v5.9.1 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+warning: unused variable: `sr`
+   --> src\lib.rs:134:19
+    |
+134 |     let (samples, sr) = crate::voice::material_bytes_preview_samples()?;
+    |                   ^^ help: if this is intentional, prefix it with an underscore: `_sr`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dev`
+   --> src\lib.rs:450:10
+    |
+450 |     let (dev, name) = {
+    |          ^^^ help: if this is intentional, prefix it with an underscore: `_dev`
+
+warning: field `started` is never read
+  --> src\voice.rs:80:5
+   |
+73 | struct RecSession {
+   |        ---------- field in this struct
+...
+80 |     started: Instant,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `material_bytes` is never used
+   --> src\voice.rs:920:8
+    |
+920 | pub fn material_bytes() -> Result<(Vec<u8>, String), String> {
+    |        ^^^^^^^^^^^^^^
+
+warning: `wechat-ai-bot` (lib test) generated 4 warnings (run `cargo fix --lib -p wechat-ai-bot --tests` to apply 2 suggestions)
+    Finished `release` profile [optimized] target(s) in 5m 39s
+     Running unittests src\lib.rs (target\release\deps\wechat_ai_bot_lib-739ff07818fe6f83.exe)
+
+running 392 tests
+test ai::phase2_tests::test_build_prompt_v2_ledger_injects_only_open_items ... ok
+test ai::phase2_tests::test_build_prompt_v2_no_kb_no_rag ... ok
+test ai::phase2_tests::test_build_prompt_v2_profile_sanitized_against_closed_topics ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_kb_in_prompt ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_metadata ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_profile ... ok
+test ai::phase2_tests::test_build_prompt_v2_with_rag ... ok
+test ai::phase2_tests::test_kb_high_score_no_longer_direct ... ok
+test ai::phase2_tests::test_kb_inprompt_has_block ... ok
+test ai::phase2_tests::test_kb_none_mode ... ok
+test ai::phase2_tests::test_local_time_block_periods ... ok
+test ai::phase2_tests::test_local_time_block_shape ... ok
+test ai::phase2_tests::test_prompt_v2_injects_time_in_user_segment ... ok
+test ai::phase2_tests::test_v538_banned_honorifics_completeness ... ok
+test ai::phase2_tests::test_v538_inject_style_rules_bans_ai_honorifics ... ok
+test ai::tests::config_seed_has_required_fields ... ok
+test ai::tests::default_ai_endpoint_decodes_to_ai_proxy ... ok
+test ai::tests::extract_media_refs_handles_inline_bracket ... ok
+test ai::tests::extract_media_refs_inline_mixed_with_standalone ... ok
+test ai::tests::extract_media_refs_keeps_malformed_marker_as_text ... ok
+test ai::tests::extract_media_refs_keeps_plain_bracket_text ... ok
+test ai::tests::extract_media_refs_keeps_plain_reply ... ok
+test ai::tests::extract_media_refs_parses_file_and_image ... ok
+test ai::tests::extract_media_refs_strips_inline_marker_same_line ... ok
+test ai::tests::kb_entry_serialization ... ok
+test ai::tests::parse_empty_fields_filled ... ok
+test ai::tests::parse_invalid_json_uses_fallback ... ok
+test ai::tests::parse_markdown_fenced_json ... ok
+test ai::tests::parse_priority_out_of_range_clamped ... ok
+test ai::tests::parse_strict_json ... ok
+test atomic_write::tests::atomic_write_replaces_and_leaves_no_tmp ... ok
+test auth::dpapi_tests::dpapi_legacy_plaintext_passthrough ... ok
+test auth::dpapi_tests::dpapi_roundtrip ... ok
+test auth::tests::hwid_format ... ok
+test auth::tests::is_auth_failure_matches_401_shapes ... ok
+test auth::tests::jwt_exp_reads_exp_claim ... ok
+test auth::tests::token_usable_honours_expiry_and_skew ... ok
+test calibrate::tests::calib_state_serialize ... ok
+test calibrate::tests::rect_default ... ok
+test core_trigger::tests::thresholds_match_naudio_v1 ... ok
+test crashlog::tests::test_append_record_appends_and_creates_dir ... ok
+test crashlog::tests::test_begin_run_detects_unclean_then_clean ... ok
+test crashlog::tests::test_clamp_utf8_never_splits_multibyte ... ok
+test crashlog::tests::test_describe_previous_run_only_when_unclean ... ok
+test crashlog::tests::test_format_record_has_all_fields ... ok
+test crashlog::tests::test_parse_state_roundtrip ... ok
+test crashlog::tests::test_surface_previous_archives_and_reports_once ... ok
+test crashlog::tests::test_surface_previous_none_when_missing_or_blank ... ok
+test cropper::tests::resize_scale_constant_0_8 ... ok
+test dedup::tests::dedup_first_call_allow ... ok
+test dedup::tests::dedup_short_ack_passes_cooldown ... ok
+test dedup::tests::dedup_zero_cooldown_allows_immediate_repeat ... ok
+test dedup::tests::md5_hex_known_value ... ok
+test dedup::tests::text_differ_dedup_within_current ... ok
+test dedup::tests::text_differ_empty_current ... ok
+test dedup::tests::text_differ_extract_new_lines_basic ... ok
+test dedup::tests::text_differ_skip_short_lines ... ok
+test emoji_codes::tests::prompt_block_default_off_tone ... ok
+test emoji_codes::tests::prompt_block_empty_whitelist_is_empty ... ok
+test emoji_codes::tests::prompt_block_lists_names_and_caps_rule ... ok
+test emoji_codes::tests::translate_empty_name_dropped ... ok
+test emoji_codes::tests::translate_empty_whitelist_strips_all ... ok
+test emoji_codes::tests::translate_only_first_is_translated_rest_dropped ... ok
+test emoji_codes::tests::translate_second_whitelisted_after_first_also_dropped ... ok
+test emoji_codes::tests::translate_unclosed_bracket_untouched ... ok
+test emoji_codes::tests::translate_unknown_name_stripped ... ok
+test emoji_codes::tests::translate_whitelisted_inline ... ok
+test express::tests::t10_number_len_cap_32 ... ok
+test express::tests::t11_throttle_reuse_on_success ... ok
+test express::tests::t12_throttle_skip_on_failure ... ok
+test express::tests::t13_throttle_expired_after_30min ... ok
+test express::tests::t14_throttle_note_roundtrip ... ok
+test express::tests::t15_need_phone_tail_block ... ok
+test express::tests::t16_need_phone_tail_err_judgement ... ok
+test express::tests::t17_need_phone_tail_not_throttled ... ok
+test express::tests::t18_bare_phone_tail ... ok
+test express::tests::t19_pending_number_roundtrip ... ok
+test express::tests::t1_hit_plain_number ... ok
+test express::tests::t20_pending_number_expired ... ok
+test express::tests::t21_tail_with_context_word ... ok
+test express::tests::t2_no_intent_word_no_hit ... ok
+test express::tests::t3_price_number_no_hit ... ok
+test express::tests::t4_phone_number_no_hit ... ok
+test express::tests::t5_alpha_prefix_hit ... ok
+test express::tests::t6_multiline_hit_and_longest ... ok
+test express::tests::t7_phone_tail_only_with_hint ... ok
+test express::tests::t8_format_block_non_empty ... ok
+test express::tests::t9_reject_malformed_tokens ... ok
+test fact_card::tests::test_card_to_entry ... ok
+test fact_card::tests::test_number_tokens ... ok
+test fact_card::tests::test_parse_cards_fenced_and_dirty ... ok
+test fact_card::tests::test_parse_cards_truncated_salvage ... [2026-09-17 09:19:09.781] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 2 张 (尾部不完整卡已弃, 原错误: EOF while parsing a value at line 1 column 91)
+[2026-09-17 09:19:09.781] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 2 张 (尾部不完整卡已弃, 原错误: EOF while parsing a list at line 1 column 58)
+[2026-09-17 09:19:09.781] [WARN] [fact_card] 输出疑超 max_tokens 截断, 抢救出 1 张 (尾部不完整卡已弃, 原错误: EOF while parsing a string at line 1 column 45)
+[2026-09-17 09:19:09.781] [WARN] [fact_card] LLM 输出无数组, 丢弃 (前80字): 随便说点什么
+[2026-09-17 09:19:09.781] [WARN] [fact_card] JSON 解析失败(含截断抢救失败): key must be a string at line 1 column 3
+ok
+test fact_card::tests::test_split_chunks ... ok
+test fact_card::tests::test_stale_hint ... ok
+test fact_card::tests::test_verify_numbers_pass ... ok
+test fact_card::tests::test_verify_numbers_reject ... ok
+test foreground::tests::null_hwnd_returns_false ... [2026-09-17 09:19:09.782] [WARN] [fg] ensure_in_foreground: hwnd null, return false
+ok
+test geom_sane_tests::test_ghost_minimized_rect_rejected ... ok
+test geom_sane_tests::test_normal_rects_accepted ... ok
+test history_store::tests::prune_history_bounds_growth_and_keeps_newest ... [2026-09-17 09:19:10.330] [WARN] [history_store] 历史保留裁剪: 按行上限删 40 行, 按时限删 0 行 (保留 0 天 / 10 行)
+ok
+test history_store::tests::test_clear ... ok
+test history_store::tests::test_create_and_save ... ok
+test history_store::tests::test_csv_escape ... ok
+test history_store::tests::test_echo_gate_time_window ... ok
+test history_store::tests::test_export_csv_excludes_sentinels ... ok
+test history_store::tests::test_extract_keywords ... ok
+test history_store::tests::test_metadata_excludes_internal_rows ... ok
+test history_store::tests::test_migrate_add_chat_title ... ok
+test history_store::tests::test_save_last_ocr_idempotent_overwrite ... ok
+test history_store::tests::test_save_last_reply_empty_skips ... ok
+test history_store::tests::test_search_recent ... ok
+test history_store::tests::test_search_similar_by_keyword ... ok
+test history_store::tests::test_sent_bubbles_keep_8 ... ok
+test history_store::tests::test_sent_bubbles_roundtrip ... ok
+test image_detect::tests::chat_beyond_image_bounds_returns_none ... ok
+test image_detect::tests::negative_chat_left_returns_none_instead_of_panic ... ok
+test image_detect::tests::short_bgr_buffer_returns_none_instead_of_panic ... ok
+test image_detect::tests::test_inner_stddev_pure_color ... ok
+test image_detect::tests::test_inner_stddev_textured ... ok
+test ime_register::tests::ctf_template_has_exactly_seven_keys_and_no_dll_path ... ok
+test ime_register::tests::inproc_key_matches_guids_h ... ok
+test input::tests::attachment_judge_white_vs_colorful ... ok
+test input::tests::attachment_verdict_never_seen_requires_all_frames_negative ... ok
+test input::tests::attachment_verdict_seen_wins_over_unknown_and_false ... ok
+test input::tests::attachment_verdict_unknown_never_treated_as_missing ... ok
+test input::tests::build_dropfiles_two_paths_b_utf16 ... ok
+test input::tests::global_key_gate_fail_closed_and_scope_restores ... ok
+test input::tests::image_ext_judge_covers_all_bitmap_formats ... ok
+test input::tests::modifier_release_plan_covers_full_modifier_set ... ok
+test input::tests::set_clipboard_bitmap_decodes_real_png ... ok
+test input::tests::signatures_require_hwnd ... ok
+test kb::tests::auto_kb_dedup_by_q_and_source_ref ... ok
+test kb::tests::backward_compat_kb_search_returns_first_hit ... ok
+test kb::tests::kb_import_json_accepts_both_formats ... ok
+test kb_context_builder::tests::test_empty_matches ... ok
+test kb_context_builder::tests::test_high_score_no_longer_direct ... ok
+test kb_context_builder::tests::test_in_prompt_mode_mid_score ... ok
+test kb_context_builder::tests::test_max_prompt_items_limit ... ok
+test kb_context_builder::tests::test_none_mode_low_score ... ok
+test kb_context_builder::tests::test_prompt_block_truncate ... ok
+test kb_matcher::tests::test_empty_message ... ok
+test kb_matcher::tests::test_exact_match ... ok
+test kb_matcher::tests::test_fuzzy_match ... [2026-09-17 09:19:14.186] [WARN] [auth] 登录退避中 (2 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+ok
+test kb_matcher::tests::test_keyword_hit_priority ... [2026-09-17 09:19:16.186] [WARN] [auth] 登录退避中 (4 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+ok
+test kb_matcher::tests::test_keyword_short_message ... [2026-09-17 09:19:18.188] [WARN] [auth] 登录退避中 (6 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+ok
+test kb_matcher::tests::test_min_score_filter ... [2026-09-17 09:19:20.189] [WARN] [auth] 登录退避中 (8 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+ok
+test kb_matcher::tests::test_top_k_limit ... [2026-09-17 09:19:22.189] [WARN] [auth] 登录退避中 (10 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+ok
+test kb_pack::tests::base_common_is_sales_consultant_with_finalized_product_kb ... ok
+test kb_pack::tests::clean_keywords_trims_dedups_and_drops_empty ... ok
+test kb_pack::tests::factory_packs_have_finalized_embedded_persona ... ok
+test kb_pack::tests::factory_sales_persona_quotes_finalized_prices ... ok
+test kb_pack::tests::industry_valid_rejects_traversal_and_bad_chars ... ok
+test kb_pack::tests::is_industry_pack_file_name_only_plain_json ... ok
+test kb_pack::tests::metas_from_dir_skips_corrupt_and_kwbak ... [2026-09-17 09:19:22.203] [WARN] [pack] 跳过损坏套包 industry_broken.json: parse pack json: key must be a string at line 1 column 3
+[2026-09-17 09:19:22.204] [WARN] [pack] 跳过损坏套包 industry_broken.json: parse pack json: key must be a string at line 1 column 3
+ok
+test kb_pack::tests::pack_version_must_be_number_not_string ... ok
+test kb_pack::tests::parse_pack_ok_with_numeric_fields_and_unknown_locked ... ok
+test kb_pack::tests::persona_null_and_missing_both_tolerated ... ok
+test kb_pack::tests::persona_present_parsed_into_preset ... ok
+test kb_suggest::tests::adopted_not_in_list ... ok
+test kb_suggest::tests::decide_merge_vs_push ... ok
+test kb_suggest::tests::decide_skip_ignored_high_sim ... ok
+test kb_suggest::tests::decide_skip_short_and_image ... ok
+test kb_suggest::tests::decide_skip_when_units_too_few ... ok
+test kb_suggest::tests::jaccard_basic ... ok
+test kb_suggest::tests::parse_keywords_splits_and_caps ... ok
+test kb_suggest::tests::prune_evicts_oldest_pending ... ok
+test kb_suggest::tests::suggestions_file_roundtrip ... ok
+test legacy_cleanup::tests::script_keeps_conservative_guards ... ok
+test legacy_cleanup::tests::tray_promotion_never_overrides_user ... ok
+test limits::tests::cloud_overlay_semantics_pinned ... ok
+test limits::tests::express_gate_pro_and_unl_only ... ok
+test limits::tests::license_blocked_only_on_definite_inactive_and_expires ... ok
+test limits::tests::load_gate_blocks_roll_until_limits_load ... ok
+test limits::tests::local_bonus_survives_month_rollover ... ok
+test limits::tests::pack_credit_is_idempotent_by_order_id_even_after_counter_reset ... ok
+test limits::tests::voice_gate_pro_and_unl_only ... ok
+test main_loop::humanize_tests::test_cloud_throttle_humanized ... ok
+test main_loop::humanize_tests::test_cursor_failures_map_to_human_text ... ok
+test main_loop::humanize_tests::test_network_failure_humanized ... ok
+test main_loop::humanize_tests::test_quota_exhausted_humanized ... ok
+test main_loop::humanize_tests::test_unknown_err_keeps_original ... ok
+test main_loop::humanize_tests::test_v5381_r9_wrapped_wechat_window_error_humanized ... ok
+test main_loop::humanize_tests::test_wechat_login_paths_unchanged ... ok
+test media::tests::media_index_serialize_roundtrip ... ok
+test media::tests::media_item_serialize_with_all_fields ... ok
+test media::tests::safe_media_abs_rejects_traversal_and_absolute ... ok
+test media::tests::sha1_empty ... ok
+test media::tests::sha1_known ... ok
+test media::tests::test_learn_rejects_video ... ok
+test media::tests::test_media_abs_never_doubles_data_dir ... ok
+test media::tests::test_migrate_data_layer_keeps_new_quota_over_legacy ... ok
+test media::tests::test_migrate_data_layer_moves_profiles_and_quota ... ok
+test media::tests::test_migrate_layout_merges_double_data_tree ... ok
+test ocr::tests::ocr_run_without_init_returns_err_not_panic ... [2026-09-17 09:19:22.285] [ERROR] [ocr] OCR not initialized
+ok
+test ole_dragdrop::tests::test_build_dropfiles_single ... ok
+test ole_dragdrop::tests::test_clipboard_dib_is_spec_conformant ... ok
+test ole_dragdrop::tests::test_com_object_vtable_is_first_field ... ok
+test ole_dragdrop::tests::test_idataobject_vtable_dispatch_addref_release ... ok
+test ole_dragdrop::tests::test_png_to_dib_bytes_minimal ... ok
+test profile::tests::extract_ledger_no_line_noop ... ok
+test profile::tests::extract_ledger_strips_all_marked_lines_not_only_last ... ok
+test profile::tests::extract_ledger_strips_and_parses ... ok
+test profile::tests::extract_ledger_unknown_status_conservative ... ok
+test profile::tests::extract_ledger_variant_mark_still_stripped ... ok
+test profile::tests::ledger_upsert_and_cooldown_flow ... ok
+test profile::tests::profile_old_json_without_ledger_compat ... ok
+test profile::tests::profile_path_sanitizes_chinese ... ok
+test profile::tests::profile_serialize_roundtrip ... ok
+test profile::tests::profile_set_and_get_roundtrip ... ok
+test profile::tests::profile_touch_increments ... ok
+test profile::tests::profiles_dir_is_single_data_layer ... ok
+test profile::tests::strip_closed_topics_sanitizes_dirty_profile ... ok
+test profile::tests::topic_matches_text_two_gram ... ok
+test regression_tests::regression_mock::e2e_empty_text_is_skipped_no_reply_loop ... [2026-09-17 09:19:22.609] [WARN] [pipeline] 步骤0.1 SKIP: empty_user_text (OCR 无对方有效文本, 不回复防连发)
+ok
+test regression_tests::regression_mock::e2e_off_whitelist_message_is_skipped ... [2026-09-17 09:19:22.626] [WARN] [pipeline] 步骤0 白名单拦截 (本会话首次): chat='路人甲' — 严格白名单已开启且该会话不在名单内, 消息不会得到回复; 若期望回复请到「白名单」加入该联系人, 或关闭严格白名单
+ok
+test regression_tests::regression_mock::e2e_pipeline_always_decides_never_hangs ... [2026-09-17 09:19:24.190] [WARN] [auth] 登录退避中 (12 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:24.196] [WARN] [pipeline] 白名单 '李女士' persona 字段空, 用 persona.json 的 active 预设 (老板 8/30 16:14 拍板 B)
+[2026-09-17 09:19:24.197] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-17 09:19:24.201] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`在吗`, 加 hint 避免套开场白
+[2026-09-17 09:19:24.202] [WARN] [p4] 素材索引 0 项
+[2026-09-17 09:19:24.202] [WARN] [p4] 素材匹配完成
+[2026-09-17 09:19:24.202] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-17 09:19:24.202] [WARN] [p4] call_llm 进入
+[2026-09-17 09:19:24.202] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-17 09:19:24.202] [WARN] [auth] 登录退避中 (12 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:24.202] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+[2026-09-17 09:19:24.202] [ERROR] [pipeline] LLM FAIL: ai HTTP 调用失败: auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:24.203] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-17 09:19:26.190] [WARN] [auth] 登录退避中 (14 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:26.196] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-17 09:19:26.199] [WARN] [p4] 素材索引 0 项
+[2026-09-17 09:19:26.199] [WARN] [p4] 素材匹配完成
+[2026-09-17 09:19:26.199] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-17 09:19:26.199] [WARN] [p4] call_llm 进入
+[2026-09-17 09:19:26.199] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-17 09:19:26.200] [WARN] [auth] 登录退避中 (14 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:26.200] [ERROR] [pipeline] LLM FAIL: ai HTTP 调用失败: auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:26.200] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-17 09:19:26.200] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+[2026-09-17 09:19:26.260] [WARN] [pipeline] 步骤0.1 SKIP: empty_user_text (OCR 无对方有效文本, 不回复防连发)
+[2026-09-17 09:19:28.191] [WARN] [auth] 登录退避中 (16 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:28.198] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-17 09:19:28.200] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`！！！？？？？`, 加 hint 避免套开场白
+[2026-09-17 09:19:28.200] [WARN] [p4] 素材索引 0 项
+[2026-09-17 09:19:28.200] [WARN] [p4] 素材匹配完成
+[2026-09-17 09:19:28.200] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-17 09:19:28.201] [WARN] [p4] call_llm 进入
+[2026-09-17 09:19:28.201] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-17 09:19:28.201] [WARN] [auth] 登录退避中 (16 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:28.201] [ERROR] [pipeline] LLM FAIL: ai HTTP 调用失败: auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:28.201] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-17 09:19:28.201] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+ok
+test regression_tests::regression_mock::e2e_whitelist_message_produces_reply ... [2026-09-17 09:19:30.192] [WARN] [auth] 登录退避中 (18 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:30.199] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-17 09:19:30.202] [WARN] [p4] 素材索引 0 项
+[2026-09-17 09:19:30.203] [WARN] [p4] 素材匹配完成
+[2026-09-17 09:19:30.203] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-17 09:19:30.203] [WARN] [p4] call_llm 进入
+[2026-09-17 09:19:30.203] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-17 09:19:30.203] [WARN] [auth] 登录退避中 (18 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:30.203] [ERROR] [pipeline] LLM FAIL: ai HTTP 调用失败: auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:30.203] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-17 09:19:30.203] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+ok
+test reply_pace::tests::genuine_deadloop_fragment_still_swallowed ... ok
+test reply_pace::tests::single_char_peer_is_not_swallowed_by_bubble_substring ... ok
+test reply_pace::tests::test_bubble_gap_bounds ... ok
+test reply_pace::tests::test_delay_cap ... ok
+test reply_pace::tests::test_delay_fast_bounds ... ok
+test reply_pace::tests::test_delay_natural_bounds ... ok
+test reply_pace::tests::test_split_address_sentence ... ok
+test reply_pace::tests::test_split_longer_three_bubbles ... ok
+test reply_pace::tests::test_split_never_break_price ... ok
+test reply_pace::tests::test_split_never_break_thousands_separator ... ok
+test reply_pace::tests::test_split_normal_two_bubbles ... ok
+test reply_pace::tests::test_split_question_ending ... ok
+test reply_pace::tests::test_split_short_no_split ... ok
+test reply_pace::tests::test_split_too_long_no_split ... ok
+test reply_pace::tests::test_two_bubbles_read_by_ocr_no_retrigger ... ok
+test reply_pipeline::tests::customer_remention_lifts_cooldown ... [2026-09-17 09:19:30.448] [WARN] [pipeline] 冷却解除: 对方重新提起了 '装监控', 恢复正常跟进
+ok
+test reply_pipeline::tests::exit_gate_empty_ledger_noop_and_fresh_entry_counts ... [2026-09-17 09:19:30.449] [WARN] [pipeline] 出口闸: 已办结话题在客户未提时出现, 分句剥除 → '辛苦啦'
+ok
+test reply_pipeline::tests::exit_gate_full_hit_falls_back_to_neutral ... [2026-09-17 09:19:30.450] [WARN] [pipeline] 出口闸: 已办结话题在客户未提时出现, 分句剥除 → '哈哈 是吧'
+ok
+test reply_pipeline::tests::exit_gate_passes_when_customer_mentions_topic ... ok
+test reply_pipeline::tests::exit_gate_strips_closed_topic_when_customer_silent ... [2026-09-17 09:19:30.450] [WARN] [pipeline] 出口闸: 已办结话题在客户未提时出现, 分句剥除 → '哈哈这图太逗了 [呲牙]'
+[2026-09-17 09:19:30.451] [WARN] [pipeline] 出口闸: 已办结话题在客户未提时出现, 分句剥除 → '那地址发我一下'
+ok
+test reply_pipeline::tests::filter_rag_drops_closed_topic_replies ... [2026-09-17 09:19:30.451] [WARN] [pipeline] 滤旧账: 台账已办结话题命中, RAG 示例 2 → 1 条
+ok
+test reply_pipeline::tests::followup_gate_respects_customer_engagement ... ok
+test reply_pipeline::tests::followup_gate_trips_after_three_unanswered_pushes ... [2026-09-17 09:19:30.582] [WARN] [pipeline] 事不过三: '装监控' 连追 3 轮对方没接 → 冷却 2 小时先放下
+ok
+test reply_pipeline::tests::test_dead_loop_detection ... ok
+test reply_pipeline::tests::test_empty_whitelist_most_strict ... [2026-09-17 09:19:30.626] [WARN] [pipeline] 步骤0 白名单拦截 (本会话首次): chat='李女士' — 严格白名单已开启且该会话不在名单内, 消息不会得到回复; 若期望回复请到「白名单」加入该联系人, 或关闭严格白名单
+ok
+test reply_pipeline::tests::test_history_save_and_rag ... ok
+test reply_pipeline::tests::test_in_whitelist_passes ... [2026-09-17 09:19:32.193] [WARN] [auth] 登录退避中 (20 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:32.203] [WARN] [p4] 素材索引 0 项
+[2026-09-17 09:19:32.203] [WARN] [p4] 素材匹配完成
+[2026-09-17 09:19:32.203] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-17 09:19:32.203] [WARN] [p4] call_llm 进入
+[2026-09-17 09:19:32.203] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-17 09:19:32.204] [WARN] [auth] 登录退避中 (20 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:32.204] [ERROR] [pipeline] LLM FAIL: ai HTTP 调用失败: auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:32.204] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-17 09:19:32.204] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+ok
+test reply_pipeline::tests::test_kb_direct_hit ... [2026-09-17 09:19:34.194] [WARN] [auth] 登录退避中 (22 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+ok
+test reply_pipeline::tests::test_not_in_whitelist_skip ... [2026-09-17 09:19:34.214] [WARN] [pipeline] 步骤0 白名单拦截 (本会话首次): chat='张三' — 严格白名单已开启且该会话不在名单内, 消息不会得到回复; 若期望回复请到「白名单」加入该联系人, 或关闭严格白名单
+ok
+test reply_pipeline::tests::test_strip_sticker_marker ... ok
+test reply_pipeline::tests::test_strip_sticker_marker_inline_never_leaks ... ok
+test reply_pipeline::tests::test_truncate_300 ... ok
+test reply_pipeline::tests::whitelist_blocks_decision_matrix ... ok
+test reply_pipeline::tests::whitelist_sync_is_lazy_and_picks_up_generation ... [2026-09-17 09:19:34.235] [WARN] [reply_pipeline] 白名单已更新 (代际 0 → 1), 本轮读到 1 条
+[2026-09-17 09:19:36.195] [WARN] [auth] 登录退避中 (24 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:36.201] [WARN] [persona] persona.json 加载失败或 active 预设不存在, 用 17 字符兜底
+[2026-09-17 09:19:36.204] [WARN] [pipeline] v5.34 检测模糊消息: pattern=短文本, user_text=`你好`, 加 hint 避免套开场白
+[2026-09-17 09:19:36.205] [WARN] [p4] 素材索引 0 项
+[2026-09-17 09:19:36.205] [WARN] [p4] 素材匹配完成
+[2026-09-17 09:19:36.205] [WARN] [p4] 额度检查完成 blocked=None
+[2026-09-17 09:19:36.205] [WARN] [p4] call_llm 进入
+[2026-09-17 09:19:36.205] [WARN] [p4] call_llm_impl 进入 (隔离线程)
+[2026-09-17 09:19:36.205] [WARN] [auth] 登录退避中 (24 秒前失败): auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:36.205] [ERROR] [pipeline] LLM FAIL: ai HTTP 调用失败: auth config missing (config.json ai.endpoint/auth_url/phone)
+[2026-09-17 09:19:36.205] [WARN] [pipeline] 步骤4: LLM 返回 FAIL → mock fallback
+[2026-09-17 09:19:36.205] [ERROR] [license] async verify FAIL → 沿用缓存/乐观 true: auth config missing
+ok
+test roi_cache::tests::cache_returns_err_when_no_contacts_template ... [2026-09-17 09:19:36.276] [ERROR] [roi] ❌ 微信窗口太小 (600x500), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+ok
+test roi_cache::tests::invalidate_clears_cache ... ok
+test roi_cache::tests::max_age_constant ... ok
+test roi_detector::tests::accepts_min_window_size ... ok
+test roi_detector::tests::constants_are_correct ... ok
+test roi_detector::tests::detects_hardcoded_roi ... ok
+test roi_detector::tests::detects_hardcoded_roi_1064_width ... ok
+test roi_detector::tests::dpi_125_scales_the_100pct_constants_proportionally ... ok
+test roi_detector::tests::dpi_150_and_200_scale_constants_proportionally ... ok
+test roi_detector::tests::min_window_gate_scales_with_dpi_150 ... [2026-09-17 09:19:36.281] [ERROR] [roi] ❌ 微信窗口太小 (1199x900), 请把窗口拉大到 ≥1200x900 (侧边栏联系人列表要可见)
+ok
+test roi_detector::tests::rejects_window_too_small ... [2026-09-17 09:19:36.281] [ERROR] [roi] ❌ 微信窗口太小 (400x400), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-17 09:19:36.282] [ERROR] [roi] ❌ 微信窗口太小 (799x600), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-17 09:19:36.282] [ERROR] [roi] ❌ 微信窗口太小 (800x599), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+[2026-09-17 09:19:36.282] [ERROR] [roi] ❌ 微信窗口太小 (100x100), 请把窗口拉大到 ≥800x600 (侧边栏联系人列表要可见)
+ok
+test roi_detector::tests::roi_edges_monotonic_and_in_bounds_across_dpi ... ok
+test roi_detector::tests::scaled_is_identity_at_96dpi ... ok
+test rules::tests::explicit_reply_all_survives_after_migration ... ok
+test rules::tests::legacy_false_strict_migrates_to_true ... ok
+test rules::tests::migration_is_idempotent ... ok
+test rules::tests::missing_key_deserializes_to_true ... ok
+test rules::tests::new_default_is_strict_whitelist ... ok
+test rules::tests::test_cross_midnight_window ... ok
+test rules::tests::test_empty_string_fallback ... ok
+test rules::tests::test_normal_window ... ok
+test rules::tests::test_normalize_hhmm ... ok
+test semantic_cache::tests::test_normalize ... ok
+test send_gate_tests::guard_local_path_confines_to_program_dir ... ok
+test send_gate_tests::test_gate_rejects_absolute_path_outside_data_dir ... ok
+test send_gate_tests::test_gate_rejects_traversal ... ok
+test send_gate_tests::test_gate_rejects_unregistered_send_library_item ... ok
+test stats::tests::day_stats_metrics ... ok
+test stats::tests::unix_ts_to_date_basic ... ok
+test status::tests::history_capacity_limit ... ok
+test status::tests::stage_default_kind_mapping ... ok
+test status::tests::status_publish_no_panic ... ok
+test status::tests::throttle_skips_repeated_publish ... ok
+test taskbar_actuator::tests::masked_match_is_background_invariant ... ok
+test taskbar_actuator::tests::test_find_taskbar_rect_exists ... ok
+test taskbar_actuator::tests::test_find_wechat_taskbar_icon_empty_range_returns_err ... [2026-09-17 09:19:36.289] [WARN] [taskbar] 模板 wechat_taskbar.png: 30x32 图标本体 522/960 像素 (遮罩匹配, 背景不参与)
+[2026-09-17 09:19:36.289] [WARN] [taskbar] 模板 wechat_taskbar_unread.png: 30x32 图标本体 560/960 像素 (遮罩匹配, 背景不参与)
+ok
+test taskbar_actuator::tests::test_get_system_dpi_scale_returns_positive ... ok
+test taskbar_actuator::tests::test_load_taskbar_templates_has_at_least_one ... [2026-09-17 09:19:36.353] [WARN] [taskbar] 模板 wechat_taskbar.png: 30x32 图标本体 522/960 像素 (遮罩匹配, 背景不参与)
+[2026-09-17 09:19:36.353] [WARN] [taskbar] 模板 wechat_taskbar_unread.png: 30x32 图标本体 560/960 像素 (遮罩匹配, 背景不参与)
+ok
+test taskbar_actuator::tests::test_tpl_path ... ok
+test taskbar_actuator::tests::test_verify_logo_at_cached_position_out_of_bounds_returns_none ... [2026-09-17 09:19:36.403] [WARN] [taskbar] 校验: 缓存坐标 (0,-1032) 超出任务栏局部范围 (1920x48), 视为漂移
+[2026-09-17 09:19:36.450] [WARN] [taskbar] 校验: 缓存坐标 (-100,-1132) 超出任务栏局部范围 (1920x48), 视为漂移
+[2026-09-17 09:19:36.503] [WARN] [taskbar] 校验: 缓存坐标 (100,-932) 超出任务栏局部范围 (1920x48), 视为漂移
+ok
+test trigger::tests::trigger_mode_is_message_peak ... ok
+test tsf_client::tests::test_build_request_shape ... ok
+test tsf_client::tests::test_json_escape ... ok
+test tsf_client::tests::test_parse_committed ... ok
+test tsf_client::tests::test_parse_rejected_with_code ... ok
+test tsf_client::tests::test_pick_pipe_for_pid ... ok
+test uia_send::tests::invoke_send_button_invalid_hwnd_is_err_not_hang ... ok
+test unread_jumper::tests::badge_roi_matches_boss_measure ... ok
+test unread_jumper::tests::gray_branch_keeps_both_real_states_separated ... ok
+test unread_jumper::tests::green_circle_matches_boss_measure ... ok
+test unread_jumper::tests::real_pixels_badge_state_misses ... ok
+test unread_jumper::tests::real_pixels_clean_circle_matches ... ok
+test unread_jumper::tests::real_pixels_threshold_has_margin_on_both_sides ... ok
+test unread_jumper::tests::regression_0912_color_collapse_is_rescued_by_gray ... ok
+test unread_jumper::tests::row1_matches_boss_measure ... ok
+test updater::tests::progress_frame_complete_eta_zero ... ok
+test updater::tests::progress_frame_known_values ... ok
+test updater::tests::progress_frame_no_total_no_fake_percent ... ok
+test updater::tests::progress_frame_zero_elapsed_no_panic ... ok
+test updater::tests::test_is_newer ... ok
+test updater::tests::test_validate_download_url ... ok
+test updater::tests::test_validate_version_url ... ok
+test voice::tests::estimate_secs_matches_five_chars_per_second_plus_margin ... ok
+test voice::tests::gate_accepts_reasonable_recording ... ok
+test voice::tests::gate_flags_clipped_recording ... ok
+test voice::tests::gate_flags_too_short ... ok
+test voice::tests::gate_rejects_too_quiet_recording ... ok
+test voice::tests::highpass_kills_low_rumble_and_keeps_speech_band ... ok
+test voice::tests::normalize_does_not_amplify_pure_silence_into_noise ... ok
+test voice::tests::normalize_hits_target_for_quiet_material_without_silence_gaps ... ok
+test voice::tests::normalize_lifts_quiet_material_to_target ... ok
+test voice::tests::process_file_rejects_missing_file ... ok
+test voice::tests::process_file_rejects_non_wav_with_actionable_message ... ok
+test voice::tests::resample_keeps_duration_and_energy ... ok
+test voice::tests::trim_removes_leading_and_trailing_silence ... ok
+test voice::tests::verdict_buckets_are_ordered ... ok
+test voice::tests::wav_roundtrip_preserves_signal ... ok
+test watcher::live_send_image_tests::live_probe_media_ole_vs_paste ... ignored
+test watcher::live_send_image_tests::live_send_image_to_filehelper ... ignored
+test watcher::login_state_tests::test_login_size_ok_thresholds ... ok
+test watcher::tests::dark_theme_own_green_bubble_is_own ... ok
+test watcher::tests::dark_theme_peer_gray_and_bg_are_not_own ... ok
+test watcher::tests::deadloop_long_ai_fragment_still_swallowed ... ok
+test watcher::tests::deadloop_normalized_hit_catches_stripped_emoji_and_punct ... ok
+test watcher::tests::deadloop_single_char_not_swallowed ... ok
+test watcher::tests::expanded_transcription_found_near_icon ... ok
+test watcher::tests::expanded_transcription_merges_wrapped_lines ... ok
+test watcher::tests::expanded_transcription_not_matched_without_record ... ok
+test watcher::tests::expanded_transcription_short_5char ... ok
+test watcher::tests::expanded_transcription_skips_own_bubble ... ok
+test watcher::tests::expanded_transcription_window_bounds ... ok
+test watcher::tests::green_pixel_stats_is_bounds_safe ... ok
+test watcher::tests::inbound_dedup_catches_same_question_twice ... ok
+test watcher::tests::inbound_dedup_window_expires_and_ignores_short_text ... ok
+test watcher::tests::light_theme_green_own_gray_peer ... ok
+test watcher::tests::long_bubble_falls_back_to_color ... ok
+test watcher::tests::looks_like_address_hits ... ok
+test watcher::tests::looks_like_address_misses ... ok
+test watcher::tests::newest_bubble_gate_detects_own_and_peer ... [2026-09-17 09:19:36.603] [WARN] [watcher] 最新一条归属判定: 自己 by_position=true green_ratio=0.941 n=2159 text='我们的回复'
+ok
+test watcher::tests::normalize_for_echo_parrot_detection ... ok
+test watcher::tests::own_green_survives_dense_text_pixels ... ok
+test watcher::tests::position_beats_color ... ok
+test watcher::tests::roi_build_rejects_changed_frame_size_instead_of_panicking ... ok
+test watcher::tests::test_best_send_asset_picks_longest_overlap ... ok
+test watcher::tests::test_chat_title_right_offset_covers_measured_icons ... ok
+test watcher::tests::test_extract_chat_title ... ok
+test watcher::tests::test_extract_chat_title_filter_x_range_right_icons ... ok
+test watcher::tests::test_extract_chat_title_filter_y_range ... ok
+test watcher::tests::test_extract_chat_title_gap_drops_right_icons ... ok
+test watcher::tests::test_extract_chat_title_merges_tight_blocks ... ok
+test watcher::tests::test_extract_chat_title_v5_4_3 ... ok
+test watcher::tests::test_extract_peer_filters_own_green ... ok
+test watcher::tests::test_extract_peer_sorts_by_y_desc ... ok
+test watcher::tests::test_get_process_name_does_not_leak_handles ... ok
+test watcher::tests::test_is_human_recent_detects_real_human ... ok
+test watcher::tests::test_is_human_recent_excludes_bot_injection ... ok
+test watcher::tests::test_is_human_recent_idle_window_and_overflow ... ok
+test watcher::tests::test_is_material_request_needs_verb_and_noun ... ok
+test watcher::tests::test_norm_asset_name_strips_extension ... ok
+test watcher::tests::test_overlap_score_cjk_partial ... ok
+test watcher::tests::test_pipeline_reason_zh_non_whitelist_passthrough ... ok
+test watcher::tests::test_pipeline_reason_zh_whitelist_empty_list ... ok
+test watcher::tests::test_pipeline_reason_zh_whitelist_with_count ... ok
+test watcher::tests::test_resolve_gate_elliptical_inherits_previous_ask ... ok
+test watcher::tests::test_resolve_gate_generic_multi_needs_default ... ok
+test watcher::tests::test_resolve_gate_generic_single_picks_it ... ok
+test watcher::tests::test_round_start_has_no_human_gate ... ok
+test watcher::tests::test_sample_bubble_gray_is_peer ... ok
+test watcher::tests::test_sample_bubble_green_is_own ... ok
+test watcher::tests::test_sanitize_reply_leak_strips_filename_and_yields_ref ... ok
+test watcher::tests::test_sanitize_reply_promise_sends_without_mangling_text ... ok
+test watcher::tests::test_session_switched_different_title ... ok
+test watcher::tests::test_session_switched_same_title ... ok
+test watcher::tests::test_session_switched_unreadable_fails_open ... ok
+test watcher::tests::test_unmarked_injection_would_false_positive ... ok
+test watcher::tests::transcription_direct_read_ignores_stray_noise ... ok
+test watcher::tests::transcription_direct_read_merges_wrapped_lines ... ok
+test watcher::tests::transcription_direct_read_skips_own_bubble ... ok
+test watcher::tests::transcription_direct_read_takes_longest_peer_block ... ok
+test watcher::tests::voice_anchor_uses_marker_when_icon_missing ... ok
+test watcher::tests::voice_duration_marker_including_misread ... ok
+
+test result: ok. 390 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 26.98s
+

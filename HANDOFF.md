@@ -1,7 +1,7 @@
 # 微客AI助手 — AI 交接文档 (HANDOFF)
 
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
-> 版本: 2026-09-17 | 交接自: 8小时夜班交付 AI | 当前线上版本: **v5.9.0**
+> 版本: 2026-09-17 | 交接自: 8小时夜班交付 AI | 当前线上版本: **v5.9.1**
 
 ---
 
@@ -14,7 +14,19 @@
 - **官网**: https://dingdang.asia/microai/
 - **ECS**: `root@59.110.222.241`（2核/3.4GB，跑 ai:6000 / auth:4460 / payment:4470 + nginx 静态站）。密钥 `C:\Users\Administrator\.ssh\dingdang_ecs.pem`。**只有 3.4GB 内存，新常驻进程前必查 OOM；未经老板批准不动生产（只读探活可以）。**
 
-## 2. 当前状态快照（2026-09-17, v5.9.0 语音全双工已发布）
+## 2. 当前状态快照（2026-09-17 上午, v5.9.1 语音修复+时机选择已发布）
+
+老板真机实测 5.9.0 报两 bug + 两条新需求, 已全部修完发布 (v5.9.1), 并完成老板两个账号无限版升级:
+
+- **bug① 录制弹窗关不掉** (`完成`无反应): 根因 = `App.svelte` 用了 `voicePollTimer` 却**从未声明**, `closeVoiceDlg` 一读它就抛 ReferenceError, `voiceDlg=false` 永远执行不到。补一行 `let voicePollTimer = null;` 根治 (电脑录音路径同受益)。
+- **bug② 预设音色试听无声**: 根因 = 云端把 Cherry 等预设音色发给了 qwen-audio-tts (cosyvoice 引擎) → DashScope `Engine error [411]`。**老板 9/17 拍板: 预设音色必须用最新 `qwen-audio-3.0-tts-plus` 模型**。改法 (server.js, 备份 .bak-ttsplus-20260917): TTS_MODEL_DEFAULT → plus; 预设白名单 → plus 系统音色 `longanlingxin(灵心·女)/longanlufeng(鲁风·男)`; 旧名 Cherry/Ethan/Nofish/Jennifer 服务端映射兼容 (5.9.0 客户端不炸); 9/17 前登记的 flash 复刻音色按前缀路由回 flash (音色跨模型不可用)。三路实测全通。
+- **新需求① 语音回复时机可选** (老板 9/17): VoiceProfile 新增 `reply_mode`: `voice_for_voice`(默认, 对方发语音才语音回) / `all_voice`(全部语音回); watcher 步骤4.5 声波图标命中/步骤5 时长角标或占位 → 本轮 `in_voice=true`, 语音闸按时机判定; 设置页语音卡新增二选一按钮。
+- **新需求② ×3 额度提前告知** (老板 9/17): 语音卡常驻提示「1 条扣 3 条额度」+ **开启语音时弹确认框** (先告知再开) + 官网语音板块写明计费口径。
+- **⚠本机双坑 (已修, 别再踩)**: ① 发布夜自检残留注册表 `HKCU\Software\微客AI助手\InstallDir = C:\WechatAI-LocalTest` — **NSIS 静默装机会被它劫走到测试目录** (老板 9/17 晨的 5.9.0 实际跑在 LocalTest!)。已改回生产位 `AppData\Local\微客AI助手` 并重装 5.9.1, 语音素材 (my_voice.wav/profile.json) 已从 LocalTest 迁回。`C:\WechatAI-LocalTest` 目录本体还在 (未删, 等老板发话)。② version.json/日志类中文在 Git Bash 终端显示乱码是 **GBK 显示问题**, 用 od/python json.load 验字节才算数。
+- **账号批** (老板 9/17 令, 微客AI weikeai_license 库, TCP 3306 + weikeai_license_user, 密码在 /opt/wechatbot-auth/.env): 15921036065(UserId=9) 与 18620802069(UserId=10) 均已 `unl_yearly` 至 **2125-09-17**; 旧行备份 /opt/backups/lic-id4/id5-before-unl-20260917.txt。13543430454 / 18022169958 全服务器查无此号 (未注册)。
+- **发布链**: 测试 390/0; staging FileVersion 5.9.1 出包前验证; zip SHA `98363e6dd38e4040b9405f7ef007ee34aeee0cfc491f1210a7fe9d8e36e27bf4` 云端逐字节一致; version.json/官网 (语音板块+计费告知) 已传; 固定入口已覆盖 5.9.1。老板生产位已装 5.9.1 并在运行。
+
+### 历史快照甲（v5.7.2 hotfix, 内容在下方, 标题误挂 v5.9.0 字样）
 
 刚完成 **v5.7.2 hotfix 全链发布**，修复老板实机报的「双击打开微客AI 触发千问录音」bug：
 
@@ -37,7 +49,7 @@
 | 老板固定入口 | `D:\WechatAIBot-Rust\微客AI助手安装包-最新.exe` 已覆盖为 5.7.2 ✓ |
 | 测试 | 174/174 全绿（必须走 `scripts/run-tests.ps1`，见 §6） |
 
-## 2. 当前状态快照（2026-09-17, v5.9.0 语音全双工已发布）
+### 历史快照乙（2026-09-17 晨, v5.9.0 语音全双工发布）
 
 9/17 凌晨 8 小时无人值守交付 **v5.9.0「声音复刻 + 语音回复」** 全链 (总纲 docs/VOICE-8H-PLAN-20260917.md, 证据 docs/PROGRESS.md v5.9.0 节):
 

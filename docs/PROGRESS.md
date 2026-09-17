@@ -1384,3 +1384,13 @@ Win11 默认把新托盘图标折进 "^" 溢出区(该注册表项无 `IsPromote
   客户侧只少显示不多扣 (保守向)。云端计费热路径凌晨不动, 待老板拍板单独批
 - 手机录制页真机扫码未测 (无手机), 页面用标准 MediaRecorder, 中转链已 curl 实证
 - 复刻音色绑定 qwen-audio-3.0-tts-flash (百炼限制: color 跨模型不可用)
+
+## v5.9.1 (2026-09-17 上午) — 语音修复轮 + 时机选择 + ×3告知
+
+- bug① 弹窗关不掉: `voicePollTimer` 未声明 → closeVoiceDlg 抛 ReferenceError; 补声明根治。
+- bug② 预设音色无声: 预设走错 cosyvoice 引擎 (Engine 411); 老板拍板切 `qwen-audio-3.0-tts-plus`, 预设=灵心 longanlingxin / 鲁风 longanlufeng, 旧名映射 + flash 复刻前缀路由兼容; 三路合成实测全通 (公网 /ai-proxy)。
+- 新增 reply_mode (voice_for_voice 默认 / all_voice): watcher in_voice 旗标 (声波图标/时长角标/占位) + 语音闸时机判定 + 设置页二选一 UI。
+- ×3 额度告知: 卡片常驻提示 + 开启确认弹窗 + 官网文案。
+- 注册表 InstallDir 被 C:\WechatAI-LocalTest 自检残留劫持 → 静默装错位; 已修回生产位并重装, voice 素材迁移。
+- 账号: 15921036065 / 18620802069 → unl_yearly 2125-09-17 (备份 /opt/backups/lic-id{4,5}-before-unl-20260917.txt)。
+- 测试 390/0; staging 5.9.1 验证后打包; zip SHA 98363e6d… 云端一致; version.json/官网/固定入口同步; 老板机生产位 5.9.1 运行中。

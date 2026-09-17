@@ -1,4 +1,4 @@
-   Compiling wechat-ai-bot v5.9.0 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
+   Compiling wechat-ai-bot v5.9.1 (D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri)
 warning: unused variable: `sr`
    --> src\lib.rs:134:19
     |
@@ -8,9 +8,9 @@ warning: unused variable: `sr`
     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused variable: `dev`
-   --> src\lib.rs:442:10
+   --> src\lib.rs:450:10
     |
-442 |     let (dev, name) = {
+450 |     let (dev, name) = {
     |          ^^^ help: if this is intentional, prefix it with an underscore: `_dev`
 
 warning: field `started` is never read
@@ -31,4 +31,4 @@ warning: function `material_bytes` is never used
     |        ^^^^^^^^^^^^^^
 
 warning: `wechat-ai-bot` (lib) generated 4 warnings (run `cargo fix --lib -p wechat-ai-bot` to apply 2 suggestions)
-    Finished `release` profile [optimized] target(s) in 10m 22s
+    Finished `release` profile [optimized] target(s) in 10m 30s

@@ -990,7 +990,7 @@ pub struct VoiceProfile {
     /// 总开关: 关 = AI 只发文字 (老板拍板的默认安全态)
     #[serde(default)]
     pub enabled: bool,
-    /// 当前音色: 预设名 (Cherry/Ethan/...) 或复刻 voice_id
+    /// 当前音色: 预设 id (longanlingxin/longanlufeng) 或复刻 voice_id
     #[serde(default)]
     pub voice: String,
     /// 最近一次复刻成功的 voice_id (重录入后刷新)
@@ -1002,6 +1002,19 @@ pub struct VoiceProfile {
     /// 登记时刻 (unix 秒, 0=从未登记)
     #[serde(default)]
     pub enrolled_at: i64,
+    /// 语音回复时机 (老板 9/17 拍板二选一):
+    ///   "voice_for_voice" = 对方发来语音才语音回复 (默认, 空串也按它算)
+    ///   "all_voice"       = 所有 AI 回复都用语音
+    #[serde(default)]
+    pub reply_mode: String,
+}
+
+/// 语音回复时机归一化 (空/未知 → 默认"客户发语音时", 安全侧: 语音少发不多发)
+pub fn reply_mode_of(p: &VoiceProfile) -> &'static str {
+    match p.reply_mode.as_str() {
+        "all_voice" => "all_voice",
+        _ => "voice_for_voice",
+    }
 }
 
 pub fn profile_path() -> std::path::PathBuf {
@@ -1114,7 +1127,8 @@ pub fn synthesize(text: &str) -> Result<serde_json::Value, String> {
         return Err("没有要合成的文字".into());
     }
     let p = profile_load();
-    let voice = if p.voice.is_empty() { "Cherry".to_string() } else { p.voice };
+    // v5.9.1 (老板 9/17 拍板): 预设音色切 Qwen-Audio-3.0-TTS-Plus 系统音色 (灵心=女/鲁风=男)
+    let voice = if p.voice.is_empty() { "longanlingxin".to_string() } else { p.voice };
     let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
     let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     let url = format!("{}/api/tts/synthesize", endpoint.trim_end_matches('/'));

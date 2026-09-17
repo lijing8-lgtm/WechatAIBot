@@ -672,12 +672,20 @@
   let voiceBusy = $state(false);
   let voiceProfile = $state(null);     // {enabled, voice, cloned_voice_id, voice_name}
   let voiceCable = $state(true);       // 虚拟声卡可用
-  let voicePreset = $state("Cherry");  // 预设音色下拉
+  let voicePreset = $state("longanlingxin");  // 预设音色下拉 (v5.9.1 起 plus 系统音色)
   let voiceQr = $state(null);          // {sid, url, qr_data_uri}
   let voiceQrState = $state("idle");   // idle | waiting | ready | expired | error
   let voiceQrError = $state("");
   let voiceQrTimer = null;
-  const VOICE_PRESETS = ["Cherry", "Ethan", "Nofish", "Jennifer"];
+  // v5.9.1 根修: 此变量此前只赋值未声明 → closeVoiceDlg 一读就抛 ReferenceError,
+  //   voiceDlg=false 永远执行不到 = 「完成」点了没反应 + 弹窗关不掉 (老板 9/17 实测)
+  let voicePollTimer = null;
+  let voiceEnableConfirm = $state(false); // v5.9.1 (老板 9/17 要求): 开语音前先告知 1条=3条额度
+  // v5.9.1 (老板 9/17 拍板): 预设音色切 Qwen-Audio-3.0-TTS-Plus 系统音色 (云端白名单同步)
+  const VOICE_PRESETS = [
+    { id: "longanlingxin", label: "灵心 · 女声" },
+    { id: "longanlufeng", label: "鲁风 · 男声" },
+  ];
 
   // 扫码手机录制: 生成二维码 → 2.5s 轮询 → 手机录完自动取回并跑处理链
   async function startVoiceQr() {
@@ -720,7 +728,7 @@
     try { voiceMaterial = await invoke("voice_material_info"); } catch { voiceMaterial = { has_material: false }; }
     try { voiceProfile = await invoke("voice_profile_get"); } catch { voiceProfile = null; }
     try { voiceCable = await invoke("voice_cable_available"); } catch { voiceCable = false; }
-    if (voiceProfile && !voiceProfile.voice?.startsWith("qwen-audio")) voicePreset = voiceProfile.voice || "Cherry";
+    if (voiceProfile && VOICE_PRESETS.some(p => p.id === voiceProfile.voice)) voicePreset = voiceProfile.voice;
   }
   async function openVoiceDlg() {
     if (!requirePro("声音复刻")) return;
@@ -826,8 +834,24 @@
   // 音色选择 / 语音开关
   async function setVoiceMode(on) {
     voiceNote = "";
+    // v5.9.1 (老板 9/17 要求): 开启前必须先告知"1 条语音扣 3 条额度", 用户确认才开
+    if (on && !voiceProfile?.enabled) { voiceEnableConfirm = true; return; }
     try {
-      voiceProfile = await invoke("voice_profile_set", { enabled: on, voice: null, voiceName: null });
+      voiceProfile = await invoke("voice_profile_set", { enabled: on, voice: null, voiceName: null, replyMode: null });
+    } catch (e) { voiceNote = String(e); }
+  }
+  async function confirmVoiceEnable() {
+    voiceEnableConfirm = false;
+    try {
+      voiceProfile = await invoke("voice_profile_set", { enabled: true, voice: null, voiceName: null, replyMode: null });
+      voiceNote = "已开启语音回复。";
+    } catch (e) { voiceNote = String(e); }
+  }
+  // v5.9.1 (老板 9/17 拍板): 语音回复时机 — 客户发语音时 / 所有回复
+  async function setVoiceReplyMode(m) {
+    voiceNote = "";
+    try {
+      voiceProfile = await invoke("voice_profile_set", { enabled: null, voice: null, voiceName: null, replyMode: m });
     } catch (e) { voiceNote = String(e); }
   }
   async function pickVoice(v) {
@@ -3826,8 +3850,8 @@
             <div class="row" style="display:flex;gap:8px;flex:1;justify-content:flex-end;">
               {#each VOICE_PRESETS as p}
                 <button
-                  class="btn btn-sm {voiceProfile?.voice === p ? 'btn-primary' : 'btn-secondary'}"
-                  onclick={() => pickVoice(p)}>{p}</button>
+                  class="btn btn-sm {voiceProfile?.voice === p.id ? 'btn-primary' : 'btn-secondary'}"
+                  onclick={() => pickVoice(p.id)}>{p.label}</button>
               {/each}
               <button
                 class="btn btn-sm {voiceProfile?.voice === voiceProfile?.cloned_voice_id && !!voiceProfile?.cloned_voice_id ? 'btn-primary' : 'btn-secondary'}"
@@ -3836,6 +3860,22 @@
                 onclick={() => pickVoice("mine")}>我的声音</button>
             </div>
           </div>
+          <!-- v5.9.1 (老板 9/17 拍板): 语音回复时机二选一 -->
+          <div class="setting-row" style="margin-top:8px;">
+            <span class="hint">语音回复时机</span>
+            <div class="row" style="display:flex;gap:8px;flex:1;justify-content:flex-end;">
+              <button
+                class="btn btn-sm {(voiceProfile?.reply_mode || 'voice_for_voice') === 'voice_for_voice' ? 'btn-primary' : 'btn-secondary'}"
+                onclick={() => setVoiceReplyMode("voice_for_voice")}>客户发语音时</button>
+              <button
+                class="btn btn-sm {voiceProfile?.reply_mode === 'all_voice' ? 'btn-primary' : 'btn-secondary'}"
+                onclick={() => setVoiceReplyMode("all_voice")}>所有回复</button>
+            </div>
+          </div>
+          <p class="hint" style="margin:6px 0 0;">
+            「客户发语音时」= 对方发语音消息才用语音回复，文字消息仍回文字；「所有回复」= 每条 AI 回复都用语音发送。
+            语音回复按 <b>1 条扣 3 条额度</b> 计。
+          </p>
           <div class="row" style="display:flex;gap:8px;margin-top:8px;">
             <button class="btn btn-secondary btn-sm" onclick={openVoiceDlg}>
               {voiceMaterial?.has_material ? "重录声音" : "录制我的声音"}
@@ -3907,6 +3947,24 @@
         <div class="close-actions">
           <button class="btn btn-secondary close-btn" onclick={() => chooseClose("minimize")}>最小化</button>
           <button class="btn btn-danger close-btn" onclick={() => chooseClose("exit")}>退出</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v5.9.1 (老板 9/17 要求): 开启语音回复前必须先告知计费规则 -->
+  {#if voiceEnableConfirm}
+    <div class="close-overlay">
+      <div class="close-dialog">
+        <div class="close-title">开启语音回复</div>
+        <div class="close-text">
+          语音回复每条按 <b>3 条额度</b> 计费（1 条语音 = 3 条文字回复）。<br />
+          开启后 AI 回复将用所选音色自动发语音
+          {#if (voiceProfile?.reply_mode || 'voice_for_voice') === 'voice_for_voice'}（客户发来语音时才回语音）{:else}（所有客户都会收到语音）{/if}。
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-secondary close-btn" onclick={() => voiceEnableConfirm = false}>再想想</button>
+          <button class="btn btn-primary close-btn" onclick={confirmVoiceEnable}>知道了，开启</button>
         </div>
       </div>
     </div>

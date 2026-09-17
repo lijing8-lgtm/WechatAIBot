@@ -1057,7 +1057,7 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
 
 /// v5.9.0 语音回复闸 (老板 9/16 拍板"用我的声音接待客户"): 全部条件满足才走语音。
 ///   任何一条不满足 → Err (走文字)。语音是加分项, **绝不因为它丢一条回复**。
-fn voice_reply_gate(bubble: &str) -> Result<(), &'static str> {
+fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<(), &'static str> {
     if !crate::limits::voice_feature_enabled() {
         return Err("非专业/无限版");
     }
@@ -1067,6 +1067,10 @@ fn voice_reply_gate(bubble: &str) -> Result<(), &'static str> {
     }
     if p.voice.is_empty() {
         return Err("未选择音色");
+    }
+    // v5.9.1 (老板 9/17 拍板): 语音回复时机 — "客户发语音时"模式下, 对方来的是文字就回文字
+    if crate::voice::reply_mode_of(&p) == "voice_for_voice" && !in_voice {
+        return Err("对方非语音消息 (时机=客户发语音时)");
     }
     if crate::voice_out::find_cable_output_device().is_none() {
         return Err("未检测到虚拟声卡");
@@ -1088,8 +1092,9 @@ fn voice_reply_gate(bubble: &str) -> Result<(), &'static str> {
 ///   现在: 失败一次立即中止本轮, 错误串经 main_loop Err 分支 → STATUS 红条人话化展示失败原因,
 ///   由老板/用户决定下一步 (宁可少发, 不可重发/乱发)。
 /// v5.9.0: 语音优先 —— 过闸的气泡先试语音, 失败**静默**降级文字 (降级原因进日志, 客户无感)。
-fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str) -> Result<(), String> {
-    match voice_reply_gate(text) {
+/// v5.9.1: in_voice = 本轮对方来的是否语音消息 (语音回复时机闸用)。
+fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) -> Result<(), String> {
+    match voice_reply_gate(text, in_voice) {
         Ok(()) => match crate::voice_out::try_send_voice_reply(hwnd, text) {
             Ok(secs) => {
                 // 1语音=3文字: 主链路已记 1, 语音发送成功补 2 (老板 9/16 拍板口径)
@@ -1139,6 +1144,9 @@ fn trigger_fires_total() -> i64 {
 fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // A27: 记录本轮开始时刻 (秒回禁令用: 首条气泡发出时刻 - 本轮开始 ≥ 2s)
     let round_start = std::time::Instant::now();
+    // v5.9.1 (老板 9/17 拍板): 本轮对方来的是不是语音消息 — "语音回复时机"闸的判定输入
+    //   置位点: 步骤4.5 声波图标命中 / 步骤5 时长角标或占位文案
+    let mut in_voice = false;
     // v5.6.0 (老板 9/6 拍板): 连发消息合并窗口的触发计数基线 (步骤6.5 用)
     let fires_at_round_start = trigger_fires_total();
     // 1.5) v5.8.20 (老板 9/15 拍板"这个东西直接取消, 信息来了以后 100% 必须马上反应,
@@ -1407,6 +1415,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             }
 
             if let Some((vx, vy)) = vhit {
+                in_voice = true; // v5.9.1: 对方发了语音消息 (声波图标命中)
                 voice_icon_y = Some(vy);
                 // 转屏幕坐标: 窗口坐标 + GetWindowRect.left/top
                 let mut rect = windows::Win32::Foundation::RECT::default();
@@ -1734,6 +1743,12 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         || is_voice_duration_marker(&peer_latest)
         || peer_latest.trim() == VOICE_UNCONVERTED_PLACEHOLDER
     {
+        // v5.9.1: 时长角标/占位文案 = 对方发的语音 (空串不算, 那可能是别的提取失败)
+        if is_voice_duration_marker(&peer_latest)
+            || peer_latest.trim() == VOICE_UNCONVERTED_PLACEHOLDER
+        {
+            in_voice = true;
+        }
         // v5.8.0 (老板 9/12 根治): 转写来源三级兜底 —
         //   ①步骤4.5 已命中 (展开态重OCR / 转换路径 / 直读) → 直接用
         //   ②否则**直接读画面上这个语音气泡附近的转写文字** (不依赖 voice_done 记忆, 不依赖右键)
@@ -2492,7 +2507,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             }
         }
         // α″: 每条气泡严格单次发送, 失败即中止+前台提示原因, 不再自动重试
-        send_bubble_strict(hwnd, &bubble, &chat_title)?;
+        send_bubble_strict(hwnd, &bubble, &chat_title, in_voice)?;
         // v5.8.18 单飞闸观察哨兵 (方案 B): 与 60s 内已发内容完全一致 → 只告警, 不影响发送。
         //   放在这里 (发送成功之后 / 登记之前) 的原因是基线语义要准: 对比的是"之前发过的",
         //   不含本条自己。

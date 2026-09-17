@@ -391,6 +391,7 @@ fn voice_profile_set(
     enabled: Option<bool>,
     voice: Option<String>,
     voice_name: Option<String>,
+    reply_mode: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut p = crate::voice::profile_load();
     if let Some(v) = enabled {
@@ -405,6 +406,13 @@ fn voice_profile_set(
     }
     if let Some(n) = voice_name {
         p.voice_name = n;
+    }
+    if let Some(m) = reply_mode {
+        // v5.9.1 (老板 9/17 拍板): 语音回复时机二选一, 非法值直接拒
+        if m != "voice_for_voice" && m != "all_voice" {
+            return Err("reply_mode 只支持 voice_for_voice / all_voice".into());
+        }
+        p.reply_mode = m;
     }
     crate::voice::profile_save(&p)?;
     Ok(serde_json::to_value(&p).unwrap_or(serde_json::json!({})))
