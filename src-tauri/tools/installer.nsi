@@ -12,7 +12,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.9.2"
+!define APP_VERSION "5.9.3"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -40,6 +40,19 @@ RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
 
+; ==== v5.9.3 (老板 9/17 拍板): 拟人输入组件授权前移到"安装完成页" ====
+; 根治客户投诉"正用着突然弹 UAC 吓一跳": 运行期链路已改为绝不自动提权 (ime_register.rs),
+;   启用只剩两个**用户显式同意**的入口 — 本安装完成说明窗 + 设置页「启用拟人输入」按钮。
+; 与 src-tauri/src/ime_register.rs 的 ctf_reg_add_ops() **逐字同常量** (改一边必改另一边,
+;   那边有单测逐键锁死)。提权只执行系统自带 reg.exe 写常量注册表数据, 不跑我们任何文件。
+!define IME_CLSID "{A5A433DA-FADE-416A-A17F-9C0E57975F14}"
+!define IME_PROFILE "{E7CBEB67-C058-48CA-B5D9-F13037B8E194}"
+!define IME_CAT1 "{34745C63-B2F0-4784-8B67-5E12C8701A31}"
+!define IME_CAT2 "{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
+!define IME_CAT3 "{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}"
+!define TIP_ROOT "HKLM\SOFTWARE\Microsoft\CTF\TIP"
+!define IME_REG_CMDLINE '/c "reg add ${TIP_ROOT}\${IME_CLSID} /v Enable /t REG_DWORD /d 1 /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Category\${IME_CAT1}\${IME_CLSID} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Item\${IME_CLSID}\${IME_CAT1} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Category\${IME_CAT2}\${IME_CLSID} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Item\${IME_CLSID}\${IME_CAT2} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Category\${IME_CAT3}\${IME_CLSID} /f & reg add ${TIP_ROOT}\${IME_CLSID}\Category\Item\${IME_CLSID}\${IME_CAT3} /f & reg add ${TIP_ROOT}\${IME_CLSID}\LanguageProfile\0x00000804\${IME_PROFILE} /f"'
+
 ; ==== 现代 UI ====
 !define MUI_ABORTWARNING
 !define MUI_ICON "..\icons\icon.ico"
@@ -58,10 +71,36 @@ ShowUninstDetails show
 !define MUI_FINISHPAGE_RUN_TEXT "立即启动 ${APP_NAME}"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchAppAfterFinish
 !define MUI_FINISHPAGE_TEXT "已安装到 $INSTDIR$\r$\n点完成按钮后将自动启动 ${APP_NAME}$\r$\n如需卸载, 控制面板 → 程序与功能 → ${APP_NAME}"
+; v5.9.3: 点"完成"离页时做拟人输入组件的一次性授权说明 (见 ImeConsentOnFinish)
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ImeConsentOnFinish
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+Function ImeConsentOnFinish
+  ; 系统输入法档案已在 (老客户升级 / 之前授权过) → 零打扰
+  ; ⚠ 32 位 NSIS 读 HKLM\SOFTWARE 会被重定向到 WOW6432Node, 必须 SetRegView 64
+  ;   (写入侧的 System32 cmd.exe 是 64 位, 天然写真实路径, 不受影响)
+  SetRegView 64
+  ReadRegDWORD $0 HKLM "SOFTWARE\Microsoft\CTF\TIP\${IME_CLSID}" "Enable"
+  ${If} $0 == 1
+    SetRegView lastused
+    Return
+  ${EndIf}
+  SetRegView lastused
+  ; 静默安装 (热更 setup.exe /S) 没有页面, 也不该在后台弹 UAC → 跳过, 设置页按钮兜底
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  ; 说明窗: "是" → 顺序执行下一行点击; "否"/关闭 → 相对跳 +2 越过点击行。
+  ; (NSIS 不允许 Function 内放标签; 且相对跳转**按物理行数**算 —— MessageBox 与
+  ;   ExecShell 之间不得插任何行 (含注释), 否则跳偏。/SD IDNO = 默认不弹提权)
+  ; 点击行语义: 请求一次管理员写系统输入法档案 (异步, UAC 停留不卡安装器退出;
+  ;   用户取消 UAC = 等同点"否", 无任何副作用)
+  MessageBox MB_YESNO|MB_ICONINFORMATION `安装完成! 最后一步确认: 启用"拟人输入"组件$\r$\n$\r$\n${APP_NAME} 用 Windows 输入法同款系统通道 (TSF) 逐字打字, 和真人一模一样 — 这是让微信把软件当真人的必要条件, 回复最稳、最自然。$\r$\n$\r$\n按 Windows 安全规定, 任何输入法装进系统都要管理员确认一次 (微软自家输入法也一样)。点"是"后系统会弹一次确认框, 请选"允许": 我们只往系统登记几项固定的输入法配置, 不执行任何额外程序、不读取您的任何资料、不联网。确认一次, 永久生效, 之后不再打扰。$\r$\n$\r$\n点"否"软件照常工作, 打字改用系统"粘贴"方式 — 但微信对粘贴类自动化更敏感, 存在被判定为机器操作而限制功能的风险。之后随时可在软件「设置 → 拟人输入引擎 → 启用」里补上。` /SD IDNO IDNO +2
+  ExecShell "runas" "$WINDIR\System32\cmd.exe" '${IME_REG_CMDLINE}'
+FunctionEnd
 
 Function LaunchAppAfterFinish
   ; v5.8.10: 由完成页调用 (用户点"完成"之后执行) → 这时安装器窗口已关闭,

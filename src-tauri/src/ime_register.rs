@@ -258,8 +258,11 @@ pub fn ensure_registered() -> Result<RegOutcome, String> {
     let changed = !matches!(registered_dll_path(), Some(h) if h.eq_ignore_ascii_case(&want));
     write_com_registration(&dll)?;
     if !ctf_profile_registered() {
+        // v5.9.3 (老板 9/17 拍板): 运行期绝不自动弹 UAC — 缺机器级档案只记日志,
+        //   发送走剪贴板兜底照常工作; 启用改由用户显式操作 (设置页按钮 / 安装器说明窗)
         crate::runtime_log::warn(
-            "[ime] 机器级输入法档案缺失 — 首次回复时会请求一次管理员权限完成注册 (仅一次, 全机生效); 在此之前 TSF 通道不可用",
+            "[ime] 拟人输入引擎未启用 (系统输入法档案缺失) → 本条走粘贴方式发送, 不影响回复; \
+             想启用请打开软件设置页点「启用拟人输入」(只需确认一次, 之后永久生效)",
         );
     }
     match registered_dll_path() {
@@ -443,9 +446,12 @@ pub fn boot_register() {
         });
 }
 
-/// 发送遇 "管道不可达" 后的自愈: 只对未注册类错误尝试注册, 且真注册成功才值得重试
-/// 用提权版 (in-process DllRegisterServer 实测非提权进程 E_FAIL — TSF TIP/category
-/// 注册需要管理员令牌; 安装器已注册的客户机走不到这里)
+/// 发送遇 "管道不可达" 后的自愈: 只对未注册类错误尝试**免提权**注册 (HKCU COM 指向)。
+/// v5.9.3 (老板 9/17 拍板, 客户投诉"弹管理员权限"根治): 这里**绝不再请求管理员** —
+///   旧版走 ensure_registered_elevated → 每台新机首次回复突然弹 UAC, 客户没头没尾被吓到,
+///   点"否"后每 10 分钟再弹一次, 反复骚扰。现在: 缺 HKCU 指向能免提权修好就修 (值得重试
+///   TSF 通道); 缺机器级档案则记日志走剪贴板兜底, 启用交给用户显式操作
+///   (设置页「启用拟人输入」按钮 / 安装完成说明窗, 两处才允许 runas)。
 pub fn selfheal_after_transport_error(err: &str) -> bool {
     if !(err.contains("未注册") || err.contains("未加载")) {
         return false;
@@ -455,9 +461,9 @@ pub fn selfheal_after_transport_error(err: &str) -> bool {
         return false;
     }
     LAST_SELFHEAL.store(now, Ordering::Relaxed);
-    match ensure_registered_elevated() {
+    match ensure_registered() {
         Ok(RegOutcome::NewlyRegistered) => {
-            crate::runtime_log::warn("[ime-reg] 发送时发现输入法未注册 → 已自注册 (提权), 重试 TSF 通道");
+            crate::runtime_log::warn("[ime-reg] 发送时发现 COM 指向缺失 → 已免提权补注册, 重试 TSF 通道");
             true
         }
         Ok(RegOutcome::AlreadyOk) => false,
@@ -465,6 +471,26 @@ pub fn selfheal_after_transport_error(err: &str) -> bool {
             crate::runtime_log::warn(&format!("[ime-reg] 自愈注册失败: {e} → 本条走剪贴板兜底"));
             false
         }
+    }
+}
+
+/// 设置页状态行用: 拟人输入引擎是否可用。
+/// profile_ok=false ⇒ 发送走剪贴板兜底 (能用, 但拟人度低); 用户点「启用」才请求一次管理员。
+pub fn engine_status() -> serde_json::Value {
+    let want = bundled_dll_path().map(|d| d.to_string_lossy().to_lowercase());
+    let have = registered_dll_path().map(|h| h.to_lowercase());
+    serde_json::json!({
+        "profile_ok": ctf_profile_registered(),
+        "com_ok": matches!((&want, &have), (Some(w), Some(h)) if w == h),
+    })
+}
+
+/// 用户显式点「启用拟人输入」才走到这里 (设置页按钮) — 唯一允许弹 UAC 的运行期入口。
+/// 返回人话结果; Err 原样带出 (含"用户取消 UAC"类原因), 前端负责展示成不吓人的话。
+pub fn enable_by_user_consent() -> Result<&'static str, String> {
+    match ensure_registered_elevated()? {
+        RegOutcome::NewlyRegistered => Ok("enabled"),
+        RegOutcome::AlreadyOk => Ok("already"),
     }
 }
 

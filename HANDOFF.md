@@ -1,7 +1,7 @@
 # 微客AI助手 — AI 交接文档 (HANDOFF)
 
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
-> 版本: 2026-09-17 下午 | 交接自: 5.9.2 看护会话 | 当前线上版本: **v5.9.2**
+> 版本: 2026-09-17 傍晚 | 交接自: 5.9.3 修复会话 | 当前线上版本: **v5.9.3**
 
 ---
 
@@ -14,7 +14,21 @@
 - **官网**: https://dingdang.asia/microai/
 - **ECS**: `root@59.110.222.241`（2核/3.4GB，跑 ai:6000 / auth:4460 / payment:4470 + nginx 静态站）。密钥 `C:\Users\Administrator\.ssh\dingdang_ecs.pem`。**只有 3.4GB 内存，新常驻进程前必查 OOM；未经老板批准不动生产（只读探活可以）。**
 
-## 2. 当前状态快照（2026-09-17 下午, v5.9.2 语音修复+学习额度整合已发布）
+## 2. 当前状态快照（2026-09-17 傍晚, v5.9.3 上线事故修复批已交付）
+
+老板 9/17 下午实测 5.9.2 报三条问题 (全局语音不生效 / 微信窗口反复最大化最小化 / 客户投诉弹管理员权限), 全部根治并发布 v5.9.3:
+
+- **UAC 弹窗根因 (客户投诉源头)**: 安装器 `RequestExecutionLevel user` (v5.6.0 拍板"无管理员也能装") **从不写机器级 TSF 输入法档案** (HKLM\...\CTF\TIP 没有用户区替代), 于是旧运行链在首次回复时 `selfheal → runas reg.exe` 突然弹 UAC 吓到客户, 点"否"后每 10 分钟再弹。老板 9/17 拍板治理 (话术重点=100% 模拟真人输入的必要条件; 不同意→剪贴板粘贴但有被微信检测风险):
+  1. **运行链绝不自弹** — `selfheal_after_transport_error` 只做免提权 HKCU COM 指向修复, 缺 HKLM 档案记 WARN 走剪贴板兜底 (照常回复)。
+  2. **安装完成页说明窗** (installer.nsi `ImeConsentOnFinish`) — 先讲透 (TSF=输入法通道逐字打字/Windows 规定确认一次/只写常量注册表数据不执行程序不读资料不联网) → 点"是"才 `ExecShell runas cmd.exe reg add ×8` (与 ime_register.rs `ctf_reg_add_ops()` 逐字同常量; /SD IDNO 默认不弹; silent 模式跳过)。⚠ NSIS Function 内**禁放标签** (Invalid command 编译错) → 用 `IDNO +2` 行偏移跳转, MessageBox 与 ExecShell 之间不得插任何行 (偏移按物理行数)。
+  3. **设置页「拟人输入引擎」卡** — `ime_status` 命令显示状态 (✓已启用 / 未启用+启用按钮); 按钮弹同款说明窗 → `ime_enable` 命令才请求管理员 (取消=人话提示+粘贴兜底, 永不自动弹)。
+- **任务栏反复最大化/最小化 (抖动根修)**: 任务栏按钮是 **toggle 语义** — 旧门卫"点击后 1.5s 验证不过 (前台被别程序抢/还原动画慢)" → 原地重试/全扫**再点**, 第 2 点落在微信已前台的时刻 = **最小化**, 下一轮再点 = 还原, 窗口来回弹跳 (15:31 日志铁证: 同轮 4 连点)。修法 = 新原语 `click_taskbar_guarded`: **每次点击前现查 GetForegroundWindow()==hwnd, 是则跳过不点** (4 个调用点全覆盖)。
+- **全局语音不生效 (双根因)**: ①profile.json reply_mode 实际仍是 voice_for_voice (保存偶发失败无感知) → 前端 setVoiceReplyMode 加**读回核验** (invoke 后再 voice_profile_get 比对, 不符红字提示); ②**标记闸一刀切** — AI 回复带 `[微笑]` 官方表情或 `[SEND_FILE:...]` 素材行时整条降级文字 (9/17 实测 6 轮全拦)。修法 = 新纯函数 `strip_voice_markers[_with]`: 剥离白名单表情 `[微笑]` 类 + `[SEND_FILE:/SEND_IMAGE:/表情/图片消息/客户发/语音消息` 协议行, **未知方括号保留仍降级**; `voice_reply_gate` 返回 Ok(净文本), 合成语音用净文本; 5 个单测锁死。
+- **发布链**: 396 测/0 失败; vite mtime 硬闸+stale-artifact 闸全过; zip 用 node 手写打包器 (⚠.NET Framework ZipFile 不打 UTF-8 EFS 位 = updater 死穴, bsdtar 在 Git Bash 中文参数 GBK 破坏出坏包; `D:\build_tmp\voice-8h\zip-single.cjs` 手写 zip: gpFlag 0x800 + deflateRaw + crc32, 解压回读 SHA 逐字节一致); 云端 SHA `38d66431cdb2927087d6d86d1e5a0c13ea902e219a5065f8edfbc0c0b451cd74` 对账一致, 5.9.2 老包已删; 官网+version.json+固定入口两处+老板生产位 5.9.3 (16:56 运行中) 全就位。
+- **⚠ exe 字符串扫描法不可用于 tauri 命令名**: 对照实测 `bot_status/get_quota` 等确定可用的命令名同样 =0 (命令名非明文/链接期去重), **别再用"命令名扫不到=没注册"下结论**; 判新代码入包用**中文日志字符串** (.rodata 明文, 可靠)。
+- **老板机状态**: HKLM CTF 档案已在 (True, 历史补过) → 本机运行链不再弹; 客户新机走安装完成页一次性授权。
+
+### 历史快照 (v5.9.2, 2026-09-17 下午)
 
 老板 9/17 下午真机实测 5.9.1 报四根因 + 一条新需求, 已全部修完发布 (v5.9.2):
 

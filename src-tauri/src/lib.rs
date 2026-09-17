@@ -490,6 +490,19 @@ fn voice_profile_set(
     Ok(serde_json::to_value(&p).unwrap_or(serde_json::json!({})))
 }
 
+/// v5.9.3 (老板 9/17 拍板): 拟人输入引擎状态 (设置页状态行)。
+/// profile_ok=false → 发送走剪贴板兜底; 用户点「启用」按钮走 ime_enable (唯一运行期 UAC 入口)。
+#[tauri::command]
+fn ime_status() -> serde_json::Value {
+    crate::ime_register::engine_status()
+}
+
+/// 用户显式同意后才请求管理员 (安装期之外唯一 runas 入口; 取消 UAC 不炸, 回人话提示)
+#[tauri::command]
+fn ime_enable() -> Result<&'static str, String> {
+    crate::ime_register::enable_by_user_consent()
+}
+
 /// 手动触发一条语音回复 (设置页"测试一条"用): 走完整合成+发送链, 失败返回原始原因。
 /// 安全闸: 只允许发进「文件传输助手」(OCR 认会话头) —— 测试按钮绝不碰真实客户会话。
 #[tauri::command]
@@ -2528,6 +2541,8 @@ pub fn run() {
             voice_say,
             voice_profile_get,
             voice_profile_set,
+            ime_status,
+            ime_enable,
             voice_test_send,
             voice_preview_play,
             voice_cable_available,

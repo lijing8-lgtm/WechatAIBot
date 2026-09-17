@@ -773,7 +773,8 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
     match find_wechat_taskbar_icon()? {
         Some((x, y, score)) => {
             // α″: 任务栏点击走豁免原语 (全扫兜底路径, 同 click_wechat_taskbar_icon 语义)
-            crate::input::click_taskbar_icon(x, y).map_err(|e| format!("click 失败: {}", e))?;
+            // v5.9.3: 同受 toggle 保护 — 前台已是微信时点击=最小化, 跳过
+            click_taskbar_guarded(hwnd, x, y).map_err(|e| format!("click 失败: {}", e))?;
             // 全扫成功 → 写入缓存 (下次直接命中)
             if let Ok(mut c) = ICON_CACHE.lock() {
                 *c = Some((x, y));
@@ -799,7 +800,7 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 /// 把"点击成功但验证超时"和"点击本身失败"都收敛成 bool, 便于上层做重试决策
 fn try_click_and_verify(hwnd: HWND, x: i32, y: i32, timeout_ms: u64, tag: &str) -> bool {
     // α″: 门卫激活路径点击任务栏图标 (校验后/局部重扫/原地重试), 点击时前台必然非微信 → 走豁免原语
-    if let Err(e) = crate::input::click_taskbar_icon(x, y) {
+    if let Err(e) = click_taskbar_guarded(hwnd, x, y) {
         runtime_log::warn(&format!("[taskbar] 门卫: {} click ({},{}) 失败: {}", tag, x, y, e));
         return false;
     }
@@ -812,6 +813,24 @@ fn try_click_and_verify(hwnd: HWND, x: i32, y: i32, timeout_ms: u64, tag: &str) 
             false
         }
     }
+}
+
+/// v5.9.3 根治「微信窗口反复最小化/还原抖动」(老板 9/17 真机实测 + 客户复述同症状):
+///   任务栏按钮是 **toggle 语义** —— 窗口已在前台时再点它 = 最小化。旧门卫的
+///   「校验后点击 → 验证失败(1.5s 内前台被别程序抢走/未及到位) → 原地重试 → 全扫再点」
+///   每一跳都盲点同一个图标: 第 1 点已把微信带到前台, 第 2 点就把它按回最小化,
+///   下一轮再点又还原 —— 微信在最小化⇄还原/最大化间来回弹跳, 正是老板看到的画面。
+///   铁律: **每次点击前现查前台; 前台已是微信 = 点击即最小化 → 跳过不点** (目标已达成)。
+///   返回 Ok(true)=已发出点击, Ok(false)=微信本就在前台, 无需点击。
+fn click_taskbar_guarded(hwnd: HWND, x: i32, y: i32) -> Result<bool, String> {
+    if unsafe { GetForegroundWindow() == hwnd } {
+        runtime_log::warn(
+            "[taskbar] 门卫: 前台已是微信, 任务栏再点=最小化 → 跳过本次点击 (防抖动)",
+        );
+        return Ok(false);
+    }
+    crate::input::click_taskbar_icon(x, y)?;
+    Ok(true)
 }
 
 fn x_ylabel(x: i32, y: i32) -> String {

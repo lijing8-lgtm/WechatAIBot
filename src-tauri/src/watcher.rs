@@ -1055,9 +1055,69 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
     final_result
 }
 
+/// v5.9.3 (老板 9/17 拍板): 剥离"已知的不念"机器协议标记, 返回可上语音的净文本。
+///   旧闸 (9/16) 一刀切: 气泡含任何半角方括号 → 整条降级文字。生产机 9/17 实测
+///   6 轮回复全被拦 ("好的[微笑]" 这类带官方表情的短句根本发不出语音)。
+/// 剥离对象 (全部是协议常量, 白名单外零猜测):
+///   - [SEND_FILE:...] / [SEND_IMAGE:...]   素材行标记 (丢到闭合 ']' 或行尾)
+///   - [表情...]                             历史标记格式
+///   - [图片消息...] / [客户发...] / [语音...] / [已被...]  占位类
+///   - [微笑][呲牙] 等**白名单内**官方表情名 (data/emoji_whitelist.json)
+///   未知方括号一律**保留** → 调用方见 '[' 仍降级文字 (绝不把机器协议念给客户)。
+fn strip_voice_markers(bubble: &str) -> String {
+    strip_voice_markers_with(bubble, &crate::emoji_codes::load_whitelist())
+}
+
+/// 纯函数版 (单测注入白名单, 不依赖生产 data/emoji_whitelist.json)
+fn strip_voice_markers_with(bubble: &str, emoji_names: &[String]) -> String {
+    // 白名单表情名 → set 化 ("[微笑]" 整对删除); 探测表为空时功能自然关闭
+    let mut emoji_set = std::collections::HashSet::new();
+    for n in emoji_names {
+        emoji_set.insert(n.as_str());
+    }
+    // 协议前缀: '[prefix' 起, 丢到闭合 ']' (无 ']' 则丢到行尾)
+    const PROTO_PREFIXES: [&str; 6] = [
+        "SEND_FILE:", "SEND_IMAGE:", "表情", "图片消息", "客户发", "语音消息",
+    ];
+    let mut out = String::with_capacity(bubble.len());
+    let mut rest = bubble;
+    while let Some(pos) = rest.find('[') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..]; // 跳过 '['
+        let inner_end = after.find(']');
+        let known = if let Some(e) = inner_end {
+            let inner = &after[..e];
+            PROTO_PREFIXES.iter().any(|p| inner.starts_with(p)) || emoji_set.contains(inner)
+        } else {
+            // 无闭合 ']' 的协议行: 只认行级前缀 (整行丢到下一个换行)
+            PROTO_PREFIXES.iter().any(|p| after.starts_with(p))
+        };
+        if known {
+            if let Some(e) = inner_end {
+                rest = &after[e + 1..]; // 连同 ']' 一起丢
+            } else {
+                // 丢整行 (协议标记独占一行是既有约定)
+                rest = match after.find('\n') {
+                    Some(nl) => &after[nl + 1..],
+                    None => "",
+                };
+            }
+        } else {
+            out.push('['); // 未知括号原样保留, 让调用方的闸拦下它
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    // 折叠剥离留下的多余空白 (协议标记多独占一行)
+    let mut lines: Vec<&str> = out.lines().map(|l| l.trim_end()).collect();
+    lines.retain(|l| !l.trim().is_empty());
+    lines.join("\n")
+}
+
 /// v5.9.0 语音回复闸 (老板 9/16 拍板"用我的声音接待客户"): 全部条件满足才走语音。
 ///   任何一条不满足 → Err (走文字)。语音是加分项, **绝不因为它丢一条回复**。
-fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<(), &'static str> {
+///   v5.9.3: Ok(String) = 剥离已知标记后的净文本 (合成语音用它, 别把 [微笑] 念出来)。
+fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<String, &'static str> {
     if !crate::limits::voice_feature_enabled() {
         return Err("非专业/无限版");
     }
@@ -1075,15 +1135,19 @@ fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<(), &'static str> {
     if crate::voice_out::find_cable_output_device().is_none() {
         return Err("未检测到虚拟声卡");
     }
-    // 带方括号标记的气泡是机器协议 ([表情:..]/[SEND_FILE:..] 类), 语音念出来是灾难
-    if bubble.contains('[') || bubble.contains(']') {
+    // v5.9.3: 先剥已知标记再判 — 未知方括号仍是机器协议, 念出来是灾难, 降级文字
+    let clean = strip_voice_markers(bubble);
+    if clean.contains('[') || clean.contains(']') {
         return Err("含标记不适合语音");
     }
-    // 30 秒上限 (voice plan §04): 超长自动降级文字
-    if crate::voice::estimate_voice_secs(bubble) > 30 {
+    if clean.chars().filter(|c| !c.is_whitespace()).count() < 2 {
+        return Err("剥离后无可念内容");
+    }
+    // 30 秒上限 (voice plan §04): 超长自动降级文字 — 按净文本估 (剥离后更准)
+    if crate::voice::estimate_voice_secs(&clean) > 30 {
         return Err("超30秒降级文字");
     }
-    Ok(())
+    Ok(clean)
 }
 
 /// A27→α″ (老板 9/10 拍板): 单条气泡发送 **不再自动重试**。
@@ -1095,7 +1159,7 @@ fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<(), &'static str> {
 /// v5.9.1: in_voice = 本轮对方来的是否语音消息 (语音回复时机闸用)。
 fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) -> Result<(), String> {
     match voice_reply_gate(text, in_voice) {
-        Ok(()) => match crate::voice_out::try_send_voice_reply(hwnd, text) {
+        Ok(clean) => match crate::voice_out::try_send_voice_reply(hwnd, &clean) {
             Ok(secs) => {
                 // 1语音=3文字: 主链路已记 1, 语音发送成功补 2 (老板 9/16 拍板口径)
                 crate::limits::note_llm_reply_weighted(3);
@@ -3576,6 +3640,56 @@ pub(crate) fn normalize_for_echo(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ══ v5.9.3 语音标记剥离 (老板 9/17 拍板: 带表情的短句要能上语音) ══
+    fn emoji_wl() -> Vec<String> {
+        ["微笑", "呲牙", "流泪"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn strip_emoji_bracket_keeps_body() {
+        assert_eq!(strip_voice_markers_with("好的[微笑]", &emoji_wl()), "好的");
+        assert_eq!(
+            strip_voice_markers_with("收到啦[呲牙]稍等[微笑]", &emoji_wl()),
+            "收到啦稍等"
+        );
+    }
+
+    #[test]
+    fn strip_send_file_protocol_lines() {
+        let src = "这是资料\n[SEND_FILE:data/media/files/价格表.pdf]\n[SEND_IMAGE:data/media/images/a.png]\n请查收";
+        assert_eq!(strip_voice_markers_with(src, &emoji_wl()), "这是资料\n请查收");
+    }
+
+    #[test]
+    fn strip_placeholder_markers() {
+        assert_eq!(
+            strip_voice_markers_with(
+                "[客户发了一条语音消息, 语音转文字没成功, 你没听清内容]",
+                &emoji_wl()
+            ),
+            ""
+        );
+        assert_eq!(strip_voice_markers_with("好的[图片消息]", &emoji_wl()), "好的");
+    }
+
+    #[test]
+    fn strip_keeps_unknown_brackets_for_gate() {
+        // 未知方括号原样保留 → 上层闸见 '[' 仍降级文字 (绝不把机器协议念给客户)
+        assert_eq!(strip_voice_markers_with("价格[待定]哦", &emoji_wl()), "价格[待定]哦");
+        // 白名单外表情名不剥 (可能不是表情, 不猜)
+        assert_eq!(strip_voice_markers_with("好的[旺柴]", &emoji_wl()), "好的[旺柴]");
+    }
+
+    #[test]
+    fn strip_empty_whitelist_disables_emoji_removal() {
+        // 探测表为空 = 表情功能整体关闭; 占位/协议标记照剥
+        assert_eq!(strip_voice_markers_with("好的[微笑]", &[]), "好的[微笑]");
+        assert_eq!(strip_voice_markers_with("好的\n[SEND_FILE:a.txt]", &[]), "好的");
+    }
 
     #[test]
     fn deadloop_single_char_not_swallowed() {

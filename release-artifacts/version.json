@@ -1,7 +1,7 @@
 {
-    "version": "5.9.2",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.2-setup.zip",
-    "sha256": "d746d5a6255d2c14c5a59f26035f8788613c1d0b2593992ffc8bcfecbfe12d60",
-    "changelog": "v5.9.2 更新：语音音色扩充到 8 种（6 女 2 男），可按店铺风格挑选；修复部分电脑上语音消息发出的声音异常问题；微信窗口过小时会明确弹窗提醒（此前只显示等待中，容易误以为软件在工作）；资料学习改为与消息额度统一计费（每学 1 份资料消耗 5 条额度），额度界面更简洁直观；多项细节优化，运行更稳定。",
+    "version": "5.9.3",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.3-setup.zip",
+    "sha256": "38d66431cdb2927087d6d86d1e5a0c13ea902e219a5065f8edfbc0c0b451cd74",
+    "changelog": "v5.9.3 更新：拟人输入组件改为安装时一次性确认（Windows 规定输入法注册需管理员确认一次，之后永不打扰；未在安装的电脑上也可随时在 设置→拟人输入引擎 里一键启用）；语音回复支持带表情的消息内容（此前这类回复一律走文字）；优化微信窗口激活逻辑，窗口不再反复弹跳；语音回复时机设置增加保存校验；多项细节优化，运行更稳定。",
     "mandatory": false
 }

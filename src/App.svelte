@@ -686,6 +686,12 @@
   let winTooSmallMsg = $state("");
   let winTooSmallActive = $state(false); // 常驻横幅: 窗口太小期间界面显示"没在工作", 消灭假活
   let winTooSmallShownAt = 0; // 前端闸: 同一症状 10 分钟只弹一次 (后端已有 5s 节流)
+  // v5.9.3 (老板 9/17 拍板, UAC 治理): 拟人输入引擎 — 运行期绝不自动弹管理员,
+  //   启用只走用户显式操作 (设置页按钮 / 安装完成说明窗)。缺引擎时发送走粘贴兜底。
+  let imeStatus = $state(null);   // {profile_ok, com_ok} ← ime_status 命令
+  let imeDlg = $state(false);     // 说明窗
+  let imeBusy = $state(false);
+  let imeNote = $state("");
   // v5.9.2 (老板 9/17 拍板): 音色扩到 8 个 = 2 男 6 女, 全部走 Qwen-Audio-3.0-TTS-Plus
   //   官方**基础音色** (无需登记, 云端直接可合成; 已逐个实测 HTTP 200)。
   //   老板原话: "如果只有1男1女声音, 那么就只需要显示2个按钮。另外, 不一定需要客服声音,
@@ -744,6 +750,23 @@
     try { voiceProfile = await invoke("voice_profile_get"); } catch { voiceProfile = null; }
     try { voiceCable = await invoke("voice_cable_available"); } catch { voiceCable = false; }
     if (voiceProfile && VOICE_PRESETS.some(p => p.id === voiceProfile.voice)) voicePreset = voiceProfile.voice;
+    loadImeStatus(); // v5.9.3: 拟人输入引擎状态 (顺带这个已有多处刷新时机走)
+  }
+  async function loadImeStatus() {
+    try { imeStatus = await invoke("ime_status"); } catch { imeStatus = null; }
+  }
+  // v5.9.3 (老板 9/17 拍板): 用户显式点「启用」才请求一次管理员 (运行期唯一 UAC 入口)
+  async function enableIme() {
+    imeBusy = true; imeNote = "";
+    try {
+      const r = await invoke("ime_enable");
+      imeNote = r === "enabled" ? "已启用拟人输入 ✓" : "此前已启用 ✓";
+      await loadImeStatus();
+      if (imeStatus?.profile_ok) setTimeout(() => { imeDlg = false; imeNote = ""; }, 1500);
+    } catch (e) {
+      // 取消 UAC / 提权被拒都不是事故: 明说继续走粘贴, 不吓人不甩锅
+      imeNote = "未完成授权, 软件继续用粘贴方式正常回复。随时可以再点「启用」重试。";
+    } finally { imeBusy = false; }
   }
   async function openVoiceDlg() {
     if (!requirePro("声音复刻")) return;
@@ -863,10 +886,17 @@
     } catch (e) { voiceNote = String(e); }
   }
   // v5.9.1 (老板 9/17 拍板): 语音回复时机 — 客户发语音时 / 所有回复
+  // v5.9.3 防呆 (老板 9/17 实测报"选了所有回复却没生效"): invoke 返回的是内存值,
+  //   必须再从盘读回核验 (voice_profile_get) 才算真保存 — 读回不符立即人话提示, 不静默。
   async function setVoiceReplyMode(m) {
     voiceNote = "";
     try {
-      voiceProfile = await invoke("voice_profile_set", { enabled: null, voice: null, voiceName: null, replyMode: m });
+      await invoke("voice_profile_set", { enabled: null, voice: null, voiceName: null, replyMode: m });
+      const back = await invoke("voice_profile_get");
+      voiceProfile = back;
+      if ((back?.reply_mode || "voice_for_voice") !== m) {
+        voiceNote = "语音回复时机没能保存成功, 请再点一次; 若反复失败, 请用「问题反馈」把日志发我们。";
+      }
     } catch (e) { voiceNote = String(e); }
   }
   // v5.9.2: label 由按钮传入 (音色 id 已是 qwen-audio-3.0-tts-plus-xxx 长串,
@@ -3945,6 +3975,20 @@
 
       <!-- v5.6.0 (老板 9/6 拍板): 快捷键卡整张删除 (老板原话"快捷键不需要"; 全局 Ctrl+Enter 早删) -->
       <!-- 9/9 老板拍板: 服务连接卡整张删除; 关于卡整张删除 -->
+      <!-- v5.9.3 (老板 9/17 拍板): 拟人输入引擎 — 状态可见 + 用户显式启用, 运行期永不自动弹 UAC -->
+      <div class="card">
+        <div class="setting-row">
+          <span>拟人输入引擎</span>
+          {#if !imeStatus}
+            <span class="hint">检测中…</span>
+          {:else if imeStatus.profile_ok}
+            <span class="hint" style="color:#16a34a;">✓ 已启用 — 回复像真人一样逐字敲出</span>
+          {:else}
+            <span class="hint" style="color:#d97706;">未启用 · 现用粘贴方式打字（微信对粘贴更敏感，建议启用）</span>
+            <button class="btn btn-secondary" onclick={() => { imeNote = ""; imeDlg = true; }}>启用</button>
+          {/if}
+        </div>
+      </div>
       <!-- A24(老板 9/3): 问题反馈 — 收集日志+截图, 发邮件给技术支持 -->
       <div class="card">
         <div class="setting-row">
@@ -4039,6 +4083,32 @@
         <div class="close-actions">
           <button class="btn btn-secondary close-btn" onclick={() => voiceEnableConfirm = false}>再想想</button>
           <button class="btn btn-primary close-btn" onclick={confirmVoiceEnable}>知道了，开启</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v5.9.3 (老板 9/17 拍板): 拟人输入引擎说明窗 — 把"为什么要管理员"讲透再动手,
+       客户不再被突如其来的 UAC 吓到; 不同意就用粘贴, 这里随时可补 -->
+  {#if imeDlg}
+    <div class="close-overlay" onclick={() => { if (!imeBusy) imeDlg = false; }}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()}>
+        <div class="close-title">启用拟人输入引擎</div>
+        <div class="close-text" style="text-align:left;">
+          微客AI 用 <b>Windows 输入法同款系统通道</b>逐字敲出回复，和真人打字一模一样 —
+          这是让微信把软件当成真人的<b>必要条件</b>，回复最稳、最自然。<br /><br />
+          按 Windows 安全规定，任何输入法装进系统（包括微软自家的）都需要管理员确认<b>一次</b>。
+          点「立即启用」后系统会弹一个确认框，请选「允许」：我们只向系统登记几项固定的输入法配置，
+          <b>不执行任何额外程序、不读取您的任何资料、不联网</b>。确认一次，永久生效，之后不再打扰。<br /><br />
+          若选「暂用粘贴方式」，软件照常工作，但打字改用系统「粘贴」— 微信对粘贴类自动化更敏感，
+          存在被判定为机器操作而限制功能的风险。随时可回到这里补装。<br /><br />
+          {#if imeNote}<span class="hint">{imeNote}</span>{/if}
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-secondary close-btn" disabled={imeBusy} onclick={() => imeDlg = false}>暂用粘贴方式</button>
+          <button class="btn btn-primary close-btn" disabled={imeBusy} onclick={enableIme}>
+            {imeBusy ? "等待系统确认…" : "立即启用（推荐）"}
+          </button>
         </div>
       </div>
     </div>

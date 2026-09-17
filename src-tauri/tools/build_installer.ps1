@@ -62,11 +62,12 @@ if (-not (Test-Path $ExeFile)) {
 }
 
 # v5.9.2 (老板 9/17 "修复"): 陈旧产物硬闸 —— 9/17 事故里 NSIS 打的是旧 exe, 汇报却按新代码说,
-#   属于假交付。这里把"exe 必须比所有 Rust 源码/前端产物/NSI 新"钉死, 让这类事故结构性不可能:
+#   属于假交付。这里把"exe 必须比所有 Rust 源码/前端产物新"钉死, 让这类事故结构性不可能:
 #   只要改了代码没重新构建, 出包这一步直接抛错, 而不是静默打出一个旧包。
+#   (v5.9.3 修正: installer.nsi 不列入 —— 它是 setup.exe 的直接源, 每次 makensis 现编译;
+#    与 Rust exe 无关, 列入会导致只改 .nsi 也被闸死在"exe 未更新"上)
 $srcFiles = @(Get-ChildItem (Join-Path $SrcTauri 'src') -Filter '*.rs' -Recurse -ErrorAction SilentlyContinue) +
             @(Get-ChildItem (Join-Path $ProjectRoot 'src') -Filter '*.svelte' -Recurse -ErrorAction SilentlyContinue) +
-            @(Get-Item $NsiPath -ErrorAction SilentlyContinue) +
             @(Get-ChildItem (Join-Path $ProjectRoot 'dist') -Recurse -File -ErrorAction SilentlyContinue)
 $exeTime = (Get-Item $ExeFile).LastWriteTime
 $stale = $srcFiles | Where-Object { $_ -and $_.LastWriteTime -gt $exeTime } |
