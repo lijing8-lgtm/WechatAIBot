@@ -40,6 +40,10 @@
 ### 2. VB-CABLE 一键安装取证 (旗舰功能, 本机唯一没验的一环)
 - 零风险三层取证 (昨晚已完成): 驱动 CAT 签名 **Valid** (Microsoft WHQL) / INF 类 GUID 与代码闸门
   完全一致 / 仓库 INF 与已装 INF 字节一致 / 本机真 VB-Cable (ROOT\MEDIA\0000) 状态 OK。
+- **来源实证闭环** (今夜补): 从 vb-audio.com 官方下载 Pack45 原包
+  (D:\build_tmp\VBCABLE_Driver_Pack45.zip, SHA b950e39f…), 解包对 SHA ——
+  我们随包的 INF/SYS/CAT 与官方**逐字节一致** (61c857be/f0134460/0a921eba)。
+  官方原包已留档 = 以后任何真机做"卸载→装回"端到端验证都有兜底。
 - 自检脚本踩坑修复: 第一次提权跑, 测试 exe 启动即 `0xc0000139` (缺 v6 manifest) ——
   正是 run-tests.ps1 头注释里那个铁律, 自检脚本漏设 `WEIKEAI_TEST_MANIFEST=1`, 已补。
 - devnode 生命周期测试 (假 INF 造节点→拆回) **已跑通, exit=0**:
