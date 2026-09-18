@@ -35,8 +35,7 @@ use image::{RgbImage, imageops::crop_imm};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetForegroundWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
-    ShowWindow, SW_RESTORE,
+    FindWindowW, GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible,
 };
 // GetDpiForSystem 在 windows 0.58 是 gated feature "Win32_UI_HiDpi"
 // 通过 GetDC + GetDeviceCaps(LOGPIXELSX) 拿 DPI 不需要这个 feature, 兼容 0.58
@@ -788,89 +787,59 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
         None => {
             // v5.38.8 (老板 9/10 拍板 A): 全扫也找不到 → 明说怎么办, 别让老板猜
             //   (老板铁律: 失败原因必须在软件前台看得见)
-            // v5.9.9 (老板 9/18 拍板①): 先试托盘自动还原 — 微信被点 × 关进托盘时任务栏无图标,
-            //   人不在电脑前 (is_human_recent 闸) 就自动把主窗弹出来再重走一次全扫;
-            //   人在电脑前保持跳过, 不抢老板屏幕。
-            match try_restore_wechat_from_tray(hwnd) {
-                Ok(true) => {
-                    runtime_log::warn(
-                        "[taskbar] 门卫: 微信被关到托盘且无人操作 → 已自动还原窗口, 重走任务栏全扫",
-                    );
-                }
-                Ok(false) => {
-                    let msg = "任务栏找不到微信图标 (微信可能被最小化到托盘了): 请把微信还原成窗口后重试"
-                        .to_string();
-                    runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
-                    return Err(msg);
-                }
-                Err(e) => {
-                    let msg = format!("微信窗口自动还原失败 ({}): 请把微信还原成窗口后重试", e);
-                    runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
-                    return Err(msg);
-                }
-            }
-            // 还原成功 → 只重扫一次 (不递归, 仍找不到就明说)
-            match find_wechat_taskbar_icon()? {
-                Some((x, y, score)) => {
-                    // α″: 同上方全扫路径 — 点击走豁免原语, 受 v5.9.3 toggle 保护
-                    click_taskbar_guarded(hwnd, x, y).map_err(|e| format!("click 失败: {}", e))?;
-                    // 全扫成功 → 写入缓存 (下次直接命中)
-                    if let Ok(mut c) = ICON_CACHE.lock() {
-                        *c = Some((x, y));
-                    }
-                    runtime_log::info(&format!(
-                        "[taskbar] 门卫: 还原后已点击任务栏图标 ({}, {}) score={:.4}, 开始验证前台",
-                        x, y, score
-                    ));
-                }
-                None => {
-                    let msg = "微信窗口已自动还原, 但任务栏仍找不到微信图标: 请手动打开微信窗口后重试"
-                        .to_string();
-                    runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
-                    return Err(msg);
-                }
-            }
+            // v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口):
+            //   9/18 曾经试过"人不在电脑前就 SW_RESTORE 把微信弹出任务栏再自动重扫"
+            //   (v5.9.9 方案①), 老板实机否决, 理由三条:
+            //     ① 逆用户意图 —— 用户点 × 就是明确表示"我不想它在任务栏", 弹出来是跟他对着干;
+            //     ② 闸门测不准 —— is_human_recent 靠键鼠空闲判定, "看着屏幕不动 5 秒"就被
+            //        判成无人; 9/18 11:04:09 真机误触发正是如此 (当时前台是 ZCode, 老板在打字);
+            //     ③ 只有"任务栏可见"这一种窗口形态才谈得上自动回复, 非用户操作的窗口状态改变
+            //        对风控是没必要的额外特征 —— 收益 (省用户一次点击) 远小于风险。
+            //   改为: **不碰微信窗口**, 只把"你该动手了"用最强方式说到用户脸上
+            //   (界面红色主横幅 + 电脑通知双通道), 用户自己把微信还原/点开即可。
+            let msg = "微信被收进托盘了, AI 找不到微信窗口: 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复"
+                .to_string();
+            runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
+            notify_wechat_tray_needed();
+            return Err(msg);
         }
     }
     verify_ready(hwnd, FOREGROUND_VERIFY_MS)
 }
 
-/// v5.9.9 纯函数 (可单测): 托盘自动还原判定 — 老板 9/18 拍板①
-///   只有"窗口不可见 且 人不在电脑前"才允许自动弹窗; 其余一律不动 (人在电脑前绝不抢屏幕)
-fn tray_should_auto_restore(window_visible: bool, human_active: bool) -> bool {
-    !window_visible && !human_active
+/// v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口, 改为强提醒):
+///   微信被收进托盘时, 后端**不动微信窗口**, 只做两件事把"该你动手了"说到用户脸上:
+///     ① 系统通知 (Windows 右下角 toast) —— 用户不在软件界面前也能看见;
+///     ② 前端事件 wechat-tray-needed —— 界面弹红色主横幅 (最显眼的位置)。
+///   只推一次 (同一次托盘态不重复轰炸), 用户把微信点开后自然恢复。
+///   拿 AppHandle 的方式与 reply_pipeline::notify_boss_needed 完全一致 (APP_HANDLE 全局)。
+fn notify_wechat_tray_needed() {
+    if TRAY_NOTICE_SENT.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return; // 本次托盘态已提醒过, 不重复轰炸 (用户点开微信后由 clear 复位)
+    }
+    use tauri_plugin_notification::NotificationExt;
+    if let Some(app) = crate::APP_HANDLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        let _ = app
+            .notification()
+            .builder()
+            .title("微客AI · 找不到微信窗口")
+            .body("微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复")
+            .show();
+        use tauri::Emitter;
+        let _ = app.emit("wechat-tray-needed", ());
+    }
 }
 
-/// v5.9.9 (老板 9/18 拍板①): 微信被关进托盘后的自动还原。
-///   返回 Ok(true)=已还原 (调用方重走全扫) / Ok(false)=人在电脑前, 保持原跳过 /
-///   Err=不是托盘问题 (找不到主窗/窗口本就可见/还原后仍不可见)。
-///   纯窗口还原 (SW_RESTORE), 非键鼠注入, 不碰前台闸; 门卫传入的句柄失效时 EnumWindows 重扫兜底。
-fn try_restore_wechat_from_tray(hwnd: HWND) -> Result<bool, String> {
-    let human_active = crate::watcher::human_recently_active();
-    let target = if unsafe { IsWindow(hwnd) }.as_bool() {
-        hwnd
-    } else {
-        crate::watcher::find_wechat_main_window()
-            .ok_or_else(|| "找不到微信主窗口".to_string())?
-    };
-    let visible = unsafe { IsWindowVisible(target) }.as_bool();
-    if visible {
-        // 窗口可见却找不到任务栏图标 (遮挡/多屏等) → 不是托盘问题, 不弹窗, 交给上层明说
-        return Err("微信窗口可见但任务栏找不到图标".to_string());
-    }
-    if !tray_should_auto_restore(visible, human_active) {
-        return Ok(false);
-    }
-    unsafe {
-        let _ = ShowWindow(target, SW_RESTORE);
-    }
-    // 等窗口真正显示 + 任务栏按钮回归 (按钮出来了全扫才有得点)
-    std::thread::sleep(Duration::from_millis(1200));
-    if unsafe { IsWindowVisible(target) }.as_bool() {
-        Ok(true)
-    } else {
-        Err("还原微信窗口后仍不可见".to_string())
-    }
+/// 托盘提醒去重位 (v5.9.10): 同一次托盘态只提醒一次; 微信恢复可见时复位。
+static TRAY_NOTICE_SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// v5.9.10: 微信窗口恢复可见时调用 —— 允许下次托盘态再提醒一次。
+pub fn clear_tray_notice_flag() {
+    TRAY_NOTICE_SENT.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// P6 helper: 点一下 + 验证前台, 成功返回 true
@@ -916,9 +885,13 @@ fn x_ylabel(x: i32, y: i32) -> String {
 
 fn is_wechat_ready(hwnd: HWND) -> bool {
     unsafe {
-        IsWindowVisible(hwnd).as_bool()
-            && !IsIconic(hwnd).as_bool()
-            && GetForegroundWindow() == hwnd
+        let visible = IsWindowVisible(hwnd).as_bool();
+        // v5.9.10: 窗口重新可见 = 用户已把微信点开, 托盘态结束 → 复位提醒去重位,
+        //   下次再收进托盘时能再提醒一次 (否则第二次起就静默了)。
+        if visible {
+            clear_tray_notice_flag();
+        }
+        visible && !IsIconic(hwnd).as_bool() && GetForegroundWindow() == hwnd
     }
 }
 
@@ -1311,18 +1284,6 @@ mod tests {
         let p = tpl_path("wechat_taskbar.png");
         assert!(p.to_string_lossy().contains("templates"));
         assert!(p.to_string_lossy().contains("wechat_taskbar.png"));
-    }
-
-    #[test]
-    fn test_tray_should_auto_restore() {
-        // v5.9.9 老板 9/18 拍板①: 只有"窗口不可见 + 人不在电脑前"才自动还原
-        assert!(tray_should_auto_restore(false, false), "托盘+无人 → 自动还原");
-        assert!(
-            !tray_should_auto_restore(false, true),
-            "托盘+人在电脑前 → 保持跳过, 不抢屏幕"
-        );
-        assert!(!tray_should_auto_restore(true, false), "窗口可见 → 不动");
-        assert!(!tray_should_auto_restore(true, true), "可见+人在 → 不动");
     }
 
     #[test]

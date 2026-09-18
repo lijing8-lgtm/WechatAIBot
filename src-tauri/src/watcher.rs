@@ -3128,12 +3128,6 @@ fn is_human_recent(idle_ms: u32, since_self_ms: u32) -> bool {
     idle_ms < HUMAN_ACTIVE_WINDOW_MS && since_self_ms > idle_ms.saturating_add(300)
 }
 
-/// v5.9.9: "人在电脑前"闸的模块外单点入口 — taskbar_actuator 托盘自动还原用
-///   (语义与 watcher 内部三处调用完全一致, 不另立判据)
-pub fn human_recently_active() -> bool {
-    is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms())
-}
-
 /// v5.8.20 (老板 9/15 拍板"信息来了以后 100% 必须马上反应, 可以抢鼠标"):
 ///   有界等待"老板停手" —— **只**用在发送步骤6 的回车带 (见 send_reply_to_wechat)。
 ///   v5.38.5 的轮首让路闸 (hold_for_human_activity) 已按老板拍板整体删除: 它会在阶段1

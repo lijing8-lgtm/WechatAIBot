@@ -1181,12 +1181,84 @@ use crate::kb_context_builder::KbContext;
 /// 单条 RAG 历史格式化（对齐 alpha9 PromptBuilder L72-77）
 /// A3(老板 9/3 拍板 A+B): 删 "[来源:manual]" 标签 (机器味元信息, 客户视角无意义)
 fn format_rag_item(idx: usize, item: &HistoryItem) -> String {
+    // v5.9.10 (老板 9/18 "AI 回复每一句都加一个表情"): RAG 历史示例是表情泛滥的**主要放大器**。
+    //   真机数据: 400 条历史里 191 条回复带方括号表情 (46%), 且几乎全是 [咖啡]
+    //   (老板本人在微信里的口头习惯) —— 每次给 LLM 的 3 条"教材"里常有 1~2 条带表情,
+    //   LLM 照着学 → 条条带 [咖啡] (实测 117/400 = 29% 是"客户没带表情 AI 主动加")。
+    //   提示词已经写了"默认不用/每 5~10 条最多 1 次"(9/15 专门改过措辞) 仍然压不住,
+    //   因为**教材比指令更有说服力**。
+    //   修: 喂给 LLM 的示例先把表情标记剥掉 (教材干净了, 没有坏榜样可学)。
+    //   只剥"教材", 不动 history 存储原文 (老板自己在微信里的习惯不该被我们改写)。
     format!(
         "{}. 对方: {}\n   你当时回: {}\n",
         idx,
-        item.user_msg,
-        item.bot_reply
+        strip_emoji_for_example(&item.user_msg),
+        strip_emoji_for_example(&item.bot_reply)
     )
+}
+
+/// v5.9.10: 剥掉示例文本里的表情标记, 只用于喂 LLM 的教材。
+///   **判据 = 表情白名单精确匹配**, 不用长度猜 (第一版按"方括号内 ≤8 字"猜,
+///   被自己的单测抓住把正文 `[规格书.pdf]` 也剥了 —— 猜长度必然误伤)。
+///   覆盖两种历史形态:
+///     ① `[咖啡]` —— 老板在微信里自己打的 / 落盘原话的形态 (真机数据全是这种)
+///     ② `[表情:咖啡]` —— 模型侧标记 (发送前已被 translate_with 转成 /咖啡)
+///   刻意**不**剥 `/咖啡`: 那是合法的官方表情指令, 也可能是正文里的正常斜杠内容。
+///   行内标记剥掉后按行收敛空白 (与 translate_with 同款约定), 避免留 " 好的" 这类残渣。
+fn strip_emoji_for_example(text: &str) -> String {
+    let out = strip_emoji_with(text, &crate::emoji_codes::load_whitelist());
+    out.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 纯函数版 (白名单作参数, 可单测): `[名字]` / `[表情:名字]` 且名字在白名单内 → 剥除。
+fn strip_emoji_with(text: &str, whitelist: &[String]) -> String {
+    let is_emoji_name = |n: &str| {
+        let n = n.trim();
+        !n.is_empty() && whitelist.iter().any(|w| w == n)
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '[' {
+            out.push(c);
+            continue;
+        }
+        // 收集到 ']' 为止 (遇换行/超 12 字 = 不是标记 → 原样吐回, 绝不吞正文)
+        let mut inner = String::new();
+        let mut closed = false; // 是否真的读到了闭括号并消费掉
+        while let Some(&nc) = chars.peek() {
+            if nc == ']' {
+                chars.next();
+                closed = true;
+                break;
+            }
+            if nc == '\n' || inner.chars().count() >= 12 {
+                break;
+            }
+            inner.push(nc);
+            chars.next();
+        }
+        // 支持 `[表情:名字]` 形态 (取冒号后的名字)
+        let name = inner
+            .strip_prefix("表情:")
+            .or_else(|| inner.strip_prefix("表情："))
+            .unwrap_or(&inner);
+        if closed && is_emoji_name(name) {
+            continue; // 白名单内的表情标记 → 剥掉
+        }
+        // 不是表情标记 → **逐字原样吐回**。⚠ 闭括号已被上面消费掉, 必须补回来,
+        //   否则正文 `[规格书.pdf]` 会被吃成 `[规格书.pdf` (本测抓到的真 bug)。
+        out.push('[');
+        out.push_str(&inner);
+        if closed {
+            out.push(']');
+        }
+    }
+    out
 }
 
 /// Phase 2 新版 prompt 构建（对齐 alpha9 PromptBuilder.BuildAsync L48-81）
@@ -1211,6 +1283,7 @@ pub fn build_prompt_v2(
     profile: Option<(&str, &str)>,  // v3.1: (ai_profile, user_profile) — 任一非空才注入
     metadata: Option<&ChatMetadata>, // P13-D: 今日/总交互次数 + 上次回复时间
     ledger: &[crate::profile::LedgerEntry], // 9/13: 客户事项台账 (寒暄轮传空 — 寒暄不推销)
+    chat_title: &str, // v5.9.10: 按对话决定表情块是否注入 (老板拍板 A)
 ) -> (String, String) {
     // ── system: 人设 + (可选) 客户长期画像 — 会话内稳定段 ──
     let mut sys = String::from(persona);
@@ -1260,7 +1333,11 @@ pub fn build_prompt_v2(
     // 官方表情文字指令 (老板 9/11 拍板): 白名单=真机探测表 (data/emoji_whitelist.json),
     //   空 → 不注入 (功能整体关闭)。放 system 恒定段 — 探测表只随探测更新, 不逐轮变,
     //   不破坏 A30 "system 会话内恒定" 的前缀缓存不变量。
-    let emoji_block = crate::emoji_codes::emoji_prompt_block();
+    // v5.9.10 (老板 9/18 拍板 A "用提示词管控概率"): 加**按对话**的概率闸 ——
+    //   这段对话不在开放组时, 整个表情块一个字都不注入 (老板原话"压根不提表情这回事"),
+    //   避免 LLM 看到"默认不用"反而惦记着用 (否定词对模型是弱约束)。
+    //   同一段对话内恒定 → 不破坏 A30 前缀缓存 (chat_title 不变则判定结果不变)。
+    let emoji_block = crate::emoji_codes::emoji_prompt_block_for_chat(chat_title);
     if !emoji_block.is_empty() {
         sys.push_str(&emoji_block);
     }
@@ -1453,11 +1530,11 @@ mod phase2_tests {
         //   本测试钉死两条: ①命中时间词 → 时间块在 user 段 (绝不在 system, 保 A30 前缀缓存);
         //   ②不命中 → 一个字都不加 (省 token)。
         let kb_ctx = KbContext::empty();
-        let (sys, user) = build_prompt_v2("你是小助手", "现在几点了", &kb_ctx, &[], None, None, &[]);
+        let (sys, user) = build_prompt_v2("你是小助手", "现在几点了", &kb_ctx, &[], None, None, &[], "测试会话");
         assert!(user.contains("现在的时间"), "命中时间词时 user 段必须有时间块: {}", user);
         assert!(!sys.contains("现在的时间"), "system 段绝不允许出现逐轮变的时间块 (毁前缀缓存)");
 
-        let (_, user2) = build_prompt_v2("你是小助手", "这个多少钱", &kb_ctx, &[], None, None, &[]);
+        let (_, user2) = build_prompt_v2("你是小助手", "这个多少钱", &kb_ctx, &[], None, None, &[], "测试会话");
         assert!(!user2.contains("现在的时间"), "没聊时间就一个字都不加: {}", user2);
     }
 
@@ -1466,7 +1543,7 @@ mod phase2_tests {
         // A3(老板 9/3): 断言按新格式 —— 无 "用户:" 前缀、无末尾 "回复:" 脚手架
         // 9/13 记事规则恒进 system (寒暄轮也要记账) → system 以 persona 开头 + 恒定规则尾
         let kb_ctx = KbContext::empty();
-        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None, &[]);
+        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None, &[], "测试会话");
         assert!(sys.starts_with("你是小助手"));
         assert!(sys.contains("记事规则"), "记事规则必须恒在 (寒暄轮办结确认高发)");
         assert!(!sys.contains("客户事项台账"), "空台账不注入台账块");
@@ -1482,7 +1559,7 @@ mod phase2_tests {
         let mut kb_ctx = KbContext::empty();
         kb_ctx.mode = KbMode::InPrompt;
         kb_ctx.prompt_block = Some("知识库参考:\n1. Q: 价格\n   参考回答: 99元".to_string());
-        let (sys, user) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[], None, None, &[]);
+        let (sys, user) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[], None, None, &[], "测试会话");
         assert!(!sys.contains("知识库参考"), "A30: KB 块不得再进 system");
         assert!(user.contains("知识库参考"));
         assert!(user.contains("99元"));
@@ -1498,12 +1575,75 @@ mod phase2_tests {
             source: "manual".to_string(),
             created_at: "2026-08-25T00:00:00Z".to_string(),
         }];
-        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag, None, None, &[]);
+        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag, None, None, &[], "测试会话");
         assert!(user.contains("你之前处理过类似对话"));
         assert!(user.contains("发货时间"));
         assert!(user.contains("3天内"));
         // A3(老板 9/3): [来源:manual] 机器味标签已删, 反向断言防回归
         assert!(!user.contains("来源:"));
+    }
+
+    #[test]
+    fn test_rag_examples_strip_emoji_marks() {
+        // v5.9.10 (老板 9/18 "AI 回复每一句都加一个表情"): RAG 示例是表情泛滥的主要放大器。
+        //   真机数据 400 条历史里 191 条回复带 [咖啡] 之类的方括号标记 (46%), 3 条教材常有 1~2 条带,
+        //   LLM 照着学 → 条条带表情。修法: 教材洗白 (只剥标记, 不动 history 存储原文)。
+        //   ⚠ 这里直接测纯函数 (显式白名单), 不依赖运行环境有没有落盘 emoji_whitelist.json ——
+        //     否则测试结果会随安装位的文件状态漂移 (CI/干净仓库上是空表 → 断言必挂)。
+        let wl: Vec<String> = ["咖啡", "微笑"].iter().map(|s| s.to_string()).collect();
+        let cleaned = strip_emoji_with("行 有啥问题随时喊我 [咖啡]", &wl);
+        assert!(cleaned.contains("行 有啥问题随时喊我"), "正文必须保留");
+        assert!(!cleaned.contains("[咖啡]"), "教材里不得留表情标记: {}", cleaned);
+        let cleaned_user = strip_emoji_with("行 可以测了 [咖啡]", &wl);
+        assert!(cleaned_user.contains("行 可以测了"));
+        assert!(!cleaned_user.contains("[咖啡]"));
+    }
+
+    #[test]
+    fn test_rag_prompt_block_has_no_emoji_marks() {
+        // 端到端形态: 走 build_prompt_v2, 确认教材块里不出现表情标记。
+        //   用白名单内的表情 (微笑) 造数据; 若运行环境白名单为空, 本测退化为"不剥但也不报错",
+        //   故断言改为"若白名单有效则必须剥净", 避免依赖环境。
+        let kb_ctx = KbContext::empty();
+        let rag = vec![HistoryItem {
+            id: 1,
+            user_msg: "行 可以测了 [微笑]".to_string(),
+            bot_reply: "行 有啥问题随时喊我 [微笑]".to_string(),
+            source: "auto".to_string(),
+            created_at: "2026-09-18T00:00:00Z".to_string(),
+        }];
+        let (_, user) = build_prompt_v2("你是小助手", "可以测了吗", &kb_ctx, &rag, None, None, &[], "测试会话");
+        assert!(user.contains("你之前处理过类似对话"), "RAG 块本身仍要在");
+        assert!(user.contains("行 可以测了"), "正文必须保留");
+        if crate::emoji_codes::load_whitelist().iter().any(|w| w == "微笑") {
+            assert!(
+                !user.contains("[微笑]"),
+                "白名单有效时教材必须洗白 (否则 LLM 照学 → 条条带): {}",
+                user
+            );
+        }
+    }
+
+    #[test]
+    fn test_strip_emoji_for_example_keeps_real_brackets() {
+        // 判据 = 表情白名单精确匹配。第一版按"方括号内 ≤8 字"猜长度, 被本测抓住
+        //   把正文 `[规格书.pdf]` 也剥了 —— 猜长度必然误伤, 必须查白名单。
+        let wl: Vec<String> = ["微笑", "咖啡", "呲牙"].iter().map(|s| s.to_string()).collect();
+        // 白名单内 → 剥
+        assert_eq!(strip_emoji_with("好的 [微笑]", &wl), "好的 ");
+        assert_eq!(strip_emoji_with("行 [咖啡] 记住了", &wl), "行  记住了");
+        // 模型侧标记形态也剥
+        assert_eq!(strip_emoji_with("行 [表情:咖啡]", &wl), "行 ");
+        // 白名单外 → 原样保留 (正文方括号内容不得误伤)
+        assert_eq!(
+            strip_emoji_with("这个 [规格书.pdf] 发你", &wl),
+            "这个 [规格书.pdf] 发你",
+            "表外方括号属正文, 绝不能剥"
+        );
+        assert_eq!(strip_emoji_with("备注 [重要] 别忘", &wl), "备注 [重要] 别忘");
+        // 未闭合的 [ 原样保留 (不能吞正文)
+        assert_eq!(strip_emoji_with("价格是 [待定", &wl), "价格是 [待定");
+        assert_eq!(strip_emoji_with("纯文字没有表情", &wl), "纯文字没有表情");
     }
 
     #[test]
@@ -1518,6 +1658,7 @@ mod phase2_tests {
             Some(("客户关注产品外观", "已下单未付款")),
             None,
             &[],
+            "测试会话",
         );
         assert!(sys.contains("客户长期画像"));
         assert!(sys.contains("AI 总结: 客户关注产品外观"));
@@ -1543,6 +1684,7 @@ mod phase2_tests {
             Some(("熟客，关注架子安装等实操问题，喜欢表情包互动。", "")),
             None,
             &ledger,
+            "测试会话",
         );
         assert!(!sys.contains("架子"), "画像中已办结话题必须剥除");
         assert!(sys.contains("表情包"), "无关画像内容保留");
@@ -1558,7 +1700,7 @@ mod phase2_tests {
             total_count: 12,
             last_reply_at: "2026-08-30T10:00:00Z".to_string(),
         };
-        let (sys, user) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, Some(&m), &[]);
+        let (sys, user) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, Some(&m), &[], "测试会话");
         assert!(!sys.contains("这个客户的近况"), "A30: 近况块不得再进 system");
         // A3(老板 9/3): 遥测数字行改拟人提示; today_count=3 → 别重复开场白; total=12 → 熟客
         assert!(user.contains("这个客户的近况"));
@@ -1605,7 +1747,7 @@ mod phase2_tests {
                 cooldown_until: 0,
             },
         ];
-        let (sys, _) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, None, &ledger);
+        let (sys, _) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, None, &ledger, "测试会话");
         assert!(sys.contains("换纱窗"), "进行中事项应注入 (可自然跟进)");
         assert!(!sys.contains("架子安装"), "已办结事项必须从提示词整个移除");
         assert!(!sys.contains("约师傅"), "冷却中事项同样移除 (先放下 = 不让它知道)");

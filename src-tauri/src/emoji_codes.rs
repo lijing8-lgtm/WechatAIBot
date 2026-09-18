@@ -58,6 +58,23 @@ pub fn emoji_prompt_block() -> String {
     emoji_prompt_block_with(&wl)
 }
 
+/// v5.9.10 (老板 9/18 拍板 A "用提示词管控概率"): 这一段对话是否开放表情。
+///   为什么按**对话**而不是按**每条消息**掷骰子: 同一段对话里时有时无, 客户视角像换了个人;
+///   锚在会话上则"要么这段一直可用、要么这段完全不提", 行为一致。
+///   为什么是确定性哈希而不是随机数: 重启/重跑同一段对话结果稳定, 可复现可排查;
+///   随机数会让"这条为什么带表情"永远说不清。
+///   实测背景: 提示词已写"默认不用/每 5~10 条最多 1 次"(9/15 改过) 仍条条带 [咖啡] —— 
+///   因为 RAG 教材里 46% 带表情 (见 ai::strip_emoji_for_example), 教材压过指令。
+///   现在教材已洗白, 这层再按 ~30% 的对话给出"可用表情"指令, 期望整体降到偶尔出现。
+pub fn emoji_allowed_for_chat(chat_title: &str) -> bool {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    chat_title.trim().hash(&mut h);
+    // 每 10 段对话里约 3 段开放 (老板拍板 A: 小部分对话才发)
+    h.finish() % 10 < 3
+}
+
+/// 不带概率闸的版本 (保留给单测/无 chat 上下文场景)
 pub fn emoji_prompt_block_with(names: &[String]) -> String {
     if names.is_empty() {
         return String::new();
@@ -73,6 +90,21 @@ pub fn emoji_prompt_block_with(names: &[String]) -> String {
          硬规则: 每条回复最多 1 个; 报价、谈事、投诉、售后、回答问题等正经内容一律不带; 对方这条消息没带表情时你也不要带; 名单外的名字绝对不要写 (发出去会变成文字很尴尬)。",
         names.join("、")
     )
+}
+
+/// v5.9.10 (老板 9/18 拍板 A): 按对话决定是否注入表情块 —— 这一段对话不开放时**一个字都不提**,
+///   连"可用表情"这个标题都不出现 (老板原话: "压根不提表情这回事"),
+///   避免 LLM 看到"默认不用"反而惦记着用 (指令里的否定词对模型是弱约束)。
+pub fn emoji_prompt_block_for_chat(chat_title: &str) -> String {
+    let wl = load_whitelist();
+    emoji_prompt_block_for_chat_with(&wl, chat_title)
+}
+
+pub fn emoji_prompt_block_for_chat_with(names: &[String], chat_title: &str) -> String {
+    if names.is_empty() || !emoji_allowed_for_chat(chat_title) {
+        return String::new();
+    }
+    emoji_prompt_block_with(names)
 }
 
 /// 标记翻译 (纯函数, 白名单作参数以便单测): [表情:名字] → /名字
@@ -308,5 +340,51 @@ mod tests {
         assert!(!b.contains("3~5"), "旧鼓励频率措辞必须移除");
         assert!(b.contains("连续两条回复都带表情是不允许") || b.contains("绝不允许连续两条"), "必须禁连发");
         assert!(b.contains("对方这条消息没带表情时你也不要带"), "镜像规则: 对方不带我们也不带");
+    }
+
+    #[test]
+    fn chat_gate_is_deterministic_and_bounded() {
+        // v5.9.10 (老板 9/18 拍板 A "用提示词管控概率"): 按对话决定是否注入表情块。
+        //   ① 确定性: 同一个 chat 反复问结果必须一致 (重启/重跑可复现, 否则"为什么这条带表情"说不清);
+        //   ② 比例有界: 开放比例应落在 ~30% 附近, 不能全开也不能全关。
+        let wl = vec!["微笑".to_string(), "咖啡".to_string()];
+        // 确定性
+        for c in ["李攀", "李女士", "张三", "客户A"] {
+            let a = emoji_allowed_for_chat(c);
+            for _ in 0..5 {
+                assert_eq!(a, emoji_allowed_for_chat(c), "同一 chat 判定必须稳定: {}", c);
+            }
+        }
+        // 比例 (1000 个采样, 期望 ~30%, 给宽松容差防哈希偏斜误伤)
+        let names: Vec<String> = (0..1000).map(|i| format!("客户{}", i)).collect();
+        let open = names.iter().filter(|n| emoji_allowed_for_chat(n)).count();
+        assert!(
+            (150..=450).contains(&open),
+            "开放比例应在 15%~45% 之间 (期望 ~30%), 实测 {}%",
+            open / 10
+        );
+        // 关闭组一个字都不注入 (老板原话: 压根不提表情这回事)
+        let closed: Vec<&String> = names
+            .iter()
+            .filter(|n| !emoji_allowed_for_chat(n))
+            .take(1)
+            .collect();
+        assert_eq!(
+            emoji_prompt_block_for_chat_with(&wl, closed[0]),
+            "",
+            "关闭组必须完全空串 (连标题都不能出现)"
+        );
+        // 开放组正常给出教学块
+        let opened = names.iter().find(|n| emoji_allowed_for_chat(n)).unwrap();
+        assert!(
+            emoji_prompt_block_for_chat_with(&wl, opened).contains("[表情:名字]"),
+            "开放组必须给出表情教学块"
+        );
+    }
+
+    #[test]
+    fn chat_gate_whitelist_empty_still_off() {
+        // 白名单为空 = 功能整体关闭, 与概率闸无关 (仍不得注入)
+        assert_eq!(emoji_prompt_block_for_chat_with(&[], "李攀"), "");
     }
 }

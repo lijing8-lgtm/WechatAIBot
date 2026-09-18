@@ -665,6 +665,8 @@ impl ReplyPipeline {
             // 客户事项台账 (9/13 拟人记账): 跟画像一起寒暄轮跳过 (寒暄不推销);
             //   记事规则在 build_prompt_v2 内恒进 system, 不受此分支影响
             if smalltalk { &empty_ledger } else { &profile.ledger },
+            // v5.9.10 (老板 9/18 拍板 A): 表情块按对话决定是否注入 (同一对话内恒定)
+            &chat_title,
         );
         // v5.34 (老板 9/1 11:09+ 拍 C): 检测 user_text 是时间戳/数字 (OCR 误识别聊天最新行)
         //   旧版: user_text='11:03' → LLM 看不到任何上下文 → 永远套开场白 "您好, 有什么可以帮您?"

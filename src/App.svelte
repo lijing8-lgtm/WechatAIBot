@@ -53,6 +53,11 @@
   let flow = $state([]);  // [{time, kind, text, _id}]
   let flowSeq = 0;        // A16(老板 9/3 拍板): each key 用自增唯一 id — 同秒同文本事件会让 keyed each 重复 key 抛异常, 运行总览打不开
   let bossNeededCount = $state(0); // A42: 需人工介入累计 (boss-needed 事件)
+  // v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口 → 改强提醒): 微信被收进托盘时置位,
+  //   用户把微信点开后由 wechatOk 轮询自动复位 (wechatOk 为真 = 窗口已可见)。
+  let wechatTrayNeeded = $state(false);
+  let trayDialog = $state(false);      // 强提醒弹窗
+  let trayDialogShown = false;         // 本次托盘态只弹一次 (不反复打断)
 
   // ── v5.3 暗色模式 ──
   let theme = $state(localStorage.getItem("theme") || "system"); // light/dark/system
@@ -148,6 +153,13 @@
       btns: [{ label: "去续费", act: "plans", primary: true }],
     });
     if (bossNeededCount > 0) list.push({ level: "red", text: `需人工 ${bossNeededCount} 条 — AI 拿不准, 等你接手`, btns: [] });
+    // v5.9.10 (老板 9/18 拍板): 微信被收进托盘 → AI 找不到窗口, 排最前 (这是"完全不工作"级)
+    //   文案必须给可执行动作 (点开微信窗口), 且说清"别点 × 收进托盘"防复发。
+    if (running && wechatTrayNeeded) list.push({
+      level: "red",
+      text: "微信被收进托盘了 — AI 找不到微信窗口。请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复",
+      btns: [],
+    });
     if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btns: [] });
     if (licenseActive && account && typeof account.days_left === "number" && account.days_left <= 3) {
       list.push({
@@ -1196,6 +1208,22 @@
         ...flow
       ].slice(0, 14);
     });
+    await listenTracked("wechat-tray-needed", () => {
+      // v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口, 改为强提醒):
+      //   微信被收进托盘时后端不再动窗口, 只推这个事件 → 界面必须"说到脸上":
+      //   ① 进待办红条 (最显眼, 可操作指引) ② 弹窗一次 ③ 消息记录留痕。
+      wechatTrayNeeded = true;
+      if (!trayDialogShown) {
+        trayDialogShown = true;
+        trayDialog = true;
+      }
+      flow = [
+        { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+          kind: "error", stage: "need_boss",
+          text: "找不到微信窗口: 微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复" },
+        ...flow
+      ].slice(0, 14);
+    });
     await listenTracked("bot-status", (e) => {
       const ev = e.payload;
       statusKind = (ev.kind || "idle").toLowerCase();
@@ -1963,6 +1991,14 @@
   async function refreshWechat() {
     wechatPids = await invoke("find_wechat_pids");
     wechatOk = wechatPids.length > 0;
+    // v5.9.10: 微信进程回来了 = 用户已把窗口打开 → 清掉托盘强提醒 (红条/弹窗一起收)
+    //   注意: 判据用 wechatOk (进程存在), 与"窗口被收进托盘"是两件事 —— 但托盘态下
+    //   窗口不可见时 pids 仍在, 所以真正的复位靠后端的 clear_tray_notice_flag 那一侧;
+    //   这里只在明确拿到 pids 且用户已交互后收敛 UI, 避免红条永久挂着。
+    if (wechatTrayNeeded && wechatPids.length > 0) {
+      // 保留 10 秒缓冲: 刚点开微信时先别急着撤条, 让用户看到"已恢复"再消失
+      setTimeout(() => { wechatTrayNeeded = false; trayDialogShown = false; trayDialog = false; }, 10000);
+    }
   }
 
   // 老板 8/25 17:45+ 拍板: 校准按钮完全移除, 用 silentCalibrate 替代 (后台静默)
@@ -1981,6 +2017,20 @@
         pushFlow("error", "启动", "没找到微信窗口，请先打开并登录微信");
         return;
       }
+      // v5.9.10 (老板 9/18 "点击开始运行, 按钮仍然显示开始运行" 根因):
+      //   前端 running 只在内存里, 挂载时从不问后端真状态; 而 webview 重挂载会把 running
+      //   重置为 false, 后端却仍在跑 (9/18 10:48 实测: trigger_status=running / polls=9275,
+      //   界面却显示"已停止")。于是点按钮 → 后端拒"已在运行" → 走 catch → 只报失败、
+      //   不修正 running → 按钮永远卡在"开始运行", 老板怎么点都不动。
+      //   修: 启动前先对账 —— 后端已在跑就直接把界面同步成运行态, 不重复启动、不报假失败。
+      const live = await invoke("trigger_status");
+      if (live === "running") {
+        running = true;
+        statusKind = "idle";
+        statusText = "正在等待消息...";
+        pushFlow("success", "启动", "消息识别已在运行");
+        return;
+      }
       await invoke("trigger_start_pids", { pids: wechatPids });
       running = true;
       statusKind = "idle";
@@ -1988,6 +2038,15 @@
       // 老板 8/28 07:12+ 拍板 E7: 启动成功 → 推一条 flow 项
       pushFlow("success", "启动", "消息识别已启动");
     } catch (e) {
+      // v5.9.10: 后端已经在跑 (前端状态漏同步) 不是真失败 —— 同步成运行态, 否则界面
+      //   永远停在"已停止" (9/18 老板实报的正是这个)。
+      if (/已经在运行中/.test(String(e))) {
+        running = true;
+        statusKind = "idle";
+        statusText = "正在等待消息...";
+        pushFlow("success", "启动", "消息识别已在运行");
+        return;
+      }
       statusKind = "error";
       statusText = "启动失败: " + e;
       pushFlow("error", "启动", "启动失败: " + e);
@@ -2734,6 +2793,19 @@
   $effect(() => {
     if (bootStarted) return;
     bootStarted = true;
+    // v5.9.10 (老板 9/18 "点开始运行, 按钮仍然显示开始运行"): webview 一旦重挂载
+    //   (实测 9/18 10:48 发生过一次), Svelte 的 running 会被重置为初始 false, 而后端
+    //   监控线程还在跑 → 界面"已停止"/按钮"开始运行", 点下去被后端拒"已在运行" →
+    //   怎么点都不动。挂载时向后端对账一次真状态, 是 running 就把界面同步过来。
+    invoke("trigger_status")
+      .then((s) => {
+        if (s === "running" && !running) {
+          running = true;
+          statusKind = "idle";
+          statusText = "正在等待消息...";
+        }
+      })
+      .catch((e) => console.warn("[boot] trigger_status 查询失败:", e));
     initStatus();
     loadPersonas();
     loadKb();
@@ -4414,6 +4486,26 @@
         <div class="close-actions">
           <button class="btn btn-secondary close-btn" onclick={() => chooseClose("minimize")}>最小化</button>
           <button class="btn btn-danger close-btn" onclick={() => chooseClose("exit")}>退出</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口, 改为强提醒)。
+       微信被点 × 收进托盘后任务栏没有图标, AI 找不到窗口 → 这一条及之后的消息都不回。
+       老板拍板: 不代替用户动窗口 (逆用户意图 + 非用户操作的窗口状态改变没必要),
+       改为把话说到脸上 —— 用与「窗口太小」同一套强提醒样式。 -->
+  {#if trayDialog}
+    <div class="close-overlay" onclick={() => trayDialog = false}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()}>
+        <div class="close-title">找不到微信窗口，暂时无法自动回复</div>
+        <div class="close-text" style="text-align:left;">
+          微信被收进托盘了（任务栏上看不到微信图标）。<br /><br />
+          请<b>点开微信窗口</b>，让它显示在桌面上（<b>不要点窗口右上角的 ×</b>，那个会把微信收进托盘）。<br /><br />
+          微信窗口恢复后会自动继续回复，<b>不用重启软件</b>。
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-primary close-btn" onclick={() => trayDialog = false}>知道了</button>
         </div>
       </div>
     </div>

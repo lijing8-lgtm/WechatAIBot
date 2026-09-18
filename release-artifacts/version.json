@@ -1,7 +1,7 @@
 {
-    "version": "5.9.9",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.9-setup.zip",
-    "sha256": "dce2ec513f7020a4d4b1766ff1626d42ab9db19d4bf1bd1135fda9c4900da937",
-    "changelog": "v5.9.9 更新：微信关到托盘也不漏回复 — 你不在电脑前时，有新消息会自动打开微信窗口完成回复；语音回复开头不再有空白，客户发来的语音消息回答更准确；账号页有效期显示更清晰。",
+    "version": "5.9.10",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.10-setup.zip",
+    "sha256": "b8306d6cc0f828f19d7f2d79c053ef8e7b8e2ba0c4c594bdadffc912bd9d9591",
+    "changelog": "v5.9.10 更新：修复运行状态偶尔不同步的问题 — 软件实际在正常工作时，界面偶尔会显示成已停止，点「开始运行」没有反应。现在打开软件时界面会自动和运行状态对齐，点一下即可恢复显示；回复不再每句都带表情，表情只在少数对话里偶尔出现，更像真人在打字；微信被收进托盘时不再自动弹出你的微信窗口，改为在软件里明确提醒你怎么操作。",
     "mandatory": false
 }
