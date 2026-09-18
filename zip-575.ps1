@@ -1,4 +1,4 @@
-# 5.7.5 热更 zip 三重校验 (纯校验, 不建 zip —— 建 zip 用 make-zip.cjs 保证 0x800 EFS)
+﻿# 5.7.5 热更 zip 三重校验 (纯校验, 不建 zip —— 建 zip 用 make-zip.cjs 保证 0x800 EFS)
 # 用法: powershell -File zip-575.ps1 -Installer <安装包路径> -Zip <已存在的zip路径>
 # 铁律 (updater.rs:175):
 #   1. zip 内层文件名必须 = 微客AI助手_setup.exe
@@ -29,13 +29,18 @@ try {
 
 # --- 校验 2: EFS 位 (解析中央目录 gpFlag) ---
 $bytes = [System.IO.File]::ReadAllBytes($OutZipFull)
-# 中央目录签名 PK\x01\x02 ; gpFlag 在签名后 offset 3 (第6/7字节)
+# 中央目录头 PK\x01\x02 结构: sig(4) verNeeded(2) gpFlag(2) method(2) ...
+#   => gpFlag 在签名后 offset 8; 历史上这里写的是 +6, 读到的是"解压所需版本"(0x0014),
+#      于是每次发布都假报 FAIL (9/18 独立复核实锤: 真实 gpFlag=0x0800)。
+#   ⚠另外本机 PS5 的 `[byte] -shl 8` 会算成 0 (实测 b[i+9]=8 但 (8 -shl 8)=0),
+#     必须用 [BitConverter]::ToUInt16 按小端整读, 手写位移在这里不可信。
 $efs = $false
 for ($i=0; $i -lt $bytes.Length-4; $i++) {
   if ($bytes[$i] -eq 0x50 -and $bytes[$i+1] -eq 0x4b -and $bytes[$i+2] -eq 0x01 -and $bytes[$i+3] -eq 0x02) {
-    $flag = $bytes[$i+6] -bor ($bytes[$i+7] -shl 8)
+    $verNeeded = [System.BitConverter]::ToUInt16($bytes, $i+4)
+    $flag = [System.BitConverter]::ToUInt16($bytes, $i+8)
     if (($flag -band 0x800) -ne 0) { $efs = $true }
-    Write-Host ("    中央目录 flag=0x{0:X4} (bit11 UTF-8={1})" -f $flag, (($flag -band 0x800) -ne 0))
+    Write-Host ("    中央目录 gpFlag=0x{0:X4} (bit11 UTF-8={1}), verNeeded=0x{2:X4}" -f $flag, (($flag -band 0x800) -ne 0), $verNeeded)
     break
   }
 }

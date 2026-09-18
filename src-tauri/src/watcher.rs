@@ -694,7 +694,13 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
     if peer_sorted.len() >= 2 {
         let top1_y = blocks[top1].y;
         let top2_y = blocks[peer_sorted[1]].y;
-        if (top1_y - top2_y).abs() > 25 {
+        // v5.9.9 (老板 9/18 实测 "AI 没看到语音内容" 第二层根因):
+        //   旧条件只看"孤立"就降级 → 语音转写文字 (在时长角标下方 ~43px, 差值必然 >25)
+        //   被误判成时间戳、降级成上面的时长角标 ')4"' → 占位文案 → AI 回"没听清"
+        //   (08:26/08:27/08:29 三轮 runtime.log 铁证)。
+        //   修: 只有 top1 **本身就长得像时间戳** (纯数字/日期/星期) 才降级 —
+        //   真内容 (转写文字/客户消息) 永远不因"离上一块远"被丢弃。
+        if (top1_y - top2_y).abs() > 25 && is_timestamp_like(&blocks[top1].text) {
             // top1 是孤立 (时间戳), 用 peer[1]
             top1 = peer_sorted[1];
         }
@@ -1859,6 +1865,12 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                                 .max_by_key(|bb| bb.text.trim().chars().count());
                             if let Some(best) = best {
                                 let t = best.text.trim().to_string();
+                                // v5.9.9 (老板 9/18 实测 "AI 没看到语音内容, 没正面回答"):
+                                //   转文字成功后此前只记 voice_done 账本 (防折叠用), 没把转写交给步骤5 —
+                                //   步骤5 的直读窗口以声波图标 y 为锚 (常是我们自己的语音气泡/旧气泡),
+                                //   落空 → 占位文案 → AI 回"没听清" (08:26/08:27/08:29 三轮 runtime.log 铁证)。
+                                //   修: 转文字成功 = 本帧最高置信来源, 直接设为步骤5 的转写 override。
+                                voice_transcription_override = Some(t.clone());
                                 let mut done = WATCHER.voice_done.lock().unwrap();
                                 let e = done.entry(hwnd.0 as i64).or_default();
                                 if !e.contains(&t) {
@@ -3114,6 +3126,12 @@ fn human_idle_ms() -> u32 {
 fn is_human_recent(idle_ms: u32, since_self_ms: u32) -> bool {
     const HUMAN_ACTIVE_WINDOW_MS: u32 = 5_000; // v5.8.14 (老板 9/14 拍板 B 档放宽): 12s 过激, 5s 足够识别真人当前操作
     idle_ms < HUMAN_ACTIVE_WINDOW_MS && since_self_ms > idle_ms.saturating_add(300)
+}
+
+/// v5.9.9: "人在电脑前"闸的模块外单点入口 — taskbar_actuator 托盘自动还原用
+///   (语义与 watcher 内部三处调用完全一致, 不另立判据)
+pub fn human_recently_active() -> bool {
+    is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms())
 }
 
 /// v5.8.20 (老板 9/15 拍板"信息来了以后 100% 必须马上反应, 可以抢鼠标"):

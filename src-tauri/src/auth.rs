@@ -535,15 +535,37 @@ impl AuthClient {
         let token = parsed.token.ok_or("登录服务返回异常, 请稍后重试")?;
 
         // 缓存到内存
-        let mut s = self.state.lock();
-        s.token = Some(CachedToken {
-            access: token.clone(),
-            obtained_at: Instant::now(),
-        });
+        {
+            let mut s = self.state.lock();
+            s.token = Some(CachedToken {
+                access: token.clone(),
+                obtained_at: Instant::now(),
+            });
+        } // state 锁 drop
 
         // 缓存到 config.json (auth_jwt + auth_jwt_at), 下次免登录 24h
         let _ = write_field_to_config("auth_jwt", &token);
         let _ = write_field_to_config("auth_jwt_at", &now_unix().to_string());
+
+        // v5.9.9 (老板 9/18 实测 "暂停后点开始运行提示没登陆" 根因):
+        //   旧码只写 state.token + 落盘, **没回写 self.config 内存副本** ——
+        //   而 is_logged_in()/auth_status() 读的正是这个副本。
+        //   自动重登 (invalidate 清空内存副本 → login_inner) 后: 盘上 JWT 是新的、
+        //   内存副本却仍是空的 → "账号已激活"显示正常, 但「开始运行」被登录闸永久拒绝,
+        //   只有重启进程才恢复 (07:42 自动重登 → 09:25 起连续 4 次被拒, runtime.log 铁证)。
+        //   修: 与 register/login 完全同款 — 登录成功后同步内存副本, 三层状态 (state/内存副本/盘) 一致。
+        let new_cfg = {
+            let cfg_lock = self.config.lock();
+            cfg_lock.as_ref().map(|c| {
+                let mut cfg = c.clone();
+                cfg.auth_jwt = token.clone();
+                cfg.auth_jwt_at = now_unix();
+                cfg
+            })
+        };
+        if let Some(cfg) = new_cfg {
+            *self.config.lock() = Some(cfg);
+        }
 
         Ok(token)
     }

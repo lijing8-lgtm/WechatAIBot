@@ -15,6 +15,14 @@ pub const FUZZY_THRESHOLD: f64 = 0.5;
 /// 关键词命中基础分 (8/15 03:00+ 拍板: 关键词命中是强匹配, 应直接采用)
 pub const KEYWORD_BASE_SCORE: f64 = 0.9;
 
+/// v5.9.9: 纯疑问词关键词黑名单 — 这类词在几乎任何消息里都能出现, 不构成"强匹配"证据。
+///   (9/18 老板实测: 语音"最低温度是多少呢"凭关键词层被无关条目 0.90 强命中, 回复被带偏。)
+///   只拦"整词等值"的纯疑问词 (如关键词就叫"多少"); 带话题的组合词不受影响 ("多少钱"/"怎么卖"照常命中)。
+const GENERIC_QUESTION_KEYWORDS: &[&str] = &[
+    "多少", "几个", "多大", "多久", "什么", "为什么", "为啥",
+    "怎么", "怎么样", "怎么办", "哪个", "哪些", "几点",
+];
+
 /// 短消息纯关键词命中分数 (msg.Length <= kw.Length * 2)
 pub const KEYWORD_SHORT_SCORE: f64 = 1.0;
 
@@ -181,6 +189,10 @@ impl KbMatcher {
         // 1) 关键词命中 (8/15 02:56+ 老板拍板优先)
         if !entry.keywords.is_empty() {
             for kw in entry.keywords.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                // v5.9.9: 纯疑问词关键词不给强匹配 (见 GENERIC_QUESTION_KEYWORDS 注释)
+                if GENERIC_QUESTION_KEYWORDS.contains(&kw) {
+                    continue;
+                }
                 if msg.to_lowercase().contains(&kw.to_lowercase()) {
                     // 关键词命中基础分 0.9, 短消息纯命中 1.0
                     // (8/15 03:00+ boss 拍板: 关键词命中是强匹配, 应直接采用)
@@ -308,6 +320,24 @@ mod tests {
         let entries = vec![entry(1, "多少钱", "99元", "价格")];
         let r = KbMatcher::find_best(&entries, "价格", 0.7).unwrap();
         assert_eq!(r.score, KEYWORD_SHORT_SCORE); // 1.0
+    }
+
+    #[test]
+    fn test_generic_question_keyword_not_strong_hit() {
+        // v5.9.9 老板 9/18 实测: 语音"那今天最低温度是多少呢？"凭纯疑问词关键词(多少)
+        //   被无关条目 0.90 强命中, 回复被带偏 → 纯疑问词关键词不再走关键词强命中层
+        //   (宽形容词类关键词如"最低"不在黑名单 — 治理走套包改成"最低价" + 注入头"无关条目无视"指令)
+        let entries = vec![entry(1, "能便宜点吗", "价格做不了主哈", "多少")];
+        let r = KbMatcher::find_best(&entries, "那今天最低温度是多少呢", 0.85);
+        assert!(r.is_none(), "纯疑问词关键词不应构成 0.9 强命中");
+    }
+
+    #[test]
+    fn test_topic_keyword_still_hits() {
+        // 带话题的组合词不受黑名单影响: "多少钱" 照常强命中
+        let entries = vec![entry(1, "这个多少钱", "99元", "多少钱")];
+        let r = KbMatcher::find_best(&entries, "这个多少钱", 0.7).unwrap();
+        assert_eq!(r.reason, KbMatchReason::KeywordHit);
     }
 
     #[test]

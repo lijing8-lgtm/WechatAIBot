@@ -67,8 +67,126 @@ struct PlayerState {
     total: AtomicUsize,
 }
 
+/// v5.9.9 (老板 9/18 实测"语音开头 2-3 秒静音"): 预热式播放器。
+///   旧序 = 按下录音键之后才 build_output_stream + play() — WASAPI 建流 + 虚拟声卡上电
+///   要 1~2 秒, 微信从按键那一刻就在录音 → 开头实实在在录进 1~2 秒静音 + 600ms 前导。
+///   修法: 按键**之前**就把流建好并跑起来 (回调从空队列取, 先输出静音),
+///   按键后推入样本毫秒级出声 —— 建流冷启动整段藏在录音窗口之外, 开头只剩设计前导。
+///   ⚠ 时序: prepare 会等回调真实开始跑 (最多 2s) 才返回, 保证返回即"热"。
+pub struct PreparedPlayer {
+    _stream: cpal::Stream,
+    state: Arc<PlayerState>,
+    dev_rate: u32,
+    dev_ch: usize,
+}
+
+impl PreparedPlayer {
+    /// 建流 + 启动 + 等回调真实运行 (虚拟声卡上电)。全程只碰指定播放设备, 不碰系统默认。
+    pub fn prepare(device_name: &str) -> Result<PreparedPlayer, String> {
+        let host = cpal::default_host();
+        let mut device = None;
+        if let Ok(devs) = host.output_devices() {
+            for d in devs {
+                if d.name().map(|n| n == device_name).unwrap_or(false) {
+                    device = Some(d);
+                    break;
+                }
+            }
+        }
+        let device = device.ok_or_else(|| format!("播放设备不在了: {device_name}"))?;
+        let cfg = device
+            .default_output_config()
+            .map_err(|e| format!("播放设备不可用: {e}"))?;
+        let dev_rate = cfg.sample_rate().0;
+        let dev_ch = cfg.channels() as usize;
+
+        let st = Arc::new(PlayerState {
+            queue: Mutex::new(VecDeque::new()),
+            consumed: AtomicUsize::new(0),
+            total: AtomicUsize::new(0),
+        });
+        let st2 = st.clone();
+        let stream = device
+            .build_output_stream(
+                &cfg.clone().into(),
+                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    let mut q = st2.queue.lock();
+                    for frame in out.chunks_mut(dev_ch) {
+                        let v = q.pop_front().unwrap_or(0.0);
+                        st2.consumed.fetch_add(1, Ordering::Relaxed);
+                        for c in frame.iter_mut() {
+                            *c = v;
+                        }
+                    }
+                },
+                |e| crate::runtime_log::warn(&format!("[voice-out] 预热流错误: {e}")),
+                None,
+            )
+            .map_err(|e| format!("建播放流失败: {e}"))?;
+        stream.play().map_err(|e| format!("启动播放失败: {e}"))?;
+
+        // 等回调真的在跑 (虚拟声卡上电完成) — 最多 2s, 这是冷启动的最后一环
+        let t0 = std::time::Instant::now();
+        let mut hot = false;
+        while t0.elapsed() < Duration::from_millis(2000) {
+            std::thread::sleep(Duration::from_millis(100));
+            if st.consumed.load(Ordering::Relaxed) > 0 {
+                hot = true;
+                break;
+            }
+        }
+        if !hot {
+            return Err("虚拟声卡未就绪 (预热超时), 本次发送未出声".into());
+        }
+        crate::runtime_log::warn(&format!(
+            "[voice-out] 播放流预热完成 ({}ms): {}Hz x{}ch",
+            t0.elapsed().as_millis(),
+            dev_rate,
+            dev_ch
+        ));
+        Ok(PreparedPlayer {
+            _stream: stream,
+            state: st,
+            dev_rate,
+            dev_ch,
+        })
+    }
+
+    /// 推入 wav 并阻塞到播完, 返回实际播放秒数。调用时机: 右Alt按下且微信进入录音态之后。
+    pub fn play_blocking(&self, wav_path: &str) -> Result<f64, String> {
+        let (samples, sr) = crate::voice::read_wav_mono(wav_path)?;
+        if samples.is_empty() {
+            return Err("音频是空的".into());
+        }
+        let play: Vec<f32> = crate::voice::resample(&samples, sr, self.dev_rate);
+        let total = play.len();
+        {
+            let mut q = self.state.queue.lock();
+            q.clear();
+            // consumed 归零 = "我推入的样本被消费了多少" 从此刻起算 (预热期间的计数作废)
+            self.state.consumed.store(0, Ordering::Relaxed);
+            q.extend(play.iter().copied());
+        }
+        let t0 = std::time::Instant::now();
+        // 超时 = 音频时长 + 10s 兜底 (防队列卡死永久占用发送线程)
+        let budget = Duration::from_secs((total as u64 / self.dev_rate as u64) + 10);
+        loop {
+            if self.state.consumed.load(Ordering::Relaxed) >= total {
+                break;
+            }
+            if t0.elapsed() > budget {
+                crate::runtime_log::warn("[voice-out] 播放超时兜底中断");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(total as f64 / self.dev_rate as f64)
+    }
+}
+
 /// 把 wav 定向播进指定设备 (不改系统默认), 阻塞到播完, 返回实际播放秒数。
 /// 自己重采样到设备原生采样率 —— 不赌 cpal/WASAPI 的协商行为, 播放速度永远正确。
+/// 用途: 试听 / 探针 (播完即返回)。**发送链已改走 PreparedPlayer 预热** (见其文档)。
 pub fn play_wav_to_device(wav_path: &str, device_name: &str) -> Result<f64, String> {
     let (samples, sr) = crate::voice::read_wav_mono(wav_path)?;
     if samples.is_empty() {
@@ -183,6 +301,11 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
     let input_x = rect.right - 100;
     let input_y = rect.bottom - 100;
 
+    // 0) v5.9.9: 先解析目标 + **预热播放流** — 把 WASAPI 建流/虚拟声卡上电的 1~2 秒
+    //    从"录音窗口内"挪到"按下录音键之前", 根治老板 9/18 实测的"语音开头 2-3 秒静音"。
+    let dev_name = find_cable_output_device().ok_or("未检测到虚拟声卡 (VB-Cable), 请先安装")?;
+    let player = PreparedPlayer::prepare(&dev_name)?;
+
     // 1) 点输入框拿焦点 (与文字发送链同款坐标纪律: 右下角偏移 100,100)
     crate::input::click_at(input_x, input_y)?;
     std::thread::sleep(Duration::from_millis(CLICK_SETTLE_MS));
@@ -202,7 +325,8 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
     // 3) 右Alt按下 → 微信开始录音
     ralt(true)?;
     std::thread::sleep(Duration::from_millis(ALT_DOWN_LEAD_MS));
-    let played = match play_wav_to_device(wav_path, &find_cable_output_device().ok_or("未检测到虚拟声卡 (VB-Cable), 请先安装")?) {
+    // v5.9.9: 推样本进已预热的流 — 毫秒级出声, 不再有建流静音
+    let played = match player.play_blocking(wav_path) {
         Ok(s) => s,
         Err(e) => {
             let _ = ralt(false);

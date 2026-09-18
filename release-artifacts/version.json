@@ -1,7 +1,7 @@
 {
-    "version": "5.9.8",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.8-setup.zip",
-    "sha256": "252860225e3d1831d01d8d9284e47954b657a53fac25a7971719a6726ba92e39",
-    "changelog": "v5.9.8 更新：界面提示全面优化，所有提示统一为清晰的中文；新增「推荐返佣」— 把你的推荐码发给朋友，朋友买套餐首单你拿 20%、续费再拿 10%，满 50 元可提现到微信；新增「激活码兑换」— 客服或渠道给的激活码，在账号页输入即可开通；语音回复更自然口语化，手机录制的声音原样上传不再压缩。",
+    "version": "5.9.9",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.9-setup.zip",
+    "sha256": "dce2ec513f7020a4d4b1766ff1626d42ab9db19d4bf1bd1135fda9c4900da937",
+    "changelog": "v5.9.9 更新：微信关到托盘也不漏回复 — 你不在电脑前时，有新消息会自动打开微信窗口完成回复；语音回复开头不再有空白，客户发来的语音消息回答更准确；账号页有效期显示更清晰。",
     "mandatory": false
 }
