@@ -1412,6 +1412,21 @@
     return raw;
   }
 
+  // v5.9.9: 有效期/剩余时长中文化 (客户可见文案红线: 界面不许露 ISO 串/英文)
+  function fmtExpiry(iso) {
+    const s = String(iso || "").trim();
+    if (!s) return "—";
+    const d = new Date(s);
+    if (isNaN(d.getTime())) return s;
+    if (d.getFullYear() >= 2100) return "长期有效";
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+  function fmtDaysLeft(days) {
+    const n = Number(days);
+    if (!isFinite(n)) return "—";
+    return n > 3650 ? "长期有效" : `${n} 天`;
+  }
+
   async function refreshAccount() {
     try {
       const r = await invoke("auth_account");
@@ -1497,7 +1512,7 @@
     try {
       const r = await invoke("pay_redeem_code", { code: redeemInput });
       const expires = r?.data?.expires_at ?? "";
-      redeemOkMsg = expires ? `兑换成功! 套餐已开通到 ${String(expires).slice(0, 10)}` : "兑换成功!";
+      redeemOkMsg = expires ? `兑换成功! 套餐已开通到 ${fmtExpiry(expires)}` : "兑换成功!";
       redeemNote = "";
       redeemInput = "";
       await refreshAccount();
@@ -3469,8 +3484,8 @@
         <div class="account-row"><span class="account-label">手机账号</span><span>{authPhone || (account?.phone ?? "—")}</span></div>
         <div class="account-row"><span class="account-label">支付套餐</span><span>{account ? planDisplayName(account.plan) : "—"}</span></div>
         <div class="account-row"><span class="account-label">套餐状态</span><span class:ok-text={account?.active}>{account?.active ? "已激活" : "未激活"}</span></div>
-        <div class="account-row"><span class="account-label">有效期至</span><span>{account?.expires_at ?? "—"}</span></div>
-        <div class="account-row"><span class="account-label">剩余时长</span><span>{account?.days_left ?? "—"} 天</span></div>
+        <div class="account-row"><span class="account-label">有效期至</span><span>{fmtExpiry(account?.expires_at)}</span></div>
+        <div class="account-row"><span class="account-label">剩余时长</span><span>{fmtDaysLeft(account?.days_left)}</span></div>
       </div>
       <div class="row">
         <button class="btn btn-primary" onclick={() => { const cur = String(account?.plan || ""); selectedPlan = ["std_monthly","std_quarterly","std_yearly","pro_monthly","pro_quarterly","pro_yearly","unl_monthly","unl_quarterly","unl_yearly"].includes(cur) ? cur : "pro_yearly"; page = "plans"; }}>购买 / 续费套餐</button>

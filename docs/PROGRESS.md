@@ -1444,3 +1444,27 @@ commit `0ef4bbd` 已推 GitHub。
 **证据**: tests/last-run/cargo-test-20260918-*.log; ECS /opt/wechatbot-payment/src
 (server.js bak-20260918-preactivation 等); /root/backups/weikeai_license-preactivation-*.sql.gz;
 官网 https://dingdang.asia/microai/ (推荐赚钱板块)。
+
+## 2026-09-18 早间轮: 上市前终检 (走查/实测/安全深审) + 5.9.9 一处修复
+
+**触发**: /goal 收尾检查 (全页面+全功能模拟+安全审计)。
+
+1. **四路对账全一致**: git 890c7f8 / 官网 version.json 5.9.8+SHA 25286022 / 云端 zip 同 SHA /
+   四个服务端 js md5 与参考包逐一相同 / 生产位 exe FileVersion=5.9.8 / 进程存活 (03:37 启动)。
+2. **8 页 CDP 走查零异常** (主页/资料/规则/设置/联系人/名单/账号/套餐): 全部渲染正常,
+   Runtime.exceptionThrown 全程 0。截图 C:\tmp\uiwalk\。
+3. **发现① (已修, 5.9.9 待打包)**: 账号页「有效期至」裸 ISO 串 (`...T16:00:00.000Z`) 违反
+   界面禁英文红线 → fmtExpiry/fmtDaysLeft 中文化 (+≥2100 年/3650 天 → "长期有效"),
+   兑换成功提示同步; 版本号三处升 5.9.9; vite build 过。**未打包**。
+4. **发现② (隐患, 待拍板未改码)**: 微信关到托盘 → 任务栏无图标 → 消息直接跳过
+   (taskbar_actuator.rs:787, v5.38.8 设计; 9/18 07:47 两条实证)。方案待老板拍板
+   (自动 SW_RESTORE+is_human_recent 闸 vs 仅显著提示)。AI 已还原微信窗口 (07:58)。
+5. **账号页交互 5 场景全绿零异常**: 空激活码置灰 / 假码走云端"激活码不存在, 请检查后重试" /
+   空推荐码"请先输入推荐码" / 垃圾码被"已有付费记录, 不能补绑推荐人"拒 / ¥0 提现置灰。
+6. **云端安全深审零漏洞**: 提现双 FOR UPDATE+锁内 throw 回滚 (防并发双提), 绑码防自推+
+   ReferrerId IS NULL 原子更新, 回调强制验签 (verifyNotifySign/HS256), 0 元单不计佣,
+   OrderId 唯一幂等, 三资金端点未授权 401, /downloads/ 403; login/register 本有限流;
+   redeem/bind/withdraw 不加限流=有意 (激活码 32^16 不可枚举)。
+
+**证据**: C:\tmp\uiwalk\*.png; weikeai-ref-20260918 包与 ECS md5 对账;
+真码假码交互记录 (本章第 5 条); 微信窗口枚举 (vis=False→True)。
