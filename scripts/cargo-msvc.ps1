@@ -3,7 +3,10 @@
 #         测试端参数走 -TestArgs "..." (Git Bash→PS -File 会把裸 -- 当参数结束符吞掉)
 #   环境变量与 build-msvc.ps1 完全同源 (msvcVer/C:\msvc/C:\kits 三件套)。
 #   输出落 scripts\cargo-msvc.log 并回显 — stdout 在部分宿主下会被吞, 文件是唯一可靠通道。
-param([string]$TestArgs = "", [Parameter(ValueFromRemainingArguments = $true)][string[]]$CargoArgs)
+param(
+  [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$CargoArgs,
+  [string]$TestArgs = ""
+)
 if ($TestArgs) { $CargoArgs = @($CargoArgs) + @('--') + ($TestArgs -split ' ') }
 $ErrorActionPreference = "Stop"
 $msvcVer = "14.44.35207"
