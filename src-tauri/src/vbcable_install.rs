@@ -11,6 +11,11 @@
 //! 第三方安装包, 条件是终端用户能认出这是 VB-Audio 的捐赠软件 —— 设置页有署名行 +
 //! 官网链接, 满足之。禁捆绑的是 A+B/C+D 变体, 我们没碰。
 //!
+//! ⚠9/19 真机第二实例自检实锤: 纯 Create+Register+Install 序列在 DIF_INSTALLDEVICE
+//! 必报 0xE0000219 (SPAPI_E_NO_ASSOCIATED_SERVICE) —— 建出的节点没有硬件 ID, 单 INF
+//! 匹配不到 models 行。已补: inf_hardware_ids() 解析 INF + SPDRP_HARDWAREID 挂节点
+//! (devcon install <inf> <hwid> 的 <hwid> 等价物)。
+//!
 //! UAC 治理 (v5.9.3 铁律"运行链绝不自弹 UAC"): 设备节点创建需管理员。
 //!   ① 先直试 (老板机 UAC=0 / 客户机若运行在管理员上下文 = 无感通过);
 //!   ② 被拒 (ERROR_ACCESS_DENIED) 才 ShellExecuteExW runas 拉本程序 --vbcable-install
@@ -22,11 +27,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW,
-    SetupDiDestroyDeviceInfoList, SetupDiGetDeviceInstallParamsW, SetupDiGetINFClassW,
-    SetupDiOpenDeviceInfoW, SetupDiSetDeviceInstallParamsW, DI_ENUMSINGLEINF, DI_QUIETINSTALL,
-    DIF_INSTALLDEVICE, DIF_REGISTERDEVICE, DIF_REMOVE, GUID_DEVCLASS_MEDIA,
-    SETUP_DI_DEVICE_CREATION_FLAGS, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W,
+    SetupCopyOEMInfW, SetupDiBuildDriverInfoList, SetupDiCallClassInstaller,
+    SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW, SetupDiDestroyDeviceInfoList,
+    SetupDiGetDeviceInstallParamsW, SetupDiGetINFClassW, SetupDiOpenDeviceInfoW,
+    SetupDiSetDeviceInstallParamsW, SetupDiSetDeviceRegistryPropertyW, DI_ENUMSINGLEINF,
+    DI_QUIETINSTALL, DIF_INSTALLDEVICE, DIF_REGISTERDEVICE, DIF_REMOVE,
+    DIF_SELECTBESTCOMPATDRV, GUID_DEVCLASS_MEDIA, SPDRP_HARDWAREID, SPDIT_COMPATDRIVER,
+    SPOST_PATH, SETUP_DI_DEVICE_CREATION_FLAGS, SP_COPY_STYLE, SP_DEVINFO_DATA,
+    SP_DEVINSTALL_PARAMS_W,
 };
 use windows::Win32::Foundation::HWND;
 
@@ -60,6 +68,134 @@ pub fn pack_present() -> bool {
     pack_inf().is_some()
 }
 
+// ── INF models 行硬件 ID 提取 ─────────────────────────────────────────────
+// 9/19 真机第二实例自检实锤 (0xE0000219 = SPAPI_E_NO_ASSOCIATED_SERVICE):
+//   SetupDiCreateDeviceInfoW 只给设备"名字", 不带硬件 ID —— 单 INF 匹配不到任何
+//   models 行 → DIF_INSTALLDEVICE 必报"没指定功能驱动", 假 INF / 真 WHQL INF 同死。
+//   devcon install <inf> <hwid> 的 <hwid> 参数干的就是这个。这里从 INF 自治解析,
+//   不硬编码 (换驱动版本不用改代码), 配套解析单测见文件尾。
+//
+// 支持面 (按我们随包 INF + 自检假 INF 的实际形态裁剪):
+//   [Manufacturer] 行 → `%名称%=基础名,装饰1,装饰2` → 选 NTamd64 装饰 → models 段
+//   models 段数据行 → `%描述%=安装段,%HWID%` → 逗号第 2+ 段全部收集, %token% 走 [Strings]
+fn inf_strip_comment(line: &str) -> String {
+    // ';' 到行尾是注释 (INF 无转义引号场景, 引号内 ';' 保留 —— 我们的 INF 不涉及)
+    let mut out = String::new();
+    let mut in_quote = false;
+    for c in line.chars() {
+        if c == '"' {
+            in_quote = !in_quote;
+        }
+        if c == ';' && !in_quote {
+            break;
+        }
+        out.push(c);
+    }
+    out.trim().to_string()
+}
+
+fn inf_sections(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    for raw in text.lines() {
+        let line = inf_strip_comment(raw);
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            sections.push((line[1..line.len() - 1].trim().to_string(), Vec::new()));
+        } else if let Some(last) = sections.last_mut() {
+            last.1.push(line);
+        }
+    }
+    sections
+}
+
+fn inf_find<'a>(sections: &'a [(String, Vec<String>)], name: &str) -> Option<&'a Vec<String>> {
+    sections.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, l)| l)
+}
+
+fn inf_resolve(token: &str, strings: &[(String, String)]) -> String {
+    let t = token.trim();
+    if t.starts_with('%') && t.ends_with('%') && t.len() > 2 {
+        let key = &t[1..t.len() - 1];
+        if let Some((_, v)) = strings.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            return v.clone();
+        }
+    }
+    t.to_string()
+}
+
+/// 从 INF 提取 models 行硬件 ID 列表 (x64 视角, NTamd64* 装饰; 找不到返回 Err)
+pub fn inf_hardware_ids(inf_path: &std::path::Path) -> Result<Vec<String>, String> {
+    // INF 是 ANSI 码页 (非 UTF-8) —— 读字节再 lossy, 字段本身全 ASCII 不受影响
+    let bytes = std::fs::read(inf_path).map_err(|e| format!("读 inf 失败: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let sections = inf_sections(&text);
+
+    // [Strings] 先建 token 表 (%HardwareId% 等)
+    let mut strings: Vec<(String, String)> = Vec::new();
+    if let Some(lines) = inf_find(&sections, "Strings") {
+        for l in lines {
+            if let Some((k, v)) = l.split_once('=') {
+                let v = v.trim().trim_matches('"').to_string();
+                strings.push((k.trim().to_string(), v));
+            }
+        }
+    }
+
+    // [Manufacturer] 行 → (基础名, 装饰列表); 逐条尝试, 先匹配到 NTamd64* 的赢
+    let mfr = inf_find(&sections, "Manufacturer").ok_or("inf 缺 [Manufacturer] 段")?;
+    let mut model_section: Option<String> = None;
+    for entry in mfr {
+        let rhs = match entry.split_once('=') {
+            Some((_, r)) => r,
+            None => continue,
+        };
+        let parts: Vec<String> = rhs.split(',').map(|s| inf_resolve(s, &strings)).map(|s| s.trim().to_string()).collect();
+        if parts.is_empty() || parts[0].is_empty() {
+            continue;
+        }
+        let base = &parts[0];
+        let deco = parts[1..].iter().find(|d| d.to_ascii_lowercase().starts_with("ntamd64"));
+        let candidate = match deco {
+            Some(d) => format!("{base}.{d}"),
+            None => base.clone(),
+        };
+        if inf_find(&sections, &candidate).is_some() {
+            model_section = Some(candidate);
+            break;
+        }
+        // 装饰过但段不存在 (版本装饰被裁剪过?) → 试裸基础名兜底
+        if deco.is_some() && inf_find(&sections, base).is_some() {
+            model_section = Some(base.clone());
+            break;
+        }
+    }
+    let model_section = model_section.ok_or("inf 缺 NTamd64 models 段")?;
+
+    // models 段数据行: %desc%=安装段,HWID1,HWID2 → 收集第 2+ 段
+    let mut hwids: Vec<String> = Vec::new();
+    for l in inf_find(&sections, &model_section).expect("models 段已在上面核过") {
+        let rhs = match l.split_once('=') {
+            Some((_, r)) => r,
+            None => continue,
+        };
+        for (i, part) in rhs.split(',').enumerate() {
+            if i == 0 {
+                continue; // 安装段名
+            }
+            let hw = inf_resolve(part, &strings);
+            if !hw.is_empty() {
+                hwids.push(hw);
+            }
+        }
+    }
+    if hwids.is_empty() {
+        return Err(format!("inf models 段 ({model_section}) 没有硬件 ID"));
+    }
+    Ok(hwids)
+}
+
 /// 核心安装序列 (必须在管理员上下文跑 —— 否则 DIF_REGISTERDEVICE 返 ACCESS_DENIED)。
 /// Ok(true)=装好但 Windows 说要重启才出声 (官方 readme 口径); Ok(false)=当场就绪。
 pub unsafe fn install_devnode(inf_path: &std::path::Path) -> Result<bool, (u32, String)> {
@@ -76,6 +212,46 @@ pub unsafe fn install_devnode(inf_path: &std::path::Path) -> Result<bool, (u32, 
     let cname = String::from_utf16_lossy(&class_name)
         .trim_end_matches('\0')
         .to_string();
+
+    // 1.5 从 inf 解析 models 行硬件 ID (此时什么都没创建, 解析失败零痕迹)。
+    //     不挂 HWID → 单 INF 匹配不到驱动 → DIF_INSTALLDEVICE 必报 0xE0000219。
+    let hwids = inf_hardware_ids(inf_path).map_err(|e| (0u32, e))?;
+
+    // 1.6 先把驱动包导入驱动商店, 换回商店里的 oemN.inf 当安装源。
+    //     真 INF 的 ServiceBinary 用 %13% (驱动商店 dirid) —— 不经商店导入,
+    //     装到服务段就报 0xE0000217 SPAPI_E_BAD_SERVICE_INSTALLSECT (9/19 真机实锤)。
+    //     同包重复导入系统自动去重 (返回既有 oemN.inf), 这正是官方 Setup.exe 的走法。
+    let src_w = wide(&inf_path.to_string_lossy());
+    let dir_w = wide(
+        &inf_path
+            .parent()
+            .unwrap_or(inf_path)
+            .to_string_lossy(),
+    );
+    let mut buf: Vec<u16> = vec![0u16; 300];
+    let mut needed: u32 = buf.len() as u32;
+    loop {
+        match SetupCopyOEMInfW(
+            PCWSTR(src_w.as_ptr()),
+            PCWSTR(dir_w.as_ptr()),
+            SPOST_PATH,
+            SP_COPY_STYLE(0),
+            Some(&mut buf),
+            Some(&mut needed),
+            None,
+        ) {
+            Ok(()) => break,
+            Err(e) if e.code().0 as u32 == 0x8007_007A && (needed as usize) > buf.len() => {
+                buf.resize(needed as usize, 0); // ERROR_INSUFFICIENT_BUFFER → 按需扩容重试
+            }
+            Err(e) => return Err((e.code().0 as u32, "导入驱动商店失败".into())),
+        }
+    }
+    let store_inf = String::from_utf16_lossy(&buf);
+    let store_inf = store_inf.split('\0').next().unwrap_or("").trim().to_string();
+    if store_inf.is_empty() {
+        return Err((0, "驱动商店返回空 INF 路径".into()));
+    }
 
     // 2. 建设备信息集 + 找空实例槽 ROOT\{CLASS}\NNNN (与老板机现装设备 ROOT\MEDIA\0000 同形态)
     let hdi = SetupDiCreateDeviceInfoList(Some(&class_guid), HWND::default())
@@ -113,6 +289,20 @@ pub unsafe fn install_devnode(inf_path: &std::path::Path) -> Result<bool, (u32, 
         return Err((0, "没有可用的设备实例槽位".into()));
     }
 
+    // 2.5 节点注册前挂硬件 ID (REG_MULTI_SZ, devcon <hwid> 参数等价)。
+    //     节点还未进系统, 失败销毁信息集即回, 机器零影响。
+    let mut multi: Vec<u16> = Vec::new();
+    for h in &hwids {
+        multi.extend(h.encode_utf16());
+        multi.push(0);
+    }
+    multi.push(0);
+    let bytes: Vec<u8> = multi.iter().flat_map(|w| w.to_le_bytes()).collect();
+    if let Err(e) = SetupDiSetDeviceRegistryPropertyW(hdi, &mut data, SPDRP_HARDWAREID, Some(&bytes)) {
+        let _ = SetupDiDestroyDeviceInfoList(hdi);
+        return Err((e.code().0 as u32, "挂硬件 ID 失败".into()));
+    }
+
     // 3. 安装参数: 静默 + 只认随包这一个 inf。DI_ENUMSINGLEINF 的机制 (setupapi.h 实证):
     //    置位后 SetupAPI 不查驱动仓库, 只用 SP_DEVINSTALL_PARAMS.DriverPath 指向的 inf 装。
     //    (曾按记忆手写 SetupSetQueueInstallFile extern —— 链接期才暴露该符号根本不在公开
@@ -123,9 +313,11 @@ pub unsafe fn install_devnode(inf_path: &std::path::Path) -> Result<bool, (u32, 
     };
     let _ = SetupDiGetDeviceInstallParamsW(hdi, Some(&data), &mut params);
     params.Flags |= DI_QUIETINSTALL | DI_ENUMSINGLEINF;
+    // DriverPath 指向**商店里的 oemN.inf** (1.6 步的返回): dirid %13% 只对商店安装源可解析
+    let inf_w = wide(&store_inf);
     if inf_w.len() > params.DriverPath.len() {
         let _ = SetupDiDestroyDeviceInfoList(hdi);
-        return Err((0, format!("驱动路径超长 ({}): {}", inf_w.len(), inf_path.display())));
+        return Err((0, format!("驱动路径超长 ({}): {}", inf_w.len(), store_inf)));
     }
     params.DriverPath[..inf_w.len()].copy_from_slice(&inf_w);
     if SetupDiSetDeviceInstallParamsW(hdi, Some(&data), &params).is_err() {
@@ -134,10 +326,26 @@ pub unsafe fn install_devnode(inf_path: &std::path::Path) -> Result<bool, (u32, 
     }
 
     // 4. 注册设备节点 → 装驱动 (devcon 顺序; 任一步失败都回滚节点, 不留半截)
-    if let Err(e) = SetupDiCallClassInstaller(DIF_REGISTERDEVICE, hdi, Some(&data)) {
+    if let Err(e) = SetupDiCallClassInstaller(DIF_REGISTERDEVICE, hdi, Some(&mut data)) {
         let _ = SetupDiDestroyDeviceInfoList(hdi);
         return Err((e.code().0 as u32, "注册设备节点失败".into()));
     }
+
+    // 4.5 构建兼容驱动列表 (DI_ENUMSINGLEINF 已把来源限定为随包 inf) + 选最优驱动 ——
+    //     devcon InstallCmd 同款前置。缺了这两步 INSTALLDEVICE 拿不到"已选驱动节点",
+    //     类安装器直接报 0xE0000219 SPAPI_E_NO_ASSOCIATED_SERVICE (9/19 真机实锤:
+    //     只挂 HWID 不选型也照样报, 必须走完整选型)。
+    if let Err(e) = SetupDiBuildDriverInfoList(hdi, Some(&mut data), SPDIT_COMPATDRIVER) {
+        let _ = SetupDiCallClassInstaller(DIF_REMOVE, hdi, Some(&data));
+        let _ = SetupDiDestroyDeviceInfoList(hdi);
+        return Err((e.code().0 as u32, "构建兼容驱动列表失败".into()));
+    }
+    if let Err(e) = SetupDiCallClassInstaller(DIF_SELECTBESTCOMPATDRV, hdi, Some(&data)) {
+        let _ = SetupDiCallClassInstaller(DIF_REMOVE, hdi, Some(&data));
+        let _ = SetupDiDestroyDeviceInfoList(hdi);
+        return Err((e.code().0 as u32, "选择最优兼容驱动失败".into()));
+    }
+
     let install = SetupDiCallClassInstaller(DIF_INSTALLDEVICE, hdi, Some(&data));
     if let Err(e) = install {
         let code = e.code().0 as u32;
@@ -306,6 +514,34 @@ mod tests {
         assert!(src.contains("#[tauri::command(async)]\nfn install_vbcable"));
     }
 
+    #[test]
+    fn inf_hardware_ids_parse_real_vbcable_inf() {
+        // 随包真 INF: [Manufacturer] 版本装饰段 (NTamd64.10.0...16299) + %HardwareId%
+        // token → 必须解析出 VBAudioVACWDM (0xE0000219 修复的输入正确性闸)
+        let inf =
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "\\vbcable\\vbMmeCable64_win10.inf"));
+        if !inf.is_file() {
+            return; // 防御: 随包 INF 必在仓库, 缺失说明打包链被破坏 (另有硬闸管)
+        }
+        let hw = inf_hardware_ids(&inf).expect("真 INF 必须解析出 HWID");
+        assert!(hw.iter().any(|h| h.eq_ignore_ascii_case("VBAudioVACWDM")), "{hw:?}");
+    }
+
+    #[test]
+    fn inf_hardware_ids_parse_synthetic_short_deco_and_comments() {
+        // 短装饰 NTamd64 + 跳过 NTarm64 + 行内注释 + 多 HWID 直写 (不经 Strings)
+        let dir = std::env::temp_dir().join("weikeai-vb-selftest");
+        std::fs::create_dir_all(&dir).unwrap();
+        let inf = dir.join("hwid_parse_test.inf");
+        std::fs::write(
+            &inf,
+            "[Version]\r\nSignature=\"$WINDOWS NT$\"\r\nClass=Media\r\nClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}\r\n\r\n[Manufacturer]\r\n%M%=Acme,NTarm64,NTamd64   ; 装饰选型: 必须跳过 NTarm64 选 NTamd64\r\n\r\n[Acme.NTarm64]\r\n%Dev%=Inst.ARM64,WRONG_ID\r\n\r\n[Acme.NTamd64]\r\n%Dev%=Inst.NTamd64,ACME_HWID_1, ACME_HWID_2 ; 行内注释不许带进 HWID\r\n\r\n[Strings]\r\nM=\"Acme\"\r\nDev=\"Acme Device\"\r\n",
+        )
+        .unwrap();
+        let hw = inf_hardware_ids(&inf).expect("合成 INF 必须解析出 HWID");
+        assert_eq!(hw, vec!["ACME_HWID_1".to_string(), "ACME_HWID_2".to_string()], "{hw:?}");
+    }
+
     /// v5.9.11 真机自检 (需管理员, 老板机 UAC=0 静默): 用**无二进制假 inf** 走一遍
     /// install_devnode 全序列 (取类 GUID → 找空槽建节点 → REGISTER → 队列指定 inf →
     /// INSTALL → 失败回滚), 前后枚举精确拆回本次造的节点 —— 不碰已装的真 VB-Cable。
@@ -347,6 +583,66 @@ mod tests {
         }
         // 断言刻意宽松 (两种结局都是"序列被实证走过"), 人工看 println 判读:
         assert!(r.is_ok() || r.is_err());
+    }
+
+    /// v5.9.11 真机第二实例端到端 (需管理员): 用**真 INF** (与官方 Pack45 逐字节一致,
+    /// WHQL 签名, 9/19 SHA 对账存证) 走 install_devnode 全序列装一个**新**实例 ——
+    /// 现装 0000 在 → 找空槽循环自动落 0001 (devcon 同款), 端点就绪, 然后**只拆回本次
+    /// 造的节点**。全程不碰既有设备; dummy inf 只证到回滚路径, 本测试补"装成功"路径。
+    /// 跑法: scripts/vbcable-selftest.ps1 (filter=vbcable, 两条 ignore 一起跑)。
+    ///   · Err = 装成功路径没走通, 直接 panic 报码 (机器无痕, 安装函数自带回滚)
+    ///   · Ok(true)=装好但端点 30s 没出 (官方 readme 的"需重启"口径) —— 也是成功证据
+    #[test]
+    #[ignore = "真机第二实例自检: 需要管理员, 只在出包前手动跑 scripts/vbcable-selftest.ps1"]
+    fn real_inf_second_instance_roundtrip() {
+        let inf = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "\\vbcable\\vbMmeCable64_win10.inf"
+        ));
+        assert!(inf.is_file(), "真 INF 缺失: {}", inf.display());
+
+        let endpoint_before = crate::voice_out::find_cable_output_device().is_some();
+        println!("[selftest2] endpoint_before={endpoint_before}");
+
+        let before = root_media_instances();
+        let r = unsafe { install_devnode(&inf) };
+        println!("[selftest2] install_devnode(真INF) -> {r:?}");
+
+        let after = root_media_instances();
+        let fresh: Vec<String> = after.iter().cloned().filter(|x| !before.contains(x)).collect();
+        println!("[selftest2] 新增节点(应恰 1 个): {fresh:?}");
+        let endpoint_during = crate::voice_out::find_cable_output_device().is_some();
+        println!("[selftest2] endpoint_during={endpoint_during} (装后; 可能是既有实例的端点)");
+
+        // 先拆回, 再断言 —— 内容断言失败时机器已无痕; 只有 pnputil 起不来才会留痕
+        for id in &fresh {
+            let out = std::process::Command::new("pnputil")
+                .args(["/remove-device", id])
+                .output()
+                .expect("pnputil 启动失败 (需要管理员)");
+            println!(
+                "[selftest2] 拆回 {id}: exit={} {}",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or("")
+            );
+        }
+        let final_nodes = root_media_instances();
+        let leftover: Vec<String> = fresh.iter().filter(|x| final_nodes.contains(x)).cloned().collect();
+        println!("[selftest2] 拆回后残留: {leftover:?}");
+        let endpoint_after = crate::voice_out::find_cable_output_device().is_some();
+        println!("[selftest2] endpoint_after={endpoint_after}");
+
+        // ── 断言区 (拆回已完成, 失败也不留痕) ──
+        assert!(before.iter().all(|x| after.contains(x)), "安装期间既有设备不得消失");
+        assert_eq!(fresh.len(), 1, "真 INF 应在首个空槽恰好创建 1 个新节点");
+        match &r {
+            Ok(needs_reboot) => println!("[selftest2] 装成功路径实证: needs_reboot={needs_reboot}"),
+            Err(e) => panic!("真驱动+WHQL+完整驱动文件应当装成功, 却 Err: {e:?}"),
+        }
+        assert!(leftover.is_empty(), "拆回必须零残留");
+        if endpoint_before {
+            assert!(endpoint_after, "拆回后既有音频端点必须原样在 (无害化证明)");
+        }
     }
 
     /// 枚举当前存在的 ROOT\MEDIA\NNNN 实例 id (设备管理器的 root 设备全在这)

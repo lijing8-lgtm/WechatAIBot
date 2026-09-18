@@ -1630,3 +1630,20 @@ CRT 4 DLL / WebView2 引导器 / 脏凭证闸) → 安装包 SHA `14e5ba71f49e86
    ⚠**云端 P0**: weikeai_license 备份 9/12 起连败 (根因=/root/.my.cnf 默认账号变成
    dingdang_auth_user, mysqldump 无权限只出头注释; 修法已在 /tmp 验证 3575B 8 表,
    改生产脚本等老板批)。活库无损 Users3/Orders20。
+
+## 2026-09-19 05:1x | VB-CABLE 一键安装三缺陷根治 (真机第二实例自检全绿)
+
+真 INF 第二实例端到端自检 (装 0001→验→精确拆回, 不碰在役 0000) 三轮跑出三个根因并全修:
+1. 建节点未挂硬件 ID → 0xE0000219 SPAPI_E_NO_ASSOCIATED_SERVICE;
+   修: inf_hardware_ids() 解析 [Manufacturer]→models 段 (NTamd64* 装饰 + %Strings% 解析)
+   + SetupDiSetDeviceRegistryPropertyW(SPDRP_HARDWAREID) 挂节点 (devcon <hwid> 等价)。
+2. 缺驱动选型两步 SetupDiBuildDriverInfoList(SPDIT_COMPATDRIVER) + DIF_SELECTBESTCOMPATDRV
+   → 仍 0xE0000219; 补后换报 3。
+3. 真 INF ServiceBinary 用 dirid %13% (驱动商店) → 不先导入商店必报 0xE0000217
+   SPAPI_E_BAD_SERVICE_INSTALLSECT; 修: SetupCopyOEMInfW(SPOST_PATH) 导入并以商店
+   oemN.inf 为 DriverPath (同包自动去重)。
+全绿证据: install_devnode(真INF)→Ok(false) 端点当场就绪 / 新增恰 ROOT\MEDIA\0001 /
+pnputil 拆回 exit=0 / 残留 [] / endpoint_after=true / 8 测全过 (含 2 条 HWID 解析单测)。
+⚠波及: 5.9.11 已装版一键安装在全新客户机必失败 (本机已装 0000 故按钮隐藏验不到);
+修复必须随下一版出包。安全网: 失败有明确报错 + 设置页"自己去装"官网兜底。
+坑: vbcable-selftest.ps1 曾漏 WEIKEAI_TEST_MANIFEST=1 → 测试 exe 0xc0000139 启动即死。

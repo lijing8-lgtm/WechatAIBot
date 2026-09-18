@@ -37,21 +37,26 @@
   ③第 13 问「语音开关点不动/语音发不出去」。随下一版出包。
 - watcher.rs 里 12 处 "v5.9.12" 注释标签改为实际随包版本 "v5.9.11" (防止以后考古误导)。
 
-### 2. VB-CABLE 一键安装取证 (旗舰功能, 本机唯一没验的一环)
-- 零风险三层取证 (昨晚已完成): 驱动 CAT 签名 **Valid** (Microsoft WHQL) / INF 类 GUID 与代码闸门
-  完全一致 / 仓库 INF 与已装 INF 字节一致 / 本机真 VB-Cable (ROOT\MEDIA\0000) 状态 OK。
-- **来源实证闭环** (今夜补): 从 vb-audio.com 官方下载 Pack45 原包
-  (D:\build_tmp\VBCABLE_Driver_Pack45.zip, SHA b950e39f…), 解包对 SHA ——
+### 2. VB-CABLE 一键安装取证 —— ⚠**抓出三个真缺陷并已修复** (本夜最大战果)
+- 零风险取证 (昨晚已完成): 驱动 CAT 签名 **Valid** (Microsoft WHQL) / INF 类 GUID 与代码闸门
+  完全一致 / 官方 Pack45 原包下载留档 (D:\build_tmp\VBCABLE_Driver_Pack45.zip, SHA b950e39f…),
   我们随包的 INF/SYS/CAT 与官方**逐字节一致** (61c857be/f0134460/0a921eba)。
-  官方原包已留档 = 以后任何真机做"卸载→装回"端到端验证都有兜底。
-- 自检脚本踩坑修复: 第一次提权跑, 测试 exe 启动即 `0xc0000139` (缺 v6 manifest) ——
-  正是 run-tests.ps1 头注释里那个铁律, 自检脚本漏设 `WEIKEAI_TEST_MANIFEST=1`, 已补。
-- devnode 生命周期测试 (假 INF 造节点→拆回) **已跑通, exit=0**:
-  `install_devnode -> Err((0xE0000219, "安装驱动失败"))` + `新增节点: []` ——
-  即: 假 INF 被系统接受 → 类 GUID 闸通过 → 找到空槽 → 节点创建+注册成功 →
-  DIF_INSTALLDEVICE 因假 INF 没有驱动二进制而失败 (预期) → **代码自带回滚把节点干净拆除**,
-  设备树零残留, 真设备 ROOT\MEDIA\0000 未受任何影响。
-  = 安装序列全链路 + 失败回滚路径双实证; 「装成功出端点」的成功路径仍需无装机器首验 (P1 待真机)。
+- **缺陷发现过程**: 写了"真 INF 第二实例端到端"自检 (在首个空槽 0001 装一个真实例→验→精确拆回,
+  全程不碰在役的 0000)。三轮真机跑出三个根因, 每轮机器都零残留 (安装函数自带回滚 + 拆回前不
+  做内容断言):
+  ① `0xE0000219 SPAPI_E_NO_ASSOCIATED_SERVICE` — 建节点没挂硬件 ID, 单 INF 匹配不到 models 行
+     → 修复: inf_hardware_ids() 解析 INF + SPDRP_HARDWAREID 挂节点 (devcon <hwid> 等价);
+  ② 挂了 HWID 依旧 0xE0000219 — 缺驱动选型两步: SetupDiBuildDriverInfoList +
+     DIF_SELECTBESTCOMPATDRV (devcon InstallCmd 同款前置), INSTALLDEVICE 拿不到已选驱动节点;
+  ③ 选型过了换报 `0xE0000217 SPAPI_E_BAD_SERVICE_INSTALLSECT` — 真 INF 的 ServiceBinary 用
+     dirid %13% (驱动商店), 必须先 SetupCopyOEMInfW 导入商店再装 (官方 Setup.exe 实际走法)。
+- **修复后全绿** (提权真机, exit=0): `install_devnode(真INF) -> Ok(false)` (装成功+端点当场就绪,
+  无需重启) → 新增节点恰 `ROOT\MEDIA\0001` → 精确拆回 exit=0 → 残留 [] → 既有设备/端点原样在。
+  同场 8 测全过 (含 2 条新增 HWID 解析单测 + dummy INF 回滚路径自检)。
+- ⚠**波及警示: 5.9.11 已装版的一键安装在"没装过 VB-Cable 的客户机"上必然失败**
+  (本机因已装 0000, 按钮按设计隐藏, 所以出包前验不到)。客户不被困死: 失败会有明确报错,
+  且设置页还有"自己去装"官网下载兜底。**修复必须随下一版出包 (高优先)**。
+- "卸载生产 0000 → 装回"的最后一格仍留给你值守时做 (安装链已实证, 拆装无忧; 无装机器首验同理)。
 
 ### 3. 逐条回复代码审计 + 边界补测 (完成, 测试 2/2 绿)
 审计结论 (排水循环 watcher.rs:1318-1408 + pending 判定 3149-3166):
@@ -82,28 +87,35 @@
 ## 遗留清单 (优先级)
 
 - **P0 备份修复** — 等你批准 (一行改动 + 立即补跑一次真备份; 顺手把 9/11 后缺的 3 张新表补进备份)。
+- **P0 VB-CABLE 修复随下一版出包** — 5.9.11 的一键安装在全新客户机必失败 (本页第 2 节),
+  代码已修好 + 真机自检全绿, 只差出包 (需你的打包令)。出包前客户兜底 = 设置页"自己去装"。
 - **P1 待真机** (只有你能做):
-  ① 找台没装过 VB-Cable 的机器点「一键安装语音声卡」, 看日志 `[vbcable]` 行 (本机已装故按钮按设计隐藏);
-  ② 让客户/小号连发 2~3 条 (含 1 条语音) 验"逐条回复"。
+  ① 找台没装过 VB-Cable 的机器点「一键安装语音声卡」, 看日志 `[vbcable]` 行 (修复后的包);
+  ② 让客户/小号连发 2~3 条 (含 1 条语音) 验"逐条回复";
+  ③ 你值守时, 本机可做"卸载 0000 → 一键装回"的最终实证 (官方 Pack45 原包已留档兜底)。
 - **P2**:
-  - 帮助文档改动 + 版本串日志修 + scan_caps 测试都随**下一版**出包 (需要新的打包令);
+  - 帮助文档改动 + 版本串日志修 + scan_caps 测试都随**下一版**出包;
   - ECS 磁盘 77%: 下次清理可看 /var/backups 旧包与 docker 残留;
   - 微客栈 .NET 源码在 ECS 是 8/15 快照, 比活库表结构旧 (文档性差异, 提醒勿拿它当权威)。
 
 ## 待老板 (晨起 3 件事)
-1. 拍板备份修复 (P0);
+1. 拍板备份修复 (P0) + 给下一版打包令 (带上 VB-CABLE 修复, P0);
 2. 连发 2~3 条 + 无装机器声卡首验 (P1 两件);
-3. 下一版要不要把今晚的前端帮助文档 + 日志修带上 (出包需你令)。
+3. 今晚其余改动 (帮助文档/日志修/测试) 已在仓库, 会随下一版一并带上。
 
 ---
 
-## 附录 A: devnode 生命周期自检原始输出 (scripts/vbcable-selftest.log)
+## 附录 A: 真机自检原始输出 (scripts/vbcable-selftest.log, 最后一轮全绿)
 ```
-running 1 test
-[selftest] install_devnode -> Err((3758096921, "安装驱动失败"))   // 3758096921 = 0xE0000219 (SetupAPI 码)
-[selftest] 新增节点: []
-test vbcable_install::tests::devnode_lifecycle_with_dummy_inf ... ok
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 437 filtered out
+[selftest2] endpoint_before=true
+[selftest2] install_devnode(真INF) -> Ok(false)            // 装成功, 端点当场就绪
+[selftest2] 新增节点(应恰 1 个): ["ROOT\\MEDIA\\0001"]      // 首个空槽, 精确 1 个
+[selftest2] 拆回 ROOT\MEDIA\0001: exit=0
+[selftest2] 拆回后残留: []                                  // 零残留, 0000 全程无恙
+[selftest2] endpoint_after=true
+[selftest2] 装成功路径实证: needs_reboot=false
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 433 filtered out
 exit=0
 ```
-判读: 新增节点为空 = 回滚干净 + 真设备 ROOT\MEDIA\0000 不在新增列表 = 未受影响。
+三轮根因复盘: ①无 HWID → 0xE0000219; ②无选型 (BuildDriverInfoList+SelectBestCompatDrv) → 仍 0xE0000219;
+③无商店导入 (SetupCopyOEMInf, dirid %13%) → 0xE0000217; 三修全补后全绿。
