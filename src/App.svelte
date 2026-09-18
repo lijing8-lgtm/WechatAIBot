@@ -161,6 +161,15 @@
       btns: [],
     });
     if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btns: [] });
+    // v5.9.11 (老板 9/18 拍板 A+B): 语音已开启但虚拟声卡缺失 = 开了个寂寞 (客户实报灰开关场景)。
+    //   只在"开着语音"时挂待办 —— 从没用过语音的人不骚扰; 「马上装」直调一键安装, 零跳转。
+    if (planAllowsProFeature() && !voiceCable && voiceProfile?.enabled) list.push({
+      level: "red",
+      text: "语音回复已开启，但虚拟声卡还没装 — 语音发不出去。一键安装即可恢复（VB-CABLE，免费）",
+      btns: voicePack
+        ? [{ label: "马上装", act: "voice_install", primary: true }, { label: "去设置", act: "voice_settings" }]
+        : [{ label: "去设置", act: "voice_settings" }],
+    });
     if (licenseActive && account && typeof account.days_left === "number" && account.days_left <= 3) {
       list.push({
         level: "yellow",
@@ -189,6 +198,9 @@
     if (act === "plans") page = "plans";
     else if (act === "group") { page = "whitelist"; listsTab = "group"; }
     else if (act === "skip_nick") groupNicknameSkipped = true;
+    // v5.9.11: 语音声卡两条通道 — 直装 / 跳设置页 (进设置本来就会重读声卡状态)
+    else if (act === "voice_install") installVbcable();
+    else if (act === "voice_settings") { page = "settings"; loadVoiceMaterial().catch(() => {}); }
   }
   let personas = $state([]);
   // v5.6.0 (9/6 老板反馈): 通用接待人设的对话示例 (从 personas 派生, 默认无示例时为空)
@@ -684,6 +696,8 @@
   let voiceBusy = $state(false);
   let voiceProfile = $state(null);     // {enabled, voice, cloned_voice_id, voice_name}
   let voiceCable = $state(true);       // 虚拟声卡可用
+  let voicePack = $state(false);       // v5.9.11: 安装包是否随带 VB-CABLE 驱动 (完整安装包才有; 热更通道不带 → 隐藏一键安装)
+  let voiceInstalling = $state(false); // 一键安装进行中 (UAC 确认+装驱动十几秒, 防连点)
   let voicePreset = $state("qwen-audio-3.0-tts-plus-longlanghongmo");  // 预设音色下拉 (v5.9.2 起 plus 基础音色, 默认虹沫·温柔亲和)
   let voiceQr = $state(null);          // {sid, url, qr_data_uri}
   let voiceQrState = $state("idle");   // idle | waiting | ready | expired | error
@@ -767,9 +781,44 @@
     try { voiceMaterial = await invoke("voice_material_info"); } catch { voiceMaterial = { has_material: false }; }
     try { voiceProfile = await invoke("voice_profile_get"); } catch { voiceProfile = null; }
     try { voiceCable = await invoke("voice_cable_available"); } catch { voiceCable = false; }
+    try { voicePack = await invoke("vbcable_pack_present"); } catch { voicePack = false; }
     if (voiceProfile && VOICE_PRESETS.some(p => p.id === voiceProfile.voice)) voicePreset = voiceProfile.voice;
     loadImeStatus(); // v5.9.3: 拟人输入引擎状态 (顺带这个已有多处刷新时机走)
     loadWeatherCity(); // v5.9.6: 天气城市回填 (同上)
+  }
+  // v5.9.11 (客户实报"语音开关灰着点不动"): 虚拟声卡检测原本只在启动跑一次 ——
+  //   客户装完 VB-Cable 必须重启软件才认, 否则开关永远灰着 (客户以为软件坏了)。
+  //   这里给一个显式重检入口, 装完点一下即可, 不用重启。
+  async function recheckVoiceCable() {
+    voiceNote = "";
+    try {
+      voiceCable = await invoke("voice_cable_available");
+      voiceNote = voiceCable
+        ? "已检测到虚拟声卡，现在可以打开语音回复了。"
+        : "还是没检测到。请确认 VB-Cable 已安装完成（安装后可能需要重启一次电脑），再点「重新检测」。";
+    } catch (e) {
+      voiceCable = false;
+      voiceNote = "检测失败: " + e;
+    }
+  }
+  // v5.9.11 (老板 9/18 拍板 A+B): VB-CABLE 随软件一键安装。驱动安装必须管理员 ——
+  //   这是**用户点了这个按钮之后**才可能弹 UAC (v5.9.3 铁律禁的是运行链自弹, 点按钮=明确授权,
+  //   与拟人输入引擎 --ime-enable 同模式)。后端内部: 直装被拒才提权子进程, 全程零 GUI。
+  async function installVbcable() {
+    if (voiceInstalling) return;
+    voiceInstalling = true;
+    voiceNote = "正在安装语音声卡：稍等片刻会弹一次管理员确认，请点『是』。";
+    try {
+      const msg = await invoke("install_vbcable");
+      voiceNote = msg;
+      pushFlow("success", "语音声卡", msg.replace(/\*\*/g, ""));
+      voiceCable = await invoke("voice_cable_available").catch(() => voiceCable);
+    } catch (e) {
+      voiceNote = String(e);
+      pushFlow("error", "语音声卡", String(e));
+    } finally {
+      voiceInstalling = false;
+    }
   }
   async function loadImeStatus() {
     try { imeStatus = await invoke("ime_status"); } catch { imeStatus = null; }
@@ -3108,7 +3157,7 @@
       <!-- v5.6.0 (9/6 老板拍板): 资料 = 知识库/学习资料/发送素材 三 tab 合页; 黑名单并入"名单"页第三 tab "群聊@" -->
       <button class:active={page === "kb"} onclick={() => page = "kb"}><Icon name="book" size={17} />资料</button>
       <button class:active={page === "rules"} onclick={() => page = "rules"}><Icon name="shield" size={17} />规则</button>
-      <button class:active={page === "settings"} onclick={() => page = "settings"}><Icon name="gear" size={17} />设置</button>
+      <button class:active={page === "settings"} onclick={() => { page = "settings"; loadVoiceMaterial().catch(() => {}); }}><Icon name="gear" size={17} />设置</button>
       <!-- v5.18 (老板 8/31 18:35+ 拍板): 联系人菜单项 (后台手动维护联系人画像) -->
       <button class:active={page === "contacts"} onclick={() => page = "contacts"}><Icon name="persona" size={17} />联系人</button>
       <div class="side-nav-sep"></div>
@@ -4305,7 +4354,11 @@
             {#if !planAllowsProFeature()}
               专业版 / 无限版专属
             {:else if !voiceCable}
-              需要虚拟声卡 (VB-Cable)
+              <!-- v5.9.11 (客户实报"语音开关显示灰色关, 点了没反应"):
+                   旧文案只说"需要虚拟声卡", 客户看不出开关为什么点不动、也不知道当前到底开没开。
+                   补齐三件事: ①说清开关是"暂时点不动"不是"关着" ②给下载入口 ③给"装完点这里"
+                   的重新检测按钮 (检测只在启动跑一次, 装完不重启软件就永远灰着)。 -->
+              已{voiceProfile?.enabled ? "开启" : "关闭"} · 但本机还没装虚拟声卡，开关暂时点不动
             {:else if voiceProfile?.enabled}
               开启中 · AI 回复将用「{voiceProfile?.voice_name || "默认音色"}」发语音（按 3 条计费）
             {:else}
@@ -4369,7 +4422,24 @@
         {/if}
         {#if voiceNote}<p class="hint" style="margin: 8px 0 0;">{voiceNote}</p>{/if}
         {#if !voiceCable && planAllowsProFeature()}
-          <p class="hint" style="margin: 8px 0 0;">语音回复需要免费的虚拟声卡 VB-Cable（安装一次即可）。可从官网下载安装，装好后重启本软件。</p>
+          <!-- v5.9.11 (老板 9/18 拍板 A+B): VB-CABLE 随软件一键安装。
+               旧链路要客户自己去官网下载驱动自己装 (客户报"找不到/不会装/装了不会认"一堆),
+               现在驱动就在安装包里, 点一下装完当场重检。署名行是官方许可的硬性要求:
+               用户必须能看出这是 VB-Audio 的免费捐赠软件 + 有捐赠渠道 (PROVENANCE.md 存证)。 -->
+          <p class="hint" style="margin: 8px 0 0;">
+            语音回复需要虚拟声卡 <b>VB-CABLE</b>（VB-Audio 出品的免费捐赠软件，官网 vb-audio.com）。
+            {#if voicePack}已随本软件带好，点「一键安装」即可（中途会请 Windows 确认一次管理员权限，点『是』就行）。
+            {:else}本安装包未随带驱动文件，请点「自己去装」到官网下载安装，装好后点「重新检测」，不用重启软件。{/if}
+          </p>
+          <div class="row" style="display:flex;gap:8px;margin-top:8px;">
+            {#if voicePack}
+              <button class="btn btn-primary btn-sm" disabled={voiceInstalling} onclick={installVbcable}>
+                {voiceInstalling ? "正在安装，请稍候…" : "一键安装语音声卡"}
+              </button>
+            {/if}
+            <button class="btn btn-secondary btn-sm" onclick={recheckVoiceCable}>重新检测</button>
+            <button class="btn btn-secondary btn-sm" onclick={() => invoke("open_vbcable_download")}>自己去装</button>
+          </div>
         {/if}
       </div>
 
@@ -6820,6 +6890,15 @@
   /* 主题切换按钮 */
   .theme-btn.active { background: var(--accent); color: var(--accent-on); border-color: var(--accent); }
   .toggle.on { background: var(--success); }
+  /* v5.9.11 (客户实报"开关灰着点不动, 以为软件坏了"): 置灰态必须一眼看出"是禁用不是关闭"。
+     旧版没有 :disabled 样式 → 浏览器只做轻微灰化, 客户把灰掉的绿色"开"看成"关",
+     又怎么点都没反应 → 判定软件故障。这里显式降低不透明度 + 禁止指针 + 去掉悬停手型,
+     并把视觉与旁边那句"为什么点不动"的说明对齐。 */
+  .toggle:disabled, .btn:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+    filter: grayscale(.5);
+  }
 
   /* 徽章 */
   .badge-account-btn { border-radius: var(--radius-pill); }

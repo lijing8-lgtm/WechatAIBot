@@ -1544,3 +1544,23 @@ commit `0ef4bbd` 已推 GitHub。
 
 **待老板真机验收**: (a) 点开始运行按钮状态是否跟手; (b) 表情是否明显变少 (只在少数对话偶尔出现);
 (c) 微信收进托盘时是否只提醒、不再自动弹窗。
+
+## 2026-09-18 下午 | v5.9.11 语音开关根治 + VB-CABLE 一键安装 (A+B) → 未打包待令
+
+客户实报"语音开关灰着点不动"。四修: 文案说清真实状态 / `:disabled` 显式样式 / 「重新检测」/
+进设置页自动重读。老板追问"能否自写虚拟声卡" → 调研否决 (冒充麦克风=内核驱动, 自写=数月开发+
+WHQL 签名年费+蓝屏责任) → 拍板把 VB-CABLE 整合进软件:
+
+- 官方许可明文允许基础版捆绑+静默安装 (条件=署名+捐赠可见, 已满足); Pack45 原件 4 文件入库,
+  build_installer.ps1 出包期逐文件 SHA256 硬闸 (改动=拒包), PROVENANCE.md 全链存证。
+- Setup.exe 无静默参数 → `vbcable_install.rs` 1:1 移植 devcon-install (建 ROOT\MEDIA\NNNN 节点 +
+  DI_ENUMSINGLEINF+DriverPath 只认随包 inf + 失败 DIF_REMOVE 回滚), 全程零 GUI。
+- UAC 治理不破: NSIS (user 级) 只放文件; 安装只在用户点「一键安装」/待办「马上装」后发生 —
+  直装被拒才 runas 拉 `--vbcable-install` 子进程 (同 --ime-enable 家族, 10 分钟限流)。
+- 热更通道不带驱动目录 → `vbcable_pack_present` 控制按钮可见, 老包退回"自己去装"。
+- 新坑: PS5.1 无 BOM 中文 .ps1 会吞 param 行; `SetupSetQueueInstallFile` 不在公开 SDK (链接期才爆);
+  验证配方 scripts/vbcable-selftest.ps1 (假 inf 造节点→拆回, 不碰在用驱动)。
+
+测试 429/429 (9/18 16:55)。⚠ 生命周期自检 (假 inf 造节点) 因多会话并发编译互杀未能完整跑成,
+建节点成功路径的首次实证将发生在无卡客户机 (日志 `[vbcable]` 前缀; 失败有回滚, 不伤文字链路)。
+待: 打包令。

@@ -64,6 +64,7 @@ mod voice;            // v5.9.0 老板 9/16 拍板: 声音复刻 — 录音采�
 mod voice_out;        // v5.9.0: 语音发送链 — TTS→CABLE 定向播放 + 右Alt 录制发送 (PoC 1:1 移植)
 mod weather;          // v5.9.6 老板 9/17 拍板: 天气查询 (高德 key 在云端, pro/unl 专属, 与快递同构)
 mod audio_endpoint;   // v5.9.2 老板 9/17 真机 "语音有气泡没声音" 根治: 录音期间临时切默认录音→CABLE Output
+mod vbcable_install;  // v5.9.11 老板 9/18 拍板 A+B: VB-CABLE 随软件一键安装 (devcon 式静默装驱动, 用户点击后才提权)
 mod reply_pace;   // A27 (老板拍板 D8+D6): 发送节奏两挡 + 长回复拆条 + 逐气泡回环匹配
 mod legacy_cleanup; // v5.8.4 (老板 9/12): 清历史残留快捷方式 + 托盘图标任务栏常显
 #[cfg(test)]
@@ -573,6 +574,20 @@ fn voice_qr_poll(sid: String) -> Result<serde_json::Value, String> {
     let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
     let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     crate::voice::qr_poll(&endpoint, &token, &sid)
+}
+
+/// v5.9.11 (老板 9/18 拍板): 「一键安装语音声卡」按钮的唯一入口。
+///   ⚠ 只允许由用户点击触发 (UAC 治理铁律: 运行链绝不自弹提权), 内部含 30s+ 轮询/等待,
+///   必须 async 走线程池, 界面线程一秒都不能占 (v5.7.9 同款教训)。
+#[tauri::command(async)]
+fn install_vbcable() -> Result<String, String> {
+    crate::vbcable_install::ensure_installed()
+}
+
+/// 一键安装按钮的可见性材料: 装机版才有随包驱动 (热更 zip 通道不带 vbcable 目录)
+#[tauri::command]
+fn vbcable_pack_present() -> bool {
+    crate::vbcable_install::pack_present()
 }
 
 #[tauri::command]
@@ -1221,6 +1236,22 @@ fn open_update_download_url(app: tauri::AppHandle, url: String) -> Result<(), St
     crate::updater::validate_download_url(&url)?;
     app.shell()
         .open(url, None::<tauri_plugin_shell::open::Program>)
+        .map_err(|e| format!("打开浏览器失败: {}", e))
+}
+
+/// v5.9.11 (客户实报"语音开关灰着点不动, 找不到虚拟声卡怎么装"):
+///   打开 VB-Cable 官方下载页。**不接受前端传 URL** —— 地址硬编码在这条命令里,
+///   前端无参调用即可 (对比 open_update_download_url 收 URL 参数+白名单校验:
+///   这里连参数都不收, 从根上杜绝"变成打开任意网址的跳板")。
+#[allow(deprecated)] // 与 open_update_download_url 同款: shell.open v2 API, 行为无回归风险
+#[tauri::command]
+fn open_vbcable_download(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_shell::ShellExt;
+    app.shell()
+        .open(
+            "https://vb-audio.com/Cable/",
+            None::<tauri_plugin_shell::open::Program>,
+        )
         .map_err(|e| format!("打开浏览器失败: {}", e))
 }
 
@@ -2363,10 +2394,24 @@ fn maybe_run_ime_elevated_mode() {
     std::process::exit(if ok { 0 } else { 2 });
 }
 
+/// v5.9.11 (老板 9/18 拍板): VB-CABLE 一键安装的提权子进程模式 —— 同 --ime-enable 家族:
+///   只在用户点过「一键安装」且直装被 ACCESS_DENIED 拒掉后才被 runas 拉起 (vbcable_install.rs 顶注)。
+///   只装随包驱动 (不收参数/不联网), 装完立刻退出 —— 0=成功, 2=失败。
+/// 时序: 与 ime 模式一样, 必须在**一切之前**拦截 (不开窗口/不碰单实例)。
+fn maybe_run_vbcable_elevated_mode() {
+    if !std::env::args().any(|a| a == crate::vbcable_install::VBCABLE_INSTALL_FLAG) {
+        return;
+    }
+    let ok = crate::vbcable_install::run_elevated_worker();
+    std::process::exit(if ok { 0 } else { 2 });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // v5.9.7: 提权子进程模式 (见上) —— 最早拦截, 写完成即退出
     maybe_run_ime_elevated_mode();
+    // v5.9.11: VB-CABLE 提权子进程模式 —— 同款最早拦截
+    maybe_run_vbcable_elevated_mode();
     // v5.7.9 (老板 9/12 "聊天会导致zcode卡死"): bot 是后台自动化, OCR/模板扫描的 CPU 尖峰
     //   不该跟老板前台应用 (ZCode/微信) 抢核 — 整进程降到低于正常优先级, 前台永远先调度。
     //   WER AppHang_ZCode ×5 与 bot 聊天爆发时段吻合 (9/12 02:10/02:17), 此为无副作用缓解。
@@ -2536,6 +2581,7 @@ pub fn run() {
             open_report_dir,
             open_feedback_mailto,
             open_update_download_url,
+            open_vbcable_download,
             kb_suggest_list,
             kb_suggest_adopt,
             kb_suggest_ignore,
@@ -2684,6 +2730,8 @@ pub fn run() {
             voice_test_send,
             voice_preview_play,
             voice_cable_available,
+            install_vbcable,
+            vbcable_pack_present,
             voice_qr_create,
             voice_qr_poll,
         ])

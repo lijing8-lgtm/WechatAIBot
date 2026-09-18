@@ -3,6 +3,25 @@
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
 > 版本: 2026-09-18 中午 | 交接自: 5.9.10 装机轮 | 当前线上版本: **v5.9.10**
 
+## 1.9 v5.9.11 (老板 9/18 下午 · 客户报"语音开关灰着点不动" → 语音声卡根治三拍板)
+
+**① 开关灰着点不动 (客户实报, 版本核实=5.9.10)** — 根因不是开关坏: 客户机没装 VB-CABLE → `voiceCable=false` → `disabled`, **但 CSS 没有 :disabled 样式** → 绿色"开"只被浏览器淡灰化, 客户看成"关着且坏了"; 且检测只在启动跑一次, 装完驱动不重启软件永远灰着。修 (四处): 文案说清真实状态 ("已开启 · 但虚拟声卡未装, 开关暂时点不动") / `:disabled` 显式样式 (45% 透明+灰度+not-allowed) / 「重新检测」按钮 / 进设置页自动重读。
+
+**② 老板追问"能不能自己写个虚拟声卡替代?" → 调研否决**: 冒充麦克风必须是内核驱动 (用户态无法向全系统暴露录音设备), 自写 = 内核驱动开发数月 + 微软 WHQL 签名 (EV 证书年费) + 每 Win 大版本维护 + 蓝屏责任全担; VB-Cable 的 .cat 正是"Microsoft Windows Hardware Compatibility Publisher"签名, 它 14 年攒的就是这个。老板随后拍板"**A+B: 把 VB-CABLE 整合进我们软件**"。
+  - **合规**: 官方许可明文允许基础版随第三方安装包嵌入+静默安装, 条件 = 用户能认出这是 VB-Audio 捐赠软件且有捐赠渠道 → 设置页署名行 + `src-tauri/vbcable/PROVENANCE.md` 存证 (Pack45 整包 SHA `b950e39f…`, 4 个入包文件逐一 SHA 留档; 禁捆绑的 A+B/C+D 变体没碰)。
+  - **官方 Setup.exe 没有静默参数** (Pack45 二进制串核实; 早前 strings 里那 10 个 "/S" 是二进制噪声) → 但其 import 表 = 标准 devcon-install 序列 → `vbcable_install.rs` 1:1 移植: 取类 GUID → 找空槽建 `ROOT\MEDIA\NNNN` (老板机现装设备取证同形态, hwid `VBAudioVACWDM`) → DIF_REGISTERDEVICE → `DI_ENUMSINGLEINF+DriverPath` 只认随包 inf → DIF_INSTALLDEVICE, 失败 DIF_REMOVE 回滚 → 全程零 GUI → 轮询端点 30s 没出来按官方 readme 口径提示"重启一次"。
+  - **UAC 治理不破**: NSIS `RequestExecutionLevel user` 装不了驱动 → A 的形态 = 安装器只随包放文件 (build_installer.ps1 对 4 文件做 **SHA256 硬闸**, 改动=拒包) + 首启待办红条; 真正安装 = 用户点「一键安装」/待办「马上装」之后: 先直装 (管理员上下文/老板机 UAC=0 无感通过), 被 ACCESS_DENIED 才 runas 拉本程序 `--vbcable-install` 子进程装完即退 (同 --ime-enable 家族, 10 分钟限流)。
+  - 前端三入口: 设置页「一键安装语音声卡」主按钮 (仅 `vbcable_pack_present` 显示 — **热更 zip 通道不带 vbcable 目录**, 老包自动退回"自己去装+重新检测") / 待办红条 (仅"语音已开启且无声卡"时挂, 从不碰语音的人不骚扰) / 「自己去装」官网兜底。
+
+**③ 新坑 (接手 AI 必读)**:
+- **PS5.1 无 BOM 的中文注释 .ps1 = param 行被 GBK 双字节解码吞进上一行注释** → 新脚本 (scripts/cargo-msvc.ps1 / vbcable-selftest.ps1) 已补 BOM; 另 PS5.1 `& cargo $arr` 丢参, 必须 `cmd /c "cargo …"`。
+- 微客AI cargo 一律 MSVC 链 (GNU 的 ort-sys 直接挂), 复用 `scripts/cargo-msvc.ps1 check --release --lib --tests`。
+- windows 0.58 `Error::code()` 返 HRESULT(i32) 不是 WIN32_ERROR → 比对一律 `.0 as u32`; **SetupSetQueueInstallFile 不在公开 SDK** (lib.exe /LIST 实证无此成员, 链接期才爆) — 移植 Win32 算法必须对着本机 SDK 头文件核符号, 别信记忆。
+- 设备节点创建序列的验证配方: `scripts/vbcable-selftest.ps1` (管理员跑 #[ignore] 生命周期测试: 无二进制假 inf 造节点→拆回, **不碰老板机在用驱动**)。
+  **⚠ 9/18 晚实况: 该生命周期测试尚未完整跑完过** —— 老板机 ensure_installed 会因驱动已在早返回(测不到建节点), 唯一替代验证路径被多会话并发编译连环打断 (17:11~20:00 间 cargo 三次被外部全量杀, 含本会话误杀一次, 台账已登记)。当前证据 = 429/429 + 编译期与 SDK 头文件逐符号核过 + 老板机现装设备取证同形态 (ROOT\MEDIA\0000 / hwid VBAudioVACWDM) + 失败路径有 DIF_REMOVE 回滚且不伤文字链路。**首次真机验证发生在装有 5.9.11 安装包但没声卡的客户机上** —— 打包后留意日志 `[vbcable]` 前缀, 失败只报给用户不会伤机身。
+- 多会话并发铁律更新: 本机任何 cargo 异常/锁等待, **禁止 `taskkill /IM cargo.exe` 全量杀** (会杀别的会话), 只能精确杀自己启动的 PID; 见台账 9/18 变更日志。
+- 测试 429/429 (9/18 16:55), +4 为本模块 (宽字符/错误码钉值/打包路径/治理契约), #[ignore] 生命周期测试另计。
+
 ## 1.8 v5.9.10 (老板 9/18 中午 · 三条实报 + 一次方案否决)
 
 **① "点击开始运行, 按钮仍然显示开始运行" (老板实报)** — 界面「已停止」+ 按钮「开始运行」, 点下去只弹"启动失败: 智能监控已经在运行中", 怎么点都不动。

@@ -111,6 +111,29 @@ if (Test-Path $WebView2Dll) { Copy-Item $WebView2Dll $StagingDir } else { Write-
 Copy-Item $Ime32Dll $StagingDir
 Copy-Item $Ime64Dll $StagingDir
 
+# v5.9.11 (老板 9/18 拍板 A+B): VB-CABLE 驱动包随装 (语音"一键安装"的材料)。
+#   官方 Pack45 原件未改动 (来源/许可见 src-tauri\vbcable\PROVENANCE.md)。
+#   供应链硬闸: 4 个文件逐一 SHA256 比对留档值, 被改动 = 拒绝打包 (内核驱动, 不能只 Test-Path)。
+$VbCableSrc = Join-Path $SrcTauri 'vbcable'
+$VbCableNeed = @{
+  'vbMmeCable64_win10.inf'          = '61c857be74831cc299d9be62f8d49d137f14063454fc54f859d5bc9b4b813daf'
+  'vbaudio_cable64_win10.cat'       = '0a921ebadbe39cf3fa7c14ff37d1ca22565a9651244bd3ac177dc810bc99072e'
+  'vbaudio_cable64_win10.sys'       = 'f01344602472f1b527de5ee98f18987c03db48fea444e457d061e937f1d531d5'
+  'vbaudio_cable64arm_win10.sys'    = '2dc35db3dfad0f25771a3e59af38e8b1268878ebe127476ea75fee109f2927dd'
+}
+$VbCableStage = Join-Path $StagingDir 'vbcable'
+New-Item -ItemType Directory -Path $VbCableStage -Force | Out-Null
+foreach ($k in $VbCableNeed.Keys) {
+  $f = Join-Path $VbCableSrc $k
+  if (-not (Test-Path $f)) { throw ('VB-CABLE 驱动文件缺失: ' + $f + ' — 拒绝打包.') }
+  $got = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLower()
+  if ($got -ne $VbCableNeed[$k]) {
+    throw ('VB-CABLE 驱动文件被改动: ' + $k + ' sha256=' + $got + ' 期望=' + $VbCableNeed[$k] + ' — 拒绝打包 (见 vbcable\PROVENANCE.md).')
+  }
+  Copy-Item $f (Join-Path $VbCableStage $k) -Force
+}
+Write-Host '[stage] VB-CABLE 驱动包 4 文件 SHA256 全对 -> vbcable\ 随装 (一键安装语音声卡的材料)'
+
 # v5.8.21 (9/15 客户实测: 装 5.8.20 后 exe 起不来, 弹"找不到 MSVCP140_1.dll"):
 #   主 exe 静态导入 MSVCP140/MSVCP140_1/VCRUNTIME140/VCRUNTIME140_1 (静态链接 ONNX 带进来的
 #   C++ 运行库依赖) —— 客户机没装 VC++ 2015-2022 运行库就直接起不来 (导入表字符串已核实)。

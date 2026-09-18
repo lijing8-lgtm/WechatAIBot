@@ -12,7 +12,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.9.10"
+!define APP_VERSION "5.9.11"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -319,6 +319,16 @@ Section "${APP_NAME} (必须)" SecMain
     Delete "$INSTDIR\data\rules.json"
     Rename "$INSTDIR\data\rules.json.bak_upgrade" "$INSTDIR\data\rules.json"
 
+  ; === v5.9.11 (老板 9/18 拍板 A+B): VB-CABLE 驱动包随装 ===
+  ;   语音"一键安装"的材料 (SHA 硬闸在 build_installer.ps1, 合规原文 vbcable\PROVENANCE.md)。
+  ;   这里只放文件, **不在安装过程里装驱动** —— 装驱动需管理员, 而本安装器是
+  ;   RequestExecutionLevel user (v5.5.1 提权治理铁律); 真正的安装由用户点「一键安装」触发,
+  ;   走 vbcable_install.rs (直试 → 被拒才 runas 一次)。卸载删目录但不删已装驱动:
+  ;   内核驱动可能被别的软件共用, 且删设备同样要管理员 —— 留系统干净不如留客户不被反咬。
+  SetOutPath "$INSTDIR\vbcable"
+  File "${STAGING_DIR}\vbcable\*.*"
+  SetOutPath "$INSTDIR"
+
   ; === v5.8.23→24 (老板 9/16 铁律"1万台电脑零环境假设"): WebView2 运行时自兜底 ===
   ;   Tauri 的界面依赖系统 WebView2 运行时; LTSC/精简版 Win10/11 常缺失 (表现=启动白屏)。
   ;   v5.8.23 曾内嵌完整离线包 → 251MB 太大 (老板令瘦身) → v5.8.24 三级兜底:
@@ -428,6 +438,8 @@ Section "Uninstall"
   ; v5.5.5: 先注销输入法再删 DLL (顺序不可换)
   ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\WechatAIBotIme64.dll"'
   Delete "$INSTDIR\WechatAIBotIme64.dll"
+  ; v5.9.11: 删随包 VB-CABLE 驱动文件目录 (只删我们放进去的文件, 不动已注册的内核驱动)
+  RMDir /r "$INSTDIR\vbcable"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   ; 删注册表 (v5.6.0 HKCU 主路径 + HKLM 老路径双清)
