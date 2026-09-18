@@ -1,7 +1,7 @@
 {
-    "version": "5.9.10",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.10-setup.zip",
-    "sha256": "b8306d6cc0f828f19d7f2d79c053ef8e7b8e2ba0c4c594bdadffc912bd9d9591",
-    "changelog": "v5.9.10 更新：修复运行状态偶尔不同步的问题 — 软件实际在正常工作时，界面偶尔会显示成已停止，点「开始运行」没有反应。现在打开软件时界面会自动和运行状态对齐，点一下即可恢复显示；回复不再每句都带表情，表情只在少数对话里偶尔出现，更像真人在打字；微信被收进托盘时不再自动弹出你的微信窗口，改为在软件里明确提醒你怎么操作。",
+    "version": "5.9.11",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.11-setup.zip",
+    "sha256": "273a28653dc8fb300c569770ca0ef697d634e1a16b12caa8d0eab0ba011899a0",
+    "changelog": "v5.9.11 更新：语音回复更省事 — 软件里新增「一键安装语音声卡」，点一下自动装好，装好后就能用语音回复客户，不用再自己动手配置；客户连着发好几条消息时，现在会一条一条按顺序回复，不会只回第一条；语音开关的状态显示更准确，打开就是打开、关闭就是关闭。",
     "mandatory": false
 }

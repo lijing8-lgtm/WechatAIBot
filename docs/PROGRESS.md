@@ -1576,3 +1576,43 @@ WHQL 签名年费+蓝屏责任) → 拍板把 VB-CABLE 整合进软件:
 安全底线: 账本命中的不重发; 已展开语音不再右键(防折叠); 转写失败标 stalled 不原地打转;
 in_voice 跟随选中那条; 账本闸按会话卡 (机器人扫多未读切会话时, 不把整屏旧消息当连发连回)。
 +5 单测, 全量 **434/434 绿** (9/18 22:5x)。
+
+---
+
+## 2026-09-19 00:0x | v5.9.11 出包 → 部署 → 装机 (老板令「打包」)
+
+老板令「打包」→ 走完 HANDOFF §5 全链, 一步一验收物。
+
+**1. 构建**: 前端 vite 重建 (dist 22:42, mtime 硬闸过 — 新于 App.svelte 16:30) +
+MSVC release **60m02s** (并行会话争 CPU, 正常只要 ~15m) → exe 36,714,496 B, FileVersion 5.9.11, mtime 09/18 23:42。
+
+**2. NSIS**: `build_installer.ps1` 全闸通过 (exe 陈旧闸 / V6 ONNX / 模板 3 项 / **VB-CABLE 4 文件 SHA256 硬闸** /
+CRT 4 DLL / WebView2 引导器 / 脏凭证闸) → 安装包 SHA `14e5ba71f49e86028c133beb18725e40574205648ae79437410da1b487482929`,
+35.97 MB。比 5.9.10 (37,624,395 B) **大 90,634 B** = vbcable 4 文件 (原始 314,959 B) 压缩后的净增, 与随包预期吻合。
+
+**3. 热更 zip 三重校验 ALL PASS**: 条目名 = `微客AI助手_setup.exe` / 中央目录 gpFlag=0x0800 (bit11 UTF-8) /
+解压内容 SHA 14e5ba71 == 安装包 SHA。zip SHA `273a28653dc8fb300c569770ca0ef697d634e1a16b12caa8d0eab0ba011899a0`。
+
+**4. 部署 (ECS)**: 上传 zip→`.new` + 远端 `sha256sum -c` 通过才 `mv`; version.json (`sha=273a2865`) + 官网
+(5.9.11 出现 5 处, 对外话术: 一键装声卡/连发逐条回/开关状态准) 已同步; 删 5.9.10 老包;
+公网 `curl` 回读 zip SHA 逐字节一致 + 页面 `page=200`。
+
+**5. 装机 (生产位)**: 8s 完成, FileVersion 5.9.11, 装机位 exe sha `390644a1…` 与构建产物 **MATCH=True**;
+固定入口两处 (`D:\...\微客AI助手安装包-最新.exe` + `D:\WechatAIBot-Rust\...`) 已覆盖 5.9.11 (同 sha 14e5ba71…)。
+
+**6. 装机核验 (5 项全绿)**: ① FileVersion 5.9.11; ② **vbcable 4 文件全落地 + SHA 全对** (装机位 `vbcable\`);
+③ 客户数据 8 项全存活 (config/whitelist/persona/kb_general/kb_auto/kb_pending/stats/rules), **无 `.bak_upgrade` 残留** = NSIS 还原链干净;
+④ 35 条官网知识在位 (kb_general 14102 B + kb_suggestions 22026 B); ⑤ 启动日志无异常 (套包 5/100 pending/素材 4+4/备份 OK)。
+
+**⚠ 踩坑 (装机脚本假失败)**: `install-5911.ps1` 首跑在 [5/5] 报 "VB-CABLE 目录没落地" 并 throw —— 查证后
+**是脚本判据错, 不是包错**: 轮询只等 `wechat-ai-bot.exe` 的 FileVersion 翻版就往下走, 而 NSIS 里 vbcable 的
+`File` 指令排在主 exe **之后**, 那一瞬间目录尚未创建 → 误报; 实际 2 秒后 4 文件齐备且 SHA 全对。
+修法 = 核验前显式轮询等目录出现 (20×500ms)。**教训: 判据要等"全部产物", 不能拿最先就绪的那一半当完成信号。**
+
+**⚠ 本机验不到的两条 (待老板真机)**: (a) 本机早已装过 VB-Cable (`Get-PnpDevice`: MEDIA\VB-Audio Virtual Cable
++ 3 个音频端点) → 「一键安装语音声卡」按钮**按设计不显示** (条件 `!voiceCable`), 该路径首次真机验证必须在
+**没装过 VB-Cable 的机器**上做 (点按钮→允许一次 UAC→看 `[vbcable]` 日志→重新检测应变「已安装」);
+(b) 逐条回复无法在本机模拟客户连发 → 待老板连发 2~3 条 (含语音) 验证逐条各回。
+
+**待下一版小修 (本次未进包)**: `lib.rs:3110` 启动日志硬编码 `"v5.9.10: 不自动启动监控"`, 与真实版本不符
+(排查时会让 AI 误判"装的还是旧版") → 已改 `env!("CARGO_PKG_VERSION")`。纯日志字符串, 随下一版出包, 不影响本版功能。

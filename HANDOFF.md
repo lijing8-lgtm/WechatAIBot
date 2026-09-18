@@ -1,7 +1,34 @@
 # 微客AI助手 — AI 交接文档 (HANDOFF)
 
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
-> 版本: 2026-09-18 中午 | 交接自: 5.9.10 装机轮 | 当前线上版本: **v5.9.10**
+> 版本: 2026-09-19 凌晨 | 交接自: 5.9.11 装机轮 | 当前线上版本: **v5.9.11**
+
+## 1.9c v5.9.11 已出包/已部署/已装机 (2026-09-19 00:0x)
+
+**发布链**: 前端 vite 重建 (22:42) + MSVC release 60m02s → exe 36,714,496 B (FileVersion 5.9.11, mtime 09/18 23:42);
+NSIS 安装包 SHA `14e5ba71f49e86028c133beb18725e40574205648ae79437410da1b487482929` (35.97 MB, 比 5.9.10 大 90,634 B = vbcable 4 文件压缩后);
+热更 zip SHA `273a28653dc8fb300c569770ca0ef697d634e1a16b12caa8d0eab0ba011899a0` (**三重校验 ALL PASS**: 条目名/EFS 0x800/解压内容 SHA);
+公网 curl 回读 SHA 逐字节一致 + 页面 200; version.json/官网 5 处标记已同步;
+**生产位 5.9.11 已装机 (8s, 装机位 exe sha 390644a1… 与构建产物 MATCH=True)**; 固定入口两处已覆盖 (同 sha 14e5ba71…)。
+
+**装机核验 (全绿)**: ① FileVersion 5.9.11; ② **VB-CABLE 随包 4 文件全部落地且 SHA 全对**
+(`vbMmeCable64_win10.inf` / `vbaudio_cable64_win10.cat` / `vbaudio_cable64_win10.sys` / `vbaudio_cable64arm_win10.sys`,
+装机位 `%LOCALAPPDATA%\微客AI助手\vbcable\`); ③ 客户数据 8 项全存活 (config/whitelist/persona/kb_general 14102/
+kb_auto/kb_pending/stats/rules, 无 `.bak_upgrade` 残留 = 还原链干净); ④ 35 条官网知识 (kb_general.json 14102 B + kb_suggestions.json 22026 B) 在位;
+⑤ 启动日志干净 (套包 5 成功/100 条 pending/素材库 4+4 全在位/每日备份 OK)。
+
+**⚠ 装机脚本假失败 (已修)**: `install-5911.ps1` 首跑报 "VB-CABLE 目录没落地" —— **是脚本的错不是包的错**:
+轮询判据只等 `wechat-ai-bot.exe` 的 FileVersion 翻版就往下走, 而 NSIS 里 vbcable 的 File 排在主 exe **之后**,
+那一刻目录还没建 → 误报。实际 2 秒后 4 文件就位且 SHA 全对 (已核实)。修法 = 核验前先把"等目录出现"变成
+显式轮询 (20×500ms), 判据要等产物而不是等先出现的那一半。
+
+**⚠ 本机无法验的一环**: 本机**早就装过 VB-Cable** (`Get-PnpDevice` 有 MEDIA\VB-Audio Virtual Cable + 3 个音频端点),
+所以「一键安装语音声卡」按钮在本机**按设计不显示** (按钮条件是 `!voiceCable && planAllowsProFeature()`) ——
+这条路径的**首次真机验证必须在一台没装过 VB-Cable 的机器上做**: 点按钮 → 允许一次 UAC → 看日志 `[vbcable]` 行
+→ 设置页重新检测应变「已安装」。同理 **逐条回复也未在本机真机验过** (无法模拟客户连发), 待老板真机: 连发 2~3 条 (含语音) 应逐条各回一条。
+
+**待下一版的小修 (本次未进包)**: `lib.rs` 启动日志那行写死 `"v5.9.10: 不自动启动监控"` 与真实版本对不上
+(排查时易误判"装的还是旧版"), 已改为 `env!("CARGO_PKG_VERSION")` 编译期常量。**纯日志字符串, 随下一版出包即可, 不影响本版功能。**
 
 ## 1.9 v5.9.11 (老板 9/18 · 语音开关根治 + VB-CABLE 一键安装 + **连续多条逐条回复**)
 

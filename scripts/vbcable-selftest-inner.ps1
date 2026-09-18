@@ -1,0 +1,12 @@
+﻿$ErrorActionPreference = "Stop"
+$msvcVer = "14.44.35207"
+$msvcRoot = "C:\msvc\VC\Tools\MSVC\$msvcVer"
+$sdk = "C:\kits"
+$sdkVer = "10.0.22621.0"
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-msvc"
+$env:PATH = "$msvcRoot\bin\Hostx64\x64;$sdk\bin\$sdkVer\x64;$env:PATH"
+$env:INCLUDE = "$msvcRoot\include;$sdk\Include\$sdkVer\ucrt;$sdk\Include\$sdkVer\um;$sdk\Include\$sdkVer\shared;$sdk\Include\$sdkVer\winrt;$sdk\Include\$sdkVer\cppwinrt"
+$env:LIB = "$msvcRoot\lib\x64;$sdk\Lib\$sdkVer\ucrt\x64;$sdk\Lib\$sdkVer\um\x64"
+Set-Location (Join-Path "D:\minimax_backup\workspace\WechatAIBot-Rust" "src-tauri")
+cmd /c "cargo test --release --lib devnode_lifecycle_with_dummy_inf -- --ignored --nocapture > `"D:\minimax_backup\workspace\WechatAIBot-Rust\scripts\vbcable-selftest.log`" 2>&1"
+"exit=$LASTEXITCODE" | Add-Content "D:\minimax_backup\workspace\WechatAIBot-Rust\scripts\vbcable-selftest.log"
