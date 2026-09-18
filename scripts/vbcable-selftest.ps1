@@ -15,6 +15,8 @@ $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-msvc"
 $env:PATH = "$msvcRoot\bin\Hostx64\x64;$sdk\bin\$sdkVer\x64;$env:PATH"
 $env:INCLUDE = "$msvcRoot\include;$sdk\Include\$sdkVer\ucrt;$sdk\Include\$sdkVer\um;$sdk\Include\$sdkVer\shared;$sdk\Include\$sdkVer\winrt;$sdk\Include\$sdkVer\cppwinrt"
 $env:LIB = "$msvcRoot\lib\x64;$sdk\Lib\$sdkVer\ucrt\x64;$sdk\Lib\$sdkVer\um\x64"
+# run-tests.ps1 头注释铁律: 无 v6 manifest → 测试 exe 启动即 0xc0000139 (9/19 实锤踩中)
+$env:WEIKEAI_TEST_MANIFEST = "1"
 Set-Location (Join-Path "{PROJECTROOT}" "src-tauri")
 cmd /c "cargo test --release --lib devnode_lifecycle_with_dummy_inf -- --ignored --nocapture > `"{LOG}`" 2>&1"
 "exit=$LASTEXITCODE" | Add-Content "{LOG}"

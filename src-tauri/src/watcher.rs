@@ -78,7 +78,7 @@ struct ChatAnswered {
     texts: Vec<(String, std::time::Instant)>,
     /// 最近一次成功发送时刻 (语音占位文案走 12s 紧窗, 防同一气泡被两次 fire 各发一条"没听清")
     last_send: Option<std::time::Instant>,
-    /// v5.9.12: 最近一次回复所在的会话名 — 逐条回复选靶的"同会话"闸 (见 ledger_nonempty)
+    /// v5.9.11: 最近一次回复所在的会话名 — 逐条回复选靶的"同会话"闸 (见 ledger_nonempty)
     last_chat: Option<String>,
 }
 
@@ -650,7 +650,7 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
     //    v5.4.2 老板 8/27 22:33+ R9: 排除 nav bar 文字区 (cy < roi.top+NAV_BAR_TEXT_HEIGHT)
     //    三图实测 nav bar 文字延伸到 y=70, ROI.top=32 但 OCR 拿到 nav_blocks 里 '先生' y=41
     //    extract_peer_latest_line 不再误把 nav bar '李先生' 当聊天消息
-    // v5.9.12 (老板 9/18 拍板 "连续多条逐条回复"): 过滤抽到 collect_peer_blocks —
+    // v5.9.11 (老板 9/18 拍板 "连续多条逐条回复"): 过滤抽到 collect_peer_blocks —
     //   "最下面一条" 与 "屏上全部对方消息" 必须用同一套判据, 否则两边会各自漂移。
     let peer_sorted: Vec<usize> = collect_peer_blocks(blocks, bgr, w, h, roi_bottom)
         .into_iter()
@@ -704,7 +704,7 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
     out
 }
 
-/// v5.9.12 (老板 9/18 拍板 "连续多条 → 逐条回复"): 屏上**一条**对方消息
+/// v5.9.11 (老板 9/18 拍板 "连续多条 → 逐条回复"): 屏上**一条**对方消息
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerMsg {
     /// 文本内容; 未转写的语音 = VOICE_UNCONVERTED_PLACEHOLDER
@@ -743,7 +743,7 @@ fn collect_peer_blocks(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi_botto
     out
 }
 
-/// v5.9.12 (逐条回复的地基): 屏上**全部**对方消息, 从老到新 — 与"最下面一条"同一套
+/// v5.9.11 (逐条回复的地基): 屏上**全部**对方消息, 从老到新 — 与"最下面一条"同一套
 ///   过滤 / 多行合并 / 时长标记→占位 规则, 只是不再只返回最后一条。
 ///   为什么需要: 旧链路永远只看得到最下面一条, 客户连发好几条 (老板实报: 语音连发
 ///   "只处理了第一条, 后面的没有处理") 时上面那些永远进不了任何判断。
@@ -795,7 +795,7 @@ pub fn extract_peer_messages(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi
     groups
 }
 
-/// v5.9.12: 一条对方消息在"防复读账本"里的身份。
+/// v5.9.11: 一条对方消息在"防复读账本"里的身份。
 ///   文本消息 = 原文; 语音 = 气泡旁读到的转写文本 (读不到 = None, 无从判断)。
 ///   为什么语音不能用时长角标当身份: 两条不同的语音角标可能都是 "4\"" (撞车), 而
 ///   remember_answered_inbound 记的本来就是喂 LLM 的那段文字 (转写)。
@@ -811,13 +811,13 @@ pub fn peer_msg_identity(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, m: &Pee
 pub const PEER_SCAN_MAX: usize = 6;
 pub const PEER_SCAN_MAX_GAP: i32 = 520;
 
-/// v5.9.12: 一轮触发内最多额外补几轮 (连发队列排干预算)。
+/// v5.9.11: 一轮触发内最多额外补几轮 (连发队列排干预算)。
 ///   触发是"按消息响铃"事件驱动的, 客户连发时不一定每条都响铃 (微信窗口在前台时不响) ——
 ///   光靠下一轮触发会把剩下的消息晾着, 所以回复完还有未回消息就在本轮内继续补。
 ///   4 轮 + 原有 max_rounds 已能覆盖"一次连发 5~6 条"的极端。
 pub const PEER_DRAIN_MAX: usize = 4;
 
-/// v5.9.12: 上一轮"成功回复之后"画面里是否仍有未回消息 (轮次循环据此决定要不要继续补)。
+/// v5.9.11: 上一轮"成功回复之后"画面里是否仍有未回消息 (轮次循环据此决定要不要继续补)。
 ///   每轮开头清零、回复记账处写入 —— 只有"确实回了一条且还有剩"才会被置 true。
 pub static PENDING_AFTER_REPLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -825,7 +825,7 @@ pub fn pending_after_reply() -> bool {
     PENDING_AFTER_REPLY.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// v5.9.12 (老板 9/18 拍板: 连续多条 → 逐条回复) 选靶纯函数。
+/// v5.9.11 (老板 9/18 拍板: 连续多条 → 逐条回复) 选靶纯函数。
 ///   msgs: 老 → 新; states[i] = 账本对第 i 条的判定; ledger_nonempty = 本次运行是否已回过至少一条。
 ///   返回: 本轮该回的下标 (最老的"确实还没回过"的那条); None = 没有证据表明有更早的未回消息。
 ///
@@ -1069,7 +1069,7 @@ fn answered_inbound_state(hwnd: HWND, text: &str) -> Option<bool> {
     Some(e.texts.iter().any(|(s, _)| *s == n))
 }
 
-/// v5.9.12: 本次运行在**这个会话**里回过没有 —— 逐条回复的选靶前置闸。
+/// v5.9.11: 本次运行在**这个会话**里回过没有 —— 逐条回复的选靶前置闸。
 ///   两道从严:
 ///     ① 账本为空 (刚启动/本会话还没成功回过任何一条) → 所有消息判定都是 None,
 ///        这时"往上找更老的未回消息"等于翻旧账 (重启后把历史消息全回一遍);
@@ -1092,7 +1092,7 @@ fn ledger_nonempty(hwnd: HWND, chat_title: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// v5.9.12 (逐条回复): 定向转写"指定那一条"语音。
+/// v5.9.11 (逐条回复): 定向转写"指定那一条"语音。
 ///   老链路只会转最下面那条 (声波图标从下往上扫、命中即停), 要回更早那条就必须把
 ///   扫描带上界卡到它的 y —— 做法: 把 find_voice_icon_color 的 chat 区域压成
 ///   目标气泡附近的小块 (函数内部取该区域的"下半区"从下往上扫, 于是命中即目标)。
@@ -1215,7 +1215,7 @@ fn ocr_h_of(title_band_h: i32, split_y: i32, roi_bottom: i32) -> i32 {
 }
 
 /// v5.8.1: 记一条已回复的客户消息 + 更新最近发送时刻 + 记下这是哪个会话回的 (每窗口最多 12 条)
-///   v5.9.12: 加 chat_title — 逐条回复的选靶闸要按会话卡 (见 ledger_nonempty 注释②)
+///   v5.9.11: 加 chat_title — 逐条回复的选靶闸要按会话卡 (见 ledger_nonempty 注释②)
 fn remember_answered_inbound(hwnd: HWND, chat_title: &str, text: &str) {
     let n = normalize_inbound(text);
     let now = std::time::Instant::now();
@@ -1315,7 +1315,7 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
     let mut row1_hashes: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut final_result: Result<(String, String), String> = Err("未处理任何轮次".to_string());
 
-    // v5.9.12 (老板 9/18 拍板 "连续多条 → 逐条回复"): 轮数上限放宽到 max_rounds + PEER_DRAIN_MAX,
+    // v5.9.11 (老板 9/18 拍板 "连续多条 → 逐条回复"): 轮数上限放宽到 max_rounds + PEER_DRAIN_MAX,
     //   但**额外轮次只在"上一轮确实回了一条、且回完画面里还有未回消息"时才走** ——
     //   连发队列在一轮触发内排干 (触发是按消息响铃的, 客户连发时不一定每条都响)。
     //   其余情形完全维持原判据 (max_rounds 上限 + A11-B 已回复即停, 防同一条消息双回复)。
@@ -1363,7 +1363,7 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
         //   (rect y=376→320), 第 2 轮 OCR 把同一张图当新消息又回一次 (同一张图两条回复)
         //   "每条必回"铁令不变: 第 2 轮只在第 1 轮未回复 (Err) 时才跑 (保留多未读捞漏设计)
         if replied {
-            // v5.9.12 逐条回复: 回完还有未回消息 → 用预算继续补下一轮 (而不是等下一次触发)
+            // v5.9.11 逐条回复: 回完还有未回消息 → 用预算继续补下一轮 (而不是等下一次触发)
             if drain_budget > 0 && pending_after_reply() {
                 drain_budget -= 1;
                 crate::runtime_log::warn(&format!(
@@ -2215,7 +2215,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   不判这一条的话: 我方气泡一画出来画面就变了 → 帧哈希闸(单飞闸)下一轮必然失效 → 本轮重跑,
     //   peer_latest 取到的还是那条**旧问题** → LLM 又答一遍 → 客户看到"复读机"
     //   (真机日志铁证 21:06:37 与 21:06:44 连着两轮生成同一句 '高二 [咖啡]')。
-    // ===== v5.9.12 (老板 9/18 拍板 "连续多条 → 逐条回复"): 选靶 = 最老的一条"确实还没回过" =====
+    // ===== v5.9.11 (老板 9/18 拍板 "连续多条 → 逐条回复"): 选靶 = 最老的一条"确实还没回过" =====
     //   旧链路永远只看画面最下面一条: 客户连发好几条 (老板实报: 语音连发, 只回了第一条) 时,
     //   上面那些永远进不了任何判断。这里先扫全屏对方消息选靶 —— 安全边界 (账本为空直接放弃 /
     //   遇到"回过"的当边界 / 扫描条数与跨度上限) 全在 pick_unanswered_target 里, 见其注释。
@@ -2240,7 +2240,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             // 就是最下面一条 → 交回老链路 (它自带转写/占位/override 一整套)
             target_use = None;
         } else if peer_msgs[i].is_voice {
-            // v5.9.12: 转写**已经在屏上**(展开态) 就直接用, 绝不再右键 ——
+            // v5.9.11: 转写**已经在屏上**(展开态) 就直接用, 绝不再右键 ——
             //   已转文字的语音气泡, 右键菜单第一项是"收起文字", 再点一下会把转写折叠掉
             //   (v5.5.5 老板 9/5 踩过的坑, 这里沿用同一教训)。
             if let Some(tr) = peer_msg_identity(&blocks, &cap.bgr, w, h, &peer_msgs[i]) {
@@ -2271,7 +2271,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             }
         }
         if target_use.is_some() {
-            // v5.9.12: 语音回复时机要跟着**选中那条**走 —— 老链路的 in_voice 是"最下面那条是语音"
+            // v5.9.11: 语音回复时机要跟着**选中那条**走 —— 老链路的 in_voice 是"最下面那条是语音"
             //   的语义 (步骤4.5 命中的声波图标), 选靶换成更早一条后不换这个标志, 就会出现
             //   "给文字消息回语音 / 给语音回文字" 的错配。
             in_voice = peer_msgs[i].is_voice;
@@ -2294,14 +2294,14 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         //     命中已回过账本 → 跳过 (防复读, 保持 v5.8.12 行为);
         //     账本为空/无从判断 → 也跳过 (从严: 重启后首轮宁可漏一轮, 也不复读);
         //     **明确没回过 → 不跳过**, 落下去正常回它 (每条必回铁律)。
-        //   v5.9.12: 若已选中"更早的一条未回消息" → 同样不跳过 (那条正是要补回的)。
+        //   v5.9.11: 若已选中"更早的一条未回消息" → 同样不跳过 (那条正是要补回的)。
         if target_use.is_some() {
             crate::runtime_log::warn(
-                "[watcher] 步骤5 v5.9.12 逐条回复: 最下面是我方气泡, 但画面上仍有未回消息 → 继续处理那一条",
+                "[watcher] 步骤5 v5.9.11 逐条回复: 最下面是我方气泡, 但画面上仍有未回消息 → 继续处理那一条",
             );
         } else {
             let peer_now = extract_peer_latest_line(&blocks, &cap.bgr, w, h, roi.bottom);
-            // v5.9.12 (老板实报 "语音连发只回了第一条" 的最后一个死点):
+            // v5.9.11 (老板实报 "语音连发只回了第一条" 的最后一个死点):
             //   对方那条是**没转写的语音**时, peer_now 是时长标记 ('4"') —— 账本对它一律返回 None,
             //   旧判据 `!= Some(false)` 于是把这一轮永久跳过 (真机日志: 16 秒里 8 轮全是"跳过")。
             //   修: 先把标记解析成画面上的转写文本再判 —— 读得到转写就照常按身份判 (回过跳过/没回过就回),
@@ -2333,7 +2333,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     crate::runtime_log::info("[watcher] 步骤5: extract_peer_latest_line");
     let mut peer_latest = match target_use {
         Some(i) => {
-            // v5.9.12 逐条回复: 直接采用选中的那条 (语音 = 已定向转写的文字)
+            // v5.9.11 逐条回复: 直接采用选中的那条 (语音 = 已定向转写的文字)
             let m = &peer_msgs[i];
             if m.is_voice {
                 in_voice = true;
@@ -3146,7 +3146,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // v5.8.1: 记账 — 本轮已回复这条客户消息 (供占位紧窗判定用) + 最近发送时刻
     //   (放在文字气泡循环之后 = 真的发出去了才记, 发送被拦截/失败时不会误记账)
     remember_answered_inbound(hwnd, &chat_title, peer_latest.trim());
-    // v5.9.12 (逐条回复): 画面里还有"没回过"的对方消息吗?
+    // v5.9.11 (逐条回复): 画面里还有"没回过"的对方消息吗?
     //   有 → **不记本帧单飞闸**: 记了就等于宣布"这个画面处理完了", 下一轮早退会把剩下那几条
     //   一起挡掉 —— 这正是"只回了第一条"的另一半根因。全部回完才记账, 闸门照常生效防复读。
     let pending_left = {
@@ -4951,7 +4951,7 @@ mod tests {
         assert_eq!(peer, "新消息");
     }
 
-    // ================= v5.9.12 逐条回复 (老板 9/18 拍板): 全量对方消息 + 选靶 =================
+    // ================= v5.9.11 逐条回复 (老板 9/18 拍板): 全量对方消息 + 选靶 =================
 
     /// 造 600x400 白底图, 在给定 y 带画对方灰气泡
     fn peer_img_with_bands(bands: &[(i32, i32)]) -> Vec<u8> {
@@ -5044,6 +5044,46 @@ mod tests {
 
         // 状态数组长度不符 → 保守不选 (宁可漏, 不可错)
         assert_eq!(pick_unanswered_target(&m2, &[Some(false)], true), None);
+    }
+
+    #[test]
+    fn pick_unanswered_target_scan_caps() {
+        use super::{pick_unanswered_target, PeerMsg, PEER_SCAN_MAX, PEER_SCAN_MAX_GAP};
+        let mk = |t: &str, y: i32, v: bool| PeerMsg { text: t.to_string(), y, is_voice: v };
+
+        // 设计值钉死: 两道上限是拍板过的防翻旧账设计, 改动必须是有意识的
+        assert_eq!(PEER_SCAN_MAX, 6);
+        assert_eq!(PEER_SCAN_MAX_GAP, 520);
+
+        // 扫窗上限: 一波连发 8 条全没回过 → 从底部只往上扫 6 条 (i=7..2),
+        //   窗口内最老的 i=2 入选; 第 7 条以外的更老消息 (i=1/0) 不许选
+        //   (留给后续补轮/下一次触发 — 防 OCR 把屏上远端历史误当未回)
+        let burst: Vec<PeerMsg> = (0..8).map(|k| mk(&format!("第{k}"), 100 + k as i32 * 100, false)).collect();
+        let all_un: Vec<Option<bool>> = vec![Some(false); 8];
+        assert_eq!(pick_unanswered_target(&burst, &all_un, true), Some(2), "扫窗上限: 只到第 6 条");
+
+        // 距离上限: 恰好 520px = 还在窗口内 (判据是 > 才截断, 边界取等); 521px = 出窗
+        let edge = vec![mk("老消息", 280, false), mk("新消息", 800, false)];
+        assert_eq!(pick_unanswered_target(&edge, &[Some(false), Some(false)], true), Some(0),
+            "整 520px = 边界取等, 老消息仍在窗内");
+        let beyond = vec![mk("老消息", 279, false), mk("新消息", 800, false)];
+        assert_eq!(pick_unanswered_target(&beyond, &[Some(false), Some(false)], true), Some(1),
+            "521px = 出窗, 只能选窗内的新消息");
+
+        // 语音候选同样受距离上限约束 (语音优先 ≠ 可以翻得更远)
+        let v_far = vec![mk("5\"", 100, true), mk("文字", 700, false)];
+        assert_eq!(pick_unanswered_target(&v_far, &[None, Some(false)], true), Some(1),
+            "出窗语音 (差 600px) 不当候选");
+
+        // 组合: 距离上限先于扫窗上限截断 — 窗内逐条向上取最老, 一出 520px 即停
+        let mixed = vec![
+            mk("远老", 100, false),  // gap 900 > 520 → 截断
+            mk("近老1", 520, false), // gap 480 → 候选
+            mk("近老2", 600, false), // gap 400 → 候选
+            mk("最新", 1000, false),
+        ];
+        assert_eq!(pick_unanswered_target(&mixed, &[Some(false); 4], true), Some(1),
+            "窗内最老可回 = 近老1");
     }
 
     #[test]
@@ -5625,7 +5665,7 @@ mod answered_inbound_tests {
 
     #[test]
     fn v5912_ledger_gate_is_per_chat() {
-        // v5.9.12 逐条回复的前置闸: 必须是"**这个会话**里回过"才放行 ——
+        // v5.9.11 逐条回复的前置闸: 必须是"**这个会话**里回过"才放行 ——
         //   否则机器人扫多未读切到别的会话时, 会把整屏旧消息当成连发一口气回掉。
         let hw = HWND(0x5EED_0002 as *mut _);
         assert!(!ledger_nonempty(hw, "会话A"), "账本为空 (刚启动) → 不开逐条回复");

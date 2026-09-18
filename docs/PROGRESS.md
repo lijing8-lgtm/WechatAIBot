@@ -1616,3 +1616,17 @@ CRT 4 DLL / WebView2 引导器 / 脏凭证闸) → 安装包 SHA `14e5ba71f49e86
 
 **待下一版小修 (本次未进包)**: `lib.rs:3110` 启动日志硬编码 `"v5.9.10: 不自动启动监控"`, 与真实版本不符
 (排查时会让 AI 误判"装的还是旧版") → 已改 `env!("CARGO_PKG_VERSION")`。纯日志字符串, 随下一版出包, 不影响本版功能。
+
+## 2026-09-19 01:5x | 夜班四阶段 (老板令"工作一整夜")
+
+1. **帮助文档补齐** (src/App.svelte 帮助弹窗): 设置章新增「语音回复」块 + FAQ 12/13 两问
+   (语音怎么用 / 开关点不动怎么办), 客户可见口径。随下一版出包。
+2. **VB-CABLE devnode 生命周期自检首次跑通** (提权, exit=0): install_devnode 全序列 +
+   失败回滚双实证, 新增节点=[] 零残留, 真设备 ROOT\MEDIA\0000 无恙。
+   坑: 自检脚本漏设 WEIKEAI_TEST_MANIFEST=1 → 测试 exe 0xc0000139 启动即死 (已补)。
+3. **逐条回复边界补测**: 新增 pick_unanswered_target_scan_caps (扫窗6条上限/520px 边界取等
+   /出窗语音不选/组合截断), 与原 rules 2/2 绿; watcher.rs 12 处 v5.9.12 标签改正为 v5.9.11。
+4. **全盘体检** → docs/MORNING-REPORT-20260919.md: 官网/version.json/zip/推荐链/客户端生产位全绿;
+   ⚠**云端 P0**: weikeai_license 备份 9/12 起连败 (根因=/root/.my.cnf 默认账号变成
+   dingdang_auth_user, mysqldump 无权限只出头注释; 修法已在 /tmp 验证 3575B 8 表,
+   改生产脚本等老板批)。活库无损 Users3/Orders20。
