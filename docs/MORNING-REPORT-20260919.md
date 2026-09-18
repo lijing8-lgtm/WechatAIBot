@@ -64,6 +64,9 @@
   新测试 `pick_unanswered_target_scan_caps` 钉死 5 种边界 (8 连发只取窗内最老 / 520px 整=窗内
   / 521px=出窗 / 出窗语音不当候选 / 距离先于条数截断)。
 - 测试结果: `pick_unanswered_target_rules` + `pick_unanswered_target_scan_caps` **2 passed / 0 failed**。
+- **全量套件 @ HEAD (af3ad67)**: `run-tests.ps1` 同款单线程跑法 → **435 passed / 0 failed / 3 ignored**。
+  (勘误: 我先裸跑 `cargo test` 默认并行时 kb 两条测试挂了 —— 套件依赖进程内全局状态,
+  run-tests.ps1 头注释早写明必须 `--test-threads=1`, 是跑法问题不是代码回归; 此坑已记录)。
 
 ### 4. 全盘体检 (三面只读, 完成)
 | 面 | 结果 |
