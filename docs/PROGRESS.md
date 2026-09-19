@@ -1647,3 +1647,4 @@ pnputil 拆回 exit=0 / 残留 [] / endpoint_after=true / 8 测全过 (含 2 条
 ⚠波及: 5.9.11 已装版一键安装在全新客户机必失败 (本机已装 0000 故按钮隐藏验不到);
 修复必须随下一版出包。安全网: 失败有明确报错 + 设置页"自己去装"官网兜底。
 坑: vbcable-selftest.ps1 曾漏 WEIKEAI_TEST_MANIFEST=1 → 测试 exe 0xc0000139 启动即死。
+- **9/19 10:27 云端备份 P0 销账 (老板令「执行」)**: mysql_backup_weikeai.sh 改 `--defaults-file=/root/.my.cnf.weikeai` 独占凭据 (extra-file 优先级坑实锤); 实跑 OK 3576B/8表/正常结尾; 原脚本留档 /root/mysql_backup_weikeai.sh.bak_20260919; 今晚 cron 自愈。
