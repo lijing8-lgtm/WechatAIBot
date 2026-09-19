@@ -657,12 +657,11 @@ pub fn input_box_has_attachment(
 ///   现有 media_commit_receipt 只断言"提交后预览消失", 如果 Ctrl+V 压根没生效,
 ///   输入框本来就是空的, 它会开开心心报"已发送", 客户什么都没收到 (老板最恨的那类假成功)。
 ///
-///   ⚠ 现在只做**诊断级** (写日志, 绝不阻断发送), 理由写清楚, 免得后来人当成硬闸:
-///   input_box_has_attachment 的采样区 (窗口右下角内缩 100px 的 60×60) 只在纯逻辑单测里验过,
-///   真机上"粘贴后的预览是否落在采样区"没取过证。拿没校准的判据当硬闸 = 可能把本来能发的图拦住,
-///   比漏报更糟。校准办法就在下面这条日志里:
-///     客户收到图 + 有"疑似空提交"WARN → 采样判据要改 (区域/阈值不对);
-///     客户收到图 + 无该 WARN      → 判据可信, 下一版可升级成硬闸。
+///   v5.9.14 (老板 9/19 晚实报"发图片对面看不到"): 取证闭环 — 22:58/22:59 两次
+///   "疑似空提交"WARN + 客户确实没收到 = Ctrl+V 真没生效, 不是采样判据误报。
+///   **升级硬闸**: paste 路见 paste_and_confirm — 明确未入框时重放一次粘贴,
+///   仍未入框 → Err 中止提交 (宁可不发, 绝不假成功); Unknown (截图/采样区不满足)
+///   维持"宁漏报不误拦"放行。
 #[derive(Debug, PartialEq, Eq)]
 pub enum AttachVerdict {
     /// 见到过附件预览 → Ctrl+V 确实生效
@@ -684,8 +683,8 @@ pub fn judge_attachment(samples: &[Option<bool>]) -> AttachVerdict {
     AttachVerdict::NeverSeen
 }
 
-/// 提交前采样 (真机 IO): 返回 true = 确认附件已进输入框
-fn note_attachment_arrival(hwnd: HWND, kind: &str) -> bool {
+/// 提交前采样 (真机 IO): 返回三态判定 (v5.9.14 起供硬闸使用)
+fn note_attachment_arrival(hwnd: HWND, kind: &str) -> AttachVerdict {
     let mut samples: Vec<Option<bool>> = Vec::new();
     for i in 0..3 {
         std::thread::sleep(std::time::Duration::from_millis(if i == 0 { 400 } else { 350 }));
@@ -707,22 +706,21 @@ fn note_attachment_arrival(hwnd: HWND, kind: &str) -> bool {
                 "[input] {} 入框确认 ✓ (Ctrl+V 后输入框已见附件预览)",
                 kind
             ));
-            true
+            AttachVerdict::Seen
         }
         AttachVerdict::NeverSeen => {
             crate::runtime_log::warn(&format!(
-                "[input] 疑似空提交: {} 提交前未在采样区见到附件预览 (照旧尝试提交; \
-                 若客户确实收到 = 采样判据待校准, 若没收到 = Ctrl+V 真没生效)",
+                "[input] {} 入框确认 ✗ 三次采样都没有附件预览 (Ctrl+V 大概率没生效)",
                 kind
             ));
-            false
+            AttachVerdict::NeverSeen
         }
         AttachVerdict::Unknown => {
             crate::runtime_log::warn(&format!(
                 "[input] {} 入框判定不可用 (截图/采样区不满足) → 直接提交, 不做结论",
                 kind
             ));
-            false
+            AttachVerdict::Unknown
         }
     }
 }
@@ -798,6 +796,44 @@ pub fn set_clipboard_dib(path: &str, hwnd: HWND) -> Result<(), String> {
     }
 }
 
+/// v5.9.14: paste 路共用的"粘贴→确认入框→失败重放一次"硬闸。
+///   返回 Ok(true)=确认入框; Ok(false)=判不了 (截图/采样区不满足, 宁漏报不误拦放行);
+///   Err=明确重放后仍未入框 — **调用方必须中止提交** (老板 9/19 实锤: 假提交后 Enter,
+///   报"已发送", 对面什么都没收到)。
+fn paste_and_confirm(
+    hwnd: HWND,
+    kind: &str,
+    refill_clipboard: impl Fn() -> Result<(), String>,
+) -> Result<bool, String> {
+    refill_clipboard()?;
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let sent = send_paste()?; // 带原语级前台闸 (v5.38.6)
+    if sent == 0 {
+        // SendInput 一个事件都没进去 (前台不符/UIPI 拦截/输入被系统吃掉): 绝不能接着点提交 —
+        //   否则就是"点了发送、报了成功、客户什么都没收到"
+        return Err(format!("Ctrl+V 未被系统接受 (注入 0 个事件): 已中止本轮发送, 未点提交 ({})", kind));
+    }
+    let mut verdict = note_attachment_arrival(hwnd, kind);
+    if verdict == AttachVerdict::NeverSeen {
+        // v5.9.14 硬闸配套自救: 剪贴板偶发被吞/焦点抖动 → 重放一次再确认
+        crate::runtime_log::warn(&format!(
+            "[input] {} 第一次粘贴未入框 → 重放剪贴板+Ctrl+V 一次", kind
+        ));
+        refill_clipboard()?;
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if send_paste()? > 0 {
+            verdict = note_attachment_arrival(hwnd, &format!("{}(重试)", kind));
+        }
+    }
+    match verdict {
+        AttachVerdict::Seen => Ok(true),
+        AttachVerdict::Unknown => Ok(false),
+        AttachVerdict::NeverSeen => Err(format!(
+            "{}未进输入框 (重放粘贴后仍未见到附件预览), 已中止提交不假报成功 — 消息保留, 本条转下一轮", kind
+        )),
+    }
+}
+
 /// 发图片 (单张, 本地路径) — α″: 默认 OLE 完整手势拖拽, WEIKEAI_MEDIA_MODE=paste 走 CF_DIB+Ctrl+V
 ///   提交一律 UIA 发送按钮 (不再无条件全局 Enter)
 pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
@@ -805,15 +841,7 @@ pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
     let _fg = ForegroundScope::arm(hwnd); // v5.38.9: 覆盖 Ctrl+V 到 UIA/Enter 提交的整段
     let mut confirmed = false;
     if media_mode() == "paste" {
-        set_clipboard_dib(path, hwnd)?;
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        let sent = send_paste()?; // 带原语级前台闸 (v5.38.6)
-        if sent == 0 {
-            // SendInput 一个事件都没进去 (前台不符/UIPI 拦截/输入被系统吃掉): 绝不能接着点提交 —
-            //   否则就是"点了发送、报了成功、客户什么都没收到"
-            return Err("Ctrl+V 未被系统接受 (注入 0 个事件): 已中止本轮发送, 未点提交".into());
-        }
-        confirmed = note_attachment_arrival(hwnd, "图片");
+        confirmed = paste_and_confirm(hwnd, "图片", || set_clipboard_dib(path, hwnd))?;
     } else {
         use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
         let ds = DragSource::new_image(path)?;
@@ -833,13 +861,8 @@ pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
     let _fg = ForegroundScope::arm(hwnd); // v5.38.9: 同 send_image
     let mut confirmed = false;
     if media_mode() == "paste" {
-        set_clipboard_files(paths, hwnd)?;
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        let sent = send_paste()?;
-        if sent == 0 {
-            return Err("Ctrl+V 未被系统接受 (注入 0 个事件): 已中止本轮发送, 未点提交".into());
-        }
-        confirmed = note_attachment_arrival(hwnd, "文件");
+        let owned: Vec<&str> = paths.to_vec();
+        confirmed = paste_and_confirm(hwnd, "文件", || set_clipboard_files(&owned, hwnd))?;
     } else {
         use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
         let owned: Vec<String> = paths.iter().map(|s| s.to_string()).collect();

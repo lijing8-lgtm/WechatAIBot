@@ -114,6 +114,18 @@ impl ContextStore {
     }
 
     pub fn push(&self, chat_id: &str, msg: ChatMessage) {
+        // v5.9.14 (9/19 晚对面升 5.9.13 仍在复读"这图22:58…"实锤): 上下文是第四条通道 —
+        //   RAG 教材/kb_suggestions/history.db 三条 5.9.13 都洗了, 唯独 CONTEXT 里挂着的
+        //   旧对话每轮随 build_messages 进 prompt, LLM 照着上下文里的旧例继续现编
+        //   "这图+时间戳"。入口拒收: 场景性碎片/占位话不许进上下文当"范文"。
+        if crate::ai::textbook_junk_hit(&msg.content) {
+            crate::runtime_log::warn(&format!(
+                "[context] 拒收场景性碎片入上下文 (role={}): {}",
+                msg.role,
+                truncate_for_log(&msg.content)
+            ));
+            return;
+        }
         let mut s = self.state.lock();
         let q = s.chats.entry(chat_id.to_string()).or_insert_with(VecDeque::new);
         q.push_back(msg);
@@ -156,7 +168,17 @@ impl ContextStore {
         if !system_prompt.is_empty() {
             out.push(serde_json::json!({ "role": "system", "content": system_prompt }));
         }
+        // v5.9.14: 出口过滤 — 入口拒收 (push) 只管新消息, 这里清存量:
+        //   老版本已写进磁盘的"这图…"旧例在加载后照样会教唆 LLM, 出口再洗一遍才彻底。
         for m in self.get(chat_id) {
+            if crate::ai::textbook_junk_hit(&m.content) {
+                crate::runtime_log::warn(&format!(
+                    "[context] 出口剔除场景性碎片 (role={}): {}",
+                    m.role,
+                    truncate_for_log(&m.content)
+                ));
+                continue;
+            }
             out.push(serde_json::json!({ "role": m.role, "content": m.content }));
         }
         if images.is_empty() {
@@ -177,3 +199,52 @@ impl ContextStore {
 
 pub static CONTEXT: once_cell::sync::Lazy<ContextStore> =
     once_cell::sync::Lazy::new(ContextStore::new);
+
+/// 日志用截断 (拒收/剔除记录只留前 40 字, 防日志被长消息刷爆)
+fn truncate_for_log(s: &str) -> String {
+    if s.chars().count() <= 40 {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(40).collect();
+        format!("{}…", head)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_rejects_scene_junk_and_build_filters_legacy() {
+        // 手工构造 (data_dir 指临时目录) — 不碰真实 context 盘上数据
+        let store = ContextStore {
+            state: Arc::new(Mutex::new(ContextState::default())),
+            data_dir: std::env::temp_dir().join("weikeai-ctx-test-5914"),
+        };
+        let chat = "test-junk-chat";
+        // 9/19 真机样本: 对面 AI 的场景性碎片不许入上下文
+        store.push(chat, ChatMessage { role: "user".into(), content: "这图22:58是电脑版微信界面，说明软件在本地电脑正常运行没抽风。".into() });
+        assert!(store.get(chat).is_empty(), "入口拒收: 垃圾不许进上下文");
+        // 正常对话照常入库
+        store.push(chat, ChatMessage { role: "user".into(), content: "你们这个多少钱一个月".into() });
+        store.push(chat, ChatMessage { role: "assistant".into(), content: "标准版一个月 68, 年付更划算".into() });
+        assert_eq!(store.get(chat).len(), 2);
+        // 存量污染 (模拟老版本已写盘的旧例) 在出口被剔
+        store.push(chat, ChatMessage { role: "user".into(), content: "转文字\"5\"".into() });
+        // push 已拒收, 手工塞进底层状态模拟存量
+        {
+            let mut s = store.state.lock();
+            let q = s.chats.get_mut(chat).unwrap();
+            q.push_front(ChatMessage { role: "user".into(), content: "这图19:13是电脑版微信界面,".into() });
+        }
+        let msgs = store.build_messages(chat, "sys", "多少钱", &[]);
+        let contents: Vec<String> = msgs
+            .iter()
+            .filter(|m| m["role"] != "system")
+            .map(|m| m["content"].as_str().unwrap_or("").to_string())
+            .collect();
+        // 存量干净 2 条 + 当轮 user ("多少钱") = 3; 存量垃圾 ("这图19:13" / "转文字") 一条不许有
+        assert_eq!(contents.len(), 3, "出口必须剔除存量垃圾, 剩干净两条+当轮: {:?}", contents);
+        assert!(contents.iter().all(|c| !c.contains("这图") && !c.contains("转文字")));
+    }
+}

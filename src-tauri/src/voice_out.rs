@@ -326,6 +326,7 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
     ralt(true)?;
     std::thread::sleep(Duration::from_millis(ALT_DOWN_LEAD_MS));
     // v5.9.9: 推样本进已预热的流 — 毫秒级出声, 不再有建流静音
+    let hold_start = std::time::Instant::now();
     let played = match player.play_blocking(wav_path) {
         Ok(s) => s,
         Err(e) => {
@@ -334,6 +335,13 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
             return Err(e);
         }
     };
+    // v5.9.14: 播放时长 <1s = 微信多半提示"说话时间太短"直接丢条 — 与其发一条
+    //   大概率被微信丢弃的语音, 不如当场转 Err 降级文字 (调用方永不丢单)。
+    if played < 1.0 {
+        let _ = ralt(false);
+        cap_scope.restore();
+        return Err(format!("合成音频播放仅 {:.1}s (<1s), 微信会判'说话时间太短'丢弃 — 拒发降文字", played));
+    }
     std::thread::sleep(Duration::from_millis(ALT_TAIL_MS));
 
     // 4) 松开前核前台: 录制中途用户切窗的话, 微信已自行取消录音 —— 此时绝不能报成功,
@@ -350,7 +358,12 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
     if !fg_ok {
         return Err("录制中途微信失去前台 (用户切窗), 语音未发出".into());
     }
-    crate::runtime_log::info(&format!("[voice-out] 语音已发送: {played:.1}s"));
+    // v5.9.14: 成功也留痕 — 旧版这行是 info, release 下是空操作, "语音到底发没发、
+    //   发了多长"完全不可见 (9/19 晚排障实锤盲区)。一轮语音至多一行, 不是刷屏源。
+    crate::runtime_log::warn(&format!(
+        "[voice-out] 语音已发送: 播放{played:.1}s 按住{:.1}s",
+        hold_start.elapsed().as_secs_f64()
+    ));
     Ok(played)
 }
 
@@ -359,7 +372,23 @@ pub fn try_send_voice_reply(hwnd: windows::Win32::Foundation::HWND, text: &str) 
     if !crate::voice::voice_reply_eligible(text) {
         return Err("voice_not_eligible".into());
     }
+    let t0 = std::time::Instant::now();
     let synth = crate::voice::synthesize(text)?;
     let path = synth["path"].as_str().ok_or("synth 返回缺 path")?;
+    // v5.9.14 (老板 9/19 晚实报"提示语音过短没发成"): 合成产物先验时长 —
+    //   微信「按住说话」松开 <1s 会提示"说话时间太短"并丢弃, 而旧代码只看
+    //   play_blocking 是否 Err, 极短 wav 会走完全程误报成功 (release 里成功
+    //   路径只有 info = 零日志, 排障两眼黑)。<1s 直接拒发降文字, 永不丢单。
+    let (samples, sr) = crate::voice::read_wav_mono(path)?; // 空文件/坏文件这里就会 Err
+    let wav_secs = samples.len() as f64 / (sr as f64).max(1.0);
+    crate::runtime_log::warn(&format!(
+        "[voice-out] 合成完成 {}B wav ≈{:.1}s (耗时{}ms) — 开始发送",
+        std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        wav_secs,
+        t0.elapsed().as_millis()
+    ));
+    if wav_secs < 1.0 {
+        return Err(format!("合成音频过短 ({:.1}s), 拒发降文字 (防微信'说话时间太短'丢条)", wav_secs));
+    }
     send_voice_message(hwnd, path)
 }

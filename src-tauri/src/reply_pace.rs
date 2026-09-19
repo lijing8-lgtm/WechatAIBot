@@ -111,8 +111,11 @@ pub fn split_bubbles(text: &str) -> Vec<String> {
     }
 
     let min_seg = 6usize; // 首段 ≥6 字才值得拆; 所有段都 ≥6
-    // 3 段尝试 (≥55 字), 失败退 2 段, 再失败退单条
-    let seg_counts: &[usize] = if n >= 55 { &[3, 2] } else { &[2] };
+    // v5.9.14 (老板 9/19 深夜实拍聊天图 + 当面训对面 AI"我问一句你回答一长串"):
+    //   ≥55 字试 3 段的老策略让一问炸出 3-4 条连珠炮 (复读那条再叠一条 = 4 条)。
+    //   上限收到 2 段: 拟人感保留, 连发最多两条。治"话痨"靠两条腿: 这里砍段数,
+    //   build_prompt_v2 的短句指令压 LLM 输出长度 (双保险)。
+    let seg_counts: &[usize] = &[2];
     for &k in seg_counts {
         let segs = if k == 3 {
             let c1 = pick_cut(&cuts, n / 3, min_seg, n - 2 * min_seg);
@@ -238,12 +241,13 @@ mod tests {
 
     #[test]
     fn test_split_longer_three_bubbles() {
-        // ≥55 字 → 尝试 3 段
+        // v5.9.14 (老板 9/19 深夜令"我问一句你回答一长串"): ≥55 字也**最多拆 2 段** —
+        //   老 3 段策略实测一问炸出 3 条连发, 加复读那条 4 条, 客户烦。
         let text = "好的这个型号我们有现货的哈 今天下单明天就能给您发出去 另外快递我们默认发顺丰 下雨天可能会晚一天到 有其他问题随时问我";
         let n = text.chars().count();
         assert!(n >= 55, "len={}", n);
         let segs = split_bubbles(text);
-        assert!(segs.len() >= 2 && segs.len() <= 3, "segs={:?}", segs);
+        assert!(segs.len() >= 1 && segs.len() <= 2, "最多两条: segs={:?}", segs);
         assert!(segs.iter().all(|s| s.chars().count() >= 6));
     }
 

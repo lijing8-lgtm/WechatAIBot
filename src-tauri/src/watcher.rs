@@ -1080,7 +1080,31 @@ fn answered_inbound_state(hwnd: HWND, text: &str) -> Option<bool> {
     if e.texts.is_empty() {
         return None;
     }
-    Some(e.texts.iter().any(|(s, _)| *s == n))
+    // v5.9.14: 精确命中之外补**保守模糊** — OCR 静态画面两轮间也可能局部抖字
+    //   (9/19 22:58 实锤同一句'说明语音识别…'两次读出不同字符, 精确匹配失守 →
+    //   已回消息被当新消息反复接话, 且把语音靶挤掉)。只对 ≥10 字的长文本启用,
+    //   阈值 0.55 从严 (宁可放过去重判, 不可误杀漏回 — 100% 必回优先)。
+    Some(e.texts.iter().any(|(s, _)| {
+        *s == n || inbound_text_drift(s, &n)
+    }))
+}
+
+/// v5.9.14: 两条归一化文本是否"大概率同一条" (OCR 抖动判据, 纯函数可单测)。
+///   字符多重集重合率 (按较短方计) ≥ 0.55, 且双方 ≥10 字。
+fn inbound_text_drift(a: &str, b: &str) -> bool {
+    let (ca, cb): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if ca.len() < 10 || cb.len() < 10 {
+        return false;
+    }
+    if (ca.len() as f64 / cb.len() as f64).max(cb.len() as f64 / ca.len() as f64) > 1.5 {
+        return false; // 长度差过大 = 更可能是两条不同消息
+    }
+    let (mut ma, mut mb) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+    for c in &ca { *ma.entry(c).or_insert(0usize) += 1; }
+    for c in &cb { *mb.entry(c).or_insert(0usize) += 1; }
+    let common: usize = ma.iter().map(|(c, n)| (*n).min(*mb.get(c).unwrap_or(&0))).sum();
+    let shorter = ca.len().min(cb.len());
+    shorter > 0 && (common as f64 / shorter as f64) >= 0.55
 }
 
 /// v5.9.11: 本次运行在**这个会话**里回过没有 —— 逐条回复的选靶前置闸。
@@ -1435,6 +1459,47 @@ fn strip_voice_markers(bubble: &str) -> String {
     strip_voice_markers_with(bubble, &crate::emoji_codes::load_whitelist())
 }
 
+/// v5.9.14: 语音专用净化 — 剥 emoji unicode + 方/圆括号补充段 (纯函数, 可单测)。
+///   与 strip_voice_markers 的分工: 那个管"协议/白名单表情"的语义剥离, 这个管
+///   "任何念出口会怪的图形符号与括号段"的兜底清洗。文字链不受影响 (表情照常发)。
+pub(crate) fn strip_for_speech(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut paren_depth = 0i32; // 圆括号段整段剥 (中英文括号都认)
+    for c in s.chars() {
+        if is_emoji_char(c) {
+            continue;
+        }
+        match c {
+            '(' | '（' => { paren_depth += 1; continue; }
+            ')' | '）' => { paren_depth = (paren_depth - 1).max(0); continue; }
+            _ => {}
+        }
+        if paren_depth > 0 {
+            continue; // 括号段内 = 不念
+        }
+        out.push(c);
+    }
+    // 折叠净化留下的多余空白
+    let mut lines: Vec<&str> = out.lines().map(|l| l.trim_end()).collect();
+    lines.retain(|l| !l.trim().is_empty());
+    lines.join("\n").trim().to_string()
+}
+
+/// CJK/常见区段的 emoji 与符号判定 (覆盖聊天里 LLM 会吐的全部形态, 误伤面:
+///   箭头/星号/勾叉这类图形符号 — 念出来也是"箭头""对勾", 剥掉正确)
+fn is_emoji_char(c: char) -> bool {
+    matches!(c,
+        '\u{1F000}'..='\u{1FAFF}'   // 麻将牌..补充符号与象形 (含 1F1E6-1F1FF 旗帜/1F6xx 表情)
+        | '\u{2600}'..='\u{27BF}'   // 杂项符号 + 钉板 (☀❤✓✗)
+        | '\u{2B00}'..='\u{2BFF}'   // 箭头/星 (⭐)
+        | '\u{2190}'..='\u{21FF}'   // 箭头 (→)
+        | '\u{FE00}'..='\u{FE0F}'   // 变体选择符 (emoji 展示形态)
+        | '\u{200D}'                // ZWJ 连接符 (家庭/职业组合 emoji)
+        | '\u{20E3}'                // 键帽结合符
+        | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' // 〰〽㊗㊙ 装饰符号
+    )
+}
+
 /// 纯函数版 (单测注入白名单, 不依赖生产 data/emoji_whitelist.json)
 fn strip_voice_markers_with(bubble: &str, emoji_names: &[String]) -> String {
     // 白名单表情名 → set 化 ("[微笑]" 整对删除); 探测表为空时功能自然关闭
@@ -1504,6 +1569,13 @@ fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<String, &'static str
     }
     // v5.9.3: 先剥已知标记再判 — 未知方括号仍是机器协议, 念出来是灾难, 降级文字
     let clean = strip_voice_markers(bubble);
+    // v5.9.14 (老板 9/19 深夜实测令「语音回复绝对不能带表情文字」): 实锤语音把表情
+    //   "微笑"两个字念了出来 — strip_voice_markers 只处理方括号形态, 两条漏网路:
+    //     ① emoji unicode (😊): strip 不认, TTS 云端把它直接念成表情名"微笑";
+    //     ② 圆括号 "(微笑)": 同理 (LLM 两种形态都会吐)。
+    //   语音是念给人听的: emoji 与方/圆括号补充段一律剥净; 剥完没可念内容 → 走下面
+    //   既有的"剥离后无可念内容"降级文字, 永不丢单。
+    let clean = strip_for_speech(&clean);
     if clean.contains('[') || clean.contains(']') {
         return Err("含标记不适合语音");
     }
@@ -1530,7 +1602,9 @@ fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) 
             Ok(secs) => {
                 // 1语音=3文字: 主链路已记 1, 语音发送成功补 2 (老板 9/16 拍板口径)
                 crate::limits::note_llm_reply_weighted(3);
-                crate::runtime_log::info(&format!(
+                // v5.9.14: info→warn — release 下 info 是空操作, 9/19 晚排障时
+                //   "语音到底发没发"在日志里零痕迹 (盲区实锤)。
+                crate::runtime_log::warn(&format!(
                     "[watcher] 步骤9 语音发送成功 ({secs:.1}s), chat='{}'",
                     chat_title
                 ));
@@ -4475,6 +4549,41 @@ mod tests {
         assert!(pause_gate_ok(5_000, false));
         // 老板真在动键鼠 → 无论过了多久都不放行 (交给 15s 有界上限兜底)
         assert!(!pause_gate_ok(10_000, true));
+    }
+
+    #[test]
+    fn strip_for_speech_removes_emoji_and_parens() {
+        // v5.9.14 (老板 9/19 深夜令「语音回复绝对不能带表情文字」): 实锤语音念出"微笑" —
+        //   emoji unicode 与圆括号形态是 strip_voice_markers 的漏网路, TTS 把它们念成表情名。
+        use super::strip_for_speech;
+        assert_eq!(strip_for_speech("好的😊"), "好的");
+        assert_eq!(strip_for_speech("好的(微笑)"), "好的");
+        assert_eq!(strip_for_speech("好的（微笑）呀"), "好的呀");
+        assert_eq!(strip_for_speech("标准版68(一个月)能接受吗😊"), "标准版68能接受吗");
+        assert_eq!(strip_for_speech("收到⭐️了→这边给您发🧧"), "收到了这边给您发");
+        // 正常话术零误伤
+        assert_eq!(strip_for_speech("咱看下装架子的地址时间和型号呗"), "咱看下装架子的地址时间和型号呗");
+        // 剥完只剩 emoji+圆括号 = 只剩方括号本体职责外内容 ([咖啡] 由 strip_voice_markers 剥/gate 拒)
+        assert_eq!(strip_for_speech("😊(微笑)[咖啡]"), "[咖啡]");
+    }
+
+    #[test]
+    fn inbound_text_drift_ocr_jitter_and_misdamage_guards() {
+        // v5.9.14: 账本模糊匹配 — OCR 局部抖字的两轮读数要认成同一条 (9/19 22:58 实锤
+        //   同一句两次读出不同字符 → 已回消息被反复接话), 但不同消息不许误杀 (100% 必回)。
+        use super::{inbound_text_drift, normalize_inbound};
+        let ledger = normalize_inbound("说明语音识别和话术匹配都在正常运行。您发语音它确实能听懂内容再按您的话术回过去");
+        // 同一条消息的局部抖字读数 (真机 22:58:37 原样形态: 多字被读错但框架还在)
+        let jitter = normalize_inbound("说明语音识别和话术匹配都在正常运行。您发语音它确实能听懂内容再按您的话术回过去,").replace("话术", "话树");
+        assert!(inbound_text_drift(&ledger, &jitter), "局部抖字必须认成同一条");
+        // 完全不同的话题不许误判
+        let other = normalize_inbound("您发报价单是想看哪款呀标准版一个月能回多少 用户说这个价格能不能再低点");
+        assert!(!inbound_text_drift(&ledger, &other), "不同消息不许误杀 (会漏回)");
+        // 短文本 (<10 字) 一律走精确匹配, 不模糊
+        assert!(!inbound_text_drift("多少钱一个月", "多少钱一年了"), "短文本不参与模糊");
+        // 长度差过大 = 两条不同消息
+        let long = normalize_inbound("这是一个特别长的消息里头说了很多很多事情根本不是同一条对话内容整体长度差异很大");
+        assert!(!inbound_text_drift(&ledger, &long), "长度差过大不判同条");
     }
 
     #[test]
