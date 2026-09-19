@@ -1,7 +1,54 @@
 # 微客AI助手 — AI 交接文档 (HANDOFF)
 
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
-> 版本: 2026-09-20 凌晨 | 交接自: 5.9.14 发布轮 | 当前线上版本: **v5.9.14**
+> 版本: 2026-09-20 凌晨 | 交接自: 5.9.15 发布轮 | 当前线上版本: **v5.9.15**
+
+## 1.9g v5.9.15 已出包/已部署/已装机 (2026-09-20 02:0x, 老板拍板「完全相信 AI」+看图链根治)
+
+**老板报障/拍板**: ①③"发了图片给 AI, AI 没识别图片内容, 回复牛头不对马嘴" (收图看图问题, 非发送问题);
+②"对面明明没要报价单, 这边 AI 却发送了" (22:58:06~22:59:19 71 秒连发 4 次实锤, 对面 AI 推销话术
+"您发报价单是想看哪款呀"命中关键词意图闸); ③"核实检测图片时有没有反色, 我记得以前是有的";
+④**拍板原话**: "是不是应该完全让 AI 来判断应该发什么？而不是关键词。关键词有误触发的情况。应该相信 AI 的判断。"
+
+**本版内容 (全部落地)**:
+1. **关键词意图闸整体移除** (老板 9/20 凌晨拍板, watcher.rs ~405 行函数群全删):
+   resolve_media_gate/is_material_request/is_elliptical_ask/is_inbound/INBOUND_PATTERNS/
+   pick_generic_asset/best_send_asset/overlap_score/norm_asset_name/recent_peer_texts/MediaGate
+   enum/gate_dedup_ok/MEDIA_GATE_LAST/note_gate_sent/gate_dedup_check + 9 个测试全删。
+   步骤9 media_refs 现在只来自 extract_media_refs (LLM 标记) + sanitize 全名格式纠偏。
+   ⚠ 以后不要再提"关键词/正则判意图"方案, 老板明确否决过 — 修误触发只能走 prompt/模型能力。
+2. **sanitize_reply_media_leak 砍 b) 分支**: "主名+发送动词→只补发"也是误触发面 (AI 自己话说
+   "自拍照发您啦"≠客户要); 只留 a) 全名(带扩展名)出现→剥名转标记 (防客户收到文件名字符串)。
+3. **prompt 铁律** (ai.rs 素材标记规则): "客户没有索要时绝不主动发送任何资料/图片 — 哪怕话术
+   上下文提到了资料名 (比如自己在推销里说'您发报价单是想看哪款'), 那不是客户在要, 发了就是骚扰。
+   只有客户本人明确开口要, 才追加标记。"
+4. **看图链根治** (①的修): 步骤4.8 前置 detect_peer_image_bubble → extract_peer_messages 加第7参
+   image_bubble: 气泡矩形内的 OCR 块整组剔除 (块中心在 rect 内), 该位置产出 PeerMsg{text:"[图片消息]",
+   is_image:true}; 选靶选中图片消息 → 气泡 PNG 直传主 LLM (A11-A 看图直答, vision_used=true);
+   非最下面的图片消息一律当"已处理"边界; groups 统一尾部 sort_by_key。之前: 图片内文字被 OCR 当
+   消息碎片喂 LLM (22:58:37 选靶"说明后目识加和店个四配都仕止吊运行"即碎片) → 答非所问。
+5. **反色核实结论 (老板问③, 无代码改动)**: 老 .NET 版 (WechatAIBot/ClientWatcher.cs:934,
+   OpenCV Canny+BoundingRect+innerStd≥18) 与 Rust 版 (image_detect.rs, 三通道 Canny+连通域+
+   stddev≥14) 都**没有反色**; 两仓库全源码+git 历史 grep 反色/Invert 零命中。数学上反色不改变
+   对比度/方差 (Var(255-X)=Var(X)), Canny 梯度只变号 — 反色对"检出气泡"无效; 它是 OCR 读
+   深底白字的手段, 而现在气泡 PNG 直传多模态 LLM, 本地根本不 OCR 图片。老板记忆的"背景接近
+   识别不出"真凶 = 内部纹理 stddev 阈值, v5.19 (8/31) 已 18→14 放宽过一轮。**残余缺口**: 极低
+   对比度图片产不出大 Canny 连通域 → 漏检 (漏检代价已从"答非所问"降为"看不懂这张图")。后续
+   若要再提检出率: 气泡外形检测 (边框对比) 与内容边缘分离, 别在出包前夜动阈值 (会误吞文字气泡)。
+
+**发版证据**: 438/438 绿 (run-tests.ps1; 5.9.14 基线 445 − 9 个意图闸测试 + 1 个图片气泡新测试)
+→ vite 新鲜度闸 PASS (index-DIvK2HHG.js 新于 App.svelte) → cargo release **7681eb5e** → NSIS
+setup → zip 三重 PASS → ECS zip SHA **591785fd** 回读一致 + version.json 5.9.15 + 官网 5 处替换
+→ **install-5915 6 秒装完**, 装出 exe 7681eb5e == cargo 产物逐字节, VB-CABLE 四件 SHA OK →
+进程 43172 跑 v5.9.15, 教材自愈 0/402 (垃圾已清)。
+
+**★新坑钉死 (5914 装机假超时根因)**: **NSIS 保留包内文件的打包 mtime** — 装机位 exe mtime
+02:03:56 = cargo 构建完成时刻, 不是安装时刻 (02:06) → 旧判据 "mtime ≥ installStart" 永不满足。
+install-5915 判据已换代: FileVersion 翻新版号 (5.9.14 在装, 翻 5.9.15 即证明覆盖) + SHA256 终验
+(NSIS 写一半时 SHA 不符, 自动续等) — mtime 彻底退出判据。
+
+**待老板真机验收**: 本机点「开始运行」; **对面李翠机升 ≥5.9.14** (复读根治的前提, 5.9.15 更好);
+验: ①连发几条看逐条回复 ②发图片看 AI 是否看懂内容再回 ③两 AI 对聊看是否还误发报价单 ④语音听有无表情词。
 
 ## 1.9f v5.9.14 已出包/已部署/已装机 (2026-09-20 00:3x, 老板深夜四连报)
 

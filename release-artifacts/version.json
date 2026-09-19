@@ -1,7 +1,7 @@
 {
-    "version": "5.9.13",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.13-setup.zip",
-    "sha256": "ec6962dc354027d050b7b96d0a1ef97732b82b62fc006cf58d352749d1338c29",
-    "changelog": "v5.9.13 更新：自动回复更懂分寸了 — 修复个别情况下会反复说同一句话、答非所问的问题；跟同一个人聊得特别快时会自动缓一缓，不再无限来回刷屏；语音回复如果没发出去，具体原因会记进运行日志，售后排查更快。",
+    "version": "5.9.15",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.15-setup.zip",
+    "sha256": "591785fd48c8e24670aef3f6c1079badfcca32a391db82735b81d4d5d13e417f",
+    "changelog": "v5.9.15 更新：看图能力大幅升级 — 客户发来的图片和截图，现在能真正看懂内容再回复，不再答非所问；发送图片和文件更懂分寸，只在客户真正需要时才发送，绝不打扰。上一版 v5.9.14: 语音更自然、发送更可靠。",
     "mandatory": true
 }

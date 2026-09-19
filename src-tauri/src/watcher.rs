@@ -707,12 +707,14 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
 /// v5.9.11 (老板 9/18 拍板 "连续多条 → 逐条回复"): 屏上**一条**对方消息
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerMsg {
-    /// 文本内容; 未转写的语音 = VOICE_UNCONVERTED_PLACEHOLDER
+    /// 文本内容; 未转写的语音 = VOICE_UNCONVERTED_PLACEHOLDER; 图片消息 = "[图片消息]"
     pub text: String,
     /// 气泡锚 y (时长角标 / 首行文字所在) — 定向转写与账本身份匹配都用它定位
     pub y: i32,
     /// true = 语音气泡且画面上还没转写文字 (text 是占位文案)
     pub is_voice: bool,
+    /// v5.9.15: true = 图片/表情包气泡 (text 是 "[图片消息]", 防重指纹 = 尺寸)
+    pub is_image: bool,
 }
 
 /// 对方消息块过滤 (extract_peer_latest_line 与 extract_peer_messages 共用, 防两处判据漂移):
@@ -747,6 +749,15 @@ fn collect_peer_blocks(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi_botto
 ///   过滤 / 多行合并 / 时长标记→占位 规则, 只是不再只返回最后一条。
 ///   为什么需要: 旧链路永远只看得到最下面一条, 客户连发好几条 (老板实报: 语音连发
 ///   "只处理了第一条, 后面的没有处理") 时上面那些永远进不了任何判断。
+/// v5.9.15 (老板 9/20 凌晨"发了图片给 AI, AI 没识别图片内容, 回复牛头不对马嘴"):
+///   根因 = 对方发**截图类图片**, OCR 把**图片气泡内部的文字**读了出来 ("这图22:58是
+///   电脑版微信界面…"的碎片), 这些块被当"对方文字消息"喂 LLM → 回复对着图片里的字
+///   牛头不对马嘴, 看图链 (5.5) 因 peer_latest 非空永不触发。修:
+///   ① image_bubble (detect_peer_image_bubble 的结果) 矩形内的块**整组剔除** —
+///     图片里的字是画面内容不是消息;
+///   ② 被剔组的位置产出一条 is_image 消息 (text="[图片消息]"), 选靶选中后走 PNG
+///     直传主 LLM (A11-A 看图直答已有链路) — AI 真正"看图"回复。
+///   防重指纹 = 气泡尺寸 (同图重截同尺寸; 不同图撞同尺寸概率低, 误判已回 >> 反复重发)。
 pub fn extract_peer_messages(
     blocks: &[OcrLine],
     bgr: &[u8],
@@ -754,8 +765,25 @@ pub fn extract_peer_messages(
     h: i32,
     roi_bottom: i32,
     voice_icon_ys: &[i32],
+    image_bubble: Option<&crate::image_detect::ImageBubbleRoi>,
 ) -> Vec<PeerMsg> {
-    let peers = collect_peer_blocks(blocks, bgr, w, h, roi_bottom); // y 升序
+    let mut peers = collect_peer_blocks(blocks, bgr, w, h, roi_bottom); // y 升序
+    // ① 图片气泡内文字块剔除 (块中心落在气泡矩形内 = 图片画面内容)
+    let inside_bubble = |i: usize| -> bool {
+        match image_bubble {
+            None => false,
+            Some(b) => {
+                let (bx, by, bw, bh) = b.rect;
+                let cxb = blocks[i].x + blocks[i].w / 2;
+                let cyb = blocks[i].y + blocks[i].h / 2;
+                cxb >= bx && cxb < bx + bw && cyb >= by && cyb < by + bh
+            }
+        }
+    };
+    let bubble_touched = peers.iter().any(|(i, _)| inside_bubble(*i));
+    if bubble_touched {
+        peers.retain(|(i, _)| !inside_bubble(*i));
+    }
     let mut groups: Vec<PeerMsg> = Vec::new();
     let mut end = peers.len();
     while end > 0 {
@@ -801,11 +829,23 @@ pub fn extract_peer_messages(
                 text: if is_voice { VOICE_UNCONVERTED_PLACEHOLDER.to_string() } else { raw },
                 y: anchor_y,
                 is_voice,
+                is_image: false,
             });
         }
         end = start;
     }
-    groups.reverse(); // 自下而上收集 → 反转为 老 → 新
+    // ② 图片消息按 y 插入; 统一按 y 排序保证 老 → 新 (原 reverse 语义等价, 且兼容图片插入)
+    if let Some(b) = image_bubble {
+        if bubble_touched {
+            groups.push(PeerMsg {
+                text: "[图片消息]".to_string(),
+                y: b.rect.1,
+                is_voice: false,
+                is_image: true,
+            });
+        }
+    }
+    groups.sort_by_key(|m| m.y);
     groups
 }
 
@@ -2308,10 +2348,37 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   旧链路永远只看画面最下面一条: 客户连发好几条 (老板实报: 语音连发, 只回了第一条) 时,
     //   上面那些永远进不了任何判断。这里先扫全屏对方消息选靶 —— 安全边界 (账本为空直接放弃 /
     //   遇到"回过"的当边界 / 扫描条数与跨度上限) 全在 pick_unanswered_target 里, 见其注释。
-    let peer_msgs = extract_peer_messages(&blocks, &cap.bgr, w, h, roi.bottom, voice_icon_y.as_slice());
+    // ===== v5.9.15 图片气泡前置检测 (老板 9/20 凌晨"AI 没识别图片内容"根治) =====
+    //   截图类图片的气泡内文字会被 OCR 读出 → 当"对方文字消息"喂 LLM → 牛头不对马嘴,
+    //   看图链永不触发。在选靶**之前**跑一次气泡检测, extract 与老链路两处都靠它拦截。
+    let ib_sw = std::time::Instant::now();
+    let image_bubble = crate::image_detect::detect_peer_image_bubble(
+        &cap.bgr, w, h,
+        crate::image_detect::ChatArea {
+            left: roi.left,
+            right: roi.right,
+            top: roi.top,
+            bottom: roi.bottom,
+        },
+    );
+    if let Some(b) = image_bubble.as_ref() {
+        crate::runtime_log::warn(&format!(
+            "[watcher] 步骤4.8 图片气泡: rect=({},{}) {}x{} PNG={}B (耗时{}ms) — 图片内文字将从消息提取中剔除",
+            b.rect.0, b.rect.1, b.rect.2, b.rect.3, b.png_bytes.len(),
+            ib_sw.elapsed().as_millis()
+        ));
+    }
+    let peer_msgs = extract_peer_messages(&blocks, &cap.bgr, w, h, roi.bottom, voice_icon_y.as_slice(), image_bubble.as_ref());
     let peer_states: Vec<Option<bool>> = peer_msgs
         .iter()
-        .map(|m| {
+        .enumerate()
+        .map(|(i, m)| {
+            // v5.9.15: 非最下面的图片消息一律当"已处理" (当边界) —
+            //   detect 只给最新一张气泡的 PNG, 旧图没有图可传, 回它只能靠占位瞎猜;
+            //   防重指纹又是"[图片消息]"文本 (分不出哪张), 旧图回过一次后必须永不再选。
+            if m.is_image && i + 1 < peer_msgs.len() {
+                return Some(true);
+            }
             peer_msg_identity(&blocks, &cap.bgr, w, h, m)
                 .and_then(|id| answered_inbound_state(hwnd, &id))
         })
@@ -2420,6 +2487,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
 
     // 5) 提取"对方最新一条" (颜色判断 v3.1 + v5.8.12 位置判据)
     crate::runtime_log::info("[watcher] 步骤5: extract_peer_latest_line");
+    // A11-A(老板 9/2 17:15 拍板 "看图直答"): 图片气泡 PNG 直传主 LLM (不再先喂 vision 拿描述)
+    // v5.9.15: 声明上移 — 图片拦截块 (peer_latest 提取后) 要写这两个变量
+    let mut vision_used = false;
+    let mut bubble_png_for_llm: Option<Vec<u8>> = None;
     let mut peer_latest = match target_use {
         Some(i) => {
             // v5.9.11 逐条回复: 直接采用选中的那条 (语音 = 已定向转写的文字)
@@ -2431,8 +2502,27 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 m.text.clone()
             }
         }
-        None => extract_peer_latest_line(&blocks, &cap.bgr, w, h, roi.bottom),
+        None => {
+            // v5.9.15: 最下面一条对方消息是图片 → peer_latest 不许用图片内 OCR 碎片
+            //   (旧代码在这里提取到的是截图里的文字, AI 对着图里的字回复 = 牛头不对马嘴)
+            match peer_msgs.last() {
+                Some(m) if m.is_image => "[图片消息]".to_string(),
+                _ => extract_peer_latest_line(&blocks, &cap.bgr, w, h, roi.bottom),
+            }
+        }
     };
+    // v5.9.15: 图片消息 → PNG 直传主 LLM (A11-A 看图直答), vision_used=true 让标题提取走 vision 分支
+    if peer_latest == "[图片消息]" {
+        if let Some(b) = image_bubble.as_ref() {
+            bubble_png_for_llm = Some(b.png_bytes.clone());
+            vision_used = true;
+            in_voice = false;
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤5: 最下面一条是图片消息 → 气泡 PNG {}B 直传主 LLM (看图直答, 不再用图片内 OCR 碎片)",
+                b.png_bytes.len()
+            ));
+        }
+    }
     // v5.7.9 (老板 9/12 02:08 实测): 修一失效根因 — extract 对时长标记返回的是**占位串**,
     //   旧兜底条件 is_voice_duration_marker(占位串)=false → 命中的转写被放行丢掉。
     //   兜底条件扩为: 空 / 时长标记 / 占位串 三者任一 → 改用已展开转写;
@@ -2469,9 +2559,6 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             ));
         }
     }
-    let mut vision_used = false;
-    // A11-A(老板 9/2 17:15 拍板 "看图直答"): 图片气泡 PNG 直传主 LLM (不再先喂 vision 拿描述)
-    let mut bubble_png_for_llm: Option<Vec<u8>> = None;
 
     // 5.5) 视觉 AI 兜底 — 对齐 .NET ClientWatcher.cs:565-620 (老板 8/30 01:35 拍板 "按 .NET 方法对齐")
     //
@@ -3049,39 +3136,15 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             media_refs.push(r);
         }
     }
-    // v5.38.5 (老板 9/9 拍板 P0-2 意图优先闸) → v5.38.8 分级化: LLM 被 KB InPrompt 带偏时不吐标记
-    //   (9/9 铁证: "发张自拍" → KB 命中 score=1.00 '客户发图片不说话' → LLM 只回 5 字文本, 素材 0 个
-    //    → "AI 说发了实际没发")。v5.38.8 铁证 (9/10 16:06-16:08): "发个图片看看" 命中不了文件名、
-    //   只说"你发"缺名词 → 旧闸全放空。现改为分级: 具体索要(名字重合) / 泛化索要(唯一或默认素材) /
-    //   省略句(承接上一轮)。不重调 LLM (零延迟零费用)。双库铁律不破: 只查 media_list_send。
-    let mut gate_injected = false; // 仅意图闸补发时为 true (LLM 自己吐标记的路径不垫话, 保"回信如真人")
-    if media_refs.is_empty() && !reply_text.contains("[SEND_") {
-        let prev_texts = recent_peer_texts(&chat_title, &peer_latest);
-        match resolve_media_gate(&peer_latest, &prev_texts, &send_lib) {
-            MediaGate::Send(rel, reason) => {
-                crate::runtime_log::warn(&format!(
-                    "[watcher] 步骤9 意图闸({}): LLM 未出标记但客户索要素材 → 代码补发 {}",
-                    reason, rel
-                ));
-                media_refs.push(rel);
-                gate_injected = true;
-            }
-            MediaGate::NoCandidate(detail) => {
-                // 客户要了但我们发不出 → 必须让老板在前台看到 (他的铁律: 失败原因要可见),
-                //   静默跳过正是"AI 说发了实际没发"的温床
-                crate::runtime_log::warn(&format!("[watcher] 步骤9 意图闸: {}", detail));
-                STATUS.publish(BotStage::Skipped, chat_title.clone(), detail);
-            }
-            MediaGate::NotAnAsk => {}
-        }
-    }
+    // ===== v5.9.15 (老板 9/20 凌晨拍板「完全让 AI 判断该发什么, 不用关键词, 应该相信 AI」) =====
+    //   **关键词意图闸 (v5.38.5/v5.38.8 的代码补发) 整体移除**。
+    //   死因: 9/19 22:58~22:59 对面 AI 的推销话术 "您发报价单是想看哪款呀" 被关键词
+    //   判成客户索要 → 代码补发 → 71 秒误发 4 次报价单 (老板实锤)。关键词追不上话术
+    //   变化, 误发的代价 (对 AI 连环、被教材学习放大) 远大于漏发。
+    //   现在: 素材只由 LLM 吐 [SEND_FILE:/SEND_IMAGE:] 标记决定 (prompt 有发送库清单
+    //   与"没要不主动发"铁律), 上面的 sanitize 只做"LLM 已表态要发"的格式纠偏。
     let send_text: String = if clean_text.is_empty() && !media_refs.is_empty() {
         "(给您发了一份资料, 请查收~)".to_string() // 纯素材无文字时给一句垫场话
-    } else if gate_injected && !clean_text.contains("资料") && !clean_text.contains("图")
-        && !clean_text.contains("发") && !clean_text.contains("给") {
-        // 意图闸补发 + LLM 原话完全没提"要发东西" → 补一句人话, 免得客户看到文件却不知为何
-        //   (LLM 正常吐标记的路径 gate_injected=false, 走不到这里, 不污染真人感)
-        format!("{}\n好的，这就给您发过去~", clean_text)
     } else {
         clean_text
     };
@@ -3239,7 +3302,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   有 → **不记本帧单飞闸**: 记了就等于宣布"这个画面处理完了", 下一轮早退会把剩下那几条
     //   一起挡掉 —— 这正是"只回了第一条"的另一半根因。全部回完才记账, 闸门照常生效防复读。
     let pending_left = {
-        let msgs = extract_peer_messages(&blocks, &cap.bgr, w, h, roi.bottom, voice_icon_y.as_slice());
+        let msgs = extract_peer_messages(&blocks, &cap.bgr, w, h, roi.bottom, voice_icon_y.as_slice(), image_bubble.as_ref());
         let states: Vec<Option<bool>> = msgs
             .iter()
             .map(|m| {
@@ -3686,130 +3749,8 @@ fn wait_for_human_pause() {
     }
 }
 
-/// v5.38.5 (老板 9/9 拍板 P0-2): CJK 资产名归一 — 剥扩展名/空白/常见后缀助词
-///   "自拍照.jpeg" → "自拍照"; "产品报价单.txt" → "产品报价单"
-fn norm_asset_name(name: &str) -> String {
-    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
-    stem.trim().to_string()
-}
 
-/// v5.38.5: 索要素材意图判据 (纯函数可单测)。
-///   双条件降误触: 句中出现"发送/索取动词" + "素材名词" 才算索要 (客户在要东西)。
-///   只命中动词 (在忙) 或只命中名词 (资料我看了) → 不算。
-///   方向排除: "我把照片发给你/已发/刚才发" 是客户发给 bot, 不是问 bot 要 → 不算索要。
-fn is_material_request(user_text: &str) -> bool {
-    const VERBS: [&str; 6] = ["发", "给", "来", "求", "分享", "要"];
-    const NOUNS: [&str; 12] = [
-        "图", "照片", "自拍", "表情", "包", "资料", "文件", "报价", "单", "清单", "手册", "说明书",
-    ];
-    // 客户自述"我发给/已发给你"类 → 方向是 inbound, 排除
-    if is_inbound(user_text) {
-        return false;
-    }
-    let has_verb = VERBS.iter().any(|v| user_text.contains(v));
-    let has_noun = NOUNS.iter().any(|n| user_text.contains(n));
-    has_verb && has_noun
-}
-
-/// 客户自述"我发给/已发给你/刚才发"类 → 方向是 inbound (客户发给 bot), 不是问 bot 要
-const INBOUND_PATTERNS: [&str; 6] = ["我发", "发给你", "发给您", "已发", "刚才发", "我这边发"];
-
-fn is_inbound(text: &str) -> bool {
-    INBOUND_PATTERNS.iter().any(|p| text.contains(p))
-}
-
-/// v5.38.8 (老板 9/10 拍板 A): 省略式索要 — "你发" / "发吧" / "再发一次"。
-///   真机铁证 (9/10 16:07:58): 客户上一条"发个图片看看", 这条只说"你发" → 缺名词被旧闸拒掉,
-///   AI 空口承诺"发张自拍哈"却一个标记没吐 → 图没发出去, 客户追问"没收到"。
-///   方向排除同 is_material_request; 命中后还要靠"上一轮确为索要"承接 (双闸, 见 resolve_media_gate)。
-fn is_elliptical_ask(user_text: &str) -> bool {
-    const PATTERNS: [&str; 11] = [
-        "你发", "您发", "发吧", "发过来", "发一下", "发个吧", "发我", "发来", "再发", "重新发",
-        "发一个",
-    ];
-    let t = user_text.trim();
-    if t.is_empty() || is_inbound(t) {
-        return false;
-    }
-    !is_material_request(t) && PATTERNS.iter().any(|p| t.contains(p))
-}
-
-/// v5.38.5: 双向包含打分 (纯函数可单测)。CJK 短名"自拍照" vs 用户"发张自拍哈"
-///   → 用户串整体不在"自拍照"里 (方向 B 不成立), 故对两侧各做 2 字滑窗, 取命中窗口数加权。
-///   返回 (命中窗口数, 最长命中窗口长度); 无命中返回 (0, 0)。
-fn overlap_score(user: &str, asset: &str) -> (usize, usize) {
-    let (u, a): (Vec<char>, Vec<char>) = (user.chars().collect(), asset.chars().collect());
-    let mut hits = 0usize;
-    let mut longest = 0usize;
-    // 滑窗长度从长到短 (4..=2), 命中长窗就优先, 但继续数短窗以体现"重合密度"
-    for len in (2..=4usize).rev() {
-        if a.len() < len {
-            continue;
-        }
-        let windows: Vec<String> = a.windows(len).map(|w| w.iter().collect::<String>()).collect();
-        let mut this_len = 0usize;
-        for win in &windows {
-            if u.windows(len).any(|uw| uw.iter().collect::<String>() == *win) {
-                hits += 1;
-                this_len = len;
-            }
-        }
-        if this_len > longest {
-            longest = this_len;
-        }
-    }
-    (hits, longest)
-}
-
-/// v5.38.5: 发送库最佳匹配 (纯函数可单测, 注入 items 避免依赖全局索引)。
-///   门槛: 与用户串存在 2 字滑窗重合 (CJK "自拍"⊂"自拍照" 即可, 不必整名出现);
-///   多个候选取最长重合 → 更长名。返回 source_ref 冒号后的相对路径。
-fn best_send_asset(items: &[crate::media::MediaItem], user_text: &str) -> Option<String> {
-    let mut best: Option<(usize, usize, usize, String)> = None; // (hits, longest, name_len, rel)
-    for it in items {
-        let name = norm_asset_name(&it.filename);
-        if name.is_empty() {
-            continue;
-        }
-        let (hits, longest) = overlap_score(user_text, &name);
-        // 门槛: 至少 2 字重合 (longest>=2), 且命中密度>=1; CJK 名 ≥3 字重合才算强匹配
-        if longest < 2 || hits < 1 {
-            continue;
-        }
-        let name_len = name.chars().count();
-        let stronger = match &best {
-            None => true,
-            Some((_, bl, bn, _)) => longest > *bl || (longest == *bl && name_len > *bn),
-        };
-        if stronger {
-            let rel = it.source_ref.splitn(2, ':').nth(1)?.to_string();
-            best = Some((hits, longest, name_len, rel));
-        }
-    }
-    best.map(|(_, _, _, rel)| rel)
-}
-
-/// v5.38.8 (老板 9/10 拍板 A): 意图闸决策结果 (纯函数可单测)
-#[derive(Debug, PartialEq, Eq)]
-pub enum MediaGate {
-    /// 可以发: (相对路径, 判定理由 — 进日志)
-    Send(String, &'static str),
-    /// 客户明确要了, 但发送库没有可用素材 → 前端提示老板, 不再"AI 说发了实际没发"
-    NoCandidate(String),
-    /// 本句不是索要
-    NotAnAsk,
-}
-
-fn is_image_like(it: &crate::media::MediaItem) -> bool {
-    if it.kind == "image" || it.kind == "sticker" {
-        return true;
-    }
-    matches!(
-        it.filename.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(),
-        Some("png") | Some("jpg") | Some("jpeg") | Some("bmp") | Some("gif") | Some("webp")
-    )
-}
-
+/// source_ref ("kind:relative/path") → 相对路径部分 (sanitize 净化闸用)
 fn item_rel(it: &crate::media::MediaItem) -> Option<String> {
     let rel = it.source_ref.splitn(2, ':').nth(1).unwrap_or("");
     if rel.is_empty() {
@@ -3817,79 +3758,6 @@ fn item_rel(it: &crate::media::MediaItem) -> Option<String> {
     } else {
         Some(rel.to_string())
     }
-}
-
-/// 泛化索要兜底 ("发个图片看看"/"来份资料", 没点名哪一张):
-///   同类型只有 1 个 → 发它; 多个 → 发老板在 UI 标的默认素材; 都没有 → 不发 (交人工)。
-///   绝不在多张里瞎猜 — 把老板自拍当产品图发给客户, 比暂时不发更糟。
-fn pick_generic_asset(items: &[crate::media::MediaItem], user_text: &str) -> Option<String> {
-    let want_image = ["图", "照片", "自拍", "表情", "包", "封面"]
-        .iter()
-        .any(|n| user_text.contains(n));
-    let cands: Vec<&crate::media::MediaItem> = items
-        .iter()
-        .filter(|it| is_image_like(it) == want_image)
-        .collect();
-    if cands.len() == 1 {
-        return item_rel(cands[0]);
-    }
-    cands.iter().find(|it| it.is_default).and_then(|it| item_rel(it))
-}
-
-/// v5.38.8 (老板 9/10 拍板 A): 意图闸总入口 — 分级判定"客户到底要什么"。
-///   ① 具体索要 (发张自拍) → 文件名重合 (v5.38.5 原逻辑)
-///   ② 泛化索要 (发个图片看看) → 唯一素材 / 默认素材
-///   ③ 省略句 (你发) → 承接上一轮索要 (只回看 2 条, 且上一条本身必须是索要)
-///   查发送库 (media_list_send, A33 双库物理隔离), 学习库永不外发。
-fn resolve_media_gate(cur: &str, prev: &[String], items: &[crate::media::MediaItem]) -> MediaGate {
-    if cur.trim().is_empty() {
-        return MediaGate::NotAnAsk;
-    }
-    if is_material_request(cur) {
-        if let Some(rel) = best_send_asset(items, cur) {
-            return MediaGate::Send(rel, "名字命中");
-        }
-        if let Some(rel) = pick_generic_asset(items, cur) {
-            return MediaGate::Send(rel, "泛化索要");
-        }
-        return MediaGate::NoCandidate(format!(
-            "客户要素材但发送库没匹配上 (库里 {} 个素材), 可在素材库补传或设默认素材",
-            items.len()
-        ));
-    }
-    if is_elliptical_ask(cur) {
-        for p in prev {
-            if !is_material_request(p) {
-                continue;
-            }
-            if let Some(rel) = best_send_asset(items, p).or_else(|| pick_generic_asset(items, p)) {
-                return MediaGate::Send(rel, "承接上一轮");
-            }
-        }
-    }
-    MediaGate::NotAnAsk
-}
-
-/// v5.38.8: 本会话客户最近的消息 (最新在前, 跳过与本轮相同的一条; 最多 2 条)。
-///   只取本会话 (context 按 wechat:{title} 分组), 绝不跨会话承接。
-fn recent_peer_texts(chat_title: &str, current: &str) -> Vec<String> {
-    let key = format!("wechat:{}", chat_title);
-    let cur = current.trim();
-    let mut out: Vec<String> = Vec::new();
-    for m in crate::context::CONTEXT.get(&key).iter().rev() {
-        if m.role != "user" {
-            continue;
-        }
-        let t = m.content.trim();
-        if t.is_empty() || t == cur {
-            continue;
-        }
-        out.push(t.to_string());
-        if out.len() >= 2 {
-            break;
-        }
-    }
-    out
 }
 
 /// v5.38.8 (老板 9/10 拍板 A): 正文净化闸 — 回复正文里出现发送库素材名时两种处置:
@@ -3905,7 +3773,6 @@ fn sanitize_reply_media_leak(
 ) -> (String, Vec<String>) {
     let mut cleaned = text.to_string();
     let mut refs: Vec<String> = Vec::new();
-    let has_send_verb = ["发", "给"].iter().any(|v| text.contains(v));
     for it in send_lib {
         let rel = match item_rel(it) {
             Some(r) => r,
@@ -3915,16 +3782,14 @@ fn sanitize_reply_media_leak(
         if full.is_empty() {
             continue;
         }
+        // v5.9.15 (老板拍板「相信 AI」): 只保留全名形态的格式纠偏 — LLM 把内部文件名
+        //   写进正文基本就是要发那一份, 转成标记真发。旧 b) 分支 (主名+发送动词→补发)
+        //   删除: "需要的话给您发自拍照"这类假设/引用句也会被关键词强发 = 意图闸同款病。
         if cleaned.contains(full) {
             cleaned = cleaned.replace(full, " ");
             if !refs.contains(&rel) {
                 refs.push(rel);
             }
-            continue;
-        }
-        let stem = full.rsplit_once('.').map(|(s, _)| s).unwrap_or(full).trim();
-        if stem.chars().count() >= 2 && has_send_verb && text.contains(stem) && !refs.contains(&rel) {
-            refs.push(rel);
         }
     }
     // 剥离后清掉空行/纯标点行 (纯文件名回复会变空串 → 上层自动补一句垫场话)
@@ -4587,6 +4452,50 @@ mod tests {
     }
 
     #[test]
+    fn extract_peer_messages_image_bubble_swallows_inner_text() {
+        // v5.9.15: 图片气泡内的 OCR 块 (截图画面文字) 不许当"对方文字消息",
+        //   该位置产出一条 is_image 消息, 选靶/直传走 PNG 看图直答。
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        // h=500: 气泡 rect 到 y=430, 气泡下方文字块在 y=470 — peer_img_with_bands 写死
+        //   h=400 会把该块滤在边界外, 故此处内联一块 600x500 同款底图
+        let (w, h) = (600i32, 500i32);
+        let mut bgr = vec![255u8; (w * h * 3) as usize];
+        for (y0, y1) in [(60i32, 100i32), (260, 300)] {
+            for yy in y0..y1 {
+                for xx in 340..540 {
+                    let idx = (yy * w + xx) as usize * 3;
+                    bgr[idx] = 220;
+                    bgr[idx + 1] = 220;
+                    bgr[idx + 2] = 220;
+                }
+            }
+        }
+        let blocks = vec![
+            line("上面的文字", 390, 70, 80, 20),
+            // 截图气泡内的两块"画面文字" (y 330/350 都落在气泡矩形 300..430 内)
+            line("这图22:58是电脑版", 340, 330, 120, 18),
+            line("微信界面说明文字", 340, 352, 110, 18),
+            line("气泡下面的文字", 390, 470, 80, 20),
+        ];
+        let bub = crate::image_detect::ImageBubbleRoi {
+            rect: (300, 300, 200, 130),
+            png_bytes: vec![1, 2, 3],
+        };
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[], Some(&bub));
+        assert_eq!(msgs.len(), 3, "文字2条+图片1条: {:?}", msgs);
+        assert_eq!(msgs[1].text, "[图片消息]");
+        assert!(msgs[1].is_image);
+        assert!(!msgs[1].is_voice);
+        assert!(
+            msgs.iter().all(|m| !m.text.contains("这图22:58")),
+            "图片内文字绝不能出现在任何消息里: {:?}", msgs
+        );
+        // 无气泡参数 → 旧行为 (图内文字被当消息 — 保留回归对照)
+        let old = extract_peer_messages(&blocks, &bgr, w, h, h, &[], None);
+        assert!(old.iter().any(|m| m.text.contains("这图22:58")), "无气泡时保持旧行为");
+    }
+
+    #[test]
     fn deadloop_single_char_not_swallowed() {
         // v5.7.5 回归: 单字/短词即使出现在 AI 上条回复里, 也不应判为死循环被吞。
         assert!(!deadloop_reply_hit("发", "自拍照发您啦"), "单字'发'不应被吞");
@@ -5133,7 +5042,7 @@ mod tests {
             line("3\"", 390, 170, 40, 20), // 未转写语音的时长角标
             line("第三条", 390, 270, 60, 20),
         ];
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[]);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[], None);
         assert_eq!(msgs.len(), 3, "三条对方消息都要出来 (旧代码只出最后一条)");
         assert_eq!(msgs[0].text, "第一条");
         assert!(!msgs[0].is_voice);
@@ -5152,13 +5061,13 @@ mod tests {
         let (w, h) = (600i32, 400i32);
         let bgr = peer_img_with_bands(&[(60, 100)]);
         let blocks = vec![line("3", 390, 70, 30, 20)]; // 引号被 OCR 吃掉 (单数字, 不命中角标)
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[]);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[], None);
         assert!(!msgs[0].is_voice, "无图标无角标 → 保持文字判定 (不许误判)");
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[70]);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[70], None);
         assert!(msgs[0].is_voice, "声波图标同高 → 判语音 (兜底 OCR 丢引号)");
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[110]);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[110], None);
         assert!(msgs[0].is_voice, "差 40px 仍在 ±45px 气泡窗口内");
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[130]);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[130], None);
         assert!(!msgs[0].is_voice, "差 60px = 别的消息的图标, 不许误判");
     }
 
@@ -5178,7 +5087,7 @@ mod tests {
             line("第二行", 390, 90, 60, 20),    // 与上行 y 差 20 (<25) → 同一条折行
             line("我的回复", 390, 265, 60, 20), // 自己 → 不进列表
         ];
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[]);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[], None);
         assert_eq!(msgs.len(), 1, "折行合并成一条 + 自己气泡排除");
         assert_eq!(msgs[0].text, "第一行第二行", "折行按读序拼 (老行在前)");
     }
@@ -5186,7 +5095,7 @@ mod tests {
     #[test]
     fn pick_unanswered_target_rules() {
         use super::{pick_unanswered_target, PeerMsg};
-        let mk = |t: &str, y: i32, v: bool| PeerMsg { text: t.to_string(), y, is_voice: v };
+        let mk = |t: &str, y: i32, v: bool| PeerMsg { text: t.to_string(), y, is_voice: v, is_image: false };
 
         // 账本为空 (本次运行还没回过任何一条) → 一律不选: 重启后不翻旧账
         let m2 = vec![mk("A", 100, false), mk("B", 200, false)];
@@ -5221,7 +5130,7 @@ mod tests {
     #[test]
     fn pick_unanswered_target_scan_caps() {
         use super::{pick_unanswered_target, PeerMsg, PEER_SCAN_MAX, PEER_SCAN_MAX_GAP};
-        let mk = |t: &str, y: i32, v: bool| PeerMsg { text: t.to_string(), y, is_voice: v };
+        let mk = |t: &str, y: i32, v: bool| PeerMsg { text: t.to_string(), y, is_voice: v, is_image: false };
 
         // 设计值钉死: 两道上限是拍板过的防翻旧账设计, 改动必须是有意识的
         assert_eq!(PEER_SCAN_MAX, 6);
@@ -5269,7 +5178,7 @@ mod tests {
             line("最新一条", 390, 170, 60, 20),
         ];
         let latest = extract_peer_latest_line(&blocks, &bgr, w, h, h);
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[]);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[], None);
         assert_eq!(latest, msgs.last().unwrap().text);
     }
 
@@ -5576,39 +5485,6 @@ mod tests {
 
     // ── v5.38.5 (老板 9/9 拍板 P0-2) 意图闸纯函数 ──
 
-    #[test]
-    fn test_is_material_request_needs_verb_and_noun() {
-        // 老板实测句: 必须判索要
-        assert!(is_material_request("发张自拍哈"));
-        assert!(is_material_request("把报价单发我一份"));
-        assert!(is_material_request("来个资料"));
-        // 误触防线: 只有名词 (客户在陈述, 不在要) / 只有动词 → 不算
-        assert!(!is_material_request("资料我收到了, 谢谢"));
-        assert!(!is_material_request("在忙吗"));
-        assert!(!is_material_request("这个产品多少钱"));
-        // 方向排除: 客户"发给"bot 是 inbound, 不是索要
-        assert!(!is_material_request("我把照片发给你"));
-        assert!(!is_material_request("刚才发你资料了"));
-        assert!(!is_material_request("已经发给你了"));
-    }
-
-    #[test]
-    fn test_norm_asset_name_strips_extension() {
-        assert_eq!(norm_asset_name("自拍照.jpeg"), "自拍照");
-        assert_eq!(norm_asset_name("产品报价单.txt"), "产品报价单");
-        assert_eq!(norm_asset_name("无扩展名"), "无扩展名");
-    }
-
-    #[test]
-    fn test_overlap_score_cjk_partial() {
-        // "自拍" (2字窗) 命中 "发张自拍哈" — 老板实测场景
-        let (hits, longest) = overlap_score("发张自拍哈", "自拍照");
-        assert!(longest >= 2 && hits >= 1, "自拍⊂自拍照 必须重合, got {:?}", (hits, longest));
-        // 完全无关
-        let (h0, l0) = overlap_score("在吗", "产品报价单");
-        assert_eq!((h0, l0), (0, 0));
-    }
-
     // v5.38.8 测试素材工厂: kind 默认 image, is_default 默认 false
     fn mk_asset(filename: &str, rel: &str) -> crate::media::MediaItem {
         mk_asset_full(filename, rel, "image", false)
@@ -5629,95 +5505,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_best_send_asset_picks_longest_overlap() {
-        let mk = |filename: &str, rel: &str| crate::media::MediaItem {
-            source_ref: format!("image:{}", rel),
-            kind: "image".into(),
-            filename: filename.into(),
-            hash: String::new(),
-            kb_q: String::new(),
-            kb_a: String::new(),
-            kb_keywords: vec![],
-            is_default: false,
-            uploaded_at: 0,
-            size: 0,
-            file_missing: false,
-        };
-        let items = vec![mk("自拍.png", "data/media_send/images/自拍.png"), mk("生活照.jpg", "data/media_send/images/生活照.jpg")];
-        assert_eq!(
-            best_send_asset(&items, "发张自拍哈").as_deref(),
-            Some("data/media_send/images/自拍.png")
-        );
-        // 库里没有的素材不硬凑
-        assert_eq!(best_send_asset(&items, "把报价单发我"), None);
-    }
-
     // v5.38.8 (老板 9/10 拍板 A) 真机回归: 9/10 老板问"发个图片看看" 什么都没发出去。
     //   库里三个素材 (自拍照/1.png/产品报价单) 与他那句话零名字重合, 旧闸全放空。
-    #[test]
-    fn test_resolve_gate_generic_single_picks_it() {
-        // 名字有重合 → 走名字路 (CJK 2 字滑窗: "图片"⊂"测试图片")
-        let named = vec![mk_asset("测试图片.png", "data/media_send/images/测试图片.png")];
-        assert_eq!(
-            resolve_media_gate("发个图片看看", &[], &named),
-            MediaGate::Send("data/media_send/images/测试图片.png".into(), "名字命中")
-        );
-        // 名字零重合 + 该类只有 1 个 → 泛化兜底发它 (9/10 真机场景: 库里只有一张图)
-        let lib = vec![mk_asset("风景照.jpeg", "data/media_send/images/风景照.jpeg")];
-        assert_eq!(
-            resolve_media_gate("发个图片看看", &[], &lib),
-            MediaGate::Send("data/media_send/images/风景照.jpeg".into(), "泛化索要")
-        );
-        // 只索要文件类时, 唯一的图片不该被误发
-        assert!(matches!(
-            resolve_media_gate("发份资料给我", &[], &named),
-            MediaGate::NoCandidate(_)
-        ));
-    }
-
-    #[test]
-    fn test_resolve_gate_generic_multi_needs_default() {
-        let mut lib = vec![
-            mk_asset("自拍照.jpeg", "data/media_send/images/自拍照.jpeg"),
-            mk_asset("1.png", "data/media_send/images/1.png"),
-        ];
-        // 多张且没设默认 → 不瞎猜, 交人工
-        assert!(matches!(
-            resolve_media_gate("发个图片看看", &[], &lib),
-            MediaGate::NoCandidate(_)
-        ));
-        lib[1].is_default = true;
-        assert_eq!(
-            resolve_media_gate("发个图片看看", &[], &lib),
-            MediaGate::Send("data/media_send/images/1.png".into(), "泛化索要")
-        );
-        // 点了名的优先按名字走, 不走默认
-        assert_eq!(
-            resolve_media_gate("发张自拍哈", &[], &lib),
-            MediaGate::Send("data/media_send/images/自拍照.jpeg".into(), "名字命中")
-        );
-    }
-
-    #[test]
-    fn test_resolve_gate_elliptical_inherits_previous_ask() {
-        let lib = vec![mk_asset("测试图片.png", "data/media_send/images/测试图片.png")];
-        // 铁证场景: 上一条"发个图片看看", 这条"你发"
-        assert_eq!(
-            resolve_media_gate("你发", &["发个图片看看".into()], &lib),
-            MediaGate::Send("data/media_send/images/测试图片.png".into(), "承接上一轮")
-        );
-        // 上一轮不是索要 → 不承接
-        assert_eq!(resolve_media_gate("你发", &["在忙吗".into()], &lib), MediaGate::NotAnAsk);
-        // 没有上一轮 → 不承接
-        assert_eq!(resolve_media_gate("你发", &[], &lib), MediaGate::NotAnAsk);
-        // 客户自己说"我已经发给你了" → inbound, 不承接
-        assert_eq!(
-            resolve_media_gate("我已经发给你了", &["发个图片看看".into()], &lib),
-            MediaGate::NotAnAsk
-        );
-    }
-
     #[test]
     fn test_sanitize_reply_leak_strips_filename_and_yields_ref() {
         let lib = vec![
@@ -5737,18 +5526,6 @@ mod tests {
         let (t3, refs3) = sanitize_reply_media_leak("好的 有问题随时找我", &lib);
         assert_eq!(t3, "好的 有问题随时找我");
         assert!(refs3.is_empty());
-    }
-
-    #[test]
-    fn test_sanitize_reply_promise_sends_without_mangling_text() {
-        let lib = vec![mk_asset("自拍照.jpeg", "data/media_send/images/自拍照.jpeg")];
-        // 铁证 (9/10 16:03): AI 说"自拍照发您啦"却什么都没发 → 说了就得真发, 但正文不能改烂
-        let (t, refs) = sanitize_reply_media_leak("自拍照发您啦", &lib);
-        assert_eq!(t, "自拍照发您啦");
-        assert_eq!(refs, vec!["data/media_send/images/自拍照.jpeg".to_string()]);
-        // 句中没有发送动词的提及 → 不触发 (避免把"自拍照拍得不错"变成误发)
-        let (_, refs2) = sanitize_reply_media_leak("这张自拍照拍得不错", &lib);
-        assert!(refs2.is_empty());
     }
 
     // v5.33 (老板 9/1 10:34+ 拍 C): pipeline_reason_zh 单元测试
