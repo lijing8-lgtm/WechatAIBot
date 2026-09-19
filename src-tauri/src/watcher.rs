@@ -1529,12 +1529,13 @@ fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) 
             }
         },
         Err(reason) => {
-            // 高频原因 (开关没开/超长/非PRO) 打 debug 防日志噪音, 低频异常打 warn
-            if reason.contains("未开") || reason.contains("超30") || reason.contains("非专业") {
-                crate::runtime_log::debug(&format!("[watcher] 步骤9 语音跳过: {reason}"));
-            } else {
-                crate::runtime_log::warn(&format!("[watcher] 步骤9 语音跳过: {reason}"));
-            }
+            // v5.9.13 (老板 9/19 报"对面最新版还是不能语音回复"): 高频原因原本打 debug
+            //   ("防日志噪音"), 但 release 下 debug 是空操作 —— 店主侧只见"开着开关却回
+            //   文字", 运维侧一行日志都没有, 排障两眼黑。全部升 warn: 一轮回复至多一行,
+            //   不是刷屏源; 语音回不了的原因必须看得见 (套餐/声卡/时长标记/标记剥离)。
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤9 语音跳过 → 本轮回文字: {reason}"
+            ));
         }
     }
     send_reply_to_wechat(hwnd, text).map_err(|e| {
@@ -3561,18 +3562,31 @@ fn is_human_recent(idle_ms: u32, since_self_ms: u32) -> bool {
 ///   所以: 清框 (绝不留他的字) → 等他自己停手 (上限 15s, 有界不无限挂) → 重注入我们的回复
 ///   → 回车。期间每 500ms 刷一次 stage 心跳 (看门狗 120s 报警 / 420s 自愈不会把这段
 ///   正常等待误判成卡死自愈重启)。等不到空闲也照常往下走 (第二次判据仍会拦 Enter)。
+/// v5.9.13 纯函数 (可单测): 回车带放行判定 — 已过首查静默窗 且 当前判"老板没在动"。
+///   v5.9.13 (老板 9/19 晚 实锤"等了 0ms 就放行"): 清框/残段补完的 SendInput 会把系统
+///   idle 和 since_bot_last_inject **同时**打到 ≈0 (is_human_recent 的 300ms 归零误差是按
+///   "单次注入"设计的, 连续多次 bot 输入会反复刷新), 于是清框后第一次查询必然判出
+///   "老板已停手 (等了 0ms)" —— 真机日志 19:16:55.074 "真人工 0s 前动过键鼠 → 不回车"
+///   → 55.253 "已停手 (等了 0ms) 继续发送", 179ms 内不可能自然停手, 实为 bot 自己的
+///   清框输入伪装的假空闲, 而老板当时正在打字。修: 静默满 PAUSE_MIN_QUIET_MS 才开始放行。
+const PAUSE_MIN_QUIET_MS: u64 = 1_200;
+fn pause_gate_ok(elapsed_ms: u64, human_recent: bool) -> bool {
+    elapsed_ms >= PAUSE_MIN_QUIET_MS && !human_recent
+}
+
 fn wait_for_human_pause() {
     const MAX_WAIT_MS: u64 = 15_000;
     let t0 = std::time::Instant::now();
     loop {
-        if !is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms()) {
+        let elapsed = t0.elapsed().as_millis() as u64;
+        if pause_gate_ok(elapsed, is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms())) {
             crate::runtime_log::warn(&format!(
                 "[send] 回车带: 老板已停手 (等了 {}ms), 继续发送",
-                t0.elapsed().as_millis() as u64
+                elapsed
             ));
             return;
         }
-        if t0.elapsed().as_millis() as u64 >= MAX_WAIT_MS {
+        if elapsed >= MAX_WAIT_MS {
             crate::runtime_log::warn(&format!(
                 "[send] 回车带: 等老板停手已 {}s 仍不空闲 → 有界放行 (不像旧闸无限挂)",
                 MAX_WAIT_MS / 1000
@@ -4431,6 +4445,22 @@ mod tests {
         // 探测表为空 = 表情功能整体关闭; 占位/协议标记照剥
         assert_eq!(strip_voice_markers_with("好的[微笑]", &[]), "好的[微笑]");
         assert_eq!(strip_voice_markers_with("好的\n[SEND_FILE:a.txt]", &[]), "好的");
+    }
+
+    #[test]
+    fn pause_gate_blocks_first_second_after_own_keystrokes() {
+        // v5.9.13 (老板 9/19 晚 实锤"等了 0ms 就放行"): 清框自己的 SendInput 会把
+        //   is_human_recent 打成 false (假空闲), 旧逻辑第一次查询即放行 — 老板正在
+        //   打字也被抢发。修后: 首查静默窗 (1.2s) 内即使 human_recent=false 也不放行。
+        //   真机日志回放: 55.074 判"动过键鼠" → 55.253 (elapsed=179ms, human_recent=false
+        //   由 bot 清框输入造成) → 旧逻辑放行, 新逻辑必须拦住。
+        assert!(!pause_gate_ok(179, false), "179ms 假空闲不许放行 (9/19 实锤场景)");
+        assert!(!pause_gate_ok(0, false));
+        assert!(!pause_gate_ok(1_199, false), "静默窗未满不许放行");
+        assert!(pause_gate_ok(1_200, false), "静默窗满且无真人活动 → 放行");
+        assert!(pause_gate_ok(5_000, false));
+        // 老板真在动键鼠 → 无论过了多久都不放行 (交给 15s 有界上限兜底)
+        assert!(!pause_gate_ok(10_000, true));
     }
 
     #[test]

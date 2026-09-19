@@ -1178,10 +1178,68 @@ mod tests {
 use crate::history_store::{HistoryItem, ChatMetadata};
 use crate::kb_context_builder::KbContext;
 
+// ── v5.9.13 教材垃圾指纹 (老板 9/19 晚「全部修复」令) ──────────────────────
+//   9/19 19:1x 实锤: 两台都挂微客AI 的机器互发消息, 学习/RAG 把对方 AI 的输出记成
+//   教材, "这图19:13是电脑版微信界面, 说明软件在本地电脑正常运行没抽风" 这类
+//   **场景性碎片**(离开当时那张截图就毫无含义)被当范文喂给 LLM → 照句式现编时间戳
+//   复读 (那一轮对话根本没图)。v5.9.10 洗的是教材里的表情, 这一版洗**内容**。
+//
+/// 教材垃圾指纹 (纯函数, RAG 洗白与学习准入共用): 命中 = 这条文本不许当范文。
+///   判据全部是确定性字面/形态匹配, 零 LLM 调用:
+///   ① "这图" —— 指着一张我们看不到的图说话, 学它必产出幻觉;
+///   ② OCR 占位/系统消息 ("[配图]" "撤回了" "对方已取消" "转文字”4"" …) —— 不是人话;
+///   ③ 内部发送标记 "[SEND_" —— 永不该出现在教材里;
+///   ④ 钟点时间 (19:13 形态) + 画面叙述词 —— "这图19:16显示软件正在检查更新版本" 家族。
+///      只有时间戳不带叙述词的不拦 ("我 19:13 到店" 是正常话)。
+pub(crate) fn textbook_junk_hit(s: &str) -> bool {
+    const LITERAL_HITS: [&str; 12] = [
+        "这图",
+        "[配图]",
+        "[图片]",
+        "[文件]",
+        "[链接]",
+        "[视频]",
+        "[动画表情]",
+        "撤回了",
+        "对方已取消",
+        "[SEND_",
+        "转文字\"",
+        "转文字”",
+    ];
+    if LITERAL_HITS.iter().any(|k| s.contains(k)) {
+        return true;
+    }
+    if has_clock_time(s) {
+        const SCENE_WORDS: [&str; 8] = ["图", "截图", "界面", "窗口", "版本", "显示", "软件", "电脑"];
+        if SCENE_WORDS.iter().any(|w| s.contains(w)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// "19:13" / "9:05" 形态钟点时间 (手动扫字节, 不引 regex 依赖)
+fn has_clock_time(s: &str) -> bool {
+    let b = s.as_bytes();
+    let is_d = |c: u8| c.is_ascii_digit();
+    for i in 0..b.len() {
+        if is_d(b[i]) && i + 2 < b.len() && b[i + 1] == b':' && is_d(b[i + 2]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 整条 RAG 历史是否不许当教材: 对方消息或我方回复任一命中指纹即拒 ——
+///   回复本身像人话没用, "行 收到 [咖啡]" 配着 "这图就是电脑版微信界面," 一起学,
+///   LLM 学到的是"对着不存在的图确认收到"这个行为模式 (真机教材 id=121 原样)。
+pub(crate) fn is_junk_rag_item(item: &HistoryItem) -> bool {
+    textbook_junk_hit(&item.user_msg) || textbook_junk_hit(&item.bot_reply)
+}
+
 /// 单条 RAG 历史格式化（对齐 alpha9 PromptBuilder L72-77）
 /// A3(老板 9/3 拍板 A+B): 删 "[来源:manual]" 标签 (机器味元信息, 客户视角无意义)
-fn format_rag_item(idx: usize, item: &HistoryItem) -> String {
-    // v5.9.10 (老板 9/18 "AI 回复每一句都加一个表情"): RAG 历史示例是表情泛滥的**主要放大器**。
+fn format_rag_item(idx: usize, item: &HistoryItem) -> String {    // v5.9.10 (老板 9/18 "AI 回复每一句都加一个表情"): RAG 历史示例是表情泛滥的**主要放大器**。
     //   真机数据: 400 条历史里 191 条回复带方括号表情 (46%), 且几乎全是 [咖啡]
     //   (老板本人在微信里的口头习惯) —— 每次给 LLM 的 3 条"教材"里常有 1~2 条带表情,
     //   LLM 照着学 → 条条带 [咖啡] (实测 117/400 = 29% 是"客户没带表情 AI 主动加")。
@@ -1378,9 +1436,22 @@ pub fn build_prompt_v2(
         }
     }
     if !rag_items.is_empty() {
-        user.push_str("\n你之前处理过类似对话, 学语气, 别照抄句子:\n");
-        for (i, item) in rag_items.iter().take(3).enumerate() {
-            user.push_str(&format_rag_item(i + 1, item));
+        // v5.9.13 教材内容洗白: 场景性碎片/OCR 占位/系统消息不入范文 (指纹见 textbook_junk_hit)。
+        //   history 存储原文不动 (TextDiffer 还要拿它做 OCR diff), 只拦"喂给 LLM"这一口。
+        let junk = rag_items.iter().filter(|it| is_junk_rag_item(it)).count();
+        if junk > 0 {
+            crate::runtime_log::warn(&format!(
+                "[prompt] RAG 教材洗白: {} 条历史相似里 {} 条含场景性碎片/占位 (这图/时间戳叙述/系统消息), 剔除后喂 LLM",
+                rag_items.len(),
+                junk
+            ));
+        }
+        let clean: Vec<&HistoryItem> = rag_items.iter().filter(|it| !is_junk_rag_item(it)).collect();
+        if !clean.is_empty() {
+            user.push_str("\n你之前处理过类似对话, 学语气, 别照抄句子:\n");
+            for (i, item) in clean.iter().take(3).enumerate() {
+                user.push_str(&format_rag_item(i + 1, item));
+            }
         }
     }
 
@@ -1597,6 +1668,59 @@ mod phase2_tests {
         let cleaned_user = strip_emoji_with("行 可以测了 [咖啡]", &wl);
         assert!(cleaned_user.contains("行 可以测了"));
         assert!(!cleaned_user.contains("[咖啡]"));
+    }
+
+    #[test]
+    fn test_textbook_junk_hit_real_samples() {
+        // v5.9.13 (老板 9/19 令「全部修复」): 9/19 19:1x 真机教材池原样样本 —
+        //   两台 AI 互聊互相学习, 场景性碎片当范文 → LLM 照句式现编时间戳复读。
+        //   全部来自 kb_suggestions.json 实际条目, 不许再进教材。
+        for junk in [
+            "这图19:13是电脑版微信界面,",
+            "说明软件在本地电脑正常运行没抽风。这图19:14是电脑版微信界面",
+            "这图就是电脑版微信界面,",
+            "的测试图,这图里15:05显示\"消息为人工\",说明软件识别到这是您发",
+            "这图19:16显示软件正在检查更新版本,",
+            "转文字\"9\"",
+            "转文字”5\"",
+            "\"李攀\"撤回了一条消息\n[配图]",
+            "对方已取消",
+            "你又想咋滴？\n[配图]",
+        ] {
+            assert!(textbook_junk_hit(junk), "必须判为垃圾教材: {}", junk);
+        }
+        // 正常话不许误伤 (客户真话里带时间/带"图"字都不能拦)
+        for ok in [
+            "成 等它更完就行",
+            "我 19:13 到店, 你直接来就行",
+            "价格表下午发你",
+            "咱看下装架子的地址时间和型号呗",
+            "行 那咱再试下",
+        ] {
+            assert!(!textbook_junk_hit(ok), "正常话被误伤: {}", ok);
+        }
+    }
+
+    #[test]
+    fn test_junk_rag_item_rejects_whole_pair() {
+        // 回复本身像人话没用: 配着"这图…"的问题一起学 = 学会"对着不存在的图确认收到"
+        //   (真机教材 id=121: q="这图就是电脑版微信界面," a="行 收到 [咖啡]")
+        let junk_pair = HistoryItem {
+            id: 121,
+            user_msg: "这图就是电脑版微信界面,".to_string(),
+            bot_reply: "行 收到 [咖啡]".to_string(),
+            source: "auto".to_string(),
+            created_at: String::new(),
+        };
+        assert!(is_junk_rag_item(&junk_pair));
+        let clean_pair = HistoryItem {
+            id: 122,
+            user_msg: "多少钱包邮".to_string(),
+            bot_reply: "两件起包邮哈".to_string(),
+            source: "auto".to_string(),
+            created_at: String::new(),
+        };
+        assert!(!is_junk_rag_item(&clean_pair));
     }
 
     #[test]

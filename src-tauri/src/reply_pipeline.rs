@@ -159,10 +159,84 @@ fn notify_boss_needed(chat_title: &str, preview: &str, source: &str) {
     }
 }
 
+// ── v5.9.13 AI 对聊熔断 (老板 9/19 晚「全部修复」令) ────────────────────────────
+//   9/19 19:1x 实锤: 两台都挂微客AI 的机器互发消息 → 互相学习互相复读, 教材池越滚越脏,
+//   回复完全脱离客户场景 ("这图19:14是电脑版微信界面, 说明软件在本地电脑正常运行没抽风")。
+//   AI 对聊的形态指纹是**分钟级连续一问一答** (5~15s 一轮无限往复); 真人客户几乎不可能
+//   维持这个节奏 (90s 内 4 个来回), 一次触发只锁 90s、每个窗口至多漏 1 条, 真人几乎无感;
+//   触发同时系统通知老板人工看一眼 ("对方疑似也是机器人")。
+const STORM_WINDOW_SECS: i64 = 90;  // 判据窗口
+const STORM_ROUND_LIMIT: usize = 4; // 窗口内真实回复轮数阈值
+const STORM_RETAIN_SECS: i64 = 600; // 记录保留时长 (= 通知去重窗)
+
+static CHAT_TURN_TIMES: once_cell::sync::Lazy<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<i64>>>,
+> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+static STORM_NOTIFIED_AT: once_cell::sync::Lazy<
+    std::sync::Mutex<std::collections::HashMap<String, i64>>,
+> = once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn storm_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 纯函数 (可单测): 轮次时间戳序列 → 90s 窗口内是否攒满阈值轮
+fn storm_by_turns(times: &[i64], now: i64) -> bool {
+    times.iter().filter(|&&t| now - t <= STORM_WINDOW_SECS).count() >= STORM_ROUND_LIMIT
+}
+
+/// 记一轮真实回复 (kb_direct 与步骤7 真实 LLM 回复两处调用; skip/失败不计)
+fn chat_turn_mark(chat_title: &str) {
+    // 测试不记轮: 单测会对同一 chat 名秒级连发多轮 process (白名单代际同步等),
+    //   会攒满阈值把后面的测试打挂 (9/19 首跑实锤 2 例)。熔断判据本身由
+    //   storm_by_turns 纯函数测试覆盖, 不需要经 process 的集成路径。
+    #[cfg(test)]
+    {
+        let _ = chat_title;
+        return;
+    }
+    #[allow(unreachable_code)]
+    {
+        let now = storm_now_secs();
+        let mut m = CHAT_TURN_TIMES.lock().unwrap_or_else(|e| e.into_inner());
+        let v = m.entry(chat_title.to_string()).or_default();
+        v.push(now);
+        v.retain(|&t| now - t <= STORM_RETAIN_SECS);
+    }
+}
+
+/// 该会话是否熔断中 (90s 内 ≥4 轮真实回复)
+fn chat_storm_active(chat_title: &str) -> bool {
+    let now = storm_now_secs();
+    let m = CHAT_TURN_TIMES.lock().unwrap_or_else(|e| e.into_inner());
+    match m.get(chat_title) {
+        Some(v) => storm_by_turns(v, now),
+        None => false,
+    }
+}
+
+/// 熔断提醒去重: 同一会话 10 分钟内只弹一次系统通知
+fn storm_notify_once(chat_title: &str) {
+    let now = storm_now_secs();
+    let mut m = STORM_NOTIFIED_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if m.get(chat_title).map(|&t| now - t < STORM_RETAIN_SECS).unwrap_or(false) {
+        return;
+    }
+    m.insert(chat_title.to_string(), now);
+    notify_boss_needed(
+        chat_title,
+        "对方在短时间内连续多轮对话, 疑似也是自动回复机器人 — 本会话已暂停自动回复 90 秒, 请人工确认",
+        "chat_storm_breaker",
+    );
+}
+
 /// 回复结果 (对标 alpha9 ReplyResult)
 #[derive(Clone, Debug)]
-pub struct ReplyResult {
-    /// "reply" | "kb_direct" | "skip" | "block" | "dead_loop"
+pub struct ReplyResult {    /// "reply" | "kb_direct" | "skip" | "block" | "dead_loop"
     /// 注: A10 后 kb_direct 实际只有 keywords 关键词 fixed_reply 命中会用 (复用 watcher 发送路径);
     ///   KB 命中本身已不再直出, 全部走 reply (LLM 总结)
     pub action: String,
@@ -379,6 +453,21 @@ impl ReplyPipeline {
             ));
         }
 
+        // 0.1 v5.9.13 AI 对聊熔断 (老板 9/19 令): 90s 内 ≥4 轮真实回复 → 疑似对面也是机器人,
+        //   本会话暂停自动回复 + 通知老板人工确认。挂在白名单之后: 名单外的会话本来就不回。
+        //   注意 skip 不计轮 (chat_turn_mark 只在真实回复处), 所以熔断窗口滑走后至多漏 1 条。
+        if chat_storm_active(chat_title) {
+            result.action = "skip".to_string();
+            result.reason = "chat_storm_breaker: 对话高频往复, 对端疑似自动回复机器人, 本会话暂停自动回复 (90s/轮)".to_string();
+            result.latency_ms = sw.elapsed().as_millis() as u64;
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 步骤0.1 SKIP (对聊熔断): chat='{}' {}",
+                chat_title, result.reason
+            ));
+            storm_notify_once(chat_title);
+            return result;
+        }
+
         // 0.2 v5.8.18 (老板 9/14 令 "到期需要强制停止AI回复"): 套餐到期 → 这一轮**什么都不发**。
         //   为什么必须是"什么都不发"而不是让 AI 调用失败后走兜底: 兜底会给买家发一句
         //   "行 我看到啦" 之类的模板话术 —— 对已停服的账号, 那既不是服务, 又是对买家的骚扰,
@@ -435,6 +524,8 @@ impl ReplyPipeline {
                 "[pipeline] 步骤0.6 OK: 关键词命中, 直接返回 fixed_reply='{}' (latency={}ms)",
                 fixed_reply, result.latency_ms
             ));
+            // v5.9.13 对聊熔断: 固定回复同样是"真实发出去的一轮", 一样计轮
+            chat_turn_mark(chat_title);
             return result;
         }
         crate::runtime_log::info("[pipeline] 步骤0.6 OK: 无关键词命中, 走 LLM");
@@ -917,6 +1008,8 @@ impl ReplyPipeline {
         if let Err(e) = self.history.save(chat_title, user_text, &reply_text, "auto") {
             crate::runtime_log::warn(&format!("[pipeline] 步骤7: history.save 失败: {}", e));
         }
+        // v5.9.13 对聊熔断: 真实 AI 回复计一轮 (90s 内 ≥4 轮 → 下一条起本会话暂停)
+        chat_turn_mark(chat_title);
         // v5.17 (老板 8/31 18:10+ 拍板 B): 存 LLM 最后回复, watcher OCR 比对剔除死循环
         //   即使 sample_bubble_color 修了颜色判断, OCR 仍可能漏判 AI 自己的绿色气泡,
         //   这里把 reply 也存下来做最后一道防线
@@ -1555,10 +1648,31 @@ mod tests {
         let _ = crate::profile::profile_delete(cid);
     }
 
+    /// v5.9.13 对聊熔断纯判据 (老板 9/19 令): 90s 内攒满 4 轮真回复 → 熔断;
+    ///   AI 对聊节奏 (5~15s/轮) 秒触发, 真人节奏 (几分钟一条) 不误伤。
+    #[test]
+    fn storm_by_turns_ai_pace_vs_human_pace() {
+        let now = 1_800_000_000i64;
+        // AI 对聊: 8/10/12/14s 一轮 → 90s 内 4 轮 → 熔断
+        let ai_pace = vec![now - 14, now - 12, now - 10, now - 8];
+        assert!(storm_by_turns(&ai_pace, now));
+        // 真人热聊: 2~5 分钟一条 → 窗口内最多 1 条 → 不熔断
+        let human_pace = vec![now - 300, now - 240, now - 120, now - 60];
+        assert!(!storm_by_turns(&human_pace, now));
+        // 边界: 恰 3 轮 (差一条) → 不熔断; 第 4 条一进窗就熔断
+        let three = vec![now - 30, now - 20, now - 10];
+        assert!(!storm_by_turns(&three, now));
+        let mut four = three.clone();
+        four.push(now - 5);
+        assert!(storm_by_turns(&four, now));
+        // 旧记录出窗 (600s 前) 不参与判定
+        let stale = vec![now - STORM_RETAIN_SECS, now - 20, now - 10, now - 5];
+        assert!(!storm_by_turns(&stale, now), "陈旧轮次不许参与计数");
+    }
+
     /// 客户中途正常接话 (assistant 回复不再含话题) → 不触发冷却
     #[test]
-    fn followup_gate_respects_customer_engagement() {
-        let cid = "gate-test-chat-2";
+    fn followup_gate_respects_customer_engagement() {        let cid = "gate-test-chat-2";
         crate::profile::ledger_upsert(
             cid,
             ledger_item("装监控", crate::profile::LEDGER_ACTIVE),

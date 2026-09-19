@@ -1,7 +1,7 @@
 {
-    "version": "5.9.12",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.12-setup.zip",
-    "sha256": "5d53e22ca6411b1e518936990e98cb5444f1784b9c75c1d0219d1e2d9c11e147",
-    "changelog": "v5.9.12 更新：语音声卡一键安装更稳了 — 之前部分电脑点「一键安装语音声卡」会提示失败，现在各种电脑都能一次装好，装完当场就能用语音回复客户；使用帮助里补上了语音回复的完整说明，遇到问题照着帮助一步步点就行。",
+    "version": "5.9.13",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.13-setup.zip",
+    "sha256": "adaa1dc6c6a33aba398678e377246fac416e12dae9d000f2beae8be1c92a209b",
+    "changelog": "v5.9.13 更新：自动回复更懂分寸了 — 修复个别情况下会反复说同一句话、答非所问的问题；跟同一个人聊得特别快时会自动缓一缓，不再无限来回刷屏；语音回复如果没发出去，具体原因会记进运行日志，售后排查更快。",
     "mandatory": true
 }

@@ -176,7 +176,7 @@ fn save_all(list: &[Suggestion]) {
 /// 启动加载 (lib.rs setup 后台线程调用): 缺失/解析失败 → warn + 空, 绝不 panic
 pub fn boot() {
     let path = file_path();
-    let list: Vec<Suggestion> = match std::fs::read_to_string(&path) {
+    let mut list: Vec<Suggestion> = match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<SuggestionsFile>(&text) {
             Ok(f) => f.suggestions,
             Err(e) => {
@@ -188,13 +188,46 @@ pub fn boot() {
     };
     let max_id = list.iter().map(|s| s.id).max().unwrap_or(0);
     NEXT_ID.store(max_id + 1, std::sync::atomic::Ordering::SeqCst);
+    // v5.9.13 (老板 9/19 令「删除所有垃圾知识库」): 启动自愈 —
+    //   场景性碎片 (q 或 a 命中 ai::textbook_junk_hit) 从 pending/ignored 里清除。
+    //   adopted 不动: 那是老板亲手采纳的, 误删权不在程序 (它们进的是 kb_auto, 与本库无关)。
+    let before = list.len();
+    list.retain(|s| s.status == "adopted"
+        || !(crate::ai::textbook_junk_hit(&s.q) || crate::ai::textbook_junk_hit(&s.a)));
+    let purged = before - list.len();
     let pending = list.iter().filter(|s| s.status == "pending").count();
-    *KB_SUGGESTIONS.write() = list;
+    *KB_SUGGESTIONS.write() = list.clone();
+    if purged > 0 {
+        save_all(&list);
+        crate::runtime_log::warn(&format!(
+            "[suggest] boot 自愈: 建议库 {} → {} 条 (清除 {} 条场景性碎片: 这图/配图/撤回/时间戳叙述类)",
+            before,
+            list.len(),
+            purged
+        ));
+    }
     crate::runtime_log::warn(&format!("[suggest] boot: {} 条 pending", pending));
+}
+
+/// v5.9.13 准入闸纯函数 (可单测): 这条问法配不配进建议库。
+///   下限与 decide_action 同款 (MSG_MIN_CHARS), 指纹闸见 ai::textbook_junk_hit。
+pub fn should_capture(msg: &str) -> bool {
+    let t = msg.trim();
+    if t.chars().count() < MSG_MIN_CHARS {
+        return false;
+    }
+    !crate::ai::textbook_junk_hit(t)
 }
 
 /// KB 未命中且真实 AI 回复时调用 (reply_pipeline 挂点)。吞错保回复链路, 无 Err 返回。
 pub fn record_miss(msg: &str, reply: &str) {
+    // v5.9.13 准入闸 (老板 9/19 令「全部修复」): OCR 占位 / 系统消息 / 场景性碎片
+    //   ("这图19:13是电脑版微信界面…" / "转文字”4"" / "[配图]" / "撤回了" / 时间戳+画面叙述)
+    //   一律不进建议库 —— 它们当不了知识, 采纳后就是脏 KB, 也是两台 AI 互聊时
+    //   互相学习互相复读的正反馈燃料。判据与 RAG 教材洗白同一把尺 (ai::textbook_junk_hit)。
+    if !should_capture(msg) {
+        return;
+    }
     let mut list = KB_SUGGESTIONS.write();
     let action = decide_action(&list, msg, reply);
     match action {
@@ -418,5 +451,25 @@ mod tests {
         let pending: Vec<_> = all.iter().filter(|s| s.status == "pending").collect();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, 1);
+    }
+
+    #[test]
+    fn should_capture_blocks_junk_and_short() {
+        // v5.9.13 准入闸 (老板 9/19 令): 真机 9/19 教材池原样样本不许再被抓取
+        for junk in [
+            "这图19:13是电脑版微信界面,",
+            "转文字\"9\"",
+            "你看看我的这一段录像\n[配图]",
+            "\"李攀\"撤回了一条消息",
+        ] {
+            assert!(!should_capture(junk), "垃圾问法必须拒收: {}", junk);
+        }
+        // 太短拒收 (与 decide_action 下限一致)
+        assert!(!should_capture("嗯"));
+        assert!(!should_capture("  "));
+        // 正常问题放行
+        for ok in ["多少钱包邮", "发什么快递呀", "架子怎么安装"] {
+            assert!(should_capture(ok), "正常问法被误杀: {}", ok);
+        }
     }
 }

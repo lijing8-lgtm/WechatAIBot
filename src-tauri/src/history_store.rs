@@ -176,8 +176,42 @@ impl HistoryStore {
 
     /// 启动期维护: 按 config.json 的保留策略裁一次 (缺省 365 天 / 20 万行 ≈ 100MB 量级)。
     /// 在后台线程调用, 不阻塞启动。
-    pub fn maintenance_prune(&self) {
-        let read_num = |key: &str, dflt: i64| -> i64 {
+    /// v5.9.13 (老板 9/19 令「全部修复 + 删除所有垃圾知识库」): 启动自愈 —
+    ///   把"场景性碎片"清出历史教材池。9/19 19:1x 实锤: 两台都挂微客AI 的机器互发消息,
+    ///   学习/RAG 把对方 AI 的输出记成教材, "这图19:13是电脑版微信界面, 说明软件在本地
+    ///   电脑正常运行没抽风" 这类**离开当时那张截图就毫无含义**的碎片被当范文喂 LLM,
+    ///   LLM 照句式现编时间戳复读。判据 = `ai::textbook_junk_hit` (与学习准入/RAG 洗白
+    ///   同一把确定性尺), 正常历史 ("我 19:13 到店" 这类) 不受影响。
+    ///   返回 (删除条数, 总条数)。与 maintenance_prune 同一后台线程跑, 不阻塞启动。
+    pub fn purge_junk_textbook(&self) -> Result<(usize, usize), String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare("SELECT id, user_msg, bot_reply FROM history")
+            .map_err(|e| format!("history 全表读取失败: {}", e))?;
+        let rows: Vec<(i64, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| format!("history 遍历失败: {}", e))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("history 行解析失败: {}", e))?;
+        let total = rows.len();
+        let junk_ids: Vec<i64> = rows
+            .iter()
+            .filter(|(_, q, a)| {
+                crate::ai::textbook_junk_hit(q) || crate::ai::textbook_junk_hit(a)
+            })
+            .map(|(id, _, _)| *id)
+            .collect();
+        if junk_ids.is_empty() {
+            return Ok((0, total));
+        }
+        for id in &junk_ids {
+            conn.execute("DELETE FROM history WHERE id = ?1", params![id])
+                .map_err(|e| format!("history 垃圾条目删除失败 (id={}): {}", id, e))?;
+        }
+        Ok((junk_ids.len(), total))
+    }
+
+    pub fn maintenance_prune(&self) {        let read_num = |key: &str, dflt: i64| -> i64 {
             std::fs::read_to_string(crate::screenshot::data_path("config.json"))
                 .ok()
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())

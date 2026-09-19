@@ -521,6 +521,15 @@ fn ime_enable() -> Result<&'static str, String> {
 /// 安全闸: 只允许发进「文件传输助手」(OCR 认会话头) —— 测试按钮绝不碰真实客户会话。
 #[tauri::command]
 fn voice_test_send(text: String) -> Result<serde_json::Value, String> {
+    // v5.9.13 (老板 9/19 报"对面最新版还是不能语音回复"): 套餐闸补齐 ——
+    //   自动回复链第一道就是 voice_feature_enabled (专业/无限版专属), 而本按钮此前直连
+    //   合成链不过闸: 测试能发、自动回复却永远静默降级文字, 店主完全看不出是套餐原因。
+    //   现在测试前先同闸同判, 拒因直达前端弹窗, 两分钟定位。
+    if !crate::limits::voice_feature_enabled() {
+        return Err(
+            "语音回复是专业版 / 无限版功能，当前套餐还没开放 — 所以自动回复一直在用文字回。升级后这里就能发出语音。".into(),
+        );
+    }
     let hwnd = crate::watcher::find_wechat_main_window().ok_or("未找到微信窗口，请先打开微信")?;
     if !crate::foreground::ensure_in_foreground(hwnd) {
         return Err("微信无法激活到前台".into());
@@ -3086,6 +3095,22 @@ pub fn run() {
                     .spawn(|| {
                         std::thread::sleep(std::time::Duration::from_secs(20)); // 让启动流程先跑完
                         crate::history_store::HISTORY.maintenance_prune();
+                        // v5.9.13 (老板 9/19 令): 启动自愈 — 场景性碎片教材清池
+                        //   ("这图19:13是电脑版微信界面…" 家族, 判据见 ai::textbook_junk_hit;
+                        //   升级到本版即自动清, 两台 AI 互聊留下的脏教材不再等人工)
+                        match crate::history_store::HISTORY.purge_junk_textbook() {
+                            Ok((0, total)) => crate::runtime_log::warn(&format!(
+                                "[history_store] 教材垃圾检查完成: 0 / {} 条命中指纹, 无需清理",
+                                total
+                            )),
+                            Ok((n, total)) => crate::runtime_log::warn(&format!(
+                                "[history_store] 教材垃圾已清: {}/{} 条 (这图/配图/撤回/时间戳叙述类)",
+                                n, total
+                            )),
+                            Err(e) => {
+                                crate::runtime_log::warn(&format!("[history_store] 教材垃圾清理失败: {}", e))
+                            }
+                        }
                     });
 
                 // 5) 联系人画像加载 (v3.1 老板 8/28 拍"完整全部执行并检验")

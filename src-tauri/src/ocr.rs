@@ -144,6 +144,19 @@ pub fn ocr_run(img_bgr: &[u8], w: i32, h: i32) -> Result<Vec<OcrLine>, String> {
         .map_err(|e| format!("paddle-ocr detect: {}", e))?;
     let t_det_ms = t0.elapsed().as_millis();
 
+    // v5.9.13 (老板 9/19 问 "OCR 耗时多少, 有没有优化空间"): 耗时分解原本只有 info ——
+    //   release 下 info 是空操作, 生产日志里 OCR 快慢完全不可见。改慢查询日志模式:
+    //   detect 超过 1500ms 才升 warn 暴露一行, 正常轮零噪音 (一轮至多触发一两次)。
+    if t_det_ms > 1500 {
+        crate::runtime_log::warn(&format!(
+            "[ocr] 慢OCR: detect={}ms 总={}ms ({}x{}, max_side_len=540) — 频繁出现请查 CPU 占用/杀毒实时扫描",
+            t_det_ms,
+            t_all.elapsed().as_millis(),
+            w,
+            h
+        ));
+    }
+
     crate::runtime_log::info(&format!(
         "[ocr] 耗时分解: bgr→rgb {}ms + 建图 {}ms + detect {}ms = 总 {}ms ({}x{}, max_side_len=540)",
         t_rgb_ms, t_img_ms, t_det_ms, t_all.elapsed().as_millis(), w, h
