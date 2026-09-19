@@ -1,7 +1,25 @@
 # 微客AI助手 — AI 交接文档 (HANDOFF)
 
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
-> 版本: 2026-09-19 晚 | 交接自: 5.9.13 发布轮 | 当前线上版本: **v5.9.13**
+> 版本: 2026-09-20 凌晨 | 交接自: 5.9.14 发布轮 | 当前线上版本: **v5.9.14**
+
+## 1.9f v5.9.14 已出包/已部署/已装机 (2026-09-20 00:3x, 老板深夜四连报)
+
+**老板报障 (对面=李翠机也已升 5.9.13)**: ①语音仍不回+一次"语音过短"提示 ②发图片/表情对面看不到 ③对面 AI 仍复读"这图23:35…" ④"我问一句回答一长串"(两张截图) ⑤语音念出"微笑"两字 ⑥令: 接入 qwen3.8-flash (现 3.7-flash)。
+
+**六修 (commit 10d2791, 445 测绿)**:
+1. **语音念表情** = strip_voice_markers 只管方括号; emoji unicode (😊) 与圆括号 "(微笑)" 漏网 → TTS 念成表情名。修: voice_reply_gate 加 `strip_for_speech()` (剥 emoji 1F000-1FAFF/2600-27BF/2B00/2190/FE0F/200D + 圆括号整段), 剥完 <2 字走既有"无可念内容"降级文字。
+2. **"语音过短"** = 微信「按住说话」"说话时间太短"提示; 22:57:49 那轮代码走完全程零 Err (Ok 误报), 成功路径 info 在 release 是空操作 → 零日志。修: try_send_voice_reply 合成后 wav <1.0s 拒发降文字; send_voice_message played <1.0s 拒发 (补 KEYUP+还原录音设备); 成功路径 info→warn 全留痕 ("语音已发送: 播放Xs 按住Ys")。
+3. **图片/文件对面看不到** = input.rs「疑似空提交」是诊断级 (22:58/22:59 两次 WARN), Ctrl+V 真没生效照旧 Enter 假报 OK; media_commit_receipt 被空输入框骗过。修: **取证闭环升级硬闸** `paste_and_confirm()` — 三次采样 NeverSeen → 重放剪贴板+粘贴一次 → 仍 NeverSeen → Err 中止提交 (不假报成功); Unknown 维持放行。
+4. **对面仍复读"这图23:35"** = **CONTEXT 会话上下文是第 4 条通道** (5.9.13 只洗了 RAG 教材/kb_suggestions/history.db), build_messages 每轮把旧例喂回 LLM。修: context.rs push 入口拒收 textbook_junk_hit + build_messages 出口滤存量 (双保险)。⚠ 对面要装 5.9.14 才生效。
+5. **一问一长串** = split_bubbles ≥55字试3段 + 逐条回复叠加 = 1进4出。修: seg_counts 恒 &[2] + build_prompt_v2 sys 加「说话的分寸」短句硬约束 (恒定段不破 A30 缓存)。
+6. **已回消息 OCR 抖字变体绕过账本** (22:58 同句两次读出不同字符) → 反复接话挤掉语音靶。修: answered_inbound_state 加 `inbound_text_drift()` 模糊匹配 (≥10字+字符重合率≥0.55+长度差<1.5), 短文本仍精确。
+
+**qwen3.8-flash 已切 (服务端, 客户端零改动不发版)**: `/opt/wechatbot-ai/.env` `UPSTREAM_MODEL=qwen3.7-flash→qwen3.8-flash` + `systemctl restart wechatbot-ai` (systemd 守护, 端口 6000)。验证: /health `"model":"qwen3.8-flash"` + 本机 config.json 真实 JWT curl /api/ai/chat 出话成功 (消耗 1 条额度)。备份 .env.bak-model-20260919。
+
+**发版证据**: 445/445 绿 (run-tests.ps1) → cargo release d2403355 → setup 3cdf7b44 → zip 三重 PASS → 公网 version.json+官网 5.9.14 (5 处, 上一版尾串 5.9.13) → 装机位 exe d2403355 mtime 00:28:08 MATCH (装出 exe == cargo 产物逐字节) → VB-CABLE 四件 SHA OK → 进程 41436 跑 v5.9.14, 首启教材自愈清 3/405 (22:58 新入库垃圾)。
+
+**⚠ 新坑 (install-5914.ps1 轮询超时误报)**: 装机实际 2s 完成, 但轮询 90 次×2s 全不 break — `$fv -like "5.9.14*" -and $mt -ge $installStart.AddSeconds(-3)` 判据在"文件已覆盖"时报 180s 超时 (throw 时自己显示 5.9.14/00:28:08)。本次人工按 SHA 核验过关; 下版修脚本 (怀疑 NSIS 保留 zip 内 mtime 或 $installStart 时序, 未深究)。
 
 ## 1.9e v5.9.13 已出包/已部署/已装机 (2026-09-19 21:0x, 老板令「全部修复, 下一版更新, 删除所有垃圾知识库」)
 
