@@ -16,18 +16,27 @@ $before = if (Test-Path $Target) { (Get-Item $Target).VersionInfo.FileVersion } 
 Write-Output "  装机前 FileVersion = $before"
 
 Write-Output "[2/5] 静默安装 (不 -Wait)"
+# v5.9.13 重出轮新坑: **原地重出同版本号时, FileVersion 判据会瞬间假通过** —
+#   旧 exe 也是 5.9.13, 轮询第一次查询就匹配, NSIS 还没覆盖完 → 核验装出旧 exe
+#   (9/19 21:4x 实锤: 核验 sha=ff03c87d 旧包, mtime 停在 20:50)。修: 记录安装开始
+#   时间, 轮询判据 = FileVersion 匹配 **且** exe mtime 晚于安装开始 (真的被覆盖过)。
+$installStart = Get-Date
 Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru | Out-Null
 
-Write-Output "[3/5] 轮询装机结果 (最长 180s)"
+Write-Output "[3/5] 轮询装机结果 (最长 180s, 判据=版本号+新 mtime)"
 $ok = $false
 for ($i = 0; $i -lt 90; $i++) {
     Start-Sleep -Seconds 2
     if (Test-Path $Target) {
         $fv = (Get-Item $Target).VersionInfo.FileVersion
-        if ($fv -like "5.9.13*") { Write-Output "  [$([int](2*$i+2))s] FileVersion = $fv"; $ok = $true; break }
+        $mt = (Get-Item $Target).LastWriteTime
+        if ($fv -like "5.9.13*" -and $mt -ge $installStart.AddSeconds(-3)) {
+            Write-Output "  [$([int](2*$i+2))s] FileVersion = $fv (mtime=$mt, 已覆盖)"
+            $ok = $true; break
+        }
     }
 }
-if (-not $ok) { throw "装机超时: 180s 内未见 FileVersion=5.9.13 (当前 $((Get-Item $Target).VersionInfo.FileVersion))" }
+if (-not $ok) { throw "装机超时: 180s 内未见 FileVersion=5.9.13 且 mtime 翻新 (当前 $((Get-Item $Target).VersionInfo.FileVersion) / $((Get-Item $Target).LastWriteTime))" }
 
 Write-Output "[4/5] 核验产物"
 $item = Get-Item $Target

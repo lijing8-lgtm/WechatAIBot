@@ -747,7 +747,14 @@ fn collect_peer_blocks(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi_botto
 ///   过滤 / 多行合并 / 时长标记→占位 规则, 只是不再只返回最后一条。
 ///   为什么需要: 旧链路永远只看得到最下面一条, 客户连发好几条 (老板实报: 语音连发
 ///   "只处理了第一条, 后面的没有处理") 时上面那些永远进不了任何判断。
-pub fn extract_peer_messages(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi_bottom: i32) -> Vec<PeerMsg> {
+pub fn extract_peer_messages(
+    blocks: &[OcrLine],
+    bgr: &[u8],
+    w: i32,
+    h: i32,
+    roi_bottom: i32,
+    voice_icon_ys: &[i32],
+) -> Vec<PeerMsg> {
     let peers = collect_peer_blocks(blocks, bgr, w, h, roi_bottom); // y 升序
     let mut groups: Vec<PeerMsg> = Vec::new();
     let mut end = peers.len();
@@ -782,7 +789,14 @@ pub fn extract_peer_messages(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi
         parts.reverse(); // 自下而上收集 → 反转为读序 (先出现的行在前), 折行消息喂 LLM 才是人读的顺序
         let raw = parts.concat().trim().to_string();
         if !raw.is_empty() {
-            let is_voice = is_voice_duration_marker(&raw);
+            // v5.9.13 (老板 9/19 晚"对面发语音还是回文字"): is_voice 双判据 —
+            //   旧判据只认 OCR 读出的时长角标 (`3"` 形态), 小字角标 OCR 丢个引号
+            //   这条语音就被当成文字消息 → in_voice=false → 回文字 (对面真机复现)。
+            //   新增图形判据: 步骤4.5 声波图标 (模板匹配, 不依赖 OCR 文本) 命中 y 与
+            //   本组锚 y 同高 (±45px = 一个气泡高度) → 也是语音。文本角标仍是主判据
+            //   (图标扫描只返回最新一条的 y, 历史语音仍靠角标), 两者互补。
+            let is_voice = is_voice_duration_marker(&raw)
+                || voice_icon_ys.iter().any(|&vy| (anchor_y - vy).abs() < 45);
             groups.push(PeerMsg {
                 text: if is_voice { VOICE_UNCONVERTED_PLACEHOLDER.to_string() } else { raw },
                 y: anchor_y,
@@ -2220,7 +2234,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   旧链路永远只看画面最下面一条: 客户连发好几条 (老板实报: 语音连发, 只回了第一条) 时,
     //   上面那些永远进不了任何判断。这里先扫全屏对方消息选靶 —— 安全边界 (账本为空直接放弃 /
     //   遇到"回过"的当边界 / 扫描条数与跨度上限) 全在 pick_unanswered_target 里, 见其注释。
-    let peer_msgs = extract_peer_messages(&blocks, &cap.bgr, w, h, roi.bottom);
+    let peer_msgs = extract_peer_messages(&blocks, &cap.bgr, w, h, roi.bottom, voice_icon_y.as_slice());
     let peer_states: Vec<Option<bool>> = peer_msgs
         .iter()
         .map(|m| {
@@ -3151,7 +3165,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   有 → **不记本帧单飞闸**: 记了就等于宣布"这个画面处理完了", 下一轮早退会把剩下那几条
     //   一起挡掉 —— 这正是"只回了第一条"的另一半根因。全部回完才记账, 闸门照常生效防复读。
     let pending_left = {
-        let msgs = extract_peer_messages(&blocks, &cap.bgr, w, h, roi.bottom);
+        let msgs = extract_peer_messages(&blocks, &cap.bgr, w, h, roi.bottom, voice_icon_y.as_slice());
         let states: Vec<Option<bool>> = msgs
             .iter()
             .map(|m| {
@@ -5010,7 +5024,7 @@ mod tests {
             line("3\"", 390, 170, 40, 20), // 未转写语音的时长角标
             line("第三条", 390, 270, 60, 20),
         ];
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[]);
         assert_eq!(msgs.len(), 3, "三条对方消息都要出来 (旧代码只出最后一条)");
         assert_eq!(msgs[0].text, "第一条");
         assert!(!msgs[0].is_voice);
@@ -5018,6 +5032,25 @@ mod tests {
         assert_eq!(msgs[1].text, VOICE_UNCONVERTED_PLACEHOLDER, "语音未转写 = 占位文案");
         assert_eq!(msgs[2].text, "第三条");
         assert!(msgs[0].y < msgs[1].y && msgs[1].y < msgs[2].y, "顺序必须是 老 → 新");
+    }
+
+    #[test]
+    fn extract_peer_messages_voice_icon_graphic_catches_ocr_dropped_marker() {
+        // v5.9.13 (老板 9/19 晚"对面发语音还是回文字"): OCR 把时长角标的引号丢了 ("3\"" 读成 "3")
+        //   → 文本判据失效 → 语音被当文字 → in_voice=false → 回文字。图形判据兜底:
+        //   步骤4.5 声波图标 (模板匹配, 不依赖 OCR 文本) 命中 y 与锚 y 同高 (±45px) → 判语音。
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        let (w, h) = (600i32, 400i32);
+        let bgr = peer_img_with_bands(&[(60, 100)]);
+        let blocks = vec![line("3", 390, 70, 30, 20)]; // 引号被 OCR 吃掉 (单数字, 不命中角标)
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[]);
+        assert!(!msgs[0].is_voice, "无图标无角标 → 保持文字判定 (不许误判)");
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[70]);
+        assert!(msgs[0].is_voice, "声波图标同高 → 判语音 (兜底 OCR 丢引号)");
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[110]);
+        assert!(msgs[0].is_voice, "差 40px 仍在 ±45px 气泡窗口内");
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[130]);
+        assert!(!msgs[0].is_voice, "差 60px = 别的消息的图标, 不许误判");
     }
 
     #[test]
@@ -5036,7 +5069,7 @@ mod tests {
             line("第二行", 390, 90, 60, 20),    // 与上行 y 差 20 (<25) → 同一条折行
             line("我的回复", 390, 265, 60, 20), // 自己 → 不进列表
         ];
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[]);
         assert_eq!(msgs.len(), 1, "折行合并成一条 + 自己气泡排除");
         assert_eq!(msgs[0].text, "第一行第二行", "折行按读序拼 (老行在前)");
     }
@@ -5127,7 +5160,7 @@ mod tests {
             line("最新一条", 390, 170, 60, 20),
         ];
         let latest = extract_peer_latest_line(&blocks, &bgr, w, h, h);
-        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h);
+        let msgs = extract_peer_messages(&blocks, &bgr, w, h, h, &[]);
         assert_eq!(latest, msgs.last().unwrap().text);
     }
 
