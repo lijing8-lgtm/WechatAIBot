@@ -1,7 +1,7 @@
 {
-    "version": "5.8.26",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.8.26-setup.zip",
-    "sha256": "69dfff387af836ebcc732a24a399996ea6e40960250d364843d320ca55c427c0",
-    "changelog": "v5.8.26 更新：优化各类屏幕显示比例下的界面与操作适配（高分屏/系统放大显示下窗口更整齐，不再出现超出屏幕或按钮点不到）；任务栏图标与语音按钮识别更准",
-    "mandatory": false
+    "version": "5.9.12",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.12-setup.zip",
+    "sha256": "5d53e22ca6411b1e518936990e98cb5444f1784b9c75c1d0219d1e2d9c11e147",
+    "changelog": "v5.9.12 更新：语音声卡一键安装更稳了 — 之前部分电脑点「一键安装语音声卡」会提示失败，现在各种电脑都能一次装好，装完当场就能用语音回复客户；使用帮助里补上了语音回复的完整说明，遇到问题照着帮助一步步点就行。",
+    "mandatory": true
 }

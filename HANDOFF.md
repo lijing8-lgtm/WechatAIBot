@@ -28,7 +28,13 @@ ECS 部署: 远端 sha256sum -c 对账 → 原子改名 → **5.9.11 旧包已�
 **发布链新增两坑 (build-msvc.ps1 已修)**: ① PS5.1 EAP=Stop 下 vite 写 stderr (a11y 警告) 会当异常停脚本
 → vite 改走 cmd /c 全量重定向看退出码; ② 从别处调脚本时 cwd 不定 → vite "Could not resolve entry module"
 → 加 Set-Location $ProjectRoot 钉死。**出包机与云端一致性已核**; 待老板真机: 无装机器首点一键安装 + 连发验逐条。
-云端备份 P0 修复仍待批 (见 [[weikeai-ecs-backup-p0-rootcause-20260919]])。
+**云端备份 P0 已修复销账** (老板 9/19 令「执行」, 10:27): `--defaults-file` 独占凭据
+(`--defaults-extra-file` 会被 /root/.my.cnf 的 dingdang 账号抢跑), 真备份 3576B/8 表 (含 9/18 分佣新表),
+9/11 后第一个完整恢复点; cron 今晚 4:30 自愈。
+**version.json `mandatory=true` 已拍板已上线** (老板 9/19, commit 0850d5d): 5.7.0 起的强制升级字段,
+老客户启动即被推过 5.9.11 一键装必失败版; 公网已核验 5.9.12 + mandatory=true + sha 5d53e22c,
+5.9.11 旧包 404、官网 200 (9/19 复核)。部署链注意: deploy-v59xx 系列用 `release-artifacts/version.json`,
+`website/version.json` 只是官网副本 (9/19 已同步到 5.9.12, 曾滞后在 5.8.26)。
 
 ## 1.9c v5.9.11 已出包/已部署/已装机 (2026-09-19 00:0x)
 
