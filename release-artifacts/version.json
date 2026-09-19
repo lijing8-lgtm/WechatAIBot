@@ -1,7 +1,7 @@
 {
-    "version": "5.9.11",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.11-setup.zip",
-    "sha256": "273a28653dc8fb300c569770ca0ef697d634e1a16b12caa8d0eab0ba011899a0",
-    "changelog": "v5.9.11 更新：语音回复更省事 — 软件里新增「一键安装语音声卡」，点一下自动装好，装好后就能用语音回复客户，不用再自己动手配置；客户连着发好几条消息时，现在会一条一条按顺序回复，不会只回第一条；语音开关的状态显示更准确，打开就是打开、关闭就是关闭。",
+    "version": "5.9.12",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.12-setup.zip",
+    "sha256": "5d53e22ca6411b1e518936990e98cb5444f1784b9c75c1d0219d1e2d9c11e147",
+    "changelog": "v5.9.12 更新：语音声卡一键安装更稳了 — 之前部分电脑点「一键安装语音声卡」会提示失败，现在各种电脑都能一次装好，装完当场就能用语音回复客户；使用帮助里补上了语音回复的完整说明，遇到问题照着帮助一步步点就行。",
     "mandatory": false
 }
