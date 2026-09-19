@@ -25,8 +25,16 @@ if (-not (Test-Path $NodeExe)) { throw "找不到 node.exe: $NodeExe" }
 if (-not (Test-Path $ViteJs))  { throw "找不到 vite: $ViteJs (先 npm install)" }
 
 Write-Host "[frontend] 构建前端 (vite build)..."
-& $NodeExe $ViteJs build
-if ($LASTEXITCODE -ne 0) { throw "前端构建失败 (vite build exit=$LASTEXITCODE) — 拒绝继续出包" }
+# PS5.1 陷阱: EAP=Stop 下原生程序写 stderr (vite 的 a11y 警告) 会把脚本当错误直接停掉
+#   (9/19 打包实锤) —— 与下面 cargo 同款走 cmd /c 全量重定向, 看退出码不看 stderr。
+# cwd 陷阱 (同日第二实锤): vite 的入口是 index.html (项目根), 从别处调本脚本时 cwd
+#   不对 → "Could not resolve entry module" —— 必须 Set-Location 钉死再跑。
+Set-Location $ProjectRoot
+cmd /c "`"$NodeExe`" `"$ViteJs`" build > build_msvc_frontend.log 2>&1"
+if ($LASTEXITCODE -ne 0) {
+  Get-Content build_msvc_frontend.log -Tail 10
+  throw "前端构建失败 (vite build exit=$LASTEXITCODE) — 拒绝继续出包"
+}
 
 # ---- 硬闸: dist 产物必须比 App.svelte 新 ----
 #   为什么必须查: 上面那条命令只要没报错就会往下走, 但如果有人把 vite build 注释掉/

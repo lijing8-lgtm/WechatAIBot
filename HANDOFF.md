@@ -1,7 +1,34 @@
 # 微客AI助手 — AI 交接文档 (HANDOFF)
 
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
-> 版本: 2026-09-19 凌晨 | 交接自: 5.9.11 装机轮 | 当前线上版本: **v5.9.11**
+> 版本: 2026-09-19 上午 | 交接自: 5.9.12 发布轮 | 当前线上版本: **v5.9.12**
+
+## 1.9d v5.9.12 已出包/已部署/已装机 (2026-09-19 10:1x, 老板令「打包部署」)
+
+**本版内容 (全部来自夜班轮)**: ① **VB-CABLE 一键安装三缺陷根治** (P0: 建节点挂 HWID +
+补驱动选型 BuildDriverInfoList/DIF_SELECTBESTCOMPATDRV + SetupCopyOEMInf 导入商店解 dirid %13%;
+5.9.11 的按钮在全新客户机上必失败, 本机因已装 0000 按设计隐藏所以出包前验不到 —— 真机第二实例自检
+(装 0001→Ok(false) 端点就绪→精确拆回零残留) 是交付闸, 跑法 scripts/vbcable-selftest.ps1
+filter=vbcable --include-ignored, 提权+WEIKEAI_TEST_MANIFEST=1 缺一即 0xc0000139);
+② 设置-帮助补语音回复/声卡 3 处; ③ 启动日志版本串改编译期常量 (装机实锤 `[init] v5.9.12:`);
+④ scan_caps 边界测试 (HEAD 全量 435/435 绿)。
+
+**发布链**: vite 重建 (10:0x) + MSVC release 21m32s → exe 36,772,480 B (FileVersion 5.9.12, mtime 10:02);
+NSIS 安装包 SHA `4a55ac881f343653e1827857e33f6b23cd1fd00b7f3e75bbdad24e7845814259` (37,711,847 B, 10 硬闸全过);
+热更 zip SHA `5d53e22ca6411b1e518936990e98cb5444f1784b9c75c1d0219d1e2d9c11e147` (**三重校验 ALL PASS**);
+ECS 部署: 远端 sha256sum -c 对账 → 原子改名 → **5.9.11 旧包已删**; version.json/官网已同步;
+公网 curl 回读 SHA 逐字节一致 + 页面 200;
+**生产位 5.9.12 已装机 (6s, 装机位 exe sha 2735d391… 与构建产物 MATCH=True)**;
+固定入口两处已覆盖 (同 sha 4a55ac88…)。注册表无 LocalTest 劫持残留 (装机前查)。
+
+**装机核验 (全绿)**: FileVersion 5.9.12 / VB-CABLE 随包 4 文件 SHA 全对 / 客户数据存活
+(kb_general 14102 B + kb_suggestions 22026 B 与装机前逐字节同值, 无 `.bak_upgrade` 残留) /
+新实例 10:17:06 起跑无报错 / 启动日志 `[init] v5.9.12` (版本串修在产包生效)。
+
+**发布链新增两坑 (build-msvc.ps1 已修)**: ① PS5.1 EAP=Stop 下 vite 写 stderr (a11y 警告) 会当异常停脚本
+→ vite 改走 cmd /c 全量重定向看退出码; ② 从别处调脚本时 cwd 不定 → vite "Could not resolve entry module"
+→ 加 Set-Location $ProjectRoot 钉死。**出包机与云端一致性已核**; 待老板真机: 无装机器首点一键安装 + 连发验逐条。
+云端备份 P0 修复仍待批 (见 [[weikeai-ecs-backup-p0-rootcause-20260919]])。
 
 ## 1.9c v5.9.11 已出包/已部署/已装机 (2026-09-19 00:0x)
 
