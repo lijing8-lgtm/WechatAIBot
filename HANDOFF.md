@@ -17,18 +17,24 @@
 ② **RAG 教材内容洗白**: 命中指纹的历史条目整条不喂 LLM (history 原文不动, TextDiffer 仍用);
 ③ **学习准入闸 `kb_suggest::should_capture`**: 垃圾问法不进建议库; **boot 自愈**清 pending/ignored
    里的指纹条目 (adopted 老板采纳的不动);
-④ **AI 对聊熔断**: 同会话 90s 内 ≥4 轮真实回复 → skip + 系统通知老板"对方疑似也是机器人"
-   (10 分钟去重; skip 不计轮所以每窗口至多漏 1 条; cfg(test) 下不记轮防单测连坐);
+④ **对聊检测 — 已按老板两次拍板整体移除 (9/19 晚)**: 原设计"90s/4 轮 → skip"老板否决
+   ("如何判断是机器人? 优先保证对面消息 100% 得到回复"), 改"只提醒"后老板再拍板**通知也不要** —
+   最终 v5.9.13 **不含任何对聊检测/拦截/通知**, 回复链路零干预。复读根治在教材链 (①②③⑧)。
+   ⚠ 以后不要再提"基于节奏的对端机器人判定", 老板明确否决过;
 ⑤ **键盘闸"假停手"根治**: 清框/补完的 SendInput 把 since_bot_last_inject 与系统 idle 同时打到 ≈0,
    is_human_recent 的 300ms 归零误差被自己人刷新 → 清框后首查必判"老板已停手 (等了 0ms)"
    (9/19 19:16:55 真机日志实锤, 老板正在打字被抢发)。修: 回车带放行前静默 ≥1.2s (pause_gate_ok
    纯函数, 15s 有界上限不变);
-⑥ **语音回复拒因全可见** (老板报"对面最新版仍不能语音回复"): 拒因 debug→warn (release 此前零输出);
-   **"测试一条"补套餐闸** — 自动回复链第一道就是 voice_feature_enabled (专业/无限版专属), 而测试
-   按钮此前直连合成链: 测试能发、自动回复却静默降级文字。现在测试前同闸同判, 拒因直达前端弹窗。
-   ⚠ 对面 5.9.12 语音不回的根因未实锤 (嫌疑: 套餐闸/OCR 丢时长角标致 is_voice 漏判), 让对面
-   点「测试一条」: 语音发出=套餐闸实锤 (升级套餐即修); 报错=弹窗直接给原因。**is_voice 判据
-   (只认 OCR 读出的 `3"` 形态) 在 OCR 丢引号时会把语音当文字 — 已锁定待取证后动刀 (5.9.14 候选)**;
+⑥ **语音根因修复 is_voice 图标融合** (老板报"对面最新版仍不能语音回复"):
+   - **判据增强 (代码修复)**: `extract_peer_messages` 加 `voice_icon_ys` 参数 — 步骤4.5 声波图标
+     (模板匹配, 不依赖 OCR 文本) 命中 y 与消息锚 y ±45px → 也判语音。旧判据只认 OCR 读出的
+     `3"` 形态角标, 小字引号被 OCR 吃掉 → 语音被当文字 → in_voice=false → 回文字 (对面真机复现
+     的最可能根因)。文本角标仍是主判据 (图标扫描只返回最新一条 y), 两判据互补, 4 断言单测。
+   - **拒因全可见**: 语音跳过原因 debug→warn (release 此前零输出);
+   - **"测试一条"补套餐闸**: 自动回复链第一道就是 voice_feature_enabled (专业/无限版专属), 测试
+     按钮此前直连合成链: 测试能发、自动回复却静默降级。现在测试前同闸同判, 拒因直达前端弹窗。
+     对面取证法: 点「测试一条」→ 语音发出=套餐闸实锤 (升级套餐即修); 报错=弹窗直接给原因。
+   - 套餐不一致假设已排除: 前端 quota.tier 与后端 account_plan_cached 同源 (auth plan)。
 ⑦ **OCR 可观测性**: 耗时分解原是 info (release 空操作), 改慢查询模式 detect>1500ms 才 warn;
    `examples/ocr_bench.rs` 实测: 单次 detect ≈ **300ms** (268-348ms @673×619, 引擎加载 817ms 一次性)
    — 8/30 "2.2-2.8s" 是 max_side_len=1024 时代, 540 折中后已不是瓶颈;
@@ -39,18 +45,23 @@
 data/backup/pre-clean-20260919/); kb_auto/kb_unified/kb_seed/kb_pending 扫描零污染;
 kb_general 那条 "转文字" 是正常客服知识 (解释功能) 保留; history 85 条垃圾由 ⑧ 清。
 
-**发布链**: vite (20:36) + MSVC release 13m47s → exe 36,728,320 B FileVersion 5.9.13 mtime 20:50;
-NSIS setup sha `6667d1de2cf20e1a547f6e7c40f32d1e5004ccedec8efb6a6913604feace08c0` (37,735,557 B);
-zip sha `adaa1dc6c6a33aba398678e377246fac416e12dae9d000f2beae8be1c92a209b` (三重校验 ALL PASS);
-version.json mandatory=true; 官网 5 处替换; 公网 curl 回读逐字节一致 + page=200;
-**5.9.12 旧包已从 ECS 删除** (只留最新); 生产位装机 8s, 装机位 exe sha `ff03c87d…` MATCH=True;
-vbcable 4 文件 SHA 全对; kb_general 14102 B 存活; 启动日志 `[init] v5.9.13` + boot 自愈三行
-(suggest 0 pending / 教材垃圾 85/479 / 每日备份 OK); 进程 15224 在跑。
+**发布链 (重出轮 21:5x 终版)**: vite (20:36) + MSVC release 12m02s → exe 36,736,512 B sha `a8a42efa…`
+mtime 21:54; NSIS setup sha `17fc6076751ee931a87ef5d07c2c03dc830b0708b011c64c179742b6dffd7e74`
+(37,719,647 B); zip sha `ec6962dc354027d050b7b96d0a1ef97732b82b62fc006cf58d352749d1338c29` (三重 ALL PASS);
+version.json mandatory=true; 官网 5 处; 公网 curl 回读逐字节一致 + page=200; 5.9.12 旧包已删;
+**生产位装机位 exe sha `a8a42efa…` mtime 21:54 MATCH=True**; 启动日志 `[init] v5.9.13` +
+boot 自愈 (suggest 0 pending / 教材垃圾 0/394 幂等 — 首装轮已清 85/479); 进程在跑。
+测试 442/442 绿 (storm 测试随功能移除, 新增 is_voice 图标融合 4 断言)。
 
 **⚠ 新坑 (deploy 脚本复制陷阱)**: 从 deploy-v5912.ps1 sed 生成 5913 版时, `s/5\.9\.12/5.9.13/g`
 只换了带点的版本号, **没换文件名里的 5912** → gen/site 仍调 5912 脚本, 把公网 version.json+官网
 打回 5.9.12 (zip 本身无损)。已 `s/5912/5913/g` 修复并重部署恢复。**教训: 复制版本脚本必须同时
 替换带点与不带点两种形态, 部署后必须回读 version.json 确认版本号**。
+
+**⚠ 新坑 (原地重出同版本号的装机假通过)**: install-59xx 轮询判据只有 FileVersion — 原地重出
+5.9.13→5.9.13 时旧 exe 也匹配, 轮询 2s 假通过, NSIS 未覆盖完 → 核验装出旧 exe (mtime 停在上一轮)。
+修: install-5913.ps1 轮询判据 = FileVersion 匹配 **且** exe mtime ≥ 安装开始时间。
+**教训: 原地重出必须用 sha/mtime 验装, 版本号匹配不构成"已覆盖"证据**。
 
 **待老板**: ①对面 (李翠机) 升 5.9.13 后点「测试一条」验证语音 (套餐闸实锤与否); ②连发多条验逐条+
 对聊熔断 (两台 AI 再互聊应触发通知); ③无装机器一键装首验仍待; ④is_voice 判据增强 (OCR 丢引号
