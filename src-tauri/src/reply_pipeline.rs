@@ -690,6 +690,10 @@ impl ReplyPipeline {
             // v5.9.10 (老板 9/18 拍板 A): 表情块按对话决定是否注入 (同一对话内恒定)
             &chat_title,
         );
+        // 大脑上云 (v5.9.19): core = 本地数据渲染段 (消息+KB+近况+RAG+时间+天气)。
+        //   之后的 hint/快递注入全部是**尾部追加** — decide 模式把 (core, 尾巴) 分开上报,
+        //   本地组装链 (降级路径) 行为不变。
+        let user_prompt_core = user_prompt.clone();
         // v5.34 (老板 9/1 11:09+ 拍 C): 检测 user_text 是时间戳/数字 (OCR 误识别聊天最新行)
         //   旧版: user_text='11:03' → LLM 看不到任何上下文 → 永远套开场白 "您好, 有什么可以帮您?"
         //   修: 检测短消息 + 时间戳模式, 给 LLM 加 hint "消息不清晰, 请礼貌确认而不是套开场白"
@@ -814,8 +818,26 @@ impl ReplyPipeline {
             }
         } else {
             stage_mark(42); // v5.5.3 埋点: 进入 LLM 调用包装层
+            // 大脑上云 (v5.9.19, 老板 9/20 拍板): 决策模式启用 → 原文+本地渲染块+素材清单+上下文
+            //   上报云端组提示词+调 LLM (模板收归服务端); 失败 fallthrough 本地组装链
+            let brain_req = if crate::cloud_brain::decide_enabled() {
+                Some(build_decide_request(
+                    &chat_id_key,
+                    &final_user_text,
+                    &user_prompt_core,
+                    &user_prompt,
+                    &persona,
+                    &persona_text,
+                    &chat_title,
+                    smalltalk,
+                    &profile,
+                    bubble_png,
+                ))
+            } else {
+                None
+            };
             // 9/20: 第 3 参 final_user_text = 原始客户消息 → 只有它进 CONTEXT 历史
-            self.call_llm(&system_prompt, &user_prompt, &final_user_text, &format!("wechat:{}", chat_title), bubble_png)
+            self.call_llm(&system_prompt, &user_prompt, &final_user_text, &format!("wechat:{}", chat_title), bubble_png, brain_req)
         };
         stage_mark(43); // v5.5.3 埋点: LLM 调用已返回 (含超时/mock 路径)
         crate::runtime_log::warn(&format!(
@@ -1032,7 +1054,7 @@ impl ReplyPipeline {
     /// 带图调用失败 → 自动退回"描述两跳": vision 拿 30 字描述拼进 prompt 纯文本重试.
     /// A30: 返回 (text, degraded) — degraded=true 表示兜底文案 (biz error/空content),
     ///   禁入语义缓存
-    fn call_llm(&self, system_prompt: &str, user_prompt: &str, ctx_user: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
+    fn call_llm(&self, system_prompt: &str, user_prompt: &str, ctx_user: &str, chat_id: &str, image: Option<&[u8]>, brain: Option<crate::cloud_brain::DecideRequest>) -> Option<(String, bool)> {
         crate::runtime_log::warn("[p4] call_llm 进入");
         // A45b (老板 9/5 "卡在AI正在思考回复"二次修复): 隔离线程 + 45s 硬超时
         //   看门狗实锤 08:43:28: 卡死轮停在阶段4 (call_llm 段) 129s+ 无推进;
@@ -1048,7 +1070,7 @@ impl ReplyPipeline {
         let img = image.map(|b| b.to_vec());
         let (tx, rx) = std::sync::mpsc::channel::<Option<(String, bool)>>();
         let spawned = std::thread::Builder::new().name("llm-call".into()).spawn(move || {
-            let _ = tx.send(call_llm_impl(&system, &user, &ctx_user, &chat, img.as_deref()));
+            let _ = tx.send(call_llm_dispatch(brain.as_ref(), &system, &user, &ctx_user, &chat, img.as_deref()));
         });
         match spawned {
             Ok(_) => match rx.recv_timeout(std::time::Duration::from_secs(45)) {
@@ -1075,6 +1097,144 @@ impl ReplyPipeline {
         let first = &self.recent_replies[0];
         self.recent_replies.iter().all(|r| r == first)
     }
+}
+
+/// 大脑上云 (v5.9.19): 云端决策优先, 失败 fallthrough 本地组装链 (100% 必回铁律不受影响)。
+/// 成功路径的上下文写入/用量记账与 ai.rs parse_and_fallback_media 同口径。
+fn call_llm_dispatch(
+    brain: Option<&crate::cloud_brain::DecideRequest>,
+    system_prompt: &str,
+    user_prompt: &str,
+    ctx_user: &str,
+    chat_id: &str,
+    image: Option<&[u8]>,
+) -> Option<(String, bool)> {
+    if let Some(br) = brain {
+        match crate::cloud_brain::decide(br) {
+            Ok(resp) => {
+                crate::runtime_log::warn(&format!(
+                    "[pipeline] 步骤4: 云端决策成功 (回复 {} 字符, 素材标记 {})",
+                    resp.text.chars().count(),
+                    resp.media_refs.len()
+                ));
+                if let Some(u) = &resp.usage {
+                    crate::stats::record_llm_usage(u.prompt_tokens, u.completion_tokens);
+                }
+                // 上下文写入: 剥记账行 + 按台账已办结话题剥分句 (与 ai.rs 同款三通道防线)
+                let ctx_profile = crate::profile::profile_get(br.chat_id.as_str());
+                let (text_no_ledger, _) = crate::profile::extract_ledger_line(&resp.text);
+                let text_for_ctx = crate::profile::strip_closed_topics(&text_no_ledger, &ctx_profile.ledger);
+                crate::context::CONTEXT.push(
+                    br.chat_id.as_str(),
+                    crate::context::ChatMessage { role: "user".into(), content: ctx_user.to_string() },
+                );
+                crate::context::CONTEXT.push(
+                    br.chat_id.as_str(),
+                    crate::context::ChatMessage { role: "assistant".into(), content: text_for_ctx },
+                );
+                return Some((resp.text, false));
+            }
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[pipeline] 云端决策失败 → 本地组装链兜底: {e}"));
+            }
+        }
+    }
+    call_llm_impl(system_prompt, user_prompt, ctx_user, chat_id, image)
+}
+
+/// 大脑上云 (v5.9.19): 组装云端决策请求。
+/// 切分原则 — 客户端只报"它看到什么+它本地数据渲染的块+素材清单",
+/// 提示词模板 (人设解析/身份块/画像台账模板/记事规则/短句约束/风格规则/素材发送规则) 全在服务端。
+fn build_decide_request(
+    chat_id_key: &str,
+    user_text: &str,
+    core: &str,
+    full_user: &str,
+    whitelist_persona: &str,
+    persona_text: &str,
+    chat_title: &str,
+    smalltalk: bool,
+    profile: &crate::profile::Profile,
+    bubble_png: Option<&[u8]>,
+) -> crate::cloud_brain::DecideRequest {
+    let mut req = crate::cloud_brain::DecideRequest {
+        chat_id: chat_id_key.to_string(),
+        user_text: user_text.to_string(),
+        user_prompt_core: core.to_string(),
+        ..Default::default()
+    };
+    // 尾部追加块 (模糊消息 hint / 语音口语 hint / 快递轨迹) — full_user = core + tail
+    if full_user.len() > core.len() {
+        req.user_extra_tail = full_user[core.len()..].to_string();
+    }
+    // 人设: 出厂内置 → 只报引用 (文本在服务端语料库); 商家自定义 → 报文本
+    if whitelist_persona.is_empty() {
+        let ap = crate::ai::AI_CLIENT.active_persona();
+        if ap.is_builtin {
+            req.persona_builtin = Some(ap.id.clone());
+            req.identity = Some(crate::cloud_brain::DecideIdentity {
+                nickname: ap.nickname.clone(),
+                gender: ap.gender.clone(),
+                birthday: ap.birthday.clone(),
+                hometown: ap.hometown.clone(),
+            });
+        } else {
+            req.persona_text = persona_text.to_string();
+        }
+    } else {
+        // 联系人定制语气 (白名单 persona 字段) — 商家自己的话, 原文上报
+        req.persona_text = persona_text.to_string();
+    }
+    // 画像/台账/表情块: 寒暄轮跳过口径与 build_prompt_v2 一致
+    if !smalltalk {
+        if !profile.ai_profile.is_empty() {
+            req.profile_ai = Some(crate::profile::strip_closed_topics(&profile.ai_profile, &profile.ledger));
+        }
+        if !profile.user_profile.is_empty() {
+            req.profile_user = Some(crate::profile::strip_closed_topics(&profile.user_profile, &profile.ledger));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        req.ledger_topics = profile
+            .ledger
+            .iter()
+            .filter(|e| !e.is_closed() && !e.in_cooldown(now))
+            .map(|e| e.topic.clone())
+            .collect();
+    }
+    req.emoji_block = crate::emoji_codes::emoji_prompt_block_for_chat(chat_title);
+    // 发送资料库清单 (服务端渲染规则 + 幻觉剥除; is_sendable_ref 末闸仍是最终权威)
+    req.media = crate::media::media_list_send()
+        .iter()
+        .filter_map(|m| {
+            let path = m.source_ref.splitn(2, ':').nth(1)?.to_string();
+            if path.is_empty() {
+                return None;
+            }
+            Some(crate::cloud_brain::DecideMedia {
+                filename: m.filename.clone(),
+                desc: m.kb_q.clone(),
+                path,
+                kind: m.kind.clone(),
+            })
+        })
+        .collect();
+    // 近期上下文 (出口洗白同 build_messages, ≤20 条)
+    req.history = crate::context::CONTEXT
+        .get(chat_id_key)
+        .into_iter()
+        .filter(|m| !crate::ai::textbook_junk_hit(&m.content))
+        .take(20)
+        .map(|m| crate::cloud_brain::DecideHistoryMsg { role: m.role, content: m.content })
+        .collect();
+    // 气泡截图 (看图直答)
+    if let Some(png) = bubble_png {
+        use base64::{engine::general_purpose, Engine as _};
+        req.images = vec![general_purpose::STANDARD.encode(png)];
+    }
+    req
 }
 
 /// LLM 调用本体 (A45b 从 call_llm 方法抽出为自由函数 — 不依赖 self, 供隔离线程调用)
@@ -1156,15 +1316,12 @@ fn call_llm_impl(system_prompt: &str, user_prompt: &str, ctx_user: &str, chat_id
 pub fn is_smalltalk(user_text: &str) -> bool {
     // 复用语义缓存同一归一化 (去空白/标点, 小写)
     let norm = crate::semantic_cache::normalize_query(user_text);
-    if norm.is_empty() || norm.chars().count() > 6 {
+    // 大脑上云 (v5.9.19): 词表/长度阈值走云端配置 (默认值与旧硬编码逐项相等)
+    let st = crate::cloud_brain::config().smalltalk;
+    if norm.is_empty() || norm.chars().count() > st.max_len.clamp(1, 50) {
         return false;
     }
-    const SMALLTALK: [&str; 28] = [
-        "在吗", "在么", "在吗在", "有人吗", "有人在吗", "你好", "您好", "哈喽", "嗨",
-        "早上好", "晚上好", "中午好", "谢谢", "谢了", "感谢", "好的", "好滴", "好哒",
-        "收到", "嗯", "嗯嗯", "哦", "噢", "行", "ok", "辛苦了", "麻烦你了", "晚安",
-    ];
-    SMALLTALK.contains(&norm.as_str())
+    st.words.iter().any(|w| w == &norm)
 }
 
 /// v5.9.8 (老板 9/18 "语音要 100% 拟人, 适当加语气助词和停顿"): 口语稿写作指令。

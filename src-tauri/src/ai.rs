@@ -276,32 +276,13 @@ impl AiClient {
     ///   用户自定义 preset 一律不动; active 不改。
     ///   随后修 pack_state.json: generic_persona 指向不存在的 id 或空壳 → 回 weike_generic。
     pub fn persona_migrate_v561() {
-        let factory: PersonaStore = match serde_json::from_str(include_str!("../../data/persona.json")) {
-            Ok(v) => v,
-            Err(e) => {
-                crate::runtime_log::warn(&format!("[persona] 出厂预设解析失败, 跳过迁移: {}", e));
-                return;
-            }
-        };
+        // v5.9.19 大脑上云 (老板 9/20 拍板 "1,2,3都上云"): 旧 include_str 出厂人设内嵌**移除** —
+        //   编译期常量等于把出厂预设种进二进制, 与"语料不进包"矛盾。内置预设的升级通道改为
+        //   云端语料下发 (cloud_brain::apply_corpus → kb_pack::upsert_persona_if_changed)。
+        //   本函数保留: 废弃预设清理 + pack_state.generic_persona 弱引用修补。
         let mut store = PersonaStore::load();
         let mut changed = 0usize;
-        // v5.6.1 版本门: 本地 persona.json 落后出厂版本 → 出厂预设整批覆盖 (system_prompt/name/描述/示例)。
-        //   用户自定义 preset (user_*) 不在出厂清单, 不受影响; active 不改。
-        if factory.version > store.version {
-            for fp in &factory.presets {
-                match store.presets.iter_mut().find(|p| p.id == fp.id) {
-                    Some(local) => {
-                        local.system_prompt = fp.system_prompt.clone();
-                        local.name = fp.name.clone();
-                        local.description = fp.description.clone();
-                        local.examples = fp.examples.clone();
-                    }
-                    None => store.presets.push(fp.clone()),
-                }
-                changed += 1;
-            }
-            store.version = factory.version;
-        }
+        // v5.9.19: 出厂预设整批覆盖分支已随 include_str 一起移除 (云端语料负责内置预设内容)
         // v5.6.5 (老板 9/7 反馈"还是老的"铁证):
         //   DEPRECATED 名单不全, 老板机的 persona.json 仍残留老 preset:
         //   - tech_support / designer / office_clerk (v5.6.0 5 builtin 里的 3 个, v5.6.2 commit 81091ad 删了但没加进清理名单)
@@ -340,23 +321,6 @@ impl AiClient {
                 before,
                 store.presets.len()
             ));
-        }
-        for fp in &factory.presets {
-            if fp.system_prompt.chars().count() < 100 {
-                continue;
-            }
-            match store.presets.iter_mut().find(|p| p.id == fp.id) {
-                Some(local) => {
-                    if local.system_prompt.chars().count() < 100 {
-                        local.system_prompt = fp.system_prompt.clone();
-                        changed += 1;
-                    }
-                }
-                None => {
-                    store.presets.push(fp.clone());
-                    changed += 1;
-                }
-            }
         }
         let weak = |id: &str| {
             store

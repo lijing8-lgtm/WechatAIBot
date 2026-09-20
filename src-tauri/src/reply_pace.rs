@@ -65,21 +65,26 @@ fn next_rand() -> u64 {
 
 /// 首条气泡的打字延迟 (ms): base + per_char*字数 + 0~40% 抖动
 /// 防呆上限 15s: LLM 跑飞输出 500 字长文时不至于让客户等 1 分多钟
+/// 大脑上云 (v5.9.19): 数值走云端配置 (默认值与旧硬编码逐项相等; 本地做安全夹逼)
 pub fn compute_send_delay_ms(text: &str) -> u64 {
     let n = text.chars().count() as u64;
-    let (base, per_char) = match get_pace() {
-        "fast" => (1000u64, 80u64),
-        _ => (2000u64, 150u64),
-    };
-    let raw = base + per_char * n;
-    let raw = raw.min(15_000);
-    let jitter = raw * 2 / 5; // 0~40%
+    let t = crate::cloud_brain::config().timing;
+    let (base, per_char) = t.pace_params(get_pace());
+    let base = base.clamp(200, 10_000);
+    let per_char = per_char.clamp(0, 500);
+    let cap = t.cap_ms.clamp(2_000, 60_000);
+    let raw = (base.saturating_add(per_char.saturating_mul(n))).min(cap);
+    let jitter_pct = t.jitter_pct_max.clamp(0, 80);
+    let jitter = raw * jitter_pct / 100;
     raw + next_rand() % (jitter + 1)
 }
 
-/// 拆条气泡间隔 (ms): 1500~3000 随机
+/// 拆条气泡间隔 (ms): 1500~3000 随机 (云端可调, 本地夹逼防呆)
 pub fn bubble_gap_ms() -> u64 {
-    1500 + next_rand() % 1501
+    let t = crate::cloud_brain::config().timing;
+    let lo = t.bubble_gap_min_ms.clamp(200, 10_000);
+    let hi = t.bubble_gap_max_ms.clamp(lo, lo + 10_000);
+    lo + next_rand() % (hi - lo + 1)
 }
 
 // ============ D6 拆条 (纯函数) ============

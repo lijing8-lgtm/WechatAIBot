@@ -207,6 +207,36 @@ Get-ChildItem (Join-Path $StagingDir 'data') -File | Where-Object {
   Remove-Item $_.FullName -Force
 }
 
+# ===== v5.9.19 大脑上云 (老板 9/20 拍板 "1,2,3都上云。执行。") =====
+# 出厂语料 (行业包/base_common) 与内置人设预设**不再随安装包分发**:
+#   云端 wechatbot-ai /api/brain/corpus 下发 (src/cloud_brain.rs), 客户机 data/packs 由云端自更新。
+#   staging 里必须剔除; 这里是最后一道闸 —— 漏出去 = 机密随包裸奔。
+$StagePacksDir = Join-Path $StagingDir 'data\packs'
+if (Test-Path $StagePacksDir) {
+  [System.IO.Directory]::Delete($StagePacksDir, $true)
+  Write-Host '[stage/brain] 剔除 data\packs (出厂语料改云端下发, 见 cloud-brain/brain.js)'
+}
+$StagePersona = Join-Path $StagingDir 'data\persona.json'
+if (Test-Path $StagePersona) {
+  $pj = Get-Content $StagePersona -Raw | ConvertFrom-Json
+  $builtinCount = @($pj.presets | Where-Object { $_.is_builtin }).Count
+  $pj.presets = @($pj.presets | Where-Object { -not $_.is_builtin })
+  $json = $pj | ConvertTo-Json -Depth 12
+  # UTF8 无 BOM (serde_json 不认 BOM)
+  [System.IO.File]::WriteAllText($StagePersona, $json, (New-Object System.Text.UTF8Encoding($false)))
+  Write-Host ('[stage/brain] persona.json 剥离内置预设 ' + $builtinCount + ' 个 (云端语料负责下发)')
+}
+# 硬闸: staging 语料残留 = 拒绝打包 (仓库 data/ 是语料打包源, 混进 staging 就是事故)
+if (Test-Path $StagePacksDir) { throw '大脑上云闸: staging data\packs 仍存在 — 拒绝打包.' }
+$leftover = @(Get-ChildItem (Join-Path $StagingDir 'data') -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'packs' })
+if ($leftover.Count -gt 0) { throw ('大脑上云闸: staging 残留语料目录: ' + $leftover[0].FullName) }
+if (Test-Path $StagePersona) {
+  $chk = Get-Content $StagePersona -Raw | ConvertFrom-Json
+  $builtinLeft = @($chk.presets | Where-Object { $_.is_builtin })
+  if ($builtinLeft.Count -gt 0) { throw ('大脑上云闸: staging persona.json 仍含 ' + $builtinLeft.Count + ' 个内置预设 — 拒绝打包.') }
+}
+Write-Host '[gate/brain] 出厂语料与内置人设已确认不随包 (5.9.19 大脑上云)'
+
 # v5.8.10: staging 落地后再验一次模板 (防 Copy-Item 静默漏拷)
 $StageTpl = Join-Path (Join-Path $StagingDir 'data') 'templates'
 foreach ($t in $TplNeed) {

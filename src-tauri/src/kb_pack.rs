@@ -538,6 +538,66 @@ pub fn list_available() -> Vec<PackMeta> {
     metas_from_dir(&packs_dir(), active_industry().as_deref())
 }
 
+// ====== v5.9.19 大脑上云 (老板 9/20 拍板 "1,2,3都上云"): 云端语料注入通道 ======
+// 安装包不再携带出厂语料 (tools/build_installer.ps1 新闸) — data/packs/ 自此由云端语料
+// 下发自更新 (cloud_brain::apply_corpus → 这里), 方案卡/条目编辑/人设预载全部复用既有机制。
+
+/// 云端语料包落盘 (key = "base_common" | "industry_<代号>")。内容没变返回 Ok(false) 不写。
+pub fn ingest_cloud_pack_file(key: &str, pack: &IndustryPackFile) -> Result<bool, String> {
+    let legal = key == "base_common"
+        || (key.starts_with("industry_") && industry_valid(&key["industry_".len()..]));
+    if !legal {
+        return Err(format!("非法语料包 key: {}", key));
+    }
+    let dir = packs_dir();
+    if !dir.is_dir() {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("create packs dir: {e}"))?;
+    }
+    let path = dir.join(format!("{}.json", key));
+    // 内容比对走 serde_json::Value (IndustryPackFile 未 derive PartialEq)
+    let same = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|cur| serde_json::to_value(pack).ok().map(|new| cur == new));
+    if same == Some(true) {
+        return Ok(false);
+    }
+    let text = serde_json::to_string_pretty(pack).map_err(|e| format!("serialize pack: {e}"))?;
+    crate::atomic_write::write_atomic(&path, text.as_bytes())
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// 人设预设注入 (内容没变不写盘) — 云端出厂定稿跟进通道, 替代旧 include_str 编译期内嵌
+pub fn upsert_persona_if_changed(p: &PersonaPreset) -> Result<(), String> {
+    let path = crate::screenshot::data_path("persona.json");
+    let same = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<crate::ai::PersonaStore>(&t).ok())
+        .map(|store| match store.presets.iter().find(|x| x.id == p.id) {
+            Some(cur) => {
+                serde_json::to_value(cur).ok() == serde_json::to_value(p).ok()
+            }
+            None => false,
+        });
+    if same == Some(true) {
+        return Ok(());
+    }
+    upsert_persona_no_activate(p)
+}
+
+/// 云端语料落盘后重载 statics (base 常驻 + 当前激活行业包), 不动 persona/active 状态
+pub fn reload_from_dir() {
+    if let Err(e) = load_base() {
+        crate::runtime_log::warn(&format!("[pack] 云端语料重载 base 失败: {}", e));
+    }
+    if let Some(ind) = read_state().active.filter(|a| industry_valid(a)) {
+        if let Err(e) = apply_inner(ind.clone(), false) {
+            crate::runtime_log::warn(&format!("[pack] 云端语料重载激活包 {} 失败: {}", ind, e));
+        }
+    }
+}
+
 // ====== A16(老板 9/3 拍板): 套包条目编辑 (商家可改回复/关键词, 增删条目) ======
 
 fn now_secs() -> i64 {

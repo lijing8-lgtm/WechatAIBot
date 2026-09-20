@@ -18,6 +18,7 @@ mod ime_register;     // v5.5.5 客户机「微客 AI 输入」TSF 输入法首�
 mod capture;          // v5.2 Phase 1 (老板 8/25 02:38+ 批准)
 mod emoji_codes;      // 9/11 老板拍板: 微信官方表情·文字指令 ([表情:名字]→/名字, 白名单=真机探测)
 // PATCH 2026-08-26 19:55+: 强制 proc-macro tauri::generate_context!() 重 embed 最新 dist (含 17:54 首页 A 计划 + 规则页)
+mod cloud_brain;    // v5.9.19 大脑上云 (老板 9/20 拍板): 配置/语料/决策三通道, 服务端=wechatbot-ai /api/brain/*
 mod context;
 mod cropper;          // v5.2 Phase 1
 mod dedup;            // v5.2 Phase 1
@@ -3062,6 +3063,9 @@ pub fn run() {
                 // A13(老板 9/2 拍板 A): 行业 KB 套包 — base 常驻 + pack_state.json 恢复激活包
                 //   错误已在 boot 内部处理 (一切失败只 warn, 不阻塞启动)
                 crate::kb_pack::boot();
+                // 大脑上云 (v5.9.19, 老板 9/20 拍板): DPAPI 缓存回放 + 云端配置/语料后台刷新。
+                //   必须在 kb_pack::boot 之后 (语料落盘重载要覆盖 dir 初载); 决策模式随取随判。
+                crate::cloud_brain::init();
                 // A13-2(老板 9/3 拍板): 未命中成长闭环候选加载 (失败只 warn, 不阻塞)
                 crate::kb_suggest::boot();
                 // v5.5.4: 额度结算降级为 30 分钟后台 tick (回复链路零锁, 老板令: 多发几十条无所谓)

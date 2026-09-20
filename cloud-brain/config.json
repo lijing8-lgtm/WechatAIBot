@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "updated_at": "2026-09-20T17:15:24.427Z",
+  "timing": {
+    "fast_base_ms": 1000,
+    "fast_per_char_ms": 80,
+    "natural_base_ms": 2000,
+    "natural_per_char_ms": 150,
+    "cap_ms": 15000,
+    "jitter_pct_max": 40,
+    "bubble_gap_min_ms": 1500,
+    "bubble_gap_max_ms": 3000,
+    "split_min_chars": 25,
+    "split_max_chars": 90,
+    "split_max_bubbles": 2,
+    "split_min_seg_chars": 6
+  },
+  "emoji": {
+    "open_num": 3,
+    "open_den": 10
+  },
+  "smalltalk": {
+    "max_len": 6,
+    "words": [
+      "在吗",
+      "在么",
+      "在吗在",
+      "有人吗",
+      "有人在吗",
+      "你好",
+      "您好",
+      "哈喽",
+      "嗨",
+      "早上好",
+      "晚上好",
+      "中午好",
+      "谢谢",
+      "谢了",
+      "感谢",
+      "好的",
+      "好滴",
+      "好哒",
+      "收到",
+      "嗯",
+      "嗯嗯",
+      "哦",
+      "噢",
+      "行",
+      "ok",
+      "辛苦了",
+      "麻烦你了",
+      "晚安"
+    ]
+  },
+  "kb": {
+    "prompt_threshold": 0.35,
+    "max_prompt_items": 3,
+    "q_trunc": 100,
+    "a_trunc": 200,
+    "embed_threshold": 0.7
+  },
+  "decide": {
+    "enabled": true,
+    "timeout_ms": 30000,
+    "refresh_minutes": 60
+  }
+}

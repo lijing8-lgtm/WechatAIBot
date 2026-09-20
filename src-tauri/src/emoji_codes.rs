@@ -70,8 +70,11 @@ pub fn emoji_allowed_for_chat(chat_title: &str) -> bool {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     chat_title.trim().hash(&mut h);
-    // 每 10 段对话里约 3 段开放 (老板拍板 A: 小部分对话才发)
-    h.finish() % 10 < 3
+    // 大脑上云 (v5.9.19): 开放比例走云端配置 (默认 3/10 与旧硬编码一致), 本地夹逼防呆
+    let e = crate::cloud_brain::config().emoji;
+    let den = e.open_den.clamp(1, 100);
+    let num = e.open_num.clamp(0, den);
+    h.finish() % den < num
 }
 
 /// 不带概率闸的版本 (保留给单测/无 chat 上下文场景)
