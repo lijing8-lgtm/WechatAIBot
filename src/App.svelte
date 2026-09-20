@@ -351,9 +351,13 @@
   let blacklistInput = $state("");
 
   // v3.1 老板 8/28 拍"完整全部执行并检验": 联系人会话画像
+  // 9/20 手动挡: AI 画像改可编辑草稿流 — profileAiInput 是弹窗打开时的快照,
+  //   30s 轮询/后端都不再能改它, 只有老板点保存才落盘 (弹窗开着时轮询也暂停)。
   let profiles = $state([]);
   let profileEditing = $state(null);  // 当前编辑的画像 chat_id
   let profileUserInput = $state(""); // 老板补充内容编辑框
+  let profileAiInput = $state("");   // AI 画像编辑框 (生成草稿也落在这里, 保存才生效)
+  let profileGenerating = $state(false); // 草稿生成中 (按钮禁用, 防连点重复烧配额)
   let profileNote = $state("");
 
   // v5.18 (老板 8/31 18:35+ 拍板): 联系人菜单项 - 手动添加/编辑联系人
@@ -378,6 +382,7 @@
   function editContact(p) {
     profileEditing = p.chat_id;
     profileUserInput = p.user_profile || "";
+    profileAiInput = p.ai_profile || "";
     profileNote = "";
   }
 
@@ -1376,6 +1381,19 @@
       refreshKb().catch((e) => console.warn("[kb_ready] refreshKb 失败:", e));
       // A40: KB 加载完触发后, 也刷新 embedding 索引数显示
       loadEmbedCount();
+    });
+    // 9/20 手动挡: 画像草稿回填 (后端线程生成完 emit)。只认当前弹窗的 chat_id,
+    //   成功 → 草稿填编辑框等老板保存; 失败 → 人话提示 (根除旧"已触发却永远不来"的假成功)。
+    await listenTracked("profile-draft", (e) => {
+      const p = e.payload || {};
+      profileGenerating = false;
+      if (p.chat_id !== profileEditing) return;
+      if (p.ok) {
+        profileAiInput = p.draft || "";
+        profileNote = "草稿已生成, 请检查修改后点「保存 AI 画像」";
+      } else {
+        profileNote = "生成失败: " + (p.error || "未知原因");
+      }
     });
 
     // v5.9.0 (老板 9/16): 声音素材回显 — 设置页语音卡要显示"已录制 N 秒"
@@ -2529,31 +2547,48 @@
   }
 
   // v3.1 老板 8/28 拍"完整全部执行并检验": 联系人画像
+  // 9/20 手动挡: 弹窗打开期间暂停轮询 —— 画像列表按 updated_at 排序, 轮询一刷新行就跳位,
+  //   老板正要点某个联系人时列表自己变 = "每点一下就变"观感的来源之一; 弹窗是模态, 停刷新无副作用。
   async function refreshProfiles() {
+    if (profileEditing) return;
     try {
       profiles = await invoke("profiles_list");
     } catch (e) { console.error("refreshProfiles fail", e); }
   }
 
+  // 9/20 手动挡: 允许清空 (空串 = 清除补充, 后端 profile_set_user 原样写空)
   async function saveProfileUser() {
-    if (!profileEditing || !profileUserInput.trim()) {
-      profileNote = "请输入补充内容";
-      return;
-    }
+    if (!profileEditing) return;
+    const text = profileUserInput.trim();
     try {
-      await invoke("profile_set_user", { chatId: profileEditing, userProfile: profileUserInput.trim() });
-      profileNote = "已保存备注";
-      profileUserInput = "";
+      await invoke("profile_set_user", { chatId: profileEditing, userProfile: text });
+      profileNote = text ? "已保存备注" : "已清空备注";
       await refreshProfiles();
     } catch (e) { profileNote = "保存失败: " + e; }
   }
 
+  // 9/20 手动挡: AI 画像直接保存 (可清空)。这是 ai_profile 的日常修改入口。
+  async function saveProfileAi() {
+    if (!profileEditing) return;
+    try {
+      await invoke("profile_set_ai", { chatId: profileEditing, aiProfile: profileAiInput.trim() });
+      profileNote = profileAiInput.trim() ? "已保存 AI 画像" : "已清空 AI 画像";
+      await refreshProfiles();
+    } catch (e) { profileNote = "保存失败: " + e; }
+  }
+
+  // 9/20 手动挡: 生成改为"出草稿" —— 后端生成完经 profile-draft 事件把草稿填进编辑框,
+  //   不直接落盘; 老板检查/改完点"保存 AI 画像"才生效。生成中按钮禁用 (防连点重复烧配额)。
   async function refreshProfileAi(chatId) {
+    if (profileGenerating) return;
+    profileGenerating = true;
+    profileNote = "正在生成 AI 画像草稿… (几秒, 生成完填进上方编辑框)";
     try {
       await invoke("profile_generate_ai", { chatId });
-      profileNote = "已触发 AI 画像生成 (异步, 几秒后刷新)";
-      setTimeout(refreshProfiles, 3000);
-    } catch (e) { profileNote = "刷新失败: " + e; }
+    } catch (e) {
+      profileNote = "生成失败: " + e;
+      profileGenerating = false;
+    }
   }
 
   // 资料页手动 KB (老板 8/27 17:14+ 拍板: 资料 = 知识库, 保存结构化文字 KB)
@@ -3441,7 +3476,7 @@
         <div class="flow flow-profile">
           <div class="section-title">联系人画像 <span class="profile-count">({profiles.length})</span></div>
           {#each profiles.slice(0, 8) as p (p.chat_id)}
-            <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profile || ""; profileNote = ""; }}>
+            <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profile || ""; profileAiInput = p.ai_profile || ""; profileNote = ""; }}>
               <div class="profile-info">
                 <span class="profile-name">{p.chat_id.replace(/^wechat:/, '')}</span>
                 <span class="profile-count-tag">{p.message_count} 轮</span>
@@ -3460,7 +3495,7 @@
           {/each}
         </div>
       {:else}
-        <div class="home-hintline">联系人画像会在聊天后自动生成 (每 5/10/20 轮刷新), 到时显示在这里</div>
+        <div class="home-hintline">联系人画像在「联系人」页维护: 可手写, 也可点「生成草稿」让 AI 根据最近聊天起草 (不会自动改动)</div>
       {/if}
     </section>
 
@@ -3469,7 +3504,7 @@
          支持手动添加新联系人 (无需聊天触发), 编辑身份/爱好/职业等基本信息, 删除联系人 -->
     <section class="contacts-section">
       <div class="section-title">联系人画像</div>
-      <p class="hint">手动维护联系人基本信息 (身份 / 爱好 / 职业 / 备注)。AI 也会在聊天 5/10/20 轮后自动生成画像。</p>
+      <p class="hint">手动维护联系人基本信息 (身份 / 爱好 / 职业 / 备注)。AI 画像可手写或点「生成草稿」起草, 只有保存才生效。</p>
 
       <!-- 添加联系人按钮 -->
       <div style="margin-bottom: 12px;">
@@ -4828,12 +4863,16 @@
       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
         <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
         <div class="close-text" style="text-align: left;">
-          <div class="profile-section-label">AI 自动总结 ({profileObj.message_count || 0} 轮)</div>
-          <div class="profile-ai-box">{profileObj.ai_profile || '暂无 AI 画像。点击下方"刷新"按钮生成。'}</div>
-          <button class="btn btn-secondary btn-sm" style="margin-top: 8px;" onclick={() => refreshProfileAi(profileEditing)}>刷新 AI 画像</button>
+          <!-- 9/20 手动挡: AI 画像可编辑 — 生成只出草稿填进编辑框, 保存才落盘; 不保存=不生效 -->
+          <div class="profile-section-label">AI 画像 (可直接编辑, {profileObj.message_count || 0} 轮)</div>
+          <textarea bind:value={profileAiInput} rows="4" maxlength="300" placeholder="暂无 AI 画像。可手写, 或点下方「生成草稿」让 AI 根据最近聊天起草。"></textarea>
+          <div style="display: flex; gap: 8px; margin-top: 8px;">
+            <button class="btn btn-secondary btn-sm" disabled={profileGenerating} onclick={() => refreshProfileAi(profileEditing)}>{profileGenerating ? '生成中…' : '生成草稿'}</button>
+            <button class="btn btn-primary btn-sm" onclick={saveProfileAi}>保存 AI 画像</button>
+          </div>
         </div>
         <div class="profile-section-label" style="margin-top: 16px;">老板手动补充</div>
-        <textarea bind:value={profileUserInput} rows="3" placeholder="如: 已下单未付款 / 关注外观颜色 / 复购客户"></textarea>
+        <textarea bind:value={profileUserInput} rows="3" placeholder="如: 已下单未付款 / 关注外观颜色 / 复购客户 (清空后保存 = 删除该补充)"></textarea>
         <div class="close-actions" style="margin-top: 12px;">
           <button class="btn btn-primary" onclick={saveProfileUser}>保存补充</button>
           <button class="btn btn-secondary" onclick={() => profileEditing = null}>关闭</button>

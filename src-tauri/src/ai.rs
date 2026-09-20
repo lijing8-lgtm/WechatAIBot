@@ -1348,10 +1348,10 @@ pub fn build_prompt_v2(
     let mut sys = String::from(persona);
     if let Some((ai_p, user_p)) = profile {
         // 画像防误导 (9/13 老板点名"是不是画像误导了"):
-        //   画像刷新赶上话题高潮会把"关注X"当性格写进画像, 常驻 system = 持续邀请函,
-        //   且刷新阈值 5/10/20/50 一过, 脏文本永不自愈 (01:48 实锤"关注架子安装等实操问题")。
+        //   画像刷新赶上话题高潮会把"关注X"当性格写进画像, 常驻 system = 持续邀请函
+        //   (01:48 实锤"关注架子安装等实操问题"; 9/20 起自动生成已移除, 此处是最后防线)。
         //   修: 注入前按台账已办结话题剥相关分句 (确定性, 存量立即净化);
-        //   生成端职责收窄只写性格偏好 (见 profile_generate_ai), 增量不再吃话题。
+        //   生成端职责收窄只写性格偏好 (见 profile_generate_draft), 增量不再吃话题。
         let ai_clean = crate::profile::strip_closed_topics(ai_p, ledger);
         // v5.8.8 (9/13 P1-5 修复): 人工补充 (user_profile) 此前**原样注入** —— 只净化了
         //   "AI 总结"那一半, 手工填的"客户关注架子安装"照样常驻 system, 已办结话题继续穿帮。

@@ -1913,10 +1913,28 @@ fn profile_set_user(chat_id: String, user_profile: String) -> Result<crate::prof
     crate::profile::profile_set_user(&chat_id, user_profile)
 }
 
-/// AI 自动生成画像 (异步)
+/// 老板手动编辑/清空 AI 画像 (9/20 手动挡: ai_profile 唯一写入口, 空串=清空)
 #[tauri::command]
-fn profile_generate_ai(chat_id: String) {
-    crate::profile::profile_generate_ai(&chat_id);
+fn profile_set_ai(chat_id: String, ai_profile: String) -> Result<crate::profile::Profile, String> {
+    crate::profile::profile_set_ai(&chat_id, ai_profile)
+}
+
+/// AI 起草画像 (9/20 手动挡): 线程里同步生成, 结果经 "profile-draft" 事件回前端当草稿,
+///   **不直接落盘** —— 老板检查后点保存 (profile_set_ai) 才生效。
+///   事件 payload: {chat_id, ok, draft} 或 {chat_id, ok:false, error}。
+///   旧实现的静默失败 (Err 直接 return, 前端却提示"已触发") 一并根除: 失败也发事件。
+#[tauri::command]
+fn profile_generate_ai(app: tauri::AppHandle, chat_id: String) {
+    std::thread::spawn(move || {
+        let payload = match crate::profile::profile_generate_draft(&chat_id) {
+            Ok(draft) => serde_json::json!({ "chat_id": chat_id, "ok": true, "draft": draft }),
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[profile] 画像草稿生成失败: {}", e));
+                serde_json::json!({ "chat_id": chat_id, "ok": false, "error": e })
+            }
+        };
+        let _ = app.emit("profile-draft", payload);
+    });
 }
 
 /// v5.18 (老板 8/31 18:35+ 拍板): 手动删除联系人 (侧栏联系人菜单)
@@ -2758,6 +2776,7 @@ pub fn run() {
             profiles_list,
             profile_get,
             profile_set_user,
+            profile_set_ai,
             profile_generate_ai,
             profile_delete,
             calibrate_screen,

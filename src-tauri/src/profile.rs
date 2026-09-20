@@ -185,6 +185,22 @@ pub fn profile_set_user(chat_id: &str, user_profile: String) -> Result<Profile, 
     Ok(out)
 }
 
+/// 老板手动编辑/清空 AI 画像 (9/20 老板拍板"手动挡": ai_profile 唯一写入口。
+///   自动生成已整体移除 —— 画像从此不会自己变, 只有这条命令能改它, 等价于恒锁定。)
+pub fn profile_set_ai(chat_id: &str, ai_profile: String) -> Result<Profile, String> {
+    let mut m = PROFILES.write();
+    let p = m.entry(chat_id.to_string()).or_insert_with(|| Profile {
+        chat_id: chat_id.to_string(),
+        ..Default::default()
+    });
+    p.ai_profile = ai_profile;
+    p.updated_at = now_unix();
+    let out = p.clone();
+    drop(m);
+    profile_save(&out);
+    Ok(out)
+}
+
 /// v5.18 (老板 8/31 18:35+ 拍板): 手动删除联系人 (无需聊天触发, 老板主动维护)
 ///   客户可手动添加不存在的联系人画像 (profile_set_user 会自动创建空 profile),
 ///   删除时直接清掉 JSON 文件 + 内存条目
@@ -384,69 +400,64 @@ pub fn ledger_set_cooldown(chat_id: &str, topic: &str, until: i64) {
     }
 }
 
-/// AI 自动生成画像 (异步线程, 不阻塞主流程)
-/// 用最近对话上下文 (context.rs 已有 chat_id 的最近 8 轮) 让 LLM 总结客户画像
-pub fn profile_generate_ai(chat_id: &str) {
-    let chat_id = chat_id.to_string();
-    std::thread::spawn(move || {
-        // 1. 拿最近对话上下文
-        let all = crate::context::CONTEXT.get(&chat_id);
-        if all.is_empty() {
-            return;
-        }
-        let history: Vec<&crate::context::ChatMessage> = all.iter().rev().take(8).collect();
-        let history_text = history.iter().rev()
-            .map(|m| format!("{}: {}", m.role, m.content))
-            .collect::<Vec<_>>()
-            .join("\n");
+/// AI 起草画像 (9/20 老板拍板"手动挡"): 同步执行, 返回草稿文本 —— **不写 ai_profile**。
+///   旧实现是线程里把生成结果直接写进画像并落盘: 5/10/20/50 轮自动触发 + 前端按钮每点
+///   一下烧一次 LLM, 文本在老板眼皮底下自己变、写错了没法改。现在生成只是"起草":
+///   结果回给前端当草稿, 老板检查后点保存才经 profile_set_ai 落盘。
+///   兜底记账保留 (草稿 LLM 顺手补记主回复漏掉的 ⟦记⟧ 状态变化); 生成失败零调用零开销。
+///   调用方负责放线程 (LLM 秒级阻塞, 不得占 Tauri 主线程)。
+pub fn profile_generate_draft(chat_id: &str) -> Result<String, String> {
+    // 1. 拿最近对话上下文
+    let all = crate::context::CONTEXT.get(chat_id);
+    if all.is_empty() {
+        return Err("暂无与该客户的聊天记录, 无法生成".into());
+    }
+    let history: Vec<&crate::context::ChatMessage> = all.iter().rev().take(8).collect();
+    let history_text = history.iter().rev()
+        .map(|m| format!("{}: {}", m.role, m.content))
+        .collect::<Vec<_>>()
+        .join("\n");
 
-        // 2. LLM 总结 (限 300 字, 中文) + 台账兜底核对 (9/13 拟人记账: 主回复漏记的
-        //    状态变化在这里从最近对话补记; 看不出来就不记, 零硬凑)
-        //    9/13 老板点名"画像误导": 画像职责收窄为只写性格/沟通风格/偏好 —
-        //    具体事项归台账管, 画像再写"关注X"就是持续邀请函 (01:48 实锤)
-        let prompt = format!(
-            "你是客户画像分析师。根据以下对话, 总结客户的沟通风格与偏好 (性格/语气/习惯), 输出 50-150 字中文, 直接输出, 不要 JSON。\
+    // 2. LLM 总结 (限 300 字, 中文) + 台账兜底核对 (9/13 拟人记账: 主回复漏记的
+    //    状态变化在这里从最近对话补记; 看不出来就不记, 零硬凑)
+    //    9/13 老板点名"画像误导": 画像职责收窄为只写性格/沟通风格/偏好 —
+    //    具体事项归台账管, 画像再写"关注X"就是持续邀请函 (01:48 实锤)
+    let prompt = format!(
+        "你是客户画像分析师。根据以下对话, 总结客户的沟通风格与偏好 (性格/语气/习惯), 输出 50-150 字中文, 直接输出, 不要 JSON。\
 注意: 只写性格和偏好, 不要写客户正在办或办过的具体事情 (那由别处管理)。\
 另外: 若对话里能明确看出某件事已办结/被拒绝/有新需求, 在末尾单独一行输出 {m}事项|状态|依据 (状态只写: 进行中/已办结/已拒绝); 看不出来就绝对不要输出该行:\n\n",
-            m = LEDGER_MARK
-        );
-        let prompt = format!("{}{}", prompt, history_text.chars().take(1500).collect::<String>());
+        m = LEDGER_MARK
+    );
+    let prompt = format!("{}{}", prompt, history_text.chars().take(1500).collect::<String>());
 
-        let reply = match crate::ai::AI_CLIENT.ai_call(crate::ai::AiRequest {
-            query: prompt,
-            kb_answer: None,
-            persona: "default".into(),
-            chat_id: format!("profile:{}", now_unix()),
-            reply_style: "concise".into(),
-            ai_name: "画像".into(),
-            images: vec![],
-        }) {
-            Ok(r) => r,
-            Err(_) => return,
-        };
+    let reply = crate::ai::AI_CLIENT.ai_call(crate::ai::AiRequest {
+        query: prompt,
+        kb_answer: None,
+        persona: "default".into(),
+        chat_id: format!("profile:{}", now_unix()),
+        reply_style: "concise".into(),
+        ai_name: "画像".into(),
+        images: vec![],
+    })
+    .map_err(|e| format!("AI 调用失败: {}", e))?;
 
-        // 3. 剥记事行 + 写回画像 (客户原话依据不允许混进画像文本)
-        let (clean_profile0, ledger_entry) = extract_ledger_line(&reply);
-        if let Some(entry) = ledger_entry {
-            crate::runtime_log::warn(&format!(
-                "[profile] 画像兜底记账: '{}' → {} (依据: {})",
-                entry.topic, entry.status, entry.note
-            ));
-            ledger_upsert(&chat_id, entry);
-        }
-        // 画像净化 (9/13 老板点名"画像误导"): 已办结话题不许残留在画像文本 —
-        //   刷新赶上话题高潮会把"关注X"当性格写进来, 常驻 system 就是持续邀请函
-        let ledger_now = profile_get(&chat_id).ledger;
-        let clean_profile = strip_closed_topics(&clean_profile0, &ledger_now);
-        let mut m = PROFILES.write();
-        if let Some(p) = m.get_mut(&chat_id) {
-            p.ai_profile = clean_profile.chars().take(300).collect();
-            p.updated_at = now_unix();
-            let out = p.clone();
-            drop(m);
-            profile_save(&out);
-        }
-    });
+    // 3. 剥记事行 + 台账兜底入账 (客户原话依据不允许混进画像文本)
+    let (clean_profile0, ledger_entry) = extract_ledger_line(&reply);
+    if let Some(entry) = ledger_entry {
+        crate::runtime_log::warn(&format!(
+            "[profile] 画像兜底记账: '{}' → {} (依据: {})",
+            entry.topic, entry.status, entry.note
+        ));
+        ledger_upsert(chat_id, entry);
+    }
+    // 4. 画像净化 (9/13 老板点名"画像误导"): 已办结话题不许残留在画像文本
+    let ledger_now = profile_get(chat_id).ledger;
+    let clean_profile = strip_closed_topics(&clean_profile0, &ledger_now);
+    let trimmed: String = clean_profile.chars().take(300).collect();
+    if trimmed.trim().is_empty() {
+        return Err("AI 没能从聊天记录里总结出画像, 请重试".into());
+    }
+    Ok(trimmed)
 }
 
 fn now_unix() -> i64 {
@@ -476,6 +487,21 @@ mod tests {
         assert_eq!(p2.user_profile, "喜欢砍价, 复购率高");
         // 清理
         let _ = std::fs::remove_file(profile_path("test-chat"));
+    }
+
+    // 9/20 手动挡: profile_set_ai 是 ai_profile 唯一写入口, 空串=清空, 不动 user_profile
+    #[test]
+    fn profile_set_ai_roundtrip_and_clear() {
+        profile_set_user("test-ai-chat", "老板补充不该被动".into()).unwrap();
+        let p = profile_set_ai("test-ai-chat", "语气爽快, 直接谈价".into()).unwrap();
+        assert_eq!(p.ai_profile, "语气爽快, 直接谈价");
+        let p2 = profile_get("test-ai-chat");
+        assert_eq!(p2.ai_profile, "语气爽快, 直接谈价");
+        assert_eq!(p2.user_profile, "老板补充不该被动", "set_ai 不得碰补充栏");
+        let p3 = profile_set_ai("test-ai-chat", String::new()).unwrap();
+        assert_eq!(p3.ai_profile, "", "空串应能清空 AI 画像");
+        assert_eq!(p3.user_profile, "老板补充不该被动");
+        let _ = std::fs::remove_file(profile_path("test-ai-chat"));
     }
 
     #[test]

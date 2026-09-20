@@ -936,15 +936,9 @@ impl ReplyPipeline {
         // 7.2 事不过三 (9/13 拟人记账): 进行中事项连追 3 轮客户没接 → 冷却 2 小时先放下
         maybe_trip_followup_gate(&chat_id_key, &reply_text);
         crate::profile::profile_touch(&chat_id_key);
-        // 阈值触发 AI 画像 (5/10/20 轮) — 对标 WePulse 自动生成
-        let updated_profile = crate::profile::profile_get(&chat_id_key);
-        if updated_profile.message_count > 0 && updated_profile.ai_profile.is_empty() {
-            crate::profile::profile_generate_ai(&chat_id_key);
-            crate::runtime_log::info(&format!("[pipeline] 步骤7: 首次画像生成触发 chat='{}'", chat_title));
-        } else if [5, 10, 20, 50].contains(&updated_profile.message_count) {
-            crate::profile::profile_generate_ai(&chat_id_key);
-            crate::runtime_log::info(&format!("[pipeline] 步骤7: 阈值触发表={} 画像刷新 chat='{}'", updated_profile.message_count, chat_title));
-        }
+        // 9/20 老板拍板"手动挡": 5/10/20/50 轮自动生成画像 + 首次空画像自动触发的整块
+        //   已移除 —— 画像不再自己变/不再按轮烧配额, ai_profile 唯一写入口 = profile_set_ai
+        //   (老板手写或手点"生成"出草稿后保存)。台账主路 (⟦记⟧) 不受影响, 零成本照跑。
         crate::runtime_log::info("[pipeline] 步骤7: 存 history + dedup mark + profile touch OK");
 
         // A13-2(老板 9/3 拍板): 未命中成长闭环 — KB None 且本轮真实 AI 回复 → 记候选（零额外 token）
