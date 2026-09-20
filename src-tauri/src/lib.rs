@@ -242,12 +242,18 @@ fn hello() -> String {
     "WechatAIBot-Rust H22-24+ OK".to_string()
 }
 
+// v5.9.16 (9/20 冻死复盘全面扫查): is_running() 内部要拿 core_trigger 的 STATE 锁,
+//   同步命令拿锁 = 上一轮卡住时整个 UI 跟着冻死。前端轮询命令一律 offload 出主线程。
 #[tauri::command]
-fn trigger_status() -> String {
+async fn trigger_status() -> Result<String, String> {
     // v5.4 老板 P5 拍板: 改名隐藏核心机密 (事件驱动触发器)
-    if event_source::is_running() { "running".to_string() }
-    else if event_trigger::is_running() { "running".to_string() }
-    else { "stopped".to_string() }
+    tauri::async_runtime::spawn_blocking(|| {
+        if event_source::is_running() { "running".to_string() }
+        else if event_trigger::is_running() { "running".to_string() }
+        else { "stopped".to_string() }
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))
 }
 
 /// v5.9.7 (老板 9/17 铁令): 未登录一律拒绝启动 —— "还没有正式登录...不能进行任何的动作"。
@@ -286,16 +292,21 @@ async fn trigger_stop() -> Result<(), String> {
     event_trigger::try_stop()
 }
 
+// v5.9.16: 同 trigger_status — stats() 要拿 STATE 锁, offload 出主线程。
 #[tauri::command]
-fn trigger_stats() -> serde_json::Value {
+async fn trigger_stats() -> Result<serde_json::Value, String> {
     // v5.4: 优先事件源 stats
-    let (polls, fires) = event_source::stats();
-    if event_source::is_running() {
-        serde_json::json!({ "polls": polls, "fires": fires })
-    } else {
-        let (polls, fires) = event_trigger::stats();
-        serde_json::json!({ "polls": polls, "fires": fires })
-    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let (polls, fires) = event_source::stats();
+        if event_source::is_running() {
+            serde_json::json!({ "polls": polls, "fires": fires })
+        } else {
+            let (polls, fires) = event_trigger::stats();
+            serde_json::json!({ "polls": polls, "fires": fires })
+        }
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))
 }
 
 #[tauri::command]
@@ -426,9 +437,12 @@ fn voice_record_status() -> serde_json::Value {
 }
 
 /// 结束录音 → 落盘 + 素材处理 → 返回质量报告
+/// v5.9.16: join 录音线程 + DSP 处理链 = 秒级耗时, offload 出主线程 (9/20 冻死复盘)。
 #[tauri::command]
-fn voice_record_stop() -> Result<serde_json::Value, String> {
-    crate::voice::stop_recording()
+async fn voice_record_stop() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::voice::stop_recording)
+        .await
+        .map_err(|e| format!("join: {e}"))?
 }
 
 /// 取消录音 (丢弃素材)
@@ -443,11 +457,16 @@ fn voice_record_cancel() -> serde_json::Value {
 ///   ① 路径唯一来源是系统文件选择对话框 (客户亲自授权那一个文件);
 ///   ② 我们只"读"它, 产出永远写进 data/voice/。
 #[tauri::command]
-fn voice_import_file(path: String) -> Result<serde_json::Value, String> {
-    if path.trim().is_empty() {
-        return Err("未选择文件".into());
-    }
-    crate::voice::process_file(&path)
+async fn voice_import_file(path: String) -> Result<serde_json::Value, String> {
+    // v5.9.16: 解码 + DSP 处理链秒级, offload 出主线程。
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.trim().is_empty() {
+            return Err("未选择文件".into());
+        }
+        crate::voice::process_file(&path)
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
 }
 
 /// 素材回显 (UI 显示"已录制 12.3 秒")
@@ -458,14 +477,20 @@ fn voice_material_info() -> serde_json::Value {
 
 /// 上传素材 → 云端复刻 → 存 voice_id (客户端零 key, 走 ai-proxy)
 #[tauri::command]
-fn voice_enroll() -> Result<serde_json::Value, String> {
-    crate::voice::enroll_my_voice()
+async fn voice_enroll() -> Result<serde_json::Value, String> {
+    // v5.9.16: 内部 reqwest::blocking 网络上传, 超时上限 90s —— 主线程杀手, 必须 offload。
+    tauri::async_runtime::spawn_blocking(crate::voice::enroll_my_voice)
+        .await
+        .map_err(|e| format!("join: {e}"))?
 }
 
 /// 文字 → TTS 合成 (落盘 data/voice/tts_last.wav), UI"试听"用
 #[tauri::command]
-fn voice_say(text: String) -> Result<serde_json::Value, String> {
-    crate::voice::synthesize(&text)
+async fn voice_say(text: String) -> Result<serde_json::Value, String> {
+    // v5.9.16: TTS 合成 = 网络等待, offload 出主线程。
+    tauri::async_runtime::spawn_blocking(move || crate::voice::synthesize(&text))
+        .await
+        .map_err(|e| format!("join: {e}"))?
 }
 
 /// 音色配置读写 (enabled / voice / cloned_voice_id)
@@ -554,20 +579,26 @@ async fn voice_test_send(text: String) -> Result<serde_json::Value, String> {
 
 /// 试听: 把最近合成的 tts_last.wav 播到系统默认扬声器 (定向播放, 不切任何默认设备)
 #[tauri::command]
-fn voice_preview_play() -> Result<serde_json::Value, String> {
-    let path = crate::voice::voice_dir().join("tts_last.wav");
-    if !path.exists() {
-        return Err("还没有可试听的语音，请先试合成一条".into());
-    }
-    let host = cpal::default_host();
-    let (dev, name) = {
-        use cpal::traits::{DeviceTrait as _, HostTrait as _};
-        let d = host.default_output_device().ok_or("没有可用的扬声器")?;
-        let n = d.name().unwrap_or_default();
-        (d, n)
-    };
-    let secs = crate::voice_out::play_wav_to_device(&path.to_string_lossy(), &name)?;
-    Ok(serde_json::json!({ "played": true, "secs": (secs * 10.0).round() / 10.0 }))
+async fn voice_preview_play() -> Result<serde_json::Value, String> {
+    // v5.9.16: play_wav_to_device 会**阻塞到整段播完** (音频时长+10s 兜底) ——
+    //   试听一条 5s 语音 = 同步命令时主线程冻 5 秒+。offload 出主线程。
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = crate::voice::voice_dir().join("tts_last.wav");
+        if !path.exists() {
+            return Err("还没有可试听的语音，请先试合成一条".into());
+        }
+        let host = cpal::default_host();
+        let (dev, name) = {
+            use cpal::traits::{DeviceTrait as _, HostTrait as _};
+            let d = host.default_output_device().ok_or("没有可用的扬声器")?;
+            let n = d.name().unwrap_or_default();
+            (d, n)
+        };
+        let secs = crate::voice_out::play_wav_to_device(&path.to_string_lossy(), &name)?;
+        Ok(serde_json::json!({ "played": true, "secs": (secs * 10.0).round() / 10.0 }))
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
 }
 
 /// 虚拟声卡检测 (UI 显示语音功能是否可用)
@@ -578,16 +609,25 @@ fn voice_cable_available() -> bool {
 
 /// 扫码手机录制: 创建会话并出二维码 (data URI PNG + 手机页链接)
 #[tauri::command]
-fn voice_qr_create() -> Result<serde_json::Value, String> {
-    crate::voice::qr_create()
+async fn voice_qr_create() -> Result<serde_json::Value, String> {
+    // v5.9.16: 云端建会话 = 网络等待, offload 出主线程。
+    tauri::async_runtime::spawn_blocking(crate::voice::qr_create)
+        .await
+        .map_err(|e| format!("join: {e}"))?
 }
 
 /// 扫码手机录制: 轮询手机是否录完; 录完自动取回并跑处理链
 #[tauri::command]
-fn voice_qr_poll(sid: String) -> Result<serde_json::Value, String> {
-    let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
-    let token = crate::auth::AUTH_CLIENT.ensure_token()?;
-    crate::voice::qr_poll(&endpoint, &token, &sid)
+async fn voice_qr_poll(sid: String) -> Result<serde_json::Value, String> {
+    // v5.9.16 (HANDOFF 遗留销账): 15s 超时 GET + ensure_token 可能触发网络重登,
+    //   前端每 ~2s 轮询一次 —— 网络一慢就是连环冻。offload 出主线程。
+    tauri::async_runtime::spawn_blocking(move || {
+        let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
+        let token = crate::auth::AUTH_CLIENT.ensure_token()?;
+        crate::voice::qr_poll(&endpoint, &token, &sid)
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
 }
 
 /// v5.9.11 (老板 9/18 拍板): 「一键安装语音声卡」按钮的唯一入口。
@@ -1159,8 +1199,15 @@ fn kb_pack_state_info() -> kb_pack::PackStateInfo {
 }
 
 // A24(老板 9/3): 一键收集运行日志供反馈 — runtime.log + 最新调试截图 归集到 report 目录
+// v5.9.16: 拷 10 张大调试截图 = 秒级磁盘 IO, offload 出主线程 (9/20 冻死复盘全面扫查)。
 #[tauri::command]
-fn report_pack() -> Result<std::collections::HashMap<String, String>, String> {
+async fn report_pack() -> Result<std::collections::HashMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(report_pack_impl)
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
+fn report_pack_impl() -> Result<std::collections::HashMap<String, String>, String> {
     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
     let dir = crate::screenshot::data_path("report").join(format!("report_{}", ts));
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建反馈目录失败: {}", e))?;
@@ -1648,15 +1695,20 @@ fn kb_embed_rebuild() -> Result<(), String> {
 }
 
 /// 测试问题 → embedding top-K 候选 (前端调试面板用)
+/// v5.9.16: query 向量化走 reqwest::blocking 网络, offload 出主线程。
 #[tauri::command]
-fn kb_embed_search(query: String) -> Vec<crate::kb_embedding::EmbedMatch> {
-    if query.trim().is_empty() {
-        return vec![];
-    }
-    if query.len() > 2048 {
-        return vec![];
-    }
-    crate::kb_embedding::search(&query)
+async fn kb_embed_search(query: String) -> Result<Vec<crate::kb_embedding::EmbedMatch>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if query.trim().is_empty() {
+            return vec![];
+        }
+        if query.len() > 2048 {
+            return vec![];
+        }
+        crate::kb_embedding::search(&query)
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))
 }
 
 // ============ F1/F2/F4 (老板 9/8 拍板): 会话导出 / KB 时效 / KB 冲突 ============
@@ -1801,9 +1853,12 @@ fn media_set_default(source_ref: String) -> Result<(), String> {
 }
 
 /// v5.6.1 (老板 9/7 ②): AI 总结发送素材的场景说明 (前端弹窗预填, 用户核实修改)
+/// v5.9.16: 内部 = 资料解析 + ai_call 网络等待, offload 出主线程。
 #[tauri::command]
-fn media_send_suggest_desc(source_ref: String) -> Result<String, String> {
-    crate::media::media_send_suggest_desc(&source_ref)
+async fn media_send_suggest_desc(source_ref: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::media::media_send_suggest_desc(&source_ref))
+        .await
+        .map_err(|e| format!("join: {e}"))?
 }
 
 /// M2: 额度面板数据 (横幅/仪表盘/套餐页共用)

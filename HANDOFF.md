@@ -1,7 +1,7 @@
 # 微客AI助手 — AI 交接文档 (HANDOFF)
 
 > **接手 AI 第一步：整篇读完本文件，禁止先盘点仓库。**
-> 版本: 2026-09-20 中午 | 交接自: 5.9.15 发布轮 + 9/20 中午卡死事故轮 | 当前线上版本: **v5.9.15**
+> 版本: 2026-09-20 下午 | 交接自: 5.9.15 发布轮 + 9/20 中午卡死事故轮 + 9/20 下午防冻死全面扫查轮 (§1.9i) | 当前线上版本: **v5.9.15**
 
 ## 1.9h 9/20 中午老板报「微客AI助手卡死」— 已恢复 + 防冻死补丁 (待出包)
 
@@ -36,7 +36,31 @@
 - 老板机 9/16 17:11 起未重启 (4 天+), 上午还出现过提权僵尸进程 — **建议今天重启一次**。
 - 冻死现场取证配方 (下次再冻): **先** `powershell Get-Process <pid> | Select Responding` + 记下
   子进程 WMI CommandLine/ParentProcessId, 有条件先 MiniDumpWriteDump 存栈, **再**杀进程。
-- `voice_qr_poll` 也是同步长命令 (轮询手机), 未改 — 下一版顺手 async 化。
+- ~~`voice_qr_poll` 也是同步长命令, 未改~~ → **9/20 下午已销账, 且升级成全面扫查, 见 §1.9i**。
+
+## 1.9i 9/20 下午: 全仓阻塞命令大扫查 (冻死事故类根治另一半, 随下版出包)
+
+1.9h 只 async 化了事故当时点名的 5 条命令。本轮把 lib.rs 全部 ~140 条 `#[tauri::command]`
+逐类审计 (阻塞原语反查: reqwest::blocking / thread::sleep / 锁 / CPU-DSP / 播放等待),
+**12 条前端可达的阻塞命令**全部改成仓内已验证的 `async fn + tauri::async_runtime::spawn_blocking`
+(cloud_quota_fetch 同款; ⚠ reqwest::blocking 不能跑在 tokio worker 上, 必须 spawn_blocking 才合法):
+
+1. **STATE 锁类**: `trigger_status` / `trigger_stats` — 前端轮询 + 启动对账必查 (5.9.10 链),
+   内部 `is_running()`/`stats()` 都是 `STATE.lock().unwrap()`, 与 9/20 事故同款死等面。
+2. **网络等待类**: `voice_qr_create` / `voice_qr_poll` (15s GET + ensure_token 过期时触发网络重登) /
+   `voice_enroll` (**90s 超时上传**) / `voice_say` (TTS) / `media_send_suggest_desc` (资料解析+ai_call)。
+3. **播放等待类**: `voice_preview_play` — `play_wav_to_device` 阻塞到整段播完 (时长+10s 兜底),
+   试听 5s 语音 = 旧代码主线程冻 5 秒+。
+4. **CPU/IO 类**: `voice_record_stop` (join 录音线程+DSP 链) / `voice_import_file` (解码+DSP) /
+   `report_pack` (拷 10 张大调试截图)。
+
+返回形状变化仅三处 (String/值 → Result): trigger_status / trigger_stats / kb_embed_search;
+前端三处调用点逐一核对过: 成功分支值不变, 且都已有 try/catch 或 .catch 兜底。
+
+**未动的同步命令 (如实记录覆盖面)**: `send_image`/`send_file`/`voice_convert`/`ocr_init`/
+`ocr_run_now`/`screenshot`/`voice_scan`/`ai_login_status` — 前端**零引用** (调试/备用命令), 无生产可达
+冻死面; ⚠ 若将来要接进 UI, **必须先 async 化再上线** (它们内部全是 sleep 序列/网络/模型加载)。
+license_status (缓存)/calibrate_screen (毫秒级找窗+读矩形)/auth 本地写盘类 — 无长等待, 保留同步。
 
 ## 1.9g v5.9.15 已出包/已部署/已装机 (2026-09-20 02:0x, 老板拍板「完全相信 AI」+看图链根治)
 
