@@ -20,6 +20,18 @@ $NsiPath = Join-Path $ToolsDir 'installer.nsi'
 $LogPath = Join-Path $ToolsDir 'build_installer.log'
 $Makensis = 'C:\Users\Administrator\AppData\Local\tauri\NSIS\makensis.exe'
 
+# v5.9.17 硬闸 (9/20 v5.9.16 出包实锤教训): 版本号有**三处** — tauri.conf.json / Cargo.toml /
+#   installer.nsi 的 !define APP_VERSION (nsi 是独立硬编码, 产物文件名与注册表 DisplayVersion 都用它)。
+#   上次出包只改前两处漏了 nsi → 第一次打出 5.9.15 文件名的包 (里面却是新 exe), 全靠事后
+#   人工核对产物名才发现, 白烧一轮。装机判据依赖"版本翻新" → 三处不一致 = 事故温床, 打包前直接拒。
+$confVer  = (Get-Content (Join-Path $SrcTauri 'tauri.conf.json') -Raw | ConvertFrom-Json).version
+$cargoVer = (Select-String -Path (Join-Path $SrcTauri 'Cargo.toml') -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+$nsiVer   = (Select-String -Path $NsiPath -Pattern 'APP_VERSION "(.+)"').Matches[0].Groups[1].Value
+if (-not ($confVer -eq $cargoVer -and $cargoVer -eq $nsiVer)) {
+  throw ("版本号三处不一致, 拒绝打包: tauri.conf=" + $confVer + " Cargo.toml=" + $cargoVer + " installer.nsi=" + $nsiVer + " — 对齐后再来 (HANDOFF §5 第1条)")
+}
+Write-Host ('[gate] 版本号三处一致: ' + $confVer)
+
 # 老板 8/27 11:34+ A 拍板: V6 ONNX 必须存在 data/models/ 根目录 (拷自 F:\叮当小宝go\models\)
 # 如果这两个文件不存在, NSIS installer 装好后会报"OCR FAIL: det not found"
 $V6DetOonnx = Join-Path $DataDir 'models\v6_det.onnx'

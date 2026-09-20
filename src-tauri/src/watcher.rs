@@ -2764,6 +2764,15 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             if render_stuck_suspect(n) && !RENDER_NOTICE_SENT.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 notify_wechat_render_stuck();
             }
+            // v5.9.17 护栏: 连击已达阈值 = 画面大概率整体空白, 再裁白图喂 vision 只会
+            //   产出"图片是一片空白"式的空洞描述 → LLM 对着它连发"您发了什么?"骚扰客户。
+            //   直接顶置 vision_used: vision 兜底不跑 (省钱), 占位"[图片消息]"照走管线, 提醒已发。
+            //   真·认不出的图片类型连发属低概率 (3 轮才触发), 宁可少回一轮不骚扰。
+            if render_stuck_suspect(n) {
+                vision_used = true;
+                peer_latest = "[图片消息]".to_string();
+                crate::runtime_log::warn("[watcher] 渲染挂死护栏: 连击达阈, 本轮跳过 vision 白图强解析 (占位继续, 不骚扰)");
+            }
         }
         // 气泡未找到 → 整 chat area vision 兜底 (旧 A8 路径); 气泡找到已处理则跳过
         if !vision_used {

@@ -124,9 +124,11 @@ ECS 旧包 v5.9.15 暂留作回滚垫, 老板验收通过后删 (deploy-v5916.ps
 返回形状变化仅三处 (String/值 → Result): trigger_status / trigger_stats / kb_embed_search;
 前端三处调用点逐一核对过: 成功分支值不变, 且都已有 try/catch 或 .catch 兜底。
 
-**未动的同步命令 (如实记录覆盖面)**: `send_image`/`send_file`/`voice_convert`/`ocr_init`/
-`ocr_run_now`/`screenshot`/`voice_scan`/`ai_login_status` — 前端**零引用** (调试/备用命令), 无生产可达
-冻死面; ⚠ 若将来要接进 UI, **必须先 async 化再上线** (它们内部全是 sleep 序列/网络/模型加载)。
+**~~未动的同步命令~~ → 9/20 傍晚全部销账**: `send_image`/`send_file`/`voice_convert`/`ocr_init`/
+`ocr_run_now`/`screenshot`/`voice_scan` 改 `#[tauri::command(async)]`; `ai_login_status` 改
+async fn + spawn_blocking (ensure_token 过期会走 reqwest::blocking 网络重登, worker 上会 panic)。
+前提核实过: 这批函数生产链 (reply_pipeline 发图/发文件、watcher 语音右键) **本就在 worker 线程跑**,
+且 UIA/OLE 调用各自 CoInitializeEx (uia_send/ole_dragdrop 自带) — 出主线程安全。
 license_status (缓存)/calibrate_screen (毫秒级找窗+读矩形)/auth 本地写盘类 — 无长等待, 保留同步。
 
 ## 1.9g v5.9.15 已出包/已部署/已装机 (2026-09-20 02:0x, 老板拍板「完全相信 AI」+看图链根治)

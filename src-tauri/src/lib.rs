@@ -345,7 +345,7 @@ pub fn active_wechat_pid() -> Vec<i32> {
     vec![pid as i32]
 }
 
-#[tauri::command]
+#[tauri::command(async)] // v5.9.17: 模型加载秒级, 不占主线程 (9/20 冻死案底收尾)
 fn ocr_init(models_dir: String) -> Result<String, String> {
     ocr::ocr_init(&models_dir)?;
     Ok(format!("ocr ready, dir={}", models_dir))
@@ -356,7 +356,7 @@ fn ocr_status() -> String {
     if ocr::ocr_ready() { "ready".to_string() } else { "not loaded".to_string() }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn screenshot() -> Result<serde_json::Value, String> {
     let cap = screenshot::capture_primary()?;
     Ok(serde_json::json!({
@@ -366,7 +366,7 @@ fn screenshot() -> Result<serde_json::Value, String> {
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)] // v5.9.17: 整屏 ONNX 推理秒级
 fn ocr_run_now() -> Result<serde_json::Value, String> {
     let cap = screenshot::capture_primary()?;
     let lines = ocr::ocr_run(&cap.bgr, cap.width as i32, cap.height as i32)?;
@@ -380,7 +380,7 @@ fn ocr_run_now() -> Result<serde_json::Value, String> {
 
 // 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR"):
 //   整图倒序扫声波图标 (跟老 .NET alpha22 FindLatestUnreadVoice 同模式, debug 验证用)
-#[tauri::command]
+#[tauri::command(async)] // v5.9.17: 整屏模板匹配百ms~秒级
 fn voice_scan() -> Result<serde_json::Value, String> {
     let cap = screenshot::capture_primary()?;
     let tmpl_path = screenshot::data_path("templates/wechat_voice_icon.png");
@@ -408,7 +408,7 @@ fn voice_scan() -> Result<serde_json::Value, String> {
 }
 
 // 批 D4 v2: 触发微信内置"语音转文字" (右键声波图标 + Down + Enter)
-#[tauri::command]
+#[tauri::command(async)] // v5.9.17: 右键菜单链含 sleep 序列
 fn voice_convert(icon_x: i32, icon_y: i32) -> Result<String, String> {
     crate::input::convert_voice_to_text(icon_x, icon_y)?;
     Ok(format!("右键 + Down + Enter 已发, 声波图标 ({},{})", icon_x, icon_y))
@@ -697,11 +697,15 @@ fn ai_login() -> Result<String, String> {
     auth::AUTH_CLIENT.login()
 }
 
+// v5.9.17 (9/20 冻死案底收尾): ensure_token 过期时会走 reqwest::blocking 网络重登 —
+//   同步命令=主线程网络等待; tokio worker 也不许 (reqwest::blocking 在 worker 上 panic)。
+//   spawn_blocking 才合法 (cloud_quota_fetch 同款)。
 #[tauri::command]
-fn ai_login_status() -> serde_json::Value {
-    serde_json::json!({
-        "has_token": auth::AUTH_CLIENT.ensure_token().is_ok(),
-    })
+async fn ai_login_status() -> serde_json::Value {
+    let has = tauri::async_runtime::spawn_blocking(|| auth::AUTH_CLIENT.ensure_token().is_ok())
+        .await
+        .unwrap_or(false);
+    serde_json::json!({ "has_token": has })
 }
 
 // ===========================================================================
@@ -1018,7 +1022,7 @@ fn gate_sendable_path(path: &str) -> Result<std::path::PathBuf, String> {
     Ok(crate::screenshot::data_path(&rel))
 }
 
-#[tauri::command]
+#[tauri::command(async)] // v5.9.17: 拟人发送序列含多处 sleep (生产链本就在 worker 线程跑同款, COM 各调用自初始化)
 fn send_image(path: String) -> Result<String, String> {
     let abs = gate_sendable_path(&path)?;
     // v5.38.3 (老板 9/9 拍板): send_image 加 hwnd 参数, 找当前前台微信窗口
@@ -1028,7 +1032,7 @@ fn send_image(path: String) -> Result<String, String> {
     Ok(format!("image sent: {}", path))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn send_file(paths: Vec<String>) -> Result<String, String> {
     // 先全量过闸, 再统一发送 (部分过闸部分拒绝 = 半途发送, 不允许)
     let mut abs_all: Vec<String> = Vec::with_capacity(paths.len());
