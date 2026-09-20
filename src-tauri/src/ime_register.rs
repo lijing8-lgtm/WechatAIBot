@@ -530,10 +530,18 @@ fn register_ctf_profile_elevated() -> Result<(), String> {
         if h.is_invalid() {
             return Err("提权进程句柄无效".into());
         }
+        // v5.9.16 (9/20 冻死事故): 等待必须有"事后"日志 — 只有事前一行, 子进程僵死时无从对账
+        let wait_started = std::time::Instant::now();
         let _ = WaitForSingleObject(h, 120_000);
         let mut code: u32 = 1;
         let got = GetExitCodeProcess(h, &mut code).is_ok();
         let _ = CloseHandle(h);
+        crate::runtime_log::warn(&format!(
+            "[ime] 提权子进程等待结束: 用时 {}ms (上限 120000ms), 读码={} code={}",
+            wait_started.elapsed().as_millis(),
+            got,
+            code
+        ));
         if !got {
             return Err("读提权进程退出码失败".into());
         }

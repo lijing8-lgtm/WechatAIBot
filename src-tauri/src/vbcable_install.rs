@@ -413,7 +413,27 @@ pub fn ensure_installed() -> Result<String, String> {
         return Err("安装包里没有语音声卡驱动文件 (旧版升级通道不带), 请从官网下载完整安装包".into());
     };
     // ① 先直试: 老板机 UAC=0 或管理员上下文运行时无感通过
-    let direct = unsafe { install_devnode(&inf) };
+    // v5.9.16 (9/20 冻死事故): 驱动直装在设备服务卡住的机器上可能永久不返回 —
+    //   放到带 90s 超时的独立线程里跑, 超时回人话而不是把调用方吊死。
+    let inf_owned = inf.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("vbcable-direct".into())
+        .spawn(move || {
+            let r = unsafe { install_devnode(&inf_owned) };
+            let _ = tx.send(r);
+        })
+        .map_err(|e| format!("spawn direct install: {e}"))?;
+    let direct = match rx.recv_timeout(std::time::Duration::from_secs(90)) {
+        Ok(r) => r,
+        Err(_) => {
+            runtime_log::err("[vbcable] 直装 90s 未返回 (设备安装疑似卡死), 放弃直装");
+            return Err(
+                "声卡驱动安装长时间无响应 (系统设备服务可能卡住)。请重启电脑后再点一次；若仍不行，点「自己去装」手动安装。"
+                    .into(),
+            );
+        }
+    };
     match direct {
         Ok(need_reboot) => {
             runtime_log::warn("[vbcable] 安装成功 (管理员上下文直装)");
@@ -451,10 +471,18 @@ pub fn ensure_installed() -> Result<String, String> {
             } else {
                 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
                 use windows::Win32::Foundation::CloseHandle;
+                // v5.9.16 (9/20 冻死事故): 等待补"事后"日志, 子进程僵死时有账可对
+                let wait_started = std::time::Instant::now();
                 let _ = WaitForSingleObject(h, 180_000); // 驱动安装+首启可能慢, 给 3 分钟
                 let mut code: u32 = 1;
                 let got = GetExitCodeProcess(h, &mut code).is_ok();
                 let _ = CloseHandle(h);
+                runtime_log::warn(&format!(
+                    "[vbcable] 提权子进程等待结束: 用时 {}ms (上限 180000ms), 读码={} code={}",
+                    wait_started.elapsed().as_millis(),
+                    got,
+                    code
+                ));
                 if got && code == 0 { Some(()) } else { None }
             }
         }

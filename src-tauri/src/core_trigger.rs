@@ -126,7 +126,9 @@ impl windows::Win32::Media::Audio::IAudioSessionNotification_Impl for SessionCre
 // ============ 公开 API (event_trigger 同款接口, lib.rs 无缝切换) ============
 
 pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, String> {
-    crate::runtime_log::info(&format!("[core] try_start pids={:?}", pids));
+    // v5.9.16 (9/20 老板机 UI 冻死事故): 入口日志必须是 release 可见的 warn (info 被优化,
+    //   卡死时现场一片空白, 事后无从定位卡在哪一步)
+    crate::runtime_log::warn(&format!("[core] try_start pids={:?}", pids));
     if pids.is_empty() {
         // v5.8.17 (老板 9/14 令): 这里原来直接把 "pids empty" 甩到界面 (首页事件流
         //   "启动失败: pids empty") —— 内部术语, 客户看不懂也不知道该怎么办。
@@ -135,7 +137,32 @@ pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, Str
         return Err("没找到微信窗口，请先打开并登录微信".to_string());
     }
 
-    let mut guard = STATE.lock().unwrap();
+    // v5.9.16 (9/20 冻死事故): STATE 若被上一轮异常滞留, 死等锁会把调用线程 (曾为主线程)
+    //   永久挂住且不留任何日志 —— 最多等 5s, 拿不到就回人话错误。
+    let mut guard = {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match STATE.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        crate::runtime_log::err(
+                            "[core] try_start: STATE 锁 5s 未拿到 (疑似上一轮卡死滞留), 放弃本轮",
+                        );
+                        return Err(
+                            "监控状态被上一轮占用，请点「停止运行」后重新「开始运行」；若仍不行请重启软件。"
+                                .to_string(),
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    crate::runtime_log::err("[core] try_start: STATE 锁中毒");
+                    return Err("监控状态异常，请重启软件后再试。".to_string());
+                }
+            }
+        }
+    };
     if guard.is_some() {
         crate::runtime_log::warn("[core] try_start 拒绝: 已在运行");
         return Err("智能监控已经在运行中，无需重复启动".to_string());

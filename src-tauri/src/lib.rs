@@ -260,8 +260,10 @@ fn login_gate() -> Result<(), String> {
     Err("请先登录软件, 登录后才能开始运行".to_string())
 }
 
+/// v5.9.16 (9/20 老板机 UI 冻死事故): 触发器启停命令一律 async —— 同步命令跑在主线程,
+///   内部任何一个锁/加载卡住, 整个界面跟着冻死 (9/20 实锤: 界面无响应约 30 分钟)。
 #[tauri::command]
-fn trigger_start(_app: tauri::AppHandle, pid: i32) -> Result<String, String> {
+async fn trigger_start(_app: tauri::AppHandle, pid: i32) -> Result<String, String> {
     login_gate()?;
     let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
     crate::main_loop::start_loop(rx);
@@ -270,7 +272,7 @@ fn trigger_start(_app: tauri::AppHandle, pid: i32) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn trigger_start_pids(_app: tauri::AppHandle, pids: Vec<i32>) -> Result<String, String> {
+async fn trigger_start_pids(_app: tauri::AppHandle, pids: Vec<i32>) -> Result<String, String> {
     login_gate()?;
     let (tx, rx) = mpsc::channel::<event_trigger::TriggerEvent>();
     crate::main_loop::start_loop(rx);
@@ -279,7 +281,7 @@ fn trigger_start_pids(_app: tauri::AppHandle, pids: Vec<i32>) -> Result<String, 
 }
 
 #[tauri::command]
-fn trigger_stop() -> Result<(), String> {
+async fn trigger_stop() -> Result<(), String> {
     event_source::try_stop()?;
     event_trigger::try_stop()
 }
@@ -512,15 +514,18 @@ fn ime_status() -> serde_json::Value {
 }
 
 /// 用户显式同意后才请求管理员 (安装期之外唯一 runas 入口; 取消 UAC 不炸, 回人话提示)
+/// v5.9.16: 改 async —— 同步命令跑在主线程, 内部 ShellExecuteExW+等提权子进程一旦卡住
+///   (9/20 实锤: 老板机提权子进程僵死 → 界面冻死 30 分钟), 整个 UI 跟着死。
 #[tauri::command]
-fn ime_enable() -> Result<&'static str, String> {
+async fn ime_enable() -> Result<&'static str, String> {
     crate::ime_register::enable_by_user_consent()
 }
 
 /// 手动触发一条语音回复 (设置页"测试一条"用): 走完整合成+发送链, 失败返回原始原因。
 /// 安全闸: 只允许发进「文件传输助手」(OCR 认会话头) —— 测试按钮绝不碰真实客户会话。
+/// v5.9.16: 改 async —— 合成+发送链可跑几十秒, 同步命令会冻结 UI (9/20 冻死事故同类)。
 #[tauri::command]
-fn voice_test_send(text: String) -> Result<serde_json::Value, String> {
+async fn voice_test_send(text: String) -> Result<serde_json::Value, String> {
     // v5.9.13 (老板 9/19 报"对面最新版还是不能语音回复"): 套餐闸补齐 ——
     //   自动回复链第一道就是 voice_feature_enabled (专业/无限版专属), 而本按钮此前直连
     //   合成链不过闸: 测试能发、自动回复却永远静默降级文字, 店主完全看不出是套餐原因。
