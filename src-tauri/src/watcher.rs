@@ -1690,6 +1690,43 @@ fn trigger_fires_total() -> i64 {
     f1 + f2
 }
 
+// ==================== v5.9.17 微信渲染挂死检测 (9/20 下午事故补救) ====================
+// 事故: 微信聊天区渲染挂死 (进程活/窗体活/Responding=True 但消息流全白), AI 零读连转
+//   十几轮 (13:2x~13:50 runtime.log 实证), 老板不知道微信坏了。
+// 判据 (保守): 消息铃已响 (必有新消息) + 聊天区 OCR 无文字 + 图片气泡也没有 → "零读"一轮;
+//   连击 ≥3 轮 → toast+前端横幅+弹窗说到脸上, 同一次异常只提醒一次; 恢复 (读到任何东西)
+//   自动清零 + 发 wechat-render-ok 撤条。
+use std::sync::atomic::{AtomicBool, AtomicU32};
+static RENDER_ZERO_STREAK: AtomicU32 = AtomicU32::new(0);
+static RENDER_NOTICE_SENT: AtomicBool = AtomicBool::new(false);
+
+/// 阈值判定 (纯函数供单测): 连击 ≥3 轮才算疑似渲染挂死
+pub(crate) fn render_stuck_suspect(streak: u32) -> bool {
+    streak >= 3
+}
+
+/// 异常提醒: 系统通知 + 前端事件 (拿 APP_HANDLE 与 reply_pipeline::notify_boss_needed 同款)
+fn notify_wechat_render_stuck() {
+    use tauri_plugin_notification::NotificationExt;
+    crate::runtime_log::err("[watcher] 聊天区连续零读 — 疑似微信渲染挂死, 已提醒用户 (同一次异常只报一次)");
+    if let Some(app) = crate::APP_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = app.notification().builder()
+            .title("微客AI · 聊天区疑似显示异常")
+            .body("微信聊天区连续几轮读不到任何内容 (画面疑似空白)。建议退出微信重新打开 (右下角托盘图标右键→退出); 若对方刚连发的确实是本程序认不出的类型, 可忽略本提醒。")
+            .show();
+        use tauri::Emitter;
+        let _ = app.emit("wechat-render-stuck", ());
+    }
+}
+
+/// 恢复通知: 前端据此自动撤横幅/弹窗
+fn emit_render_recovered() {
+    if let Some(app) = crate::APP_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        use tauri::Emitter;
+        let _ = app.emit("wechat-render-ok", ());
+    }
+}
+
 /// 单轮处理: 激活 → 切未读 (双击绿圆+row1) → 截图 → OCR → (vision 兜底) → pipeline → 发送
 /// 对标 .NET OnNewMessageInternalAsync (L380-610)
 /// v5.8.4: 不再接 pipeline 参数 — 只有步骤7 需要它, 锁在那里现场取 (见该处注释)
@@ -2584,6 +2621,15 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         && !is_timestamp_text(&b.text)
     });
 
+    // v5.9.17 (9/20 下午微信渲染挂死事故补救): 聊天区有文字 = 渲染正常 → 零读连击清零;
+    //   此前提醒过的话发 wechat-render-ok 让前端自动撤横幅, 不用用户手动关。
+    if chat_area_has_text {
+        RENDER_ZERO_STREAK.store(0, std::sync::atomic::Ordering::Relaxed);
+        if RENDER_NOTICE_SENT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            emit_render_recovered();
+        }
+    }
+
     // P11 (老板 8/30 16:14 拍板 "图片识别是否生效"): 明确标记消息类型
     //   当前用反推 "聊天区无文字=图片", 加日志显式说出识别结论
     //   限制: PaddleOCR 没法直接区分纯文字 / 表情包 / 静态图片气泡,
@@ -2702,6 +2748,22 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 "[watcher] 步骤5.5 OK: 气泡 PNG {} bytes 直传主 LLM (A11-A 看图直答, 省 vision 描述一跳)",
                 bubble.png_bytes.len()
             ));
+        }
+        // v5.9.17 (9/20 下午微信渲染挂死事故补救): 走到这里 = 聊天区无文字 (chat_area_has_text=false),
+        //   还没找到图片气泡 → 这一轮"零读"。铃响说明必有新消息, 零读连击 3 轮 = 极可能微信
+        //   聊天区渲染挂死 (9/20 13:2x~13:50 实锤: 白屏连转十几轮无人知晓)。说到脸上提醒一次;
+        //   若对方连发的是本程序认不出的类型 (视频/特殊表情) 属低概率误报, 文案已留"可忽略"余地。
+        if bubble_found {
+            RENDER_ZERO_STREAK.store(0, std::sync::atomic::Ordering::Relaxed);
+            RENDER_NOTICE_SENT.store(false, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            let n = RENDER_ZERO_STREAK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            crate::runtime_log::warn(&format!(
+                "[watcher] 渲染零读连击: 第 {n} 轮 (聊天区无文字无气泡, 消息铃已响)"
+            ));
+            if render_stuck_suspect(n) && !RENDER_NOTICE_SENT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                notify_wechat_render_stuck();
+            }
         }
         // 气泡未找到 → 整 chat area vision 兜底 (旧 A8 路径); 气泡找到已处理则跳过
         if !vision_used {
@@ -4890,6 +4952,17 @@ mod tests {
     /// v5.8.20 (老板 9/15 拍板"轮首让路闸直接取消, 信息来了 100% 必须马上反应, 可以抢鼠标"):
     ///   防回退用例 —— 源码级钉死"激活路径上不许再有任何人工活动判据"。
     ///   背景: v5.38.5 的 hold_for_human_activity 在阶段1 就把整轮按住 (最长 180s 后放弃本轮),
+    /// v5.9.17: 渲染挂死检测阈值 (9/20 下午事故: 白屏十几轮无人知晓)。
+    ///   保守侧钉死: 2 轮 (消息气泡在别屏/刚点开未渲染完的正常过渡) 不报, 3 轮起报。
+    #[test]
+    fn render_stuck_suspect_threshold() {
+        assert!(!render_stuck_suspect(0));
+        assert!(!render_stuck_suspect(1));
+        assert!(!render_stuck_suspect(2));
+        assert!(render_stuck_suspect(3));
+        assert!(render_stuck_suspect(10));
+    }
+
     ///   导致"点任务栏/双击绿圆"这些可见动作一次都没发生 = 老板 9/15 三报的"来信息没反应"。
     ///   这个用例的价值: 谁哪天"顺手"把人工避让加回轮首, 测试立刻红 (比真机复现快 20 分钟)。
     #[test]

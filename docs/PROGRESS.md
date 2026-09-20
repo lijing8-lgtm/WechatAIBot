@@ -1648,3 +1648,5 @@ pnputil 拆回 exit=0 / 残留 [] / endpoint_after=true / 8 测全过 (含 2 条
 修复必须随下一版出包。安全网: 失败有明确报错 + 设置页"自己去装"官网兜底。
 坑: vbcable-selftest.ps1 曾漏 WEIKEAI_TEST_MANIFEST=1 → 测试 exe 0xc0000139 启动即死。
 - **9/19 10:27 云端备份 P0 销账 (老板令「执行」)**: mysql_backup_weikeai.sh 改 `--defaults-file=/root/.my.cnf.weikeai` 独占凭据 (extra-file 优先级坑实锤); 实跑 OK 3576B/8表/正常结尾; 原脚本留档 /root/mysql_backup_weikeai.sh.bak_20260919; 今晚 cron 自愈。
+
+- **9/20 15:1x v5.9.16 发布闭环 (老板令「出包」→「吱」销账)**: 随版=防冻死三轮 (b05179f 五命令async+STATE锁5s超时 / 63fa76c 全仓扫查12条阻塞命令async / 9c2983f 登录页托盘双状态提示+防双击)。exe SHA 9243991c…66cc2; zip SHA c43e1aea…0e113 本地==公网 curl 复验; make-zip/verify-zip 三重 PASS; 装机 6s 版本翻新+SHA终验; VB-CABLE 4件 SHA 对; 注册表 InstallLocation 前置闸首用通过; 数据存活 (人设5/5 KB=97 suggest=3 备份OK 登录态未动); 值守 15:16:40 try_start 实证 (新 warn 日志 release 首见)。ECS 旧包 13/14/15 全删, 公网只剩 5.9.16。★新教训: 版本号第三处=installer.nsi APP_VERSION, NSIS 产物文件名自带版本=出包后必看自检点 (首次打出 5.9.15 名当场重打)。细节 HANDOFF §1.9i/j/k。

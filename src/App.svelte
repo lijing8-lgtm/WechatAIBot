@@ -61,6 +61,10 @@
   let trayReason = $state("tray");
   let trayDialog = $state(false);      // 强提醒弹窗
   let trayDialogShown = false;         // 本次托盘态只弹一次 (不反复打断)
+  // v5.9.17 (9/20 微信渲染挂死事故: 聊天区白屏十几轮, AI 零读傻转无人知晓):
+  //   后端"零读连击≥3轮"推 wechat-render-stuck, 聊天区重新读到东西推 wechat-render-ok 自动撤。
+  let wechatRenderStuck = $state(false);
+  let renderDialog = $state(false);
 
   // ── v5.3 暗色模式 ──
   let theme = $state(localStorage.getItem("theme") || "system"); // light/dark/system
@@ -163,6 +167,12 @@
       text: trayReason === "login"
         ? "微信还没登录 — 请在微信窗口点「进入微信」(或手机扫码) 完成登录, 之后会自动继续回复"
         : "微信被收进托盘了 — AI 找不到微信窗口。请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复",
+      btns: [],
+    });
+    // v5.9.17: 聊天区持续零读 (微信渲染挂死级, 9/20 白屏事故) — 恢复读到内容后自动消失
+    if (running && wechatRenderStuck) list.push({
+      level: "red",
+      text: "微信聊天区疑似空白 (AI 连续几轮读不到内容) — 建议右下角托盘微信图标右键退出再打开, 恢复后本条自动消失",
       btns: [],
     });
     if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btns: [] });
@@ -1281,6 +1291,21 @@
             : "找不到微信窗口: 微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复" },
         ...flow
       ].slice(0, 14);
+    });
+    // v5.9.17: 聊天区持续零读 = 微信渲染疑似挂死 (9/20 下午白屏十几轮实锤, 当时老板毫不知情)
+    await listenTracked("wechat-render-stuck", () => {
+      wechatRenderStuck = true;
+      renderDialog = true;
+      flow = [
+        { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+          kind: "error", stage: "need_boss",
+          text: "微信聊天区连续几轮读不到内容 (疑似显示卡住): 建议退出微信重新打开, 恢复后本提醒自动消失" },
+        ...flow
+      ].slice(0, 14);
+    });
+    await listenTracked("wechat-render-ok", () => {
+      wechatRenderStuck = false;
+      renderDialog = false;
     });
     await listenTracked("bot-status", (e) => {
       const ev = e.payload;
@@ -4596,6 +4621,25 @@
         </div>
         <div class="close-actions">
           <button class="btn btn-primary close-btn" onclick={() => trayDialog = false}>知道了</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- v5.9.17 (9/20 下午微信渲染挂死事故): 聊天区持续零读 → 同款强提醒弹窗。
+       9/20 实锤: 微信白屏十几轮, 消息铃一直响 AI 一直读空, 老板完全不知道微信坏了。
+       恢复读到内容后后端推 wechat-render-ok, 弹窗与红条自动撤。 -->
+  {#if renderDialog}
+    <div class="close-overlay" onclick={() => renderDialog = false}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()}>
+        <div class="close-title">微信聊天区疑似显示异常</div>
+        <div class="close-text" style="text-align:left;">
+          有新消息提示, 但 AI 连续几轮在聊天区**读不到任何内容**（画面疑似空白）。<br /><br />
+          这通常是<b>微信自身显示卡住了</b> — 建议退出微信重新打开（任务栏右下角微信图标右键 → 退出微信）。<br /><br />
+          微信恢复后会自动继续回复并撤下本提醒，<b>不用重启本软件</b>。
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-primary close-btn" onclick={() => renderDialog = false}>知道了</button>
         </div>
       </div>
     </div>
