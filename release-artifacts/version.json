@@ -1,7 +1,7 @@
 {
-    "version": "5.9.16",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.16-setup.zip",
-    "sha256": "c43e1aea2827cbcd63ec0115de2ef979deab752a7fd294189e342003bb30e113",
-    "changelog": "v5.9.16 更新：长时间连续运行的稳定性大幅升级 — 界面不再卡住，开始与停止消息识别更顺滑；微信未登录或窗口被隐藏时，提示更清楚，一眼就知道该做什么。上一版 v5.9.15: 看图能力大幅升级。",
+    "version": "5.9.17",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.17-setup.zip",
+    "sha256": "db9c06f5eb6f329c4b746cee5a9fb334815a7136e54f1c41508c6c4f801c168f",
+    "changelog": "v5.9.17 更新：AI 现在能第一时间发现微信自身画面出了状况 — 微信聊天界面卡住读不到消息时会立刻提醒您重启微信恢复，不会再出现漏了消息却毫不知情的情况；软件各项操作的响应也更顺滑。上一版 v5.9.16: 长时间连续运行大幅加固。",
     "mandatory": true
 }
