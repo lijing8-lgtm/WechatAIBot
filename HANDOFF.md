@@ -423,7 +423,7 @@ kb_auto/kb_pending/stats/rules, 无 `.bak_upgrade` 残留 = 还原链干净); �
 
 **发布链**: vite mtime 闸 + cargo 18m52s; zip SHA `d5071725041fbf44f91bff2684bde84b476d8a03606bf2d53a4fcdffef71b6cf` (EFS+逐字节回读验); 云端对账一致, 5.9.4 老包已删; 官网+固定入口两处+生产位 5.9.5 (19:49 实例) 全就位。
 
-**③ 待老板拍板 (未开工)**: 天气查询功能 (复用高德免费 API, 与小贝同学同源)。已核实: 老板 key 是 Web 服务类型, `/v3/weather/weatherInfo` 等实测可用 (`D:\BossSecretary\src\tools\amap.py`, key 在 `D:\BossSecretary\config\.env`); 建议**放云端** (key 不外泄+可限流) 且**专业版/无限版专属** (与语音/快递同档)。**等老板答两问**: (a) 该 key 可否给微客AI 商用; (b) 客户没写城市时的默认策略 (建议设置页加"本店城市", 别猜 IP — `/v3/ip` 在小贝实测因代理返空)。
+**③ 待老板拍板 (未开工)**: 天气查询功能 (复用高德免费 API, 与小贝同学同源)。已核实: 老板 key 是 Web 服务类型, `/v3/weather/weatherInfo` 等实测可用 (`D:\BossSecretary\src\tools\amap.py`, key 在 `D:\BossSecretary\config\.env`); 建议**放云端** (key 不外泄+可限流) 且**专业版/无限版专属** (与语音/快递同档)。~~**等老板答两问**: (a) 该 key 可否给微客AI 商用; (b) 客户没写城市时的默认策略~~ → **✅ 9/20 15:5x 老板已拍板**: (a) key 可以商用（是老板的 key）; (b) 默认城市为空——提醒用户填写即可。**功能可开工**（云端+专业版专属, 非上市阻塞项）。
 
 ## 1.5 v5.9.4 流式打字 (老板 9/17 晚拍板: "执行, 不怕慢, 要的就是模拟真人, 速度尽量极速减少停顿")
 

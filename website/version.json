@@ -1,7 +1,7 @@
 {
-    "version": "5.9.12",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.12-setup.zip",
-    "sha256": "5d53e22ca6411b1e518936990e98cb5444f1784b9c75c1d0219d1e2d9c11e147",
-    "changelog": "v5.9.12 更新：语音声卡一键安装更稳了 — 之前部分电脑点「一键安装语音声卡」会提示失败，现在各种电脑都能一次装好，装完当场就能用语音回复客户；使用帮助里补上了语音回复的完整说明，遇到问题照着帮助一步步点就行。",
+    "version": "5.9.16",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.16-setup.zip",
+    "sha256": "c43e1aea2827cbcd63ec0115de2ef979deab752a7fd294189e342003bb30e113",
+    "changelog": "v5.9.16 更新：长时间连续运行的稳定性大幅升级 — 界面不再卡住，开始与停止消息识别更顺滑；微信未登录或窗口被隐藏时，提示更清楚，一眼就知道该做什么。上一版 v5.9.15: 看图能力大幅升级。",
     "mandatory": true
 }
