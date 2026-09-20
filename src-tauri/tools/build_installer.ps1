@@ -218,18 +218,20 @@ if (Test-Path $StagePacksDir) {
 }
 $StagePersona = Join-Path $StagingDir 'data\persona.json'
 if (Test-Path $StagePersona) {
-  $pj = Get-Content $StagePersona -Raw | ConvertFrom-Json
-  $builtinCount = @($pj.presets | Where-Object { $_.is_builtin }).Count
-  $pj.presets = @($pj.presets | Where-Object { -not $_.is_builtin })
-  $json = $pj | ConvertTo-Json -Depth 12
-  # UTF8 无 BOM (serde_json 不认 BOM)
-  [System.IO.File]::WriteAllText($StagePersona, $json, (New-Object System.Text.UTF8Encoding($false)))
-  Write-Host ('[stage/brain] persona.json 剥离内置预设 ' + $builtinCount + ' 个 (云端语料负责下发)')
+  # 用 Node 做精确 JSON 剥离 (PS5.1 ConvertTo-Json 会把空数组写成 null, 害 serde 解析)
+  & "D:\nodejs\node.exe" (Join-Path $ToolsDir 'strip-persona.cjs') $StagePersona
+  if ($LASTEXITCODE -ne 0) { throw 'persona.json 剥离内置预设失败 — 拒绝打包.' }
 }
 # 硬闸: staging 语料残留 = 拒绝打包 (仓库 data/ 是语料打包源, 混进 staging 就是事故)
 if (Test-Path $StagePacksDir) { throw '大脑上云闸: staging data\packs 仍存在 — 拒绝打包.' }
 $leftover = @(Get-ChildItem (Join-Path $StagingDir 'data') -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'packs' })
 if ($leftover.Count -gt 0) { throw ('大脑上云闸: staging 残留语料目录: ' + $leftover[0].FullName) }
+# 孤儿话术文件同样不随包 (代码已不加载, 但内容可读 — kb_unified=63条合并话术/few_shot=54条示例/kb_seed)
+$OrphanScripts = @('data\kb_unified.json', 'data\kb_seed.json', 'data\few_shot_business.json', 'data\few_shot_goutoujunshi.json')
+foreach ($rel in $OrphanScripts) {
+  $f = Join-Path $StagingDir $rel
+  if (Test-Path $f) { Remove-Item $f -Force; Write-Host ('[stage/brain] 剔除孤儿话术 ' + $rel) }
+}
 if (Test-Path $StagePersona) {
   $chk = Get-Content $StagePersona -Raw | ConvertFrom-Json
   $builtinLeft = @($chk.presets | Where-Object { $_.is_builtin })
