@@ -1,7 +1,7 @@
 {
-    "version": "5.9.15",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.15-setup.zip",
-    "sha256": "591785fd48c8e24670aef3f6c1079badfcca32a391db82735b81d4d5d13e417f",
-    "changelog": "v5.9.15 更新：看图能力大幅升级 — 客户发来的图片和截图，现在能真正看懂内容再回复，不再答非所问；发送图片和文件更懂分寸，只在客户真正需要时才发送，绝不打扰。上一版 v5.9.14: 语音更自然、发送更可靠。",
+    "version": "5.9.16",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.16-setup.zip",
+    "sha256": "c43e1aea2827cbcd63ec0115de2ef979deab752a7fd294189e342003bb30e113",
+    "changelog": "v5.9.16 更新：长时间连续运行的稳定性大幅升级 — 界面不再卡住，开始与停止消息识别更顺滑；微信未登录或窗口被隐藏时，提示更清楚，一眼就知道该做什么。上一版 v5.9.15: 看图能力大幅升级。",
     "mandatory": true
 }
