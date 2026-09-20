@@ -56,6 +56,9 @@
   // v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口 → 改强提醒): 微信被收进托盘时置位,
   //   用户把微信点开后由 wechatOk 轮询自动复位 (wechatOk 为真 = 窗口已可见)。
   let wechatTrayNeeded = $state(false);
+  // v5.9.16 (9/20 微信卡登录窗一整天被误喊"点开微信窗口"): "找不到窗口"分两种状态 —
+  //   "tray"=真收进托盘 | "login"=微信停在登录页 (登录窗不占任务栏)。后端事件带 payload 区分。
+  let trayReason = $state("tray");
   let trayDialog = $state(false);      // 强提醒弹窗
   let trayDialogShown = false;         // 本次托盘态只弹一次 (不反复打断)
 
@@ -157,7 +160,9 @@
     //   文案必须给可执行动作 (点开微信窗口), 且说清"别点 × 收进托盘"防复发。
     if (running && wechatTrayNeeded) list.push({
       level: "red",
-      text: "微信被收进托盘了 — AI 找不到微信窗口。请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复",
+      text: trayReason === "login"
+        ? "微信还没登录 — 请在微信窗口点「进入微信」(或手机扫码) 完成登录, 之后会自动继续回复"
+        : "微信被收进托盘了 — AI 找不到微信窗口。请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复",
       btns: [],
     });
     if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btns: [] });
@@ -1257,10 +1262,12 @@
         ...flow
       ].slice(0, 14);
     });
-    await listenTracked("wechat-tray-needed", () => {
+    await listenTracked("wechat-tray-needed", (e) => {
       // v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口, 改为强提醒):
       //   微信被收进托盘时后端不再动窗口, 只推这个事件 → 界面必须"说到脸上":
       //   ① 进待办红条 (最显眼, 可操作指引) ② 弹窗一次 ③ 消息记录留痕。
+      // v5.9.16: payload "login"|"tray" 区分登录页/托盘两种状态, 文案各说各话。
+      trayReason = (e && e.payload === "login") ? "login" : "tray";
       wechatTrayNeeded = true;
       if (!trayDialogShown) {
         trayDialogShown = true;
@@ -1269,7 +1276,9 @@
       flow = [
         { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
           kind: "error", stage: "need_boss",
-          text: "找不到微信窗口: 微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复" },
+          text: trayReason === "login"
+            ? "微信还没登录: 请在微信窗口点「进入微信」(或手机扫码) 登录, 之后会自动继续回复"
+            : "找不到微信窗口: 微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复" },
         ...flow
       ].slice(0, 14);
     });
@@ -1388,7 +1397,10 @@
   let reportNote = $state("");
   let reportDir = $state("");
 
+  let reportBusy = $state(false); // v5.9.16: report_pack 已 async 化(不再占主线程串行), 双击会并发收集 → 前端加锁
   async function collectReport() {
+    if (reportBusy) return;
+    reportBusy = true;
     reportNote = "正在收集...";
     try {
       const r = await invoke("report_pack");
@@ -1397,6 +1409,8 @@
       try { await invoke("open_report_dir", { dir: r.dir }); } catch (e) { console.log("[report] 打开目录失败:", e); }
     } catch (e) {
       reportNote = "收集失败: " + e;
+    } finally {
+      reportBusy = false;
     }
   }
 
@@ -4508,7 +4522,7 @@
           <span class="hint">遇到异常? 收集日志包发给我们, 方便定位问题</span>
         </div>
         <div class="row">
-          <button class="btn btn-primary" onclick={collectReport}>收集日志</button>
+          <button class="btn btn-primary" disabled={reportBusy} onclick={collectReport}>{reportBusy ? "收集中…" : "收集日志"}</button>
           <button class="btn btn-secondary" onclick={openMail}>写邮件反馈</button>
         </div>
         {#if reportNote}<p class="hint" style="margin: 8px 0 0;">{reportNote}{#if reportDir} — 已尝试打开文件夹, 请把里面的文件作为附件发到 22109906@qq.com{/if}</p>{/if}
@@ -4568,11 +4582,17 @@
   {#if trayDialog}
     <div class="close-overlay" onclick={() => trayDialog = false}>
       <div class="close-dialog" onclick={(e) => e.stopPropagation()}>
-        <div class="close-title">找不到微信窗口，暂时无法自动回复</div>
+        <div class="close-title">{trayReason === "login" ? "微信还没登录，暂时无法自动回复" : "找不到微信窗口，暂时无法自动回复"}</div>
         <div class="close-text" style="text-align:left;">
+          {#if trayReason === "login"}
+          微信停在<b>登录页</b>（登录页不占任务栏图标，AI 找不到可操作的窗口）。<br /><br />
+          请在微信窗口里点<b>「进入微信」</b>（或用手机扫码登录）。<br /><br />
+          登录完成后会自动继续回复，<b>不用重启软件</b>。
+          {:else}
           微信被收进托盘了（任务栏上看不到微信图标）。<br /><br />
           请<b>点开微信窗口</b>，让它显示在桌面上（<b>不要点窗口右上角的 ×</b>，那个会把微信收进托盘）。<br /><br />
           微信窗口恢复后会自动继续回复，<b>不用重启软件</b>。
+          {/if}
         </div>
         <div class="close-actions">
           <button class="btn btn-primary close-btn" onclick={() => trayDialog = false}>知道了</button>

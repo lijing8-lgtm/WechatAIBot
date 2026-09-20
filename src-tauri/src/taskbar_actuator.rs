@@ -797,10 +797,21 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
             //        对风控是没必要的额外特征 —— 收益 (省用户一次点击) 远小于风险。
             //   改为: **不碰微信窗口**, 只把"你该动手了"用最强方式说到用户脸上
             //   (界面红色主横幅 + 电脑通知双通道), 用户自己把微信还原/点开即可。
-            let msg = "微信被收进托盘了, AI 找不到微信窗口: 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复"
-                .to_string();
-            runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
-            notify_wechat_tray_needed();
+            // v5.9.16 (9/20 下午微信卡死事件): "任务栏找不到图标"有两种截然不同的状态 —
+            //   ① 真被收进托盘; ② **微信停在登录页** (登录窗不占任务栏图标)。9/20 实锤:
+            //   微信卡在登录窗一整天 (296x388), 提示却喊"点开微信窗口(别点×)", 老板对着
+            //   屏幕找不到该点哪 —— 先分辨状态再喊话。
+            let on_login = matches!(
+                crate::watcher::wechat_login_state(),
+                crate::watcher::WechatLoginState::ScanQr
+            );
+            let msg = if on_login {
+                "微信似乎还没登录（登录窗不占任务栏图标，AI 也点不动它）: 请在微信登录窗点「进入微信」完成登录，之后会自动继续回复".to_string()
+            } else {
+                "微信被收进托盘了, AI 找不到微信窗口: 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复".to_string()
+            };
+            runtime_log::warn(&format!("[taskbar] 门卫: 登录窗判定={on_login} → {msg}"));
+            notify_wechat_tray_needed(on_login);
             return Err(msg);
         }
     }
@@ -813,7 +824,7 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 ///     ② 前端事件 wechat-tray-needed —— 界面弹红色主横幅 (最显眼的位置)。
 ///   只推一次 (同一次托盘态不重复轰炸), 用户把微信点开后自然恢复。
 ///   拿 AppHandle 的方式与 reply_pipeline::notify_boss_needed 完全一致 (APP_HANDLE 全局)。
-fn notify_wechat_tray_needed() {
+fn notify_wechat_tray_needed(login_screen: bool) {
     if TRAY_NOTICE_SENT.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return; // 本次托盘态已提醒过, 不重复轰炸 (用户点开微信后由 clear 复位)
     }
@@ -823,16 +834,23 @@ fn notify_wechat_tray_needed() {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
     {
+        let (title, body) = if login_screen {
+            ("微客AI · 微信未登录", "微信停在登录页 (登录窗不占任务栏图标): 请在微信窗口点「进入微信」(或扫码登录), 之后会自动继续回复")
+        } else {
+            ("微客AI · 找不到微信窗口", "微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复")
+        };
         let _ = app
             .notification()
             .builder()
-            .title("微客AI · 找不到微信窗口")
-            .body("微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复")
+            .title(title)
+            .body(body)
             .show();
         use tauri::Emitter;
-        let _ = app.emit("wechat-tray-needed", ());
+        // v5.9.16: payload 带原因 ("login" | "tray"), 前端按状态切换横幅/弹窗文案。
+        let _ = app.emit("wechat-tray-needed", if login_screen { "login" } else { "tray" });
     }
 }
+
 
 /// 托盘提醒去重位 (v5.9.10): 同一次托盘态只提醒一次; 微信恢复可见时复位。
 static TRAY_NOTICE_SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

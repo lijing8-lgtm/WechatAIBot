@@ -160,13 +160,15 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
             return Err("微信未运行".to_string());
         }
         crate::watcher::WechatLoginState::ScanQr => {
-            crate::runtime_log::warn("[loop] 微信停在扫码窗 (未登录), 中止 process_once");
+            crate::runtime_log::warn("[loop] 微信停在登录窗 (未登录), 中止 process_once");
+            // v5.9.16 (9/20 微信卡登录窗一整天): 新版微信记住账号后点「进入微信」即可,
+            //   未必要扫码 —— 文案两种路径都给出, 别再让老板满屏幕找二维码。
             STATUS.publish(
                 BotStage::Skipped,
                 "",
-                "微信还没登录: 用手机扫码登录后就会自动开始回复",
+                "微信还没登录: 在微信窗口点「进入微信」(或手机扫码) 登录后就会自动开始回复",
             );
-            return Err("微信未登录(扫码窗)".to_string());
+            return Err("微信未登录(登录窗)".to_string());
         }
         crate::watcher::WechatLoginState::LoggedIn(_) => {}
     }
