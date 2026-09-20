@@ -794,6 +794,203 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
   }
 });
 
+
+// ========================================================================
+// 语音复刻代理 (v5.9.0 老板 9/16 拍板) — POST /api/tts/enroll | /api/tts/synthesize
+//   场景: 店主录一段自己的声音 → 复刻成专属音色 → AI 回复用该音色发微信语音消息。
+//   纪律: DASHSCOPE key 只在本服务 (复用 keyPool), 客户端零 key;
+//         音频 base64 直进直出, 不落 ECS 磁盘; 复刻登记低频高价值, 按账号日限流
+//         (百炼每账号 1000 个音色上限, 且 TTS 3 RPS, 防刷是必须的)。
+// ========================================================================
+const TTS_DASH_ROOT = UPSTREAM_BASE.replace("/compatible-mode/v1", "");
+const TTS_MODEL_DEFAULT = process.env.TTS_MODEL_DEFAULT || "qwen-audio-3.0-tts-plus"; // v5.9.1 老板 9/17 拍板: 预设音色切最新 Plus
+const TTS_MODEL_FLASH = "qwen-audio-3.0-tts-flash"; // 9/17 前登记的复刻音色都在 flash, 按前缀路由回去 (音色跨模型不可用)
+const TTS_TEXT_MAX = parseInt(process.env.TTS_TEXT_MAX || "300", 10); // ~30s 语音上限 (5字/秒)
+const ENROLL_PER_USER_PER_DAY = parseInt(process.env.ENROLL_PER_USER_PER_DAY || "6", 10);
+const SYNTH_PER_USER_PER_DAY = parseInt(process.env.SYNTH_PER_USER_PER_DAY || "600", 10);
+// 预设音色白名单 (客户端下拉用); 复刻音色一律以模型名开头, 走前缀规则放行
+const TTS_PRESET_VOICES = (process.env.TTS_PRESET_VOICES || "longanlingxin,longanlufeng").split(","); // plus 系统音色: 灵心(女)/鲁风(男)
+const TTS_PRESET_LEGACY = { Cherry: "longanlingxin", Nofish: "longanlingxin", Jennifer: "longanlingxin", Ethan: "longanlufeng" }; // 5.9.0 旧客户端兼容
+const _ttsDaily = new Map(); // uid -> { day, enroll, synth }  (进程内计数, 重启归零可接受)
+function ttsDailyBump(uid, field, cap) {
+  const day = new Date().toISOString().slice(0, 10);
+  let b = _ttsDaily.get(uid);
+  if (!b || b.day !== day) { b = { day, enroll: 0, synth: 0 }; _ttsDaily.set(uid, b); }
+  if (b[field] >= cap) return false;
+  b[field] += 1;
+  return true;
+}
+async function ttsLicenseGate(req, res) {
+  const uid = req.user.user_id;
+  const tok = req.headers.authorization.replace(/^Bearer\s+/i, "");
+  const pa = await getUserPlanActive(uid, tok);
+  if (licenseGate.shouldHardBlock(pa)) {
+    const r = licenseGate.hardBlockReason(pa);
+    res.status(402).json({ success: false, error: "license_expired", license_expired: true, reason: r.reason, message: r.message });
+    return false;
+  }
+  return true;
+}
+async function ttsDashPost(path, body) {
+  if (keyPool.keys.length === 0) throw new Error("DASHSCOPE_KEYS empty");
+  let lastErr = null;
+  for (let i = 0; i < Math.min(3, keyPool.keys.length); i++) {
+    const k = keyPool.pickNext();
+    if (!k) break;
+    try {
+      const r = await axios.post(TTS_DASH_ROOT + path, body, {
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + k.key },
+        timeout: 60000,
+        validateStatus: () => true,
+      });
+      if (r.status >= 200 && r.status < 300) { keyPool.markSuccess(k.id); return r.data; }
+      lastErr = "status=" + r.status + " body=" + JSON.stringify(r.data).slice(0, 200);
+      keyPool.markFailed(k.id, r.status);
+      if (r.status === 401 || r.status === 403) break; // 该 key 永久失效, 换池内重试无意义
+    } catch (e) {
+      lastErr = e.message;
+      keyPool.markFailed(k.id, 0);
+    }
+  }
+  throw new Error("tts_upstream_failed: " + lastErr);
+}
+
+// 登记复刻音色: { audio: "<base64 WAV>", target_model? } -> { voice_id }
+app.post("/api/tts/enroll", authMiddleware, rateLimit, async (req, res) => {
+  try {
+    if (!(await ttsLicenseGate(req, res))) return;
+    const uid = req.user.user_id;
+    if (!ttsDailyBump(uid, "enroll", ENROLL_PER_USER_PER_DAY)) {
+      return res.status(429).json({ success: false, error: "enroll_daily_limit", message: "今日复刻次数已用完, 请明天再试" });
+    }
+    const audio = (req.body || {}).audio;
+    if (typeof audio !== "string" || audio.length < 1000) {
+      return res.status(400).json({ success: false, error: "audio 必填 (base64 WAV, 建议 10-30 秒)" });
+    }
+    if (audio.length > 4500000) { // ~3.3MB 原始音频, 撞 4mb JSON 上限前的合理护栏
+      return res.status(413).json({ success: false, error: "audio 太大 (请控制在 60 秒内)" });
+    }
+    const target = (req.body || {}).target_model || TTS_MODEL_DEFAULT;
+    if (!/^[a-z0-9.\-]+$/i.test(target)) return res.status(400).json({ success: false, error: "target_model 非法" });
+    const prefix = "wk" + String(uid).replace(/[^0-9]/g, "").slice(-6); // 百炼要求 prefix, 账号尾号可溯源
+    const data = await ttsDashPost("/api/v1/services/audio/tts/customization", {
+      model: "voice-enrollment",
+      input: { action: "create_voice", target_model: target, prefix, url: "data:audio/wav;base64," + audio },
+    });
+    const voiceId = data && data.output && data.output.voice_id;
+    if (!voiceId) {
+      return res.status(502).json({ success: false, error: "no_voice_id", upstream: JSON.stringify(data).slice(0, 200) });
+    }
+    console.log("[TTS] enroll uid=" + uid + " voice=" + voiceId + " in_bytes=" + audio.length);
+    res.json({ success: true, voice_id: voiceId, target_model: target });
+  } catch (e) {
+    console.error("[TTS] enroll ERROR:", e.message);
+    res.status(503).json({ success: false, error: e.message });
+  }
+});
+
+// 合成语音: { text, voice } -> { audio_url } (URL 客户端直接下载, 服务端不中转音频字节)
+app.post("/api/tts/synthesize", authMiddleware, rateLimit, async (req, res) => {
+  try {
+    if (!(await ttsLicenseGate(req, res))) return;
+    const uid = req.user.user_id;
+    if (!ttsDailyBump(uid, "synth", SYNTH_PER_USER_PER_DAY)) {
+      return res.status(429).json({ success: false, error: "synth_daily_limit", message: "今日语音合成次数已用完" });
+    }
+    const text = (req.body || {}).text;
+    const voice = (req.body || {}).voice;
+    if (typeof text !== "string" || !text.trim()) return res.status(400).json({ success: false, error: "text 必填" });
+    if (text.length > TTS_TEXT_MAX) return res.status(400).json({ success: false, error: "text 最多 " + TTS_TEXT_MAX + " 字 (单条语音 ≤30 秒)" });
+    if (typeof voice !== "string" || !voice.trim()) return res.status(400).json({ success: false, error: "voice 必填" });
+    // v5.9.1: 旧预设名映射到 plus 系统音色; flash 复刻按前缀路由回 flash, 其余走 plus
+    let voiceName = voice;
+    if (!TTS_PRESET_VOICES.includes(voiceName) && TTS_PRESET_LEGACY[voiceName]) voiceName = TTS_PRESET_LEGACY[voiceName];
+    const preset = TTS_PRESET_VOICES.includes(voiceName);
+    const clonedPlus = voiceName.indexOf(TTS_MODEL_DEFAULT + "-") === 0; // 复刻音色形态: <model>-<prefix>-<id>
+    const clonedFlash = !preset && !clonedPlus && voiceName.indexOf(TTS_MODEL_FLASH + "-") === 0;
+    if (!preset && !clonedPlus && !clonedFlash) return res.status(400).json({ success: false, error: "voice 不在可用范围" });
+    const useModel = clonedFlash ? TTS_MODEL_FLASH : TTS_MODEL_DEFAULT;
+    const data = await ttsDashPost("/api/v1/services/audio/tts/SpeechSynthesizer", {
+      model: useModel, input: { text, voice: voiceName }, parameters: { format: "wav", sample_rate: 24000 },
+    });
+    const url = data && data.output && data.output.audio && data.output.audio.url;
+    if (!url) {
+      return res.status(502).json({ success: false, error: "no_audio_url", upstream: JSON.stringify(data).slice(0, 200) });
+    }
+    res.json({ success: true, audio_url: url, voice: voiceName, model: useModel });
+  } catch (e) {
+    console.error("[TTS] synth ERROR:", e.message);
+    res.status(503).json({ success: false, error: e.message });
+  }
+});
+
+// 可用音色列表 (客户端下拉): 预设 + 本账号已登记的复刻音色由客户端本地记录, 不在此返回
+
+// ========================================================================
+// 扫码手机录制中转 (v5.9.0 老板 9/16 三路设计之"备选") — PC 创建会话 → 手机录 → PC 取回
+//   流程: PC 带 token POST /create 得 sid → 手机打开 /microai/voice-rec/?sid=..
+//         (静态 HTTPS 页, 页内 MediaRecorder 录音并转 16k WAV) → 匿名 POST /upload?sid=..
+//         → PC 轮询 GET /status?sid=.. 取走 base64 WAV (取走即删, 一票一用)。
+//   安全: create 需登录; sid 32hex 随机; 内存 Map 15 分钟 TTL; 上传 ≤5MB; 匿名仅凭 sid。
+// ========================================================================
+const VOICE_RELAY_TTL_MS = 15 * 60 * 1000;
+const VOICE_RELAY_MAX_B64 = 5 * 1024 * 1024; // ~3.6MB 原始 (60s@16k 绰绰有余)
+const _voiceRelay = new Map(); // sid -> { owner, audio, mime, created, taken }
+function voiceRelaySweep() {
+  const now = Date.now();
+  for (const [k, v] of _voiceRelay) if (now - v.created > VOICE_RELAY_TTL_MS) _voiceRelay.delete(k);
+}
+app.post("/api/voice-relay/create", authMiddleware, rateLimit, async (req, res) => {
+  try {
+    voiceRelaySweep();
+    if (_voiceRelay.size > 2000) { _voiceRelay.clear(); } // 兜底防内存膨胀 (正常远达不到)
+    const sid = require("crypto").randomBytes(16).toString("hex");
+    _voiceRelay.set(sid, { owner: req.user.user_id, audio: null, mime: "", created: Date.now(), taken: false });
+    res.json({ success: true, sid, expires_in: 900 });
+  } catch (e) {
+    console.error("[VOICE-RELAY] create ERROR:", e.message);
+    res.status(503).json({ success: false, error: e.message });
+  }
+});
+app.post("/api/voice-relay/upload", async (req, res) => {
+  try {
+    voiceRelaySweep();
+    const sid = String((req.query && req.query.sid) || "");
+    const rec = _voiceRelay.get(sid);
+    if (!rec) return res.status(404).json({ success: false, error: "session_not_found", message: "二维码已过期，请在电脑上重新生成" });
+    if (rec.audio) return res.status(409).json({ success: false, error: "already_uploaded" });
+    const audio = (req.body || {}).audio;
+    if (typeof audio !== "string" || audio.length < 1000) return res.status(400).json({ success: false, error: "audio 必填 (base64 WAV)" });
+    if (audio.length > VOICE_RELAY_MAX_B64) return res.status(413).json({ success: false, error: "audio 太大" });
+    rec.audio = audio;
+    rec.mime = String((req.body || {}).mime || "audio/wav").slice(0, 40);
+    console.log("[VOICE-RELAY] upload sid=" + sid.slice(0, 8) + ".. bytes=" + audio.length);
+    res.json({ success: true });
+  } catch (e) {
+    console.error("[VOICE-RELAY] upload ERROR:", e.message);
+    res.status(503).json({ success: false, error: e.message });
+  }
+});
+app.get("/api/voice-relay/status", authMiddleware, async (req, res) => {
+  try {
+    voiceRelaySweep();
+    const sid = String((req.query && req.query.sid) || "");
+    const rec = _voiceRelay.get(sid);
+    if (!rec) return res.json({ success: true, ready: false, expired: true });
+    if (!rec.audio) return res.json({ success: true, ready: false, expired: false });
+    const audio = rec.audio;
+    _voiceRelay.delete(sid); // 取走即删 (一票一用)
+    res.json({ success: true, ready: true, audio, mime: rec.mime });
+  } catch (e) {
+    console.error("[VOICE-RELAY] status ERROR:", e.message);
+    res.status(503).json({ success: false, error: e.message });
+  }
+});
+
+app.post("/api/tts/voices", authMiddleware, async (req, res) => {
+  res.json({ success: true, presets: TTS_PRESET_VOICES, model: TTS_MODEL_DEFAULT, text_max: TTS_TEXT_MAX });
+});
+
 app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
   // ===== 1) 先校验请求体, 再扣费 =====
   //   旧码是"先 quota.consume 再校验 message" → 参数写错(400)、图片超限(400)都照样扣一条, 且不退还。
@@ -970,6 +1167,127 @@ app.use((e, req, res, next) => {
   console.error("[UNHANDLED]", e);
   res.status(500).json({ code: 500, message: "internal error" });
 });
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 天气查询 (高德 Web 服务 API) — POST /api/weather/query
+//   老板 2026-09-17 拍板: ①高德 key 放云端 (不外泄客户端) ②专业版/无限版专属
+//   ③设置页填"所在城市" ④让 AI 掌握真实世界信息 (时间+天气) 更拟人
+//
+// 设计要点 (与 /api/express/query 同构, 不另起炉灶):
+//   - key 只在这里读, 客户端拿不到; 改 key 不用出包
+//   - 纵深防御: 客户端有一道本地门禁, 这里再判一次 (防旧包/改包绕过白嫖)
+//   - 600s 内存缓存: 同一城市同一时间词 10 分钟内复用, 省高德免费额度
+//   - 返回**可直接播报的中文短句** (不走 LLM): 省延迟 + 避免 LLM 编造天气
+//   - 失败一律返 success:false + 人话 message, 客户端静默跳过 (永不因为查天气丢回复)
+// ══════════════════════════════════════════════════════════════════════════════
+const AMAP_BASE = "https://restapi.amap.com";
+const WEATHER_CACHE_TTL = 600 * 1000; // 10 分钟
+const _weatherCache = new Map();
+if (typeof globalThis.__weatherCacheClean === "undefined") {
+  globalThis.__weatherCacheClean = setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of _weatherCache) if (now - v.at > WEATHER_CACHE_TTL) _weatherCache.delete(k);
+  }, 5 * 60 * 1000);
+  if (globalThis.__weatherCacheClean.unref) globalThis.__weatherCacheClean.unref();
+}
+
+const WEEK_MAP = { 1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日" };
+const DAY_NAMES = ["今天", "明天", "后天", "大后天"];
+
+//城市名清洗: 只留中英文/数字与"市县区", 防注入也防高德 400
+function sanitizeCity(s) {
+  const t = String(s || "").trim();
+  if (!t) return "";
+  // 允许 中文/英文/数字/空格, 去掉其余符号 (高德接受 "北京"/"北京市"/"杭州")
+  const cleaned = t.replace(/[^\u4e00-\u9fa5A-Za-z0-9\s]/g, "").trim();
+  if (cleaned.length < 2 || cleaned.length > 20) return "";
+  return cleaned;
+}
+
+async function amapGet(path, params) {
+  const key = process.env.AMAP_API_KEY;
+  if (!key) return { __nokey: true };
+  const qs = new URLSearchParams({ key, ...params }).toString();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000); // 8s 硬超时, 绝不拖住回复链路
+  try {
+    const r = await fetch(`${AMAP_BASE}${path}?${qs}`, { signal: ctrl.signal });
+    if (!r.ok) return { __http: r.status };
+    const j = await r.json();
+    if (String(j.status) !== "1") return { __api: j.info || j.infocode || "unknown" };
+    return j;
+  } catch (e) {
+    return { __net: e.name === "AbortError" ? "timeout" : String(e.name || e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.post("/api/weather/query", authMiddleware, rateLimit, async (req, res) => {
+  try {
+    const cityRaw = (req.body || {}).city;
+    const offset = Number.isInteger((req.body || {}).offset) ? (req.body || {}).offset : 0;
+
+    const city = sanitizeCity(cityRaw);
+    if (!city) {
+      return res.status(400).json({ success: false, error: "city_required", message: "请先设置所在城市" });
+    }
+    if (offset < 0 || offset > 3) {
+      return res.status(400).json({ success: false, error: "offset_range", message: "offset 需在 0-3" });
+    }
+
+    // 纵深防御: 专业版门禁 (老板 9/17 拍板, 与语音/快递同档)
+    const _tk = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+    const _pa = await getUserPlanActive(req.user.user_id, _tk);
+    const _plan = String(_pa.plan || "std").toLowerCase();
+    if (!_plan.includes("unl") && !_plan.includes("pro")) {
+      console.warn(`[WEATHER] plan_gated user=${req.user.user_id} plan=${_plan} city=${city}`);
+      return res
+        .status(403)
+        .json({ success: false, error: "weather_plan_required", message: "天气查询为专业版功能" });
+    }
+
+    const ck = `${city}|${offset}`;
+    const hit = _weatherCache.get(ck);
+    if (hit && Date.now() - hit.at < WEATHER_CACHE_TTL) {
+      return res.json({ success: true, text: hit.text, city, offset, cached: true });
+    }
+
+    let text = "";
+    if (offset === 0) {
+      // 实况
+      const d = await amapGet("/v3/weather/weatherInfo", { city, extensions: "base" });
+      if (d.__nokey) return res.status(503).json({ success: false, error: "weather_not_configured", message: "天气查询未开通" });
+      if (d.__net) return res.status(504).json({ success: false, error: "weather_network", message: "天气服务连接失败" });
+      if (d.__http || d.__api) return res.status(502).json({ success: false, error: "weather_api", message: "天气服务返回异常" });
+      const lv = (d.lives || [])[0];
+      if (!lv) return res.status(404).json({ success: false, error: "city_not_found", message: `没查到${city}的天气` });
+      text = `${lv.city}现在${lv.weather}，气温${lv.temperature}度，${lv.winddirection}风${lv.windpower}级，湿度${lv.humidity}%。`;
+    } else {
+      // 预报 (1=明天 2=后天 3=大后天)
+      const d = await amapGet("/v3/weather/weatherInfo", { city, extensions: "all" });
+      if (d.__nokey) return res.status(503).json({ success: false, error: "weather_not_configured", message: "天气查询未开通" });
+      if (d.__net) return res.status(504).json({ success: false, error: "weather_network", message: "天气服务连接失败" });
+      if (d.__http || d.__api) return res.status(502).json({ success: false, error: "weather_api", message: "天气服务返回异常" });
+      const casts = ((d.forecasts || [])[0] || {}).casts || [];
+      if (casts.length <= offset) {
+        return res.status(404).json({ success: false, error: "no_forecast", message: `${city}暂不支持查那么远` });
+      }
+      const c = casts[offset];
+      const wd = WEEK_MAP[c.week] || "";
+      const dn = DAY_NAMES[offset] || c.date;
+      text = `${city}${dn}（${wd}，${c.date}）${c.dayweather}，白天${c.daytemp}度、夜间${c.nighttemp}度，${c.daywind}风${c.daypower}级。`;
+    }
+
+    _weatherCache.set(ck, { text, at: Date.now() });
+    if (_weatherCache.size > 500) _weatherCache.clear(); // 防无界增长
+    res.json({ success: true, text, city, offset, cached: false });
+  } catch (e) {
+    console.error("[WEATHER] unhandled:", e);
+    res.status(500).json({ success: false, error: "internal", message: "天气查询出错" });
+  }
+});
+
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(
