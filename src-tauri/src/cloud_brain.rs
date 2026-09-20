@@ -582,4 +582,30 @@ mod tests {
         assert_eq!(c.packs.len(), 1);
         assert_eq!(c.packs["base_common"].entries.len(), 1);
     }
+
+    #[test]
+    fn test_decide_reply_parses_live_server_payload() {
+        // 用生产服务器真实返回字节 (2026-09-21 selftest 场景6 curl 捕获) 钉死解析契约:
+        // 客户端必须原样拿到 text (含尾部素材标记行, watcher 靠它走末闸) + media_refs + usage。
+        let raw = r#"{"success":true,"text":"好嘞 这就给您发\n[SEND_FILE:data/media_send/产品报价单.txt]","media_refs":["data/media_send/产品报价单.txt"],"usage":{"completion_tokens":20,"prompt_tokens":1021,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":1021},"total_tokens":1041},"model":"qwen3.8-flash"}"#;
+        let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(v.get("success").and_then(|s| s.as_bool()), Some(true));
+        let reply: DecideReply = serde_json::from_value(v).unwrap();
+        assert!(reply.text.contains("好嘞 这就给您发"));
+        assert!(reply.text.ends_with("[SEND_FILE:data/media_send/产品报价单.txt]"), "标记必须留在 text 尾部 (watcher 发送依据): {}", reply.text);
+        assert_eq!(reply.media_refs.len(), 1);
+        assert_eq!(reply.media_refs[0], "data/media_send/产品报价单.txt");
+        let u = reply.usage.unwrap();
+        assert_eq!(u.prompt_tokens, 1021);
+        assert_eq!(u.completion_tokens, 20);
+    }
+
+    #[test]
+    fn test_decide_reply_tolerates_missing_usage() {
+        // 服务端 usage 缺失/为 null 时不得解析失败 (失败会误降级本地链)
+        let raw = serde_json::json!({"success": true, "text": "在的", "media_refs": [], "usage": null});
+        let reply: DecideReply = serde_json::from_value(raw).unwrap();
+        assert_eq!(reply.text, "在的");
+        assert!(reply.usage.is_none());
+    }
 }
