@@ -290,6 +290,7 @@ pub fn adopt(id: i64) -> Result<usize, String> {
         reply_style: "warm".to_string(),
         ai_name: "小智".to_string(),
         images: vec![],
+        context_user_text: None,
         kb_answer: None,
     };
     let keywords: Vec<String> = match ai::AI_CLIENT.ai_call_media(req) {

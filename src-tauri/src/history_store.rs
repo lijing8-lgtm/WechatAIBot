@@ -22,7 +22,33 @@ CREATE TABLE IF NOT EXISTS history (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_history_user_msg ON history(user_msg);
+-- 9/20 老板拍板(排障地基): 轮次轨迹表 —— history 只记成功发出的回复, 于是
+--   某条为什么没回在库里查不到 (发布版 info/debug 不落盘, 重启即无现场)。
+--   每轮结束 (成功/跳过/失败) 都写一行: 谁、结果、原因、耗时。成功行也写, 用来对账。
+CREATE TABLE IF NOT EXISTS msg_trace (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_title TEXT NOT NULL DEFAULT '',
+    preview TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_msg_trace_created ON msg_trace(created_at);
 ";
+
+/// 9/20: 轮次轨迹条目 (前端"最近处理记录"直接展示这条)
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MsgTrace {
+    pub id: i64,
+    pub chat_title: String,
+    pub preview: String,
+    /// ok(已回复) | skipped(未回复-跳过) | failed(未回复-失败)
+    pub outcome: String,
+    pub reason: String,
+    pub latency_ms: i64,
+    pub created_at: String,
+}
 
 /// 历史条目
 #[derive(Debug, Clone)]
@@ -235,6 +261,12 @@ impl HistoryStore {
             Ok(_) => {}
             Err(e) => crate::runtime_log::warn(&format!("[history_store] 历史裁剪失败: {}", e)),
         }
+        // 9/20: 轨迹表同款保留策略 (每轮都写一行, 不裁会长期堆积)
+        match self.prune_trace(days, rows) {
+            Ok(0) => {}
+            Ok(n) => crate::runtime_log::warn(&format!("[history_store] 已裁剪 {} 条处理记录", n)),
+            Err(e) => crate::runtime_log::warn(&format!("[history_store] 处理记录裁剪失败: {}", e)),
+        }
     }
 
     /// F1: 幂等迁移 — 旧库 history 表缺 chat_title 列时补上
@@ -304,6 +336,89 @@ impl HistoryStore {
         )
         .map_err(|e| format!("保存 history 失败: {}", e))?;
         Ok(())
+    }
+
+    /// 9/20 老板拍板(排障地基): 记一条轮次轨迹。
+    ///   每轮 process_once 结束都调 (Ok/Skip/Fail), 让"某条消息为什么没回"在库里可查 ——
+    ///   旧实现只有 history (成功回复), 出事后只能翻内存事件流, 重启即无。
+    ///   失败只记 WARN 不中断主流程 (排障设施不得反过来影响回复)。
+    pub fn trace_add(
+        &self,
+        chat_title: &str,
+        preview: &str,
+        outcome: &str,
+        reason: &str,
+        latency_ms: u64,
+    ) -> Result<(), String> {
+        let conn = self.connect()?;
+        let now = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO msg_trace (chat_title, preview, outcome, reason, latency_ms, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                crate::reply_pipeline::truncate_chars(chat_title, 60),
+                crate::reply_pipeline::truncate_chars(preview, 120),
+                outcome,
+                crate::reply_pipeline::truncate_chars(reason, 200),
+                latency_ms as i64,
+                now
+            ],
+        )
+        .map_err(|e| format!("写 msg_trace 失败: {}", e))?;
+        Ok(())
+    }
+
+    /// 9/20: 读最近 N 条轮次轨迹 (新→旧), 前端"最近处理记录"用
+    pub fn trace_recent(&self, limit: usize) -> Result<Vec<MsgTrace>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, chat_title, preview, outcome, reason, latency_ms, created_at \
+                 FROM msg_trace ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(|e| format!("查询 msg_trace 失败: {}", e))?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok(MsgTrace {
+                    id: row.get(0)?,
+                    chat_title: row.get(1)?,
+                    preview: row.get(2)?,
+                    outcome: row.get(3)?,
+                    reason: row.get(4)?,
+                    latency_ms: row.get(5)?,
+                    created_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| format!("读取 msg_trace 失败: {}", e))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("解析 msg_trace 行失败: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 9/20: 轨迹表保留裁剪 (与 history 同款双闸, 避免无限增长)
+    pub fn prune_trace(&self, keep_days: i64, keep_rows: i64) -> Result<usize, String> {
+        let conn = self.connect()?;
+        let mut removed = 0usize;
+        if keep_rows > 0 {
+            removed += conn
+                .execute(
+                    "DELETE FROM msg_trace WHERE id <= (SELECT MAX(id) - ?1 FROM msg_trace)",
+                    params![keep_rows],
+                )
+                .map_err(|e| format!("裁剪 msg_trace 行失败: {}", e))?;
+        }
+        if keep_days > 0 {
+            let cutoff = (chrono::Utc::now() - chrono::Duration::days(keep_days)).to_rfc3339();
+            removed += conn
+                .execute(
+                    "DELETE FROM msg_trace WHERE created_at < ?1",
+                    params![cutoff],
+                )
+                .map_err(|e| format!("裁剪 msg_trace 时间失败: {}", e))?;
+        }
+        Ok(removed)
     }
 
     /// P11-B (老板 8/30 16:43 拍板 B): 存 OCR 文本快照 (供下次 TextDiffer 找新增行)
@@ -863,6 +978,45 @@ mod tests {
         assert_eq!(s.count().unwrap(), 1);
         s.clear().unwrap();
         assert_eq!(s.count().unwrap(), 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    // 9/20 排障地基: 轮次轨迹表 (成功/跳过/失败三种都落库, 读回来新→旧)
+    #[test]
+    fn test_trace_add_and_recent() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.trace_add("李女士", "在吗", "ok", "已回复", 0).unwrap();
+        s.trace_add("", "", "skipped", "在黑名单, 跳过", 0).unwrap();
+        s.trace_add("", "", "failed", "微信未运行", 0).unwrap();
+        let rows = s.trace_recent(10).unwrap();
+        assert_eq!(rows.len(), 3, "三条都应落库");
+        // 新→旧
+        assert_eq!(rows[0].outcome, "failed");
+        assert_eq!(rows[2].outcome, "ok");
+        assert_eq!(rows[2].chat_title, "李女士");
+        assert_eq!(rows[1].reason, "在黑名单, 跳过");
+        std::fs::remove_file(path).ok();
+    }
+
+    // 9/20: 轨迹表裁剪 (只留最近 N 行) + 长文本截断不炸
+    #[test]
+    fn test_trace_prune_and_truncate() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        for i in 0..15 {
+            s.trace_add("会话", &format!("消息{}", i), "ok", "已回复", 0).unwrap();
+        }
+        let removed = s.prune_trace(0, 10).unwrap();
+        assert_eq!(removed, 5, "15 条保留 10 条 → 删 5");
+        assert_eq!(s.trace_recent(100).unwrap().len(), 10);
+        // 超长字段截断 (不 panic, 落库成功)
+        let long = "很".repeat(500);
+        s.trace_add(&long, &long, "ok", &long, 0).unwrap();
+        let r = s.trace_recent(1).unwrap();
+        assert_eq!(r.len(), 1);
+        assert!(r[0].chat_title.chars().count() <= 60);
+        assert!(r[0].reason.chars().count() <= 200);
         std::fs::remove_file(path).ok();
     }
 

@@ -15,19 +15,30 @@ pub fn init(log_path: &str) -> Result<(), String> {
     if let Some(parent) = std::path::Path::new(log_path).parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    // v5.4.5 上线审计 P0-4 (老板 9/1 晚拍 A):
-    // - release (生产分发): 启动即清空旧日志 — 防止旧版本遗留的机制描述字样残留在用户机器
-    //   (release 只写 WARN/ERROR, 无历史价值, 清空零损失)
-    // - debug (老板维护用): 保持追加; 但超过 1MB 时轮转清空, 防止无限增长
-    let need_truncate = if cfg!(debug_assertions) {
+    // v5.4.5 上线审计 P0-4 (老板 9/1 晚拍 A): 启动清空旧日志 —— 防止旧版本遗留的机制描述字样残留。
+    // 9/20 老板拍板(排障地基) 改版: **改为轮转保留上一轮**, 不再直接删除。
+    //   事故模式实锤: 看门狗 420s 卡死自愈 (main_loop.rs) 会拉起新进程, 而新进程第一件事
+    //   就是删掉卡死那一轮的日志 —— 看门狗动作本身销毁了唯一现场; 崩溃/断电重启同理。
+    //   现在: 旧 runtime.log → runtime.prev.log (只保留 1 份, 覆盖式), 再开新文件。
+    //   机制描述字样防残留的目标不变: data/ 目录不在升级包内 (装机只覆盖程序目录),
+    //   prev 文件只留在客户本机且与新版本同源, 不构成"旧版本字样被分发"的路径。
+    // - release: 每次启动轮转一次 (prev 保留上一轮)
+    // - debug (老板维护用): 超过 1MB 时才轮转, 防止无限增长
+    let need_rotate = if cfg!(debug_assertions) {
         std::fs::metadata(log_path)
             .map(|m| m.len() > 1_048_576)
             .unwrap_or(false)
     } else {
         true
     };
-    if need_truncate {
-        let _ = std::fs::remove_file(log_path);
+    if need_rotate {
+        let prev = format!("{}.prev.log", log_path.trim_end_matches(".log"));
+        if std::path::Path::new(log_path).exists() {
+            if std::fs::rename(log_path, &prev).is_err() {
+                // 改名失败 (占用/权限) 退回删除, 保证当前进程一定能开日志文件
+                let _ = std::fs::remove_file(log_path);
+            }
+        }
     }
     let f = OpenOptions::new()
         .create(true)

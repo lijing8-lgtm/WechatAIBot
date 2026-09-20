@@ -601,6 +601,7 @@ pub fn media_send_suggest_desc(source_ref: &str) -> Result<String, String> {
         reply_style: "default".into(),
         ai_name: "KB".into(),
         images: vec![],
+        context_user_text: None,
     })?;
     // 多行输出合一行, 截 60 字 (与 media_send_set_desc 的落盘上限一致)
     let one_line: String = reply

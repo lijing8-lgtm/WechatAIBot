@@ -143,6 +143,15 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
             "",
             "上一条消息处理异常, 已恢复接收新消息",
         );
+        // 9/20 排障地基: 这条是**真实的消息被丢** (触发到了但没回), 必须留痕 ——
+        //   旧实现只发一行事件流, 事后无法统计"因为卡死丢过几条"。
+        let _ = crate::history_store::HISTORY.trace_add(
+            "",
+            "",
+            "failed",
+            "上轮超过180秒未结束, 本条被放弃 (线程卡死)",
+            0,
+        );
         "processing_lock_stale".to_string()
     })?;
     crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
@@ -194,16 +203,71 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
             //   现在 watcher 步骤 9.5 send fail 必须 return Err, 这里看到的 Ok 就是真发完了
             STATUS.publish(BotStage::Replied, chat.clone(), format!("\"{}\"", reply));
             crate::runtime_log::info(&format!("[loop] 已回复 chat={} reply={}", chat, reply));
+            // 9/20 排障地基: 成功轮也落一行轨迹 (与失败行同表, 用来对账"客户说没回"时到底哪边对)
+            let _ = crate::history_store::HISTORY.trace_add(
+                chat,
+                reply,
+                "ok",
+                "已回复",
+                0,
+            );
         }
         Err(e) => {
             // watcher 内部已经发了带 chat 的 Skipped, 这里只兜底 (5 秒节流避免重复刷屏)
             // 仅当 chat 信息没拿到时这条才出现在事件流
             STATUS.publish(BotStage::Skipped, "", humanize_skip_err(&e));
             crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
+            // 9/20 排障地基: 未回复的原因落库 —— 旧实现只写了内存事件流 (重启即无),
+            //   "客户说没回"时无据可查。reason 存原始错误串 (humanize 后的文案已进事件流)。
+            let outcome = if e.contains("停") || e.contains("跳过") || e.contains("未运行")
+                || e.contains("未登录") || e.contains("切走")
+            {
+                "skipped"
+            } else {
+                "failed"
+            };
+            let _ = crate::history_store::HISTORY.trace_add("", "", outcome, e, 0);
         }
     }
     crate::runtime_log::info("[loop] 释放 PROCESS_LOCK");
     result
+}
+
+/// 9/20 老板拍板(排障地基): 看门狗自愈前的"卡死现场快照"。
+///   背景事故模式: 420s 卡死 → 拉起新进程 → 本进程 exit(70) → 新进程轮转 runtime.log。
+///   旧实现只留一行 err, 卡死那轮"停在哪个阶段/最后一条状态/卡了多久"全丢。
+///   这里把可查信息追加进 data/watchdog_snapshot.log (不随启动轮转, 保留历史便于看复发频率)。
+///   纯文件写入, 失败只记 WARN (自愈动作本身绝不能因此被拖住)。
+fn dump_watchdog_snapshot(stage_code: u64, age_ms: i64) {
+    let path = crate::screenshot::data_path("watchdog_snapshot.log");
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let recent: Vec<String> = crate::status::STATUS
+        .history_snapshot()
+        .iter()
+        .rev()
+        .take(12)
+        .map(|ev| format!("    {} [{:?}] chat={} {}", ev.ts, ev.kind, ev.chat, ev.text))
+        .collect();
+    let body = format!(
+        "========== 卡死现场 {} ==========\n\
+         阶段={} ({}) 无推进时长={:.0}s\n\
+         最近状态流 (新→旧, 最多 12 条):\n{}\n",
+        now,
+        stage_code,
+        crate::reply_pipeline::stage_name(stage_code),
+        age_ms as f64 / 1000.0,
+        if recent.is_empty() { "    (无)".to_string() } else { recent.join("\n") }
+    );
+    if let Err(e) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, body.as_bytes()))
+    {
+        crate::runtime_log::warn(&format!("[watchdog] 现场快照写入失败: {}", e));
+    } else {
+        crate::runtime_log::warn(&format!("[watchdog] 卡死现场已落盘: {}", path.display()));
+    }
 }
 
 /// v5.37 (9/9 目标模式 "出错有温度"): 事件流兜底文案人话化 —
@@ -322,6 +386,10 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                                 .join("\n"),
                         );
                         crate::runtime_log::err("[watchdog] 卡死未自恢复, 自愈: 2s 后拉起新进程接管, 本进程退出");
+                        // 9/20 老板拍板(排障地基): 自愈前先把"卡死现场"落盘 —— 旧实现只记一行 err
+                        //   就 exit(70), 而新进程启动会轮转 runtime.log (旧日志变 .prev.log 只留 1 份),
+                        //   连续自愈两次现场即丢。这里把可查的最后状态写进独立文件, 重启不清、只追加。
+                        dump_watchdog_snapshot(code, age);
                         if let Ok(exe) = std::env::current_exe() {
                             // 单实例插件要求旧进程先退出新进程才存活 → 经 cmd 延迟 ping 3s 拉起 (timeout 无控制台会立即报错, 15:01 实战踩坑)
                             // (CREATE_NO_WINDOW 0x08000000, 不闪黑框)
@@ -379,6 +447,14 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                         BotStage::Skipped,
                         "",
                         "消息处理超时, 已恢复接收新消息",
+                    );
+                    // 9/20 排障地基: 超时丢弃也要留痕 (与锁超时同款)
+                    let _ = crate::history_store::HISTORY.trace_add(
+                        "",
+                        "",
+                        "failed",
+                        "本轮处理超过180秒未返回结果, 已放弃等待",
+                        180_000,
                     );
                 }
             }

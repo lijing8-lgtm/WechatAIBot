@@ -281,6 +281,7 @@ pub fn extract_and_stage(text: &str, doc_label: &str, source_ref: &str) -> Resul
             reply_style: "json".into(),
             ai_name: "KB".into(),
             images: vec![],
+            context_user_text: None,
         })?;
         let prefix = format!("{}@{}", sanitize_label(doc_label), ci + 1);
         let mut cards = parse_cards(&reply, &prefix, source_ref);

@@ -1636,9 +1636,9 @@ fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<String, &'static str
 ///   由老板/用户决定下一步 (宁可少发, 不可重发/乱发)。
 /// v5.9.0: 语音优先 —— 过闸的气泡先试语音, 失败**静默**降级文字 (降级原因进日志, 客户无感)。
 /// v5.9.1: in_voice = 本轮对方来的是否语音消息 (语音回复时机闸用)。
-fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) -> Result<(), String> {
+fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool, roi_left: i32, roi_right: i32) -> Result<(), String> {
     match voice_reply_gate(text, in_voice) {
-        Ok(clean) => match crate::voice_out::try_send_voice_reply(hwnd, &clean) {
+        Ok(clean) => match crate::voice_out::try_send_voice_reply(hwnd, &clean, chat_title, roi_left, roi_right) {
             Ok(secs) => {
                 // 1语音=3文字: 主链路已记 1, 语音发送成功补 2 (老板 9/16 拍板口径)
                 crate::limits::note_llm_reply_weighted(3);
@@ -1666,7 +1666,7 @@ fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) 
             ));
         }
     }
-    send_reply_to_wechat(hwnd, text).map_err(|e| {
+    send_reply_to_wechat(hwnd, text, chat_title, roi_left, roi_right).map_err(|e| {
         // v5.9.8 (老板 9/18 令): 事件流禁英文/禁内部话术 — 错误串带英文字母 (函数名/错误码)
         // 就用通用人话替代, 原始错误只进运行日志; 纯中文原因 (如"微信窗口已不在前台") 原样展示。
         let msg = if e.chars().any(|c| c.is_ascii_alphabetic()) {
@@ -3345,7 +3345,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             }
         }
         // α″: 每条气泡严格单次发送, 失败即中止+前台提示原因, 不再自动重试
-        send_bubble_strict(hwnd, &bubble, &chat_title, in_voice)?;
+        send_bubble_strict(hwnd, &bubble, &chat_title, in_voice, roi.left, roi.right)?;
         // v5.8.18 单飞闸观察哨兵 (方案 B): 与 60s 内已发内容完全一致 → 只告警, 不影响发送。
         //   放在这里 (发送成功之后 / 登记之前) 的原因是基线语义要准: 对比的是"之前发过的",
         //   不含本条自己。
@@ -3880,7 +3880,7 @@ fn sanitize_reply_media_leak(
 /// P13-A (老板 8/30 拍板"发送前 OCR 二次校验取消") 不违背: 那条撤的是"校验消息新旧"
 ///   (人类客服也回上一条话题); 这里只校验"会话身份", 不碰消息内容, 是 9/6 合并窗口
 ///   会话锁定铁律 ("绝不跨会话串消息") 延伸到发送瞬间。
-fn session_switched(anchor: &str, current: &str) -> bool {
+pub(crate) fn session_switched(anchor: &str, current: &str) -> bool {
     let a = anchor.trim();
     let c = current.trim();
     if a.is_empty() || a == "?" {
@@ -4048,7 +4048,13 @@ fn finish_stream(rest: &str, wechat_pid: u32, beats_done: usize) -> Result<usize
     Err("流式打字中途断链 (TSF 管道不可达), 本条未发送 (消息保留, 下轮自动重试)".to_string())
 }
 
-pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
+pub(crate) fn send_reply_to_wechat(
+    hwnd: HWND,
+    content: &str,
+    anchor_title: &str,
+    roi_left: i32,
+    roi_right: i32,
+) -> Result<(), String> {
     crate::runtime_log::info(&format!("[send] send_reply_to_wechat 内容长度={}", content.len()));
 
     // v5.9.7 (老板 9/17 "开始运行-停止运行按钮好像没有作用: 按了停止运行, 但并没有停止回答"):
@@ -4279,6 +4285,40 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     //    既不把老板的字发出去, 也不再把整条回复丢给下一轮 (旧版是老板 9/15 "没回复"的来源之一)。
     let mut enter_count = 0u32;
     for attempt in 0..2u32 {
+        // 9/20 老板拍板(回车前身份复核): 步骤9 开头那次会话核对 (会话锚点 vs 当时标题) 发生在
+        //   回声改写 (≤12s) / 语音合成 (≤40s) / 流式打字 (每拍 ~65ms) **之前** —— 这几段里
+        //   老板在微信窗口内点开另一个会话, 前台校验 (input.rs 只比 HWND) 恒过, 没有任何断言
+        //   会发现, A 的回复就进了 B 的框。这里在**按下回车前一瞬**再核一次标题:
+        //   不符 → 不按 (并清掉我们刚注入的内容, 免得留在别人框里)。
+        //   口径: **读到了标题且与锚点不同** 才拦 (确定性证据: 会话确实换人了)。
+        //   这一次读不到 (空/"?" = 截图或识别抖动) 不拦 —— 与步骤9 同口径 fail-open:
+        //   "读不到"不是"切走了"的证据, 为此丢一条回复等于用"必回"去换一个没发生的事故;
+        //   真正要拦的是 B 会话标题**读得出来**的那种切换。
+        if !anchor_title.trim().is_empty() {
+            let now_title = reidentify_chat_title_band(hwnd, roi_left, roi_right);
+            let now = now_title.trim();
+            let readable = !now.is_empty() && now != "?";
+            if readable && now != anchor_title.trim() {
+                let msg = format!(
+                    "回车前会话复核未通过 (原会话 '{}' → 现 '{}'), 本条未发送 (防发错人)",
+                    anchor_title, now
+                );
+                crate::runtime_log::err(&format!("[send] {}", msg));
+                STATUS.publish(
+                    BotStage::Skipped,
+                    anchor_title.to_string(),
+                    "发送前发现会话已切走, 本条未发送 (防发给别人)".to_string(),
+                );
+                // 清框: 我们的文字此刻已在输入框, 不能留在别人的会话里
+                let _ = crate::input::clear_input_box();
+                return Err(msg);
+            }
+            if !readable {
+                crate::runtime_log::warn(
+                    "[send] 回车前会话复核: 标题读不到 (识别抖动) — 按放行处理, 不吞回复",
+                );
+            }
+        }
         let (idle_now, since_self_now) = (human_idle_ms(), crate::input::since_bot_last_inject_ms());
         if !is_human_recent(idle_now, since_self_now) {
             enter_count = crate::input::send_enter()?;
@@ -4290,8 +4330,14 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
             attempt + 1
         ));
         // 清输入框 (Ctrl+A+Del): 框里可能混着老板的半截话, 绝不能整体发出去
+        // 9/20 老板拍板(fail-closed): 清框失败**必须中止本轮** —— 旧实现失败只 warn 就往下走,
+        //   随后重注入我们的回复并回车, 框里老板那半截话会跟着一起发出去 (注释写"未回车",
+        //   代码没有做到)。清框失败 = 无法保证框内容干净 → 宁可不发这一条 (下轮自动重试),
+        //   也不能把老板没写完的话发给客户。
         if let Err(e) = crate::input::clear_input_box() {
-            crate::runtime_log::warn(&format!("[send] 回车带清空输入框失败: {} (未回车, 文字可能留在框内)", e));
+            let msg = format!("清空输入框失败 ({}), 本条不发送 (防把您的半截话发出去)", e);
+            crate::runtime_log::err(&format!("[send] {}", msg));
+            return Err(msg);
         }
         if attempt == 1 {
             return Err("检测到您在操作电脑, 本条回复未发送 (消息保留, 稍后自动重试)".to_string());

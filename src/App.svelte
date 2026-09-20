@@ -66,6 +66,21 @@
   let wechatRenderStuck = $state(false);
   let renderDialog = $state(false);
 
+  // ── 9/20 老板拍板(排障地基): 最近处理记录 ──
+  //   上面的"消息处理记录"是内存事件流 (重启即空)。这里是落库的痕迹 —
+  //   "客户说没回"时能翻到: 哪条、什么时候、什么结果、为什么没回。只在排障面板按需拉取。
+  let traceRows = $state([]);
+  let traceLoading = $state(false);
+  async function loadTrace() {
+    traceLoading = true;
+    try {
+      traceRows = await invoke("trace_recent", { limit: 100 });
+    } catch (e) {
+      traceRows = [];
+    }
+    traceLoading = false;
+  }
+
   // ── v5.3 暗色模式 ──
   let theme = $state(localStorage.getItem("theme") || "system"); // light/dark/system
   function applyTheme(t) {
@@ -4587,6 +4602,31 @@
         </div>
         {#if reportNote}<p class="hint" style="margin: 8px 0 0;">{reportNote}{#if reportDir} — 已尝试打开文件夹, 请把里面的文件作为附件发到 22109906@qq.com{/if}</p>{/if}
       </div>
+      <!-- 9/20 老板拍板(排障地基): 最近处理记录 — 落库的处理痕迹, 客户说"没回"时翻这里 -->
+      <div class="card">
+        <div class="setting-row">
+          <span>最近处理记录</span>
+          <span class="hint">每条消息的处理结果（含没回复的原因），重启也保留</span>
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary" disabled={traceLoading} onclick={loadTrace}>{traceLoading ? "读取中…" : "查看最近记录"}</button>
+        </div>
+        {#if traceRows.length > 0}
+          <div class="trace-list">
+            {#each traceRows.slice(0, 30) as t (t.id)}
+              <div class="trace-line">
+                <span class="trace-time">{t.created_at ? t.created_at.replace("T", " ").slice(0, 19) : ""}</span>
+                <span class="trace-badge trace-{t.outcome}">{t.outcome === "ok" ? "已回复" : t.outcome === "skipped" ? "未回复·跳过" : "未回复·失败"}</span>
+                {#if t.chat_title}<span class="trace-chat">{t.chat_title}</span>{/if}
+                <span class="trace-reason">{t.outcome === "ok" ? t.preview : t.reason}</span>
+              </div>
+            {/each}
+          </div>
+          <p class="hint" style="margin: 8px 0 0;">仅显示最近 30 条。若客户说"某条没回"，把对应时间和原因拍给技术支持。</p>
+        {:else if !traceLoading}
+          <p class="hint" style="margin: 8px 0 0;">点上面按钮读取最近的处理记录。</p>
+        {/if}
+      </div>
       <!-- A23: 用户协议与隐私政策查看入口 -->
       <div class="card">
         <div class="setting-row">
@@ -6279,6 +6319,24 @@
   .flow-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* v5.3 统计驾驶舱 4 宫格 */
+  /* 9/20 老板拍板(排障地基): 最近处理记录列表 */
+  .trace-list {
+    margin-top: 10px; background: var(--bg); border-radius: var(--radius-sm);
+    padding: 6px 10px; max-height: 260px; overflow-y: auto;
+  }
+  .trace-line {
+    display: flex; align-items: baseline; gap: 8px; font-size: 12px;
+    color: var(--text-2); padding: 3px 0; border-bottom: 1px solid var(--border);
+  }
+  .trace-line:last-child { border-bottom: none; }
+  .trace-time { color: var(--text-3); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .trace-badge { flex-shrink: 0; padding: 1px 6px; border-radius: 4px; font-size: 11px; }
+  .trace-badge.trace-ok { background: var(--status-ok); color: #fff; }
+  .trace-badge.trace-skipped { background: var(--status-warn); color: #fff; }
+  .trace-badge.trace-failed { background: var(--status-err); color: #fff; }
+  .trace-chat { flex-shrink: 0; font-weight: 600; color: var(--text); }
+  .trace-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
   .skip-stats {
     background: var(--bg); border-radius: var(--radius-sm); padding: 6px 12px;
     font-size: 11px; color: var(--text-3); margin-bottom: 12px;

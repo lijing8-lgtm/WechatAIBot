@@ -438,6 +438,7 @@ pub fn profile_generate_draft(chat_id: &str) -> Result<String, String> {
         reply_style: "concise".into(),
         ai_name: "画像".into(),
         images: vec![],
+        context_user_text: None,
     })
     .map_err(|e| format!("AI 调用失败: {}", e))?;
 

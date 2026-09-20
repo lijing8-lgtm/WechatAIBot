@@ -66,7 +66,7 @@ pub fn stage_name(code: u64) -> &'static str {
         1 => "开始(名单/dedup)",
         2 => "KB/历史检索",
         3 => "prompt组装",
-        4 => "LLM调用/素材发送",
+        4 => "AI思考中",
         41 => "额度检查后",
         42 => "LLM调用中",
         43 => "LLM返回后",
@@ -752,11 +752,15 @@ impl ReplyPipeline {
         // 4. LLM 调用 (对标 alpha9 L206-217, maxTokens 256)
         crate::runtime_log::info("[pipeline] 步骤4: LLM 调用开始");
         // 老板 8/28 07:12+ E1: AI 思考阶段发布 (chat_title 在 process() 入参能拿到)
-        stage_mark(4); // A45 看门狗埋点: LLM 调用/素材匹配段
+        stage_mark(4); // A45 看门狗埋点: LLM 调用段
         STATUS.publish(BotStage::AiThinking, chat_title, "AI 正在思考回复...");
-        // v3.1 老板 8/28 拍"完整全部执行并检验": LLM 调用前先匹配素材, 命中则发送
-        let _ = try_match_and_send_asset(chat_title, user_text);
-        crate::runtime_log::warn("[p4] 素材匹配完成");
+        // 9/20 老板拍板: 步骤 4 前的"代码端关键词素材自动发送"(try_match_and_send_asset) 已**整体删除**。
+        //   旧实现取的是学习库 media_list() (media.rs:124, 与发送库 media_list_send 物理隔绝),
+        //   按"客户原话包含 kb_q/关键词/文件名"子串命中即 input::send_image/send_file,
+        //   全程不查 is_sendable_ref 末闸 (该闸只在 watcher.rs:3458 与 lib.rs:1016), 也不复查会话归属。
+        //   与 9/19 误发报价单同一机制 (对面话术命中即外发文件), 且绕过 9/4「学习素材绝不进客户窗口」铁律。
+        //   素材发送从此只有一条通路: AI 在回复里输出 [SEND_FILE]/[SEND_IMAGE] 标记 →
+        //   watcher.rs 步骤 9.5 带末闸发送 (全部前置断言集中在那里)。
         // M2 额度三闸 (老板 9/4 拍板): 月池/周释放撞墙 → 不走 LLM。
         //   三级降级: KB 命中 → KB 直出 (0 token, 实质答案); 未命中 → 留言模式。
         //   客户微信永不沉默; 客户侧永不出现额度字样。降级回复 degraded=true 禁入语义缓存。
@@ -791,7 +795,8 @@ impl ReplyPipeline {
             }
         } else {
             stage_mark(42); // v5.5.3 埋点: 进入 LLM 调用包装层
-            self.call_llm(&system_prompt, &user_prompt, &format!("wechat:{}", chat_title), bubble_png)
+            // 9/20: 第 3 参 final_user_text = 原始客户消息 → 只有它进 CONTEXT 历史
+            self.call_llm(&system_prompt, &user_prompt, &final_user_text, &format!("wechat:{}", chat_title), bubble_png)
         };
         stage_mark(43); // v5.5.3 埋点: LLM 调用已返回 (含超时/mock 路径)
         crate::runtime_log::warn(&format!(
@@ -1008,7 +1013,7 @@ impl ReplyPipeline {
     /// 带图调用失败 → 自动退回"描述两跳": vision 拿 30 字描述拼进 prompt 纯文本重试.
     /// A30: 返回 (text, degraded) — degraded=true 表示兜底文案 (biz error/空content),
     ///   禁入语义缓存
-    fn call_llm(&self, system_prompt: &str, user_prompt: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
+    fn call_llm(&self, system_prompt: &str, user_prompt: &str, ctx_user: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
         crate::runtime_log::warn("[p4] call_llm 进入");
         // A45b (老板 9/5 "卡在AI正在思考回复"二次修复): 隔离线程 + 45s 硬超时
         //   看门狗实锤 08:43:28: 卡死轮停在阶段4 (call_llm 段) 129s+ 无推进;
@@ -1018,11 +1023,13 @@ impl ReplyPipeline {
         //   保证客户 100% 得到回复 (老板铁令)。卡住的内部线程被遗弃 (正常不触发)。
         let system = system_prompt.to_string();
         let user = user_prompt.to_string();
+        // 9/20 老板拍板(上下文瘦身): 存进 CONTEXT 的是**原始客户消息**, 不是 user_prompt。
+        let ctx_user = ctx_user.to_string();
         let chat = chat_id.to_string();
         let img = image.map(|b| b.to_vec());
         let (tx, rx) = std::sync::mpsc::channel::<Option<(String, bool)>>();
         let spawned = std::thread::Builder::new().name("llm-call".into()).spawn(move || {
-            let _ = tx.send(call_llm_impl(&system, &user, &chat, img.as_deref()));
+            let _ = tx.send(call_llm_impl(&system, &user, &ctx_user, &chat, img.as_deref()));
         });
         match spawned {
             Ok(_) => match rx.recv_timeout(std::time::Duration::from_secs(45)) {
@@ -1052,7 +1059,7 @@ impl ReplyPipeline {
 }
 
 /// LLM 调用本体 (A45b 从 call_llm 方法抽出为自由函数 — 不依赖 self, 供隔离线程调用)
-fn call_llm_impl(system_prompt: &str, user_prompt: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
+fn call_llm_impl(system_prompt: &str, user_prompt: &str, ctx_user: &str, chat_id: &str, image: Option<&[u8]>) -> Option<(String, bool)> {
     crate::runtime_log::warn("[p4] call_llm_impl 进入 (隔离线程)");
         use base64::{engine::general_purpose, Engine as _};
         let images: Vec<String> = match image {
@@ -1067,6 +1074,8 @@ fn call_llm_impl(system_prompt: &str, user_prompt: &str, chat_id: &str, image: O
             reply_style: "warm".to_string(),
             ai_name: "小智".to_string(),
             images,
+            // 9/20(上下文瘦身): CONTEXT 只存原始客户消息 (query 含 KB/RAG/元数据块, 不能入历史)
+            context_user_text: Some(ctx_user.to_string()),
         };
         // ai.rs 的 ai_call_media 接收 &str query, 返回 AiReply
         let reply: AiReply = match ai::AI_CLIENT.ai_call_media(request) {
@@ -1099,6 +1108,7 @@ fn call_llm_impl(system_prompt: &str, user_prompt: &str, chat_id: &str, image: O
                         reply_style: "warm".to_string(),
                         ai_name: "小智".to_string(),
                         images: vec![],
+                        context_user_text: Some(ctx_user.to_string()),
                     };
                     match ai::AI_CLIENT.ai_call_media(request2) {
                         Ok(r2) => {
@@ -1194,7 +1204,7 @@ fn strip_trailing_periods(s: &str) -> String {
     out.trim_end().to_string()
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() > max_chars {
         s.chars().take(max_chars).collect()
     } else {
@@ -1369,89 +1379,6 @@ fn kb_reason_name(ctx: &KbContext) -> String {
             crate::kb_matcher::KbMatchReason::EmbeddingHit => "语义".to_string(),
         },
         None => "无".to_string(),
-    }
-}
-
-/// v3.1 老板 8/28 拍"完整全部执行并检验": 文件素材智能匹配
-///   算法: 基于 MediaItem.kb_q 包含匹配, 取最高命中数
-///   命中则用 send_image/send_file 发送
-fn try_match_and_send_asset(chat_title: &str, user_text: &str) -> Option<String> {
-    // 9/10 老板拍板删除表情包功能 → 匹配池里排除 kind=sticker:
-    //   学习库里的那个 sticker 是 1x1 占位图, 既不该参与"客户要资料"的匹配,
-    //   也不该因为匹配成功而出现在发送链路上 (末闸 is_sendable_ref 也已收紧为拦截)。
-    let items: Vec<crate::media::MediaItem> = crate::media::media_list()
-        .into_iter()
-        .filter(|i| i.kind != "sticker")
-        .collect();
-    crate::runtime_log::warn(&format!("[p4] 素材索引 {} 项", items.len()));
-    if items.is_empty() { return None; }
-
-    // 评分: kb_q 中包含的关键词数 * 类型权重
-    let user_lower = user_text.to_lowercase();
-    let mut best: Option<(&crate::media::MediaItem, usize)> = None;
-    for item in &items {
-        let mut score = 0usize;
-        // 1) kb_q 包含匹配
-        if !item.kb_q.is_empty() && user_lower.contains(&item.kb_q.to_lowercase()) {
-            score += item.kb_q.chars().count();
-        }
-        // 2) kb_keywords 命中加分
-        for kw in &item.kb_keywords {
-            if !kw.is_empty() && user_lower.contains(&kw.to_lowercase()) {
-                score += kw.chars().count() * 2;
-            }
-        }
-        // 3) 文件名命中加分
-        if !item.filename.is_empty() && user_lower.contains(&item.filename.to_lowercase()) {
-            score += item.filename.chars().count();
-        }
-        if score == 0 { continue; }
-        if best.map(|(_, s)| score > s).unwrap_or(true) {
-            best = Some((item, score));
-        }
-    }
-
-    let (item, score) = best?;
-    crate::runtime_log::info(&format!(
-        "[pipeline] 素材匹配命中: {} (kind={}, score={})", item.filename, item.kind, score
-    ));
-
-    // 解析 source_ref: "image:relative/path" -> 取相对路径
-    let rel_path = item.source_ref.splitn(2, ':').nth(1)?;
-    let full_path = crate::media::media_abs(rel_path);
-    let path_str = full_path.to_string_lossy().to_string();
-
-    // v5.38.3 (老板 9/9 拍板): send_image/send_file 加 hwnd 参数, OpenClipboard 用真实 hwnd
-    //   本函数签名是 Option<String> (老接口), 找不到窗口就跳过本轮素材匹配
-    let hwnd = match crate::watcher::find_wechat_main_window() {
-        Some(h) => h,
-        None => {
-            crate::runtime_log::warn("[pipeline] 找不到微信主窗口, 本轮素材匹配跳过");
-            return None;
-        }
-    };
-    let send_result = match item.kind.as_str() {
-        "image" => crate::input::send_image(&path_str, hwnd),
-        _ => {
-            let p = vec![path_str.as_str()];
-            crate::input::send_file(&p, hwnd)
-        }
-    };
-
-    match send_result {
-        Ok(_) => {
-            crate::runtime_log::info(&format!("[pipeline] 素材自动发送 OK: {}", item.filename));
-            crate::status::STATUS.publish(
-                crate::status::BotStage::FileSent,
-                chat_title.to_string(),
-                format!("自动发送素材: {}", item.filename),
-            );
-            Some(item.filename.clone())
-        }
-        Err(e) => {
-            crate::runtime_log::err(&format!("[pipeline] 素材自动发送 FAIL: {}", e));
-            None
-        }
     }
 }
 

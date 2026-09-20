@@ -26,6 +26,13 @@ pub struct AiRequest {
     /// A11-A(老板 9/2 17:15 拍板 "看图直答"): 气泡 PNG 的 base64, 空 = 纯文本.
     /// build_messages 据此把最后一条 user 转成 content 数组 (image_url, OpenAI 兼容多模态).
     pub images: Vec<String>,
+    /// 9/20 老板拍板(上下文瘦身): 写进 CONTEXT 历史时代表"用户"那一条的文本。
+    ///   None = 沿用 query (辅助调用: 改写/建议/事实卡等, query 本身就是客户原话或短指令)。
+    ///   主回复链必须传 Some(原始客户消息) —— query 是 build_prompt_v2 产出的**整段 user prompt**
+    ///   (KB 块 + RAG 教材 + 时间/快递块), 存进历史会让这些内容在后续 10 轮里被反复重发:
+    ///   体积膨胀 10 倍以上 (与 context.rs:12 "10 轮≈240 字"的设计假设严重不符),
+    ///   且上一轮检索到的教材被当成"客户说过的话"回灌 (语义污染)。
+    pub context_user_text: Option<String>,
 }
 
 /// Phase D: AI 回复 + 要发送的文件/图片列表
@@ -715,7 +722,12 @@ impl AiClient {
         let ctx_profile = crate::profile::profile_get(&chat_id);
         let (text_no_ledger, _) = crate::profile::extract_ledger_line(&text);
         let text_for_ctx = crate::profile::strip_closed_topics(&text_no_ledger, &ctx_profile.ledger);
-        let user_msg = crate::context::ChatMessage { role: "user".into(), content: req.query.clone() };
+        // 9/20 老板拍板(上下文瘦身): 入历史用 context_user_text (主回复链 = 原始客户消息),
+        //   缺失时回退 query —— 辅助调用 (改写/建议/事实卡) 的 query 本身就是短指令或原话。
+        //   ⚠ 主回复链绝不能走回退: query 是整段 user prompt (KB 块 + RAG 教材 + 元数据),
+        //   存进历史会把上一轮的教材当"客户说过的话"回灌后续 10 轮 (体积膨胀 + 语义污染)。
+        let ctx_user = req.context_user_text.clone().unwrap_or_else(|| req.query.clone());
+        let user_msg = crate::context::ChatMessage { role: "user".into(), content: ctx_user };
         let asst_msg = crate::context::ChatMessage { role: "assistant".into(), content: text_for_ctx };
         crate::context::CONTEXT.push(&chat_id, user_msg);
         crate::context::CONTEXT.push(&chat_id, asst_msg);
@@ -869,6 +881,8 @@ pub fn rewrite_variant(text: &str) -> Result<String, String> {
             reply_style: "warm".into(),
             ai_name: "小智".into(),
             images: vec![],
+
+            context_user_text: None,
         };
         let _ = tx.send(AI_CLIENT.ai_call_media(req).map(|r| r.text.trim().to_string()));
     });
@@ -1004,6 +1018,8 @@ pub fn llm_summarize_to_kb(text: &str, source: &str, source_ref: &str) -> Result
         reply_style: "json".into(),
         ai_name: "KB".into(),
         images: vec![],
+
+        context_user_text: None,
     })?;
 
     // 4. 解析

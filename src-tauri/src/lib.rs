@@ -198,7 +198,7 @@ pub fn probe_chat_title(hwnd: windows::Win32::Foundation::HWND) -> Result<String
 }
 /// 完整语音回复链 (合成 + 发送), 探针与生产 voice_test_send 同一条代码路径
 pub fn probe_voice_send(hwnd: windows::Win32::Foundation::HWND, text: &str) -> Result<f64, String> {
-    crate::voice_out::try_send_voice_reply(hwnd, text)
+    crate::voice_out::try_send_voice_reply(hwnd, text, "", 0, 0)
 }
 pub fn probe_voice_profile_get() -> serde_json::Value {
     serde_json::to_value(crate::voice::profile_load()).unwrap_or(serde_json::json!({}))
@@ -573,7 +573,7 @@ async fn voice_test_send(text: String) -> Result<serde_json::Value, String> {
         ));
     }
     let _fg = crate::input::ForegroundScope::arm(hwnd);
-    let secs = crate::voice_out::try_send_voice_reply(hwnd, &text)?;
+    let secs = crate::voice_out::try_send_voice_reply(hwnd, &text, "", 0, 0)?;
     Ok(serde_json::json!({ "sent": true, "secs": (secs * 10.0).round() / 10.0 }))
 }
 
@@ -681,6 +681,7 @@ fn ai_call(query: String) -> Result<String, String> {
         reply_style: "warm".to_string(),
         ai_name: "小智".to_string(),
         images: vec![],
+        context_user_text: None,
     })?;
     Ok(resp)
 }
@@ -1157,6 +1158,15 @@ fn cache_stats() -> semantic_cache::CacheStats { semantic_cache::stats() }
 
 #[tauri::command]
 fn cache_clear() -> usize { semantic_cache::clear_all() }
+
+/// 9/20 老板拍板(排障地基): 最近处理记录 —— "这条消息为什么没回"在库里能查。
+///   数据源 history.db 的 msg_trace 表 (每轮 process_once 结束都写一行, 成功也写)。
+///   只读, 无副作用; 前端「最近处理记录」直接展示。
+#[tauri::command]
+async fn trace_recent(limit: Option<usize>) -> Result<Vec<crate::history_store::MsgTrace>, String> {
+    let n = limit.unwrap_or(50).min(300);
+    crate::history_store::HISTORY.trace_recent(n)
+}
 
 // A16(老板 9/3 拍板): 套包条目编辑命令 (前端契约: entries(industry)→KbEntry[], entry_edit/add→1, entry_delete→删除数)
 // 写回 industry_x.json: 原子写 + .kwbak 备份 + 回读校验; 激活中的包同步刷新内存立即生效
@@ -2684,6 +2694,7 @@ pub fn run() {
             fact_discard_doc,
             cache_stats,
             cache_clear,
+            trace_recent,
             ai_call,
             ai_login,
             ai_login_status,
