@@ -283,15 +283,7 @@ fn ralt(down: bool) -> Result<(), String> {
 
 /// 完整语音发送: 前置条件由调用方保证 (微信前台 + 素材已合成)。
 /// 任何一步失败都会补 KEYUP 再返回 Err —— 绝不让右Alt粘住 (千问录音事故教训)。
-/// 9/20 老板拍板: 增 anchor_title/roi —— 按下录音键与文字链的回车等价 (不可撤销外发),
-///   按键前复核会话未被切走; anchor_title 为空 (探针/直接调用) 时跳过复核, 保持旧行为。
-pub fn send_voice_message(
-    hwnd: windows::Win32::Foundation::HWND,
-    wav_path: &str,
-    anchor_title: &str,
-    roi_left: i32,
-    roi_right: i32,
-) -> Result<f64, String> {
+pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str) -> Result<f64, String> {
     // 前台双保险: 调用方已 arm ForegroundScope, 这里再核一次 (PoC 同款)
     if unsafe { GetForegroundWindow() } != hwnd {
         return Err("微信不在前台, 中止语音发送".into());
@@ -331,21 +323,9 @@ pub fn send_voice_message(
     std::thread::sleep(Duration::from_millis(CAPTURE_SWITCH_SETTLE_MS));
 
     // 3) 右Alt按下 → 微信开始录音
-    //    9/20 老板拍板: 按键前**最后复核会话** —— 合成 (~秒级) 期间老板可能已点开别的会话,
-    //      前台校验只比窗口 (不认会话), 录出来的语音会落进别人那儿。
-    //      口径与文字链一致: 只有**读到了标题且与锚点不同**才拦 (确定性证据);
-    //      读不到 (抖动) 放行 —— 上层拿 Err 会降级发文字, 但"读不到"不该触发降级 (永不丢单)。
-    if !anchor_title.trim().is_empty() {
-        let now = crate::watcher::reidentify_chat_title_band(hwnd, roi_left, roi_right);
-        let now = now.trim().to_string();
-        if !now.is_empty() && now != "?" && now != anchor_title.trim() {
-            cap_scope.restore();
-            return Err(format!(
-                "录音前会话复核未通过 (原 '{}' → 现 '{}'), 语音未发送",
-                anchor_title, now
-            ));
-        }
-    }
+    //    9/20 老板拍板: "不为用户自己的操作做防呆" —— 原"按键前再 OCR 一次会话标题"的复核已撤除
+    //    (用户把鼠标键盘交给我们; 他自己切走导致落错会话, 责任不在我们)。那次复核要多一次 OCR,
+    //    拖慢发送; 会话核对只保留步骤 9 开头那一次。
     ralt(true)?;
     std::thread::sleep(Duration::from_millis(ALT_DOWN_LEAD_MS));
     // v5.9.9: 推样本进已预热的流 — 毫秒级出声, 不再有建流静音
@@ -391,16 +371,7 @@ pub fn send_voice_message(
 }
 
 /// 回复链入口: 判定资格 → 合成 → 发送。返回 Err 时调用方**必须降级发文字** (永不丢单)。
-/// 9/20 老板拍板: 增 anchor_title/roi 参数 —— 语音链的"按下录音键"与文字链的"回车"等价
-///   (都是不可撤销的外发动作), 且它前面还压着 TTS 合成(≤40s)+播放(≤30s), 窗口更长:
-///   必须在按键前复核会话没被切走。anchor_title 为空 (探针/测试调用) 时跳过复核。
-pub fn try_send_voice_reply(
-    hwnd: windows::Win32::Foundation::HWND,
-    text: &str,
-    anchor_title: &str,
-    roi_left: i32,
-    roi_right: i32,
-) -> Result<f64, String> {
+pub fn try_send_voice_reply(hwnd: windows::Win32::Foundation::HWND, text: &str) -> Result<f64, String> {
     if !crate::voice::voice_reply_eligible(text) {
         return Err("voice_not_eligible".into());
     }
@@ -422,5 +393,5 @@ pub fn try_send_voice_reply(
     if wav_secs < 1.0 {
         return Err(format!("合成音频过短 ({:.1}s), 拒发降文字 (防微信'说话时间太短'丢条)", wav_secs));
     }
-    send_voice_message(hwnd, path, anchor_title, roi_left, roi_right)
+    send_voice_message(hwnd, path)
 }

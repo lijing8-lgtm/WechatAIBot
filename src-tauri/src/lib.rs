@@ -198,7 +198,7 @@ pub fn probe_chat_title(hwnd: windows::Win32::Foundation::HWND) -> Result<String
 }
 /// 完整语音回复链 (合成 + 发送), 探针与生产 voice_test_send 同一条代码路径
 pub fn probe_voice_send(hwnd: windows::Win32::Foundation::HWND, text: &str) -> Result<f64, String> {
-    crate::voice_out::try_send_voice_reply(hwnd, text, "", 0, 0)
+    crate::voice_out::try_send_voice_reply(hwnd, text)
 }
 pub fn probe_voice_profile_get() -> serde_json::Value {
     serde_json::to_value(crate::voice::profile_load()).unwrap_or(serde_json::json!({}))
@@ -573,7 +573,7 @@ async fn voice_test_send(text: String) -> Result<serde_json::Value, String> {
         ));
     }
     let _fg = crate::input::ForegroundScope::arm(hwnd);
-    let secs = crate::voice_out::try_send_voice_reply(hwnd, &text, "", 0, 0)?;
+    let secs = crate::voice_out::try_send_voice_reply(hwnd, &text)?;
     Ok(serde_json::json!({ "sent": true, "secs": (secs * 10.0).round() / 10.0 }))
 }
 

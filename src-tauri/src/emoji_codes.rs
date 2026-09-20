@@ -211,7 +211,7 @@ pub fn run_probe_and_exit() -> ! {
     let mut converted: Vec<String> = Vec::new();
     for name in CANDIDATES.iter() {
         let literal = format!("/{}", name);
-        if let Err(e) = crate::watcher::send_reply_to_wechat(hwnd, &literal, &title, 0, cap_w) {
+        if let Err(e) = crate::watcher::send_reply_to_wechat(hwnd, &literal) {
             say(&format!("{} → 发送失败 ({}), 不入白名单", literal, e));
             continue;
         }
