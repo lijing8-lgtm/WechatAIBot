@@ -3435,32 +3435,52 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         }
     }
     // 发完之后补记一帧 (等气泡渲染稳定再截, 避免抓到动画中间态)
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    match crate::capture::capture_window(hwnd) {
-        Ok(c) => match build_roi_bgr(
-            &c.bgr, c.width, c.height, w as u32, h as u32,
-            roi.left, roi_w, ocr_top, title_band_h, split_y, roi.bottom,
-        ) {
-            Ok(post) => {
-                let post_hash = format!("{:x}", md5::compute(&post));
-                let mut m = WATCHER.last_replied_frame.lock().unwrap();
-                let e = m.entry(hwnd.0 as i64).or_default();
-                if !e.iter().any(|(h, _)| *h == post_hash) {
-                    e.push((post_hash, std::time::Instant::now()));
+    // 9/20 老板拍板(精简不必要等待 / 回复快更重要): 这 600ms 等待 + 一次全窗口截图原先是
+    //   **同步**跑在本轮关键路径上的 —— 客户其实早已收到回复, 但本轮要卡满这 600ms 才能
+    //   收尾/进入下一轮 (客户连发时直接变成下一条的等待时间)。现在整块挪到后台线程:
+    //   记帧只是给"下一轮早退"用的状态, 与本轮结果无关, 晚几百毫秒记好不影响正确性
+    //   (下一轮若抢在记帧前开跑, 最差退回旧行为 = 多跑一次, 不会少回)。
+    //   HWND 不能直接跨线程 → 以 isize 过边界 (同 uia_send::SendHwnd 的既有做法)。
+    {
+        let hwnd_raw = hwnd.0 as isize;
+        let w_u = w as u32;
+        let h_u = h as u32;
+        // build_roi_bgr 需要的坐标在 spawn 前取好 (跨线程只传 Copy 值)
+        let (p_roi_left, p_roi_w, p_ocr_top, p_title_band_h, p_split_y, p_roi_bottom) =
+            (roi.left, roi_w, ocr_top, title_band_h, split_y, roi.bottom);
+        std::thread::Builder::new()
+            .name("post-frame".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let hwnd_bg = HWND(hwnd_raw as *mut _);
+                match crate::capture::capture_window(hwnd_bg) {
+                    Ok(c) => match build_roi_bgr(
+                        &c.bgr, c.width, c.height, w_u, h_u,
+                        p_roi_left, p_roi_w, p_ocr_top, p_title_band_h, p_split_y, p_roi_bottom,
+                    ) {
+                        Ok(post) => {
+                            let post_hash = format!("{:x}", md5::compute(&post));
+                            let mut mm = WATCHER.last_replied_frame.lock().unwrap();
+                            let e = mm.entry(hwnd_raw as i64).or_default();
+                            if !e.iter().any(|(h, _)| *h == post_hash) {
+                                e.push((post_hash, std::time::Instant::now()));
+                            }
+                            if e.len() > 4 {
+                                let rm = e.len() - 4;
+                                e.drain(0..rm);
+                            }
+                            crate::runtime_log::warn("[watcher] 单飞闸: 已记账发送后画面 (后台线程, 不占本轮)");
+                        }
+                        Err(e2) => crate::runtime_log::warn(&format!(
+                            "[watcher] 单飞闸: 发送后裁图失败 ({}) → 仅记发送前帧 (不致命)", e2
+                        )),
+                    },
+                    Err(e2) => crate::runtime_log::warn(&format!(
+                        "[watcher] 单飞闸: 发送后截图失败 ({}) → 仅记发送前帧 (不致命)", e2
+                    )),
                 }
-                if e.len() > 4 {
-                    let rm = e.len() - 4;
-                    e.drain(0..rm);
-                }
-                crate::runtime_log::warn("[watcher] 单飞闸: 已记账发送后画面 (下一轮同帧 = 同一条消息, 直接跳过)");
-            }
-            Err(e2) => crate::runtime_log::warn(&format!(
-                "[watcher] 单飞闸: 发送后裁图失败 ({}) → 仅记发送前帧 (不致命)", e2
-            )),
-        },
-        Err(e2) => crate::runtime_log::warn(&format!(
-            "[watcher] 单飞闸: 发送后截图失败 ({}) → 仅记发送前帧 (不致命)", e2
-        )),
+            })
+            .ok();
     }
     }
 
@@ -4370,8 +4390,10 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         return Err("回车未送达, 已中止本次发送".to_string());
     }
     crate::runtime_log::info(&format!("[send] 步骤6: send_enter OK, sent={}", enter_count));
-    std::thread::sleep(std::time::Duration::from_millis(200));
-
+    // 9/20 老板拍板(精简不必要等待): 此处原有 200ms 固定等待, 已删。
+    //   回车已注入 = 客户已经收到, 这 200ms 只是拖住"本轮返回" → 拆两条气泡就白付 400ms,
+    //   客户连发时还会顺延成下一条的等待。删它没有任何依赖: 后续记账/画面帧都用已有数据,
+    //   发后帧记录本身在后台线程里另有 600ms 等待 (见步骤9 收尾)。
     Ok(())
 }
 

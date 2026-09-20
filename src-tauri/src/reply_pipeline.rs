@@ -512,10 +512,24 @@ impl ReplyPipeline {
 
         // 1. KB 两档 (A10 老板 9/2 14:42 拍板 "不直出KB": Direct 已废, 命中一律 InPrompt 喂 LLM)
         // 老板 8/15 02:56+ 拍板: 关键词命中优先; A10 推翻 8/15 03:00 的 Direct 拍板
+        // 9/20 老板拍板(精简不必要开销 / 回复快更重要): **寒暄轮整体跳过 KB 检索与 RAG 查库**。
+        //   旧写法无条件跑检索, 到组装 prompt 时又用 empty_ctx/empty_rag 把它整个丢掉 ——
+        //   白付一次云端 embed HTTP 往返 (3s 超时, 还受全局 2s 节流约束), "在吗/收到/好的"
+        //   这 28 个字每一条都要白跑。现在寒暄轮直接走空上下文。
+        //   下游一致性: 空 kb_ctx 的 mode=None → 额度撞墙分支照旧走"留言模式"(不再 KB 直出),
+        //   未命中候选池门槛从 `mode==None` 变 true —— 但 record_miss 内部本来就有
+        //   短消息拒收闸 (should_capture: MSG_MIN_CHARS), 寒暄字串一律被它挡掉, 行为不变。
         stage_mark(2); // A45 看门狗埋点: KB/检索段
-        let kb_entries = self.load_kb_entries();
-        let kb_matches = KbMatcher::search(&kb_entries, user_text, 3);
+        let kb_entries = if smalltalk { Vec::new() } else { self.load_kb_entries() };
+        let kb_matches = if smalltalk {
+            Vec::new()
+        } else {
+            KbMatcher::search(&kb_entries, user_text, 3)
+        };
         let kb_ctx = KbContextBuilder::build(kb_matches);
+        if smalltalk {
+            crate::runtime_log::warn("[pipeline] 步骤1: 寒暄轮 → 跳过 KB 检索与云端 embedding (省一次网络往返)");
+        }
         crate::runtime_log::info(&format!(
             "[pipeline] 步骤1 KB: {} entries 总, mode={:?}, top_score={:.2}",
             kb_entries.len(),
@@ -547,10 +561,15 @@ impl ReplyPipeline {
         }
 
         // 2. RAG 历史相似 (对标 alpha9 L200, topK=5)
-        let rag_items = self
-            .history
-            .search_similar(user_text, 5)
-            .unwrap_or_default();
+        // 9/20: 寒暄轮跳过查库 —— 它的结果在组装 prompt 时会被 empty_rag 丢掉
+        //   (寒暄不需要历史教材), 属于白查; 本段之后 filter_rag_against_ledger 对空 Vec 无副作用。
+        let rag_items = if smalltalk {
+            Vec::new()
+        } else {
+            self.history
+                .search_similar(user_text, 5)
+                .unwrap_or_default()
+        };
         crate::runtime_log::info(&format!("[pipeline] 步骤2 RAG: 拿到 {} 条历史相似", rag_items.len()));
 
         // P11-B (老板 8/30 16:43 拍板 B): TextDiffer 拼多行消息
