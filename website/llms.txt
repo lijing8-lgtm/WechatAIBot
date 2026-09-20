@@ -1,10 +1,10 @@
 # 微客AI助手
 
-> 面向中小商家的 Windows 桌面 AI 自动回复软件：与微信电脑版并排运行，按店主上传的知识库 7×24 自动回复消息（含语音转写理解），严格白名单模式，报价数字必须与事实卡一致，聊天内容本地处理不上传第三方。官网 https://dingdang.asia/microai/
+> 面向中小商家的 Windows 桌面 AI 自动回复软件：与微信电脑版并排运行，按店主上传的知识库 7×24 自动回复消息（含语音转写理解），严格白名单模式，报价数字必须与事实卡一致，聊天记录本地保存, 仅生成回复瞬间加密送云端处理、不留存。官网 https://dingdang.asia/microai/
 
 ## 产品页面
 
-- [功能详解](https://dingdang.asia/microai/features/)：知识库报价、双库分离、7 大行业套包、图片与语音直读、语音回复（店主音色）、本地天气接话
+- [功能详解](https://dingdang.asia/microai/features/)：知识库报价、双库分离、6 大行业套包、图片与语音直读、语音回复（店主音色）、本地天气接话
 - [常见问题](https://dingdang.asia/microai/faq/)：封号、价格、收费方式、试用说明
 - [用户协议](https://dingdang.asia/microai/terms/)
 - [隐私政策](https://dingdang.asia/microai/privacy/)
@@ -12,15 +12,15 @@
 
 ## 价格（2026-09 口径）
 
-- 免费试用 7 天，含 500 条额度，全功能可用，不绑信用卡
-- 标准版月卡 68 元（2800 条/月）起，年卡只付半年钱
+- 免费试用 7 天，含 500 条额度, 核心 AI 回复功能全可用 (语音回复、天气、快递查询为专业版·无限版专属)，无需绑卡付费
+- 标准版月卡 68 元（2800 条/月）起，年卡低至半年价
 - 加油包 19.8 元加 700 条，用不完不清零（可累计，用完为止）
 - 套餐到期后自动回复停止，续费后立即自动恢复
 
 ## 指南文章
 
 - [五种自动回复方案对比](https://dingdang.asia/microai/articles/weixin-kefu-auto-reply/)
-- [微信自动回复怎么设置（图文教程）](https://dingdang.asia/microai/articles/weixin-auto-reply-setup/)
+- [微信自动回复怎么设置（分步教程）](https://dingdang.asia/microai/articles/weixin-auto-reply-setup/)
 - [自动回复软件哪个好：选购指南](https://dingdang.asia/microai/articles/auto-reply-software-comparison/)
 - [AI 客服多少钱一个月：价格详解](https://dingdang.asia/microai/articles/weixin-ai-kefu-price/)
 - [私域秒回实操指南](https://dingdang.asia/microai/articles/siyu-auto-reply-guide/)
