@@ -218,7 +218,9 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
             STATUS.publish(BotStage::Skipped, "", humanize_skip_err(&e));
             crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
             // 9/20 排障地基: 未回复的原因落库 —— 旧实现只写了内存事件流 (重启即无),
-            //   "客户说没回"时无据可查。reason 存原始错误串 (humanize 后的文案已进事件流)。
+            //   "客户说没回"时无据可查。终审 9/22: 落库存人话 (原始串上面 runtime.log 已留;
+            //   此前直接落库会把 processing_lock_stale 这类内部代号渲染进「最近处理记录」,
+            //   界面还引导客户截图外传)。
             let outcome = if e.contains("停") || e.contains("跳过") || e.contains("未运行")
                 || e.contains("未登录") || e.contains("切走")
             {
@@ -226,7 +228,7 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
             } else {
                 "failed"
             };
-            let _ = crate::history_store::HISTORY.trace_add("", "", outcome, e, 0);
+            let _ = crate::history_store::HISTORY.trace_add("", "", outcome, &humanize_skip_err(&e), 0);
         }
     }
     crate::runtime_log::info("[loop] 释放 PROCESS_LOCK");

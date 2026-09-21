@@ -119,6 +119,10 @@ if (Test-Path $StagingDir) {
 New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 
 Copy-Item $ExeFile $StagingDir
+# 终审 9/22: 崩溃自愈第三轨 — keepalive.vbs 随装 (nsi 侧建计划任务 WeikeAI-KeepAlive, 缺文件打包直接失败)
+$KeepAliveSrc = Join-Path $ToolsDir 'keepalive.vbs'
+if (-not (Test-Path $KeepAliveSrc)) { throw ('keepalive.vbs 缺失: ' + $KeepAliveSrc + ' — 崩溃自愈轨道的材料, 拒绝打包.') }
+Copy-Item $KeepAliveSrc $StagingDir -Force
 if (Test-Path $WebView2Dll) { Copy-Item $WebView2Dll $StagingDir } else { Write-Host '[stage] 跳过 WebView2Loader.dll (不存在)' }
 Copy-Item $Ime32Dll $StagingDir
 Copy-Item $Ime64Dll $StagingDir

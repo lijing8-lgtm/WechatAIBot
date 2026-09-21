@@ -472,9 +472,9 @@ fn roll_state(s: &mut QuotaState, now: i64) -> bool {
 
 /// 回复闸: Some(原因) = 撞墙 (不走 LLM); None = 放行
 pub fn reply_blocked() -> Option<&'static str> {
-    crate::runtime_log::warn("[p4] reply_blocked 进入");
+    crate::runtime_log::debug("[p4] reply_blocked 进入"); // 终审 9/22: 每轮心跳行, release 下无诊断价值
     roll_if_needed();
-    crate::runtime_log::warn("[p4] roll_if_needed 完成");
+    crate::runtime_log::debug("[p4] roll_if_needed 完成");
     let (month_cap, week_cap, daily) = caps();
     // 日防刷 (体验/无限)
     if let Some(dg) = daily {

@@ -8,6 +8,37 @@ use std::io::Write;
 use std::sync::Mutex;
 
 static LOG_FILE: Mutex<Option<File>> = Mutex::new(None);
+static LOG_PATH: Mutex<Option<String>> = Mutex::new(None);
+
+// 终审 9/22: release 只在启动时轮转 → 长稳运行单文件无限涨 (一周可几十 MB), 且 prev 被
+//   启动轮转覆盖, 出事时的现场只剩最后一段。改为运行期限长: 每写 512 行查一次, 超 5MB
+//   原地轮转到 prev (prev 覆盖式), 现场始终保有最近 ~10MB。
+use std::sync::atomic::{AtomicUsize, Ordering};
+static LOG_LINES: AtomicUsize = AtomicUsize::new(0);
+const ROTATE_CHECK_EVERY: usize = 512;
+const MAX_LOG_BYTES: u64 = 5 * 1_048_576;
+
+fn rotate_in_place(guard: &mut Option<File>, path: &str) {
+    // 先放掉句柄再改名 (Windows 不许改打开中的文件名)
+    *guard = None;
+    let prev = format!("{}.prev.log", path.trim_end_matches(".log"));
+    let _ = std::fs::remove_file(&prev);
+    if std::fs::rename(path, &prev).is_err() {
+        let _ = std::fs::remove_file(path); // 改名失败退回删除, 保证一定能继续写
+    }
+    match OpenOptions::new().create(true).append(true).open(path) {
+        Ok(f) => {
+            *guard = Some(f);
+            let line = format!("[{}] [INFO] runtime.log 达 5MB, 已轮转到 prev (现场保留最近两段)\n",
+                Local::now().format("%Y-%m-%d %H:%M:%S%.3f"));
+            if let Some(f) = guard.as_mut() {
+                let _ = f.write_all(line.as_bytes());
+                let _ = f.flush();
+            }
+        }
+        Err(_) => { /* 开不回来就丢文件日志, stderr 那路不受影响 */ }
+    }
+}
 
 /// 初始化 log 文件 (在 lib.rs setup 里调一次)
 /// 路径用绝对路径, 例如 "D:\\WechatAIBot-Rust-Test2\\data\\runtime.log"
@@ -46,6 +77,7 @@ pub fn init(log_path: &str) -> Result<(), String> {
         .open(log_path)
         .map_err(|e| format!("open log {}: {}", log_path, e))?;
     *LOG_FILE.lock().unwrap() = Some(f);
+    *LOG_PATH.lock().unwrap() = Some(log_path.to_string());
     log("INIT", &format!("runtime_log initialized: {}", log_path));
     Ok(())
 }
@@ -55,11 +87,20 @@ pub fn log(level: &str, msg: &str) {
     let now = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
     let line = format!("[{}] [{}] {}\n", now, level, msg);
 
-    // 写到文件
+    // 写到文件 (+ 终审 9/22 的运行期限长轮转)
     if let Ok(mut guard) = LOG_FILE.lock() {
         if let Some(f) = guard.as_mut() {
             let _ = f.write_all(line.as_bytes());
             let _ = f.flush();
+        }
+        let n = LOG_LINES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n % ROTATE_CHECK_EVERY as usize == 0 {
+            if let Some(path) = LOG_PATH.lock().ok().and_then(|p| p.clone()) {
+                let over = std::fs::metadata(&path).map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false);
+                if over {
+                    rotate_in_place(&mut guard, &path);
+                }
+            }
         }
     }
 

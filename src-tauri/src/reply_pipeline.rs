@@ -1099,6 +1099,13 @@ impl ReplyPipeline {
     }
 }
 
+/// 终审 9/22: 云端 success=true 但文本为空 = 该轮无人说话 → 视同失败落本地链。
+/// 此前空串直接当回复返回, 下游 send_text.trim().is_empty() 报"回复内容为空" —
+/// 客户收沉默且空转重跑一轮, 是 100% 必回铁律唯一实洞 (本地链 ai.rs 有 degraded 兜底, decide 路径漏了)。
+fn decide_reply_usable(text: &str) -> bool {
+    !text.trim().is_empty()
+}
+
 /// 大脑上云 (v5.9.19): 云端决策优先, 失败 fallthrough 本地组装链 (100% 必回铁律不受影响)。
 /// 成功路径的上下文写入/用量记账与 ai.rs parse_and_fallback_media 同口径。
 fn call_llm_dispatch(
@@ -1111,7 +1118,7 @@ fn call_llm_dispatch(
 ) -> Option<(String, bool)> {
     if let Some(br) = brain {
         match crate::cloud_brain::decide(br) {
-            Ok(resp) => {
+            Ok(resp) if decide_reply_usable(&resp.text) => {
                 crate::runtime_log::warn(&format!(
                     "[pipeline] 步骤4: 云端决策成功 (回复 {} 字符, 素材标记 {})",
                     resp.text.chars().count(),
@@ -1138,6 +1145,10 @@ fn call_llm_dispatch(
             }
             Err(e) => {
                 crate::runtime_log::warn(&format!("[pipeline] 云端决策失败 → 本地组装链兜底: {e}"));
+            }
+            Ok(_) => {
+                // 守卫分支漏下来的 = success 但空文本 (终审 9/22 补的洞)
+                crate::runtime_log::warn("[pipeline] 云端决策成功但空文本 → 本地组装链兜底 (100% 必回)");
             }
         }
     }
@@ -1563,6 +1574,15 @@ fn kb_reason_name(ctx: &KbContext) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decide_empty_text_is_not_usable_falls_to_local() {
+        // 终审 9/22: 云端 success+空文本必须视同失败 (100% 必回), 空白串也算空
+        assert!(!decide_reply_usable(""));
+        assert!(!decide_reply_usable("   \n "));
+        assert!(decide_reply_usable("在的"));
+        assert!(decide_reply_usable("好嘞 这就发您\n[SEND_FILE:uploads/产品报价单.txt]"));
+    }
 
     fn temp_history() -> HistoryStore {
         let mut p = std::env::temp_dir();

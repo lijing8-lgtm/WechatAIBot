@@ -694,9 +694,12 @@ fn chrono_now() -> i64 {
         .unwrap_or(0)
 }
 
-#[tauri::command(async)]
-fn ai_login() -> Result<String, String> {
-    auth::AUTH_CLIENT.login()
+#[tauri::command]
+async fn ai_login() -> Result<String, String> {
+    // 终审 9/22 收尾 (63fa76c 同族): blocking 登录请求不许直跑 tokio worker → spawn_blocking
+    tauri::async_runtime::spawn_blocking(|| auth::AUTH_CLIENT.login())
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
 // v5.9.17 (9/20 冻死案底收尾): ensure_token 过期时会走 reqwest::blocking 网络重登 —
@@ -714,16 +717,19 @@ async fn ai_login_status() -> serde_json::Value {
 // 批 A v4: 手机号 + 密码注册/登录 (走 wechatbot-auth 4460, 老板 8/25 拍板)
 // ===========================================================================
 
-#[tauri::command(async)]
-fn auth_send_sms(phone: String, purpose: String) -> Result<serde_json::Value, String> {
+#[tauri::command]
+async fn auth_send_sms(phone: String, purpose: String) -> Result<serde_json::Value, String> {
     // v5.31 P1-11 修复: 入参长度校验 (手机号 + 用途都是已知短字符串)
     if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
     if purpose.len() > 32 { return Err(format!("purpose 过长: {}", purpose.len())); }
-    auth::send_sms(&phone, &purpose)
+    // 终审 9/22 收尾: blocking HTTP → spawn_blocking (下同, 不再逐条标注)
+    tauri::async_runtime::spawn_blocking(move || auth::send_sms(&phone, &purpose))
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
-#[tauri::command(async)]
-fn auth_register(phone: String, sms_code: String, password: String, referral_code: Option<String>) -> Result<serde_json::Value, String> {
+#[tauri::command]
+async fn auth_register(phone: String, sms_code: String, password: String, referral_code: Option<String>) -> Result<serde_json::Value, String> {
     // v5.31 P1-11 修复: 入参长度校验 (手机号 11 位 + 验证码 6 位 + 密码 + 推荐码)
     if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
     if sms_code.len() > 16 { return Err(format!("sms_code 过长: {}", sms_code.len())); }
@@ -732,15 +738,19 @@ fn auth_register(phone: String, sms_code: String, password: String, referral_cod
         if c.len() > 64 { return Err(format!("referral_code 过长: {}", c.len())); }
     }
     // v5.14 (老板 8/31 16:56+ 拍板): 推荐码字段 (选填, 云端注册成功后建立推荐关系, 双方各得 7 天时长)
-    auth::register(&phone, &sms_code, &password, referral_code.as_deref())
+    tauri::async_runtime::spawn_blocking(move || auth::register(&phone, &sms_code, &password, referral_code.as_deref()))
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
-#[tauri::command(async)]
-fn auth_login(phone: String, password: String) -> Result<serde_json::Value, String> {
+#[tauri::command]
+async fn auth_login(phone: String, password: String) -> Result<serde_json::Value, String> {
     // v5.31 P1-11 修复: 入参长度校验
     if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
     if password.len() > 128 { return Err(format!("password 过长: {}", password.len())); }
-    let r = auth::login(&phone, &password);
+    let r = tauri::async_runtime::spawn_blocking(move || auth::login(&phone, &password))
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")));
     // P3 (老板 8/30 00:49 拍板 A): 登录成功即预热扫描任务栏坐标 (后台线程, 不阻塞登录返回)
     //   之后每条消息直接用缓存坐标点击, 跳过 4.3s 全屏彩色 CCOEFF
     if r.is_ok() {
@@ -749,18 +759,22 @@ fn auth_login(phone: String, password: String) -> Result<serde_json::Value, Stri
     r
 }
 
-#[tauri::command(async)]
-fn auth_reset_password(phone: String, sms_code: String, new_password: String) -> Result<serde_json::Value, String> {
+#[tauri::command]
+async fn auth_reset_password(phone: String, sms_code: String, new_password: String) -> Result<serde_json::Value, String> {
     // v5.31 P1-11 修复: 入参长度校验
     if phone.len() > 32 { return Err(format!("phone 过长: {}", phone.len())); }
     if sms_code.len() > 16 { return Err(format!("sms_code 过长: {}", sms_code.len())); }
     if new_password.len() > 128 { return Err(format!("new_password 过长: {}", new_password.len())); }
-    auth::reset_password(&phone, &sms_code, &new_password)
+    tauri::async_runtime::spawn_blocking(move || auth::reset_password(&phone, &sms_code, &new_password))
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
-#[tauri::command(async)]
-fn auth_account() -> Result<serde_json::Value, String> {
-    auth::AUTH_CLIENT.account_info()
+#[tauri::command]
+async fn auth_account() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| auth::AUTH_CLIENT.account_info())
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
 #[tauri::command]
@@ -809,9 +823,11 @@ fn license_status() -> serde_json::Value {
     auth::license_status()
 }
 
-#[tauri::command(async)]
-fn license_refresh() -> serde_json::Value {
-    let active = auth::license_refresh_cache();
+#[tauri::command]
+async fn license_refresh() -> serde_json::Value {
+    let active = tauri::async_runtime::spawn_blocking(auth::license_refresh_cache)
+        .await
+        .unwrap_or(false);
     serde_json::json!({ "active": active })
 }
 
@@ -819,61 +835,79 @@ fn license_refresh() -> serde_json::Value {
 // 批 A v4: 虎皮椒支付 (走 wechatbot-payment 4470)
 // ===========================================================================
 
-#[tauri::command(async)]
-fn pay_get_plans() -> Result<serde_json::Value, String> {
-    payment::get_plans()
+#[tauri::command]
+async fn pay_get_plans() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(payment::get_plans)
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
-#[tauri::command(async)]
-fn pay_create_order(plan: String) -> Result<serde_json::Value, String> {
-    payment::create_order(&plan)
+#[tauri::command]
+async fn pay_create_order(plan: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || payment::create_order(&plan))
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
 /// M3: 升级/续费报价 (套餐页显示抵扣/顺延金额)
-#[tauri::command(async)]
-fn pay_get_quote(plan: String) -> Result<serde_json::Value, String> {
-    payment::get_quote(&plan)
+#[tauri::command]
+async fn pay_get_quote(plan: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || payment::get_quote(&plan))
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
-#[tauri::command(async)]
-fn pay_get_license() -> Result<serde_json::Value, String> {
-    payment::get_license()
+#[tauri::command]
+async fn pay_get_license() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(payment::get_license)
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
 // ===========================================================================
 // 推荐返佣 + 激活码 (上市批 9/18): 账号页「推荐返佣」「激活码兑换」两卡片
 // ===========================================================================
 
-#[tauri::command(async)]
-fn referral_summary() -> Result<serde_json::Value, String> {
-    auth::referral_summary()
+#[tauri::command]
+async fn referral_summary() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(auth::referral_summary)
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
-#[tauri::command(async)]
-fn referral_bind(code: String) -> Result<serde_json::Value, String> {
+#[tauri::command]
+async fn referral_bind(code: String) -> Result<serde_json::Value, String> {
     if code.len() > 64 {
         return Err("推荐码格式不对, 请核对后重试".to_string());
     }
-    auth::referral_bind(&code)
+    tauri::async_runtime::spawn_blocking(move || auth::referral_bind(&code))
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
-#[tauri::command(async)]
-fn referral_withdraw() -> Result<serde_json::Value, String> {
-    auth::referral_withdraw()
+#[tauri::command]
+async fn referral_withdraw() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(auth::referral_withdraw)
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
-#[tauri::command(async)]
-fn pay_redeem_code(code: String) -> Result<serde_json::Value, String> {
+#[tauri::command]
+async fn pay_redeem_code(code: String) -> Result<serde_json::Value, String> {
     if code.len() > 64 {
         return Err("激活码格式不对, 请核对后重试".to_string());
     }
-    payment::redeem_code(&code)
+    tauri::async_runtime::spawn_blocking(move || payment::redeem_code(&code))
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
 
-#[tauri::command(async)]
-fn pay_get_orders() -> Result<serde_json::Value, String> {
-    let v = payment::get_orders()?;
+#[tauri::command]
+async fn pay_get_orders() -> Result<serde_json::Value, String> {
+    let v = tauri::async_runtime::spawn_blocking(payment::get_orders)
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))?;
     // M2: 加油包到账确认 — PAID 的 pack700 订单 → 本月额度 +700 (按订单 Id 幂等)
     //   路径兼容 {code,data:{orders:[...]}} 与 {data:[...]} 两种返回
     let orders = v
@@ -1574,11 +1608,12 @@ async fn updater_download_and_install_guarded(
             candidate, local
         ));
     }
-    updater_download_and_install(app, version_info)
+    updater_download_and_install_inner(app, version_info)
 }
 
-#[tauri::command(async)]
-fn updater_download_and_install(
+// 终审 9/22: 不再是 command (已撤出注册表) — 只供 guarded 版内部调用。
+//   曾是可被 invoke 直调的无方向闸下载入口, 是 9/21 降级闸唯一后门。
+fn updater_download_and_install_inner(
     app: tauri::AppHandle,
     version_info: serde_json::Value,
 ) -> Result<String, String> {
@@ -1761,9 +1796,12 @@ async fn kb_embed_search(query: String) -> Result<Vec<crate::kb_embedding::Embed
 // ============ F1/F2/F4 (老板 9/8 拍板): 会话导出 / KB 时效 / KB 冲突 ============
 
 /// F1: 导出全部会话历史 → data/exports/history_YYYYMMDD_HHMMSS.csv (UTF-8 BOM), 返回绝对路径
+/// 终审 9/22: 全表 (上限 20 万行) 读出+拼串不许占主线程 → spawn_blocking
 #[tauri::command]
-fn history_export_csv() -> Result<String, String> {
-    crate::history_store::HISTORY.export_csv()
+async fn history_export_csv() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| crate::history_store::HISTORY.export_csv())
+        .await
+        .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
 
 /// F1: 用资源管理器打开导出目录 (open_report_dir 同款实现)
@@ -2780,7 +2818,8 @@ pub fn run() {
             updater_check,
             updater_check_default,
             updater_get_cached_update,
-            updater_download_and_install,
+            // 终审 9/22: 无方向闸的 updater_download_and_install 已撤出注册表 (9/21 降级闸留过的后门)。
+            //   更新只能走 guarded 版 (内含 is_newer 终验), 内部函数改名 _inner 不再是 command。
             updater_download_and_install_guarded,
             updater_progress,
             updater_clear_cached_update,

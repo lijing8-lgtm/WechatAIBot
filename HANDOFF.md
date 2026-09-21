@@ -711,17 +711,31 @@ kb_auto/kb_pending/stats/rules, 无 `.bak_upgrade` 残留 = 还原链干净); �
 - **平台方法按蜂答原结构 1:1**，自创启发式会导致焦点乱跳（微客AI 与钉钉客服 DingDangCS 通用教训）。
 - 需要老板本人的事（真机微信实测、B 端合规、文档决策点）→ 记「待老板」，不要自行决定。
 
-## 5. 发布全流程（每次新版照此走，一步一验收物）
+## 5. 发布全流程（5.9.21 起一条命令，版本号单源 Cargo.toml）
 
-1. 改版本号三处对齐: `src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/tools/installer.nsi` 的 `!define APP_VERSION`。
-2. 构建: **必须** 在仓库根跑 `build-msvc.ps1`（rustup 默认是 gnu 链，ort-sys 无 gnu 预编译，gnu 必挂）。
-3. 测试: `powershell -File scripts/run-tests.ps1`（直接 `cargo test` 必死，见 §6）。
-4. NSIS: 在 `src-tauri/tools` 下执行 `C:\Users\Administrator\AppData\Local\tauri\NSIS\makensis.exe -INPUTCHARSET UTF8 installer.nsi`。**注意：`C:\NSIS\makensis.exe` 会挂（MUI 宏不兼容），必须用 Tauri 自带的这份。**
-5. **热更 zip 打包铁律**: updater.rs L175 硬编码解压后找 `微客AI助手_setup.exe` —— 内层文件名**必须**是这个（不带版本号），先把 NSIS 产物改名再 `Compress-Archive`；打包后用 zip 条目校验 UTF-8 EFS 标志位（gpFlag 0x800），否则客户端中文文件名解码失败。
-6. 算 zip SHA256 → 更新 `release-artifacts/version.json`（changelog 用对外话术！）→ scp zip + version.json + `website/index.html`（softwareVersion / 下载 h2 / URL / SHA 前8位大写 / 底部时间戳）到 ECS `/var/www/dingdang.asia/microai/`。**删旧版 zip，`.bak-*` 也会公网 200，用 rm 不用 mv。**
-7. 远程验证: `curl` version.json + `sha256sum` 下载回来的 zip 对账。
-8. `cp` 固定入口（§4）。
-9. commit + push；验收物/证据追加进 `docs/PROGRESS.md`。
+> 本节 2026-09-22 全面重写。旧版"手动 makensis → Compress-Archive → 手改 version.json"流程**已作废**——照做会绕过现役五道闸（版本三处闸 / 绑定闸 / npm-build 闸 / zip 三重校验 / 装机 SHA 终验）。
+
+**主入口 `scripts/release.ps1`**（参数化，取代每版克隆 install-59xx / deploy-v59xx / gen-version-json-59xx；老脚本仅作历史存档，勿再克隆）：
+
+```powershell
+# 出包（测试→构建→NSIS→zip 三重校验）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -Tests -Build -Zip
+# 本机装机验证（FileVersion 翻新 + SHA 逐字节终验 + 注册表劫持检查）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -Install
+# 发版到云端（zip scp+SHA 对账 → version.json → 联检；云端方向闸内置，误发/回滚需 -Rollback）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -Deploy -Changelog "v5.9.2x 更新：...(对外中文，禁内部术语/英文/内部bug)"
+```
+
+步骤说明与既有硬闸：
+1. **改版本号三处对齐**: `src-tauri/Cargo.toml`（单源，release.ps1 从这读）、`src-tauri/tauri.conf.json`、`src-tauri/tools/installer.nsi` `!define APP_VERSION`。漏改会被 build_installer 三处闸或 release.ps1 绑定闸（exe FileVersion ≠ Cargo.toml 即拒）拦下。
+2. `-Build` 内部先 `build-msvc.ps1`（vite build + "dist 必须新于 **src/ 全树+index.html**" 陈旧闸）再 `build_installer.ps1`（"exe 必须新于全部 .rs/.svelte/dist" 闸 + staging 出厂语料剔除闸 + 脏凭证闸 + VB-CABLE SHA 供应链闸）。
+3. `-Zip` 走仓库根 `make-zip.cjs` + `verify-zip.cjs`（内层名必须是 `微客AI助手_setup.exe`，UTF-8 EFS bit=0x800——**不要**用 Compress-Archive，中文文件名/EFS 两个历史坑）。
+4. `-Install` 前置注册表 InstallDir 劫持检查；判据 = 目标位 FileVersion 翻新 + SHA256 逐字节匹配（构建产物 exe 为基准，**不是** setup 外壳）；装机后必查进程 FileVersion。**装机必须老板点头**（会中断在跑的旧版）。
+5. `-Deploy` 前置云端方向闸：线上 version.json ≥ 目标版本时拒绝（防误发/误回滚），真回滚显式 `-Rollback`。发完自动联检云端 version.json 已指新版。发版铁律不变：发完 SSH 到 ECS 跑 `bash /opt/scripts/prune-releases.sh`（保留当前版与回滚垫）。
+6. **回滚语义（方向闸时代）**: 云端回指旧版只保护"未升客户"，已升客户因客户端 isRemoteNewer 闸不会降级——真回滚 = 发更高版本的热修包。回滚垫（前 2 版 zip）常驻 ECS downloads。
+7. `cp` 固定入口（§4）+ commit + push + 验收物进 `docs/PROGRESS.md`。
+
+云端服务发版（brain.js / server.js 改动，客户零发版）：备份原文件 → `node --check` → **`systemctl stop wechatbot-ai` 等 6000 端口释放再 start**（裸 restart 会撞 EADDRINUSE 崩溃环，9/5-9/6 曾致两天间歇降级）→ `bash /opt/wechatbot-ai/brain/selftest.sh 9`。改 brain.js 提示词模板必须同步客户端 `ai.rs`（铁律：两边一致）。
 
 ## 6. 本机环境与已踩过的坑（省钱省时，别重踩）
 
@@ -737,7 +751,7 @@ kb_auto/kb_pending/stats/rules, 无 `.bak_upgrade` 残留 = 还原链干净); �
 
 | 文件 | 作用 / 关键点 |
 |---|---|
-| `src-tauri/src/lib.rs` | 主进程。`focus_window_no_keys()`（~L1508，v5.7.2 新）；setup 钩子启动 show；单实例回调 ×2；托盘菜单 show / 托盘左键 —— 这 5 处历史上都是 `set_focus()`，现全部走零按键；`updater_download_and_install`（a5d0dea 加固点） |
+| `src-tauri/src/lib.rs` | 主进程。`focus_window_no_keys()`（~L1508，v5.7.2 新）；setup 钩子启动 show；单实例回调 ×2；托盘菜单 show / 托盘左键 —— 这 5 处历史上都是 `set_focus()`，现全部走零按键；更新只走 `updater_download_and_install_guarded`（内含方向终验；无闸旧版已撤出注册表，终审 9/22） |
 | `src-tauri/src/updater.rs` | 热更新。`DEFAULT_VERSION_URL` 指向 ECS version.json；启动自检缓存 → `data/pending_update.json`；`silent_install` L175 硬编码内层文件名 `微客AI助手_setup.exe` |
 | `src-tauri/src/taskbar_actuator.rs` | 任务栏微信图标点击 + 位置漂移校验（v5.6.0 已上线） |
 | `src-tauri/src/runtime_log.rs` | 运行日志（老板取证就贴这个） |

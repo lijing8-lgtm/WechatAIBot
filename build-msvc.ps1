@@ -36,19 +36,26 @@ if ($LASTEXITCODE -ne 0) {
   throw "前端构建失败 (vite build exit=$LASTEXITCODE) — 拒绝继续出包"
 }
 
-# ---- 硬闸: dist 产物必须比 App.svelte 新 ----
+# ---- 硬闸: dist 产物必须比全部前端源码新 ----
 #   为什么必须查: 上面那条命令只要没报错就会往下走, 但如果有人把 vite build 注释掉/
 #   路径写错, dist 还是旧的 —— 光看退出码看不出来。用时间戳把"前端确实重新构建了"钉死。
+#   终审 9/22 修正口径: 原来只比 App.svelte, 改 src/ 下别的文件 (独立 css/js/index.html)
+#   不重建时无闸报警 —— 基准改为 src/ 全树 + index.html 的最新 mtime。
+$frontSrc = @(Get-ChildItem (Join-Path $ProjectRoot "src") -Recurse -File -ErrorAction SilentlyContinue)
+$idxHtml = Join-Path $ProjectRoot "index.html"
+if (Test-Path $idxHtml) { $frontSrc += Get-Item $idxHtml }
+$srcTime = ($frontSrc | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
+$srcNewestName = ($frontSrc | Sort-Object LastWriteTime -Descending | Select-Object -First 1).Name
+if (-not $srcTime) { throw "src/ 下没有前端源码? 基准取不到, 拒绝继续" }
 $newestDist = Get-ChildItem $DistJs -Filter "*.js" -ErrorAction SilentlyContinue |
   Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $newestDist) { throw "dist\assets 下没有 .js 产物 — 前端构建没生效" }
-$srcTime = (Get-Item $AppSvelte).LastWriteTime
 if ($newestDist.LastWriteTime -lt $srcTime) {
-  throw ("前端产物比源码旧, 拒绝出包！`n  App.svelte : {0}`n  dist/{1} : {2}`n" -f `
-    $srcTime, $newestDist.Name, $newestDist.LastWriteTime)
+  throw ("前端产物比源码旧, 拒绝出包！`n  {0} : {1}`n  dist/{2} : {3}`n" -f `
+    $srcNewestName, $srcTime, $newestDist.Name, $newestDist.LastWriteTime)
 }
-Write-Host ("[frontend] OK: {0} ({1}) 新于 App.svelte ({2})" -f `
-  $newestDist.Name, $newestDist.LastWriteTime, $srcTime)
+Write-Host ("[frontend] OK: {0} ({1}) 新于 {2} ({3})" -f `
+  $newestDist.Name, $newestDist.LastWriteTime, $srcNewestName, $srcTime)
 
 # ---- Rust 构建 ----
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-msvc"

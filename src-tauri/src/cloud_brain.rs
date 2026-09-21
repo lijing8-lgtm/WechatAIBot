@@ -464,7 +464,9 @@ pub struct DecideUsage {
 pub fn decide(req: &DecideRequest) -> Result<DecideReply, String> {
     let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
     let url = format!("{}/api/brain/decide", endpoint.trim_end_matches('/'));
-    let timeout_ms = config().decide.timeout_ms.clamp(10_000, 44_000);
+    // 终审 9/22: 客户端硬上限 20s。此前可被云端配置推到 44s, 而 decide+本地链共享 45s
+    // 总预算 — 云端挂起时本地链只剩 1~15s 被饿成模板句。云端故障时本地链必须有余量作答。
+    let timeout_ms = config().decide.timeout_ms.clamp(10_000, 20_000);
     let body = serde_json::to_string(req).map_err(|e| format!("brain decide serialize: {e}"))?;
     let (status, text) = crate::auth::AUTH_CLIENT.with_token_retry(|token| {
         let resp = reqwest::blocking::Client::builder()

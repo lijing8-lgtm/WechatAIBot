@@ -309,6 +309,24 @@
     }
     return false;
   }
+
+  // 终审 9/22: 后端原始错误串 (文件路径/os error/HTTP 状态) 不直接见客户 — 分类翻人话。
+  //   原文照进 console 供排障。已是人话的后端文案 (不含技术标记) 原样保留不丢信息,
+  //   所以后端已翻译的错误也可以放心走这里。
+  function errText(e) {
+    const s = String(e ?? "");
+    console.error("[err]", s);
+    const technical = /timeout|timed?\s*out|network|sending request|connect|dns|temporary failure|os error|\bread\b|\bwrite\b|\.json|HTTP \d|status code|\b40[0-9]\b|\b429\b|\b50[0-9]\b|token|license|panic|utf-?8|invalid|refused|proxy/i;
+    if (!technical.test(s)) return s; // 后端已人话化 (如"授权码错误") → 原样
+    if (/timeout|timed?\s*out|network|sending request|connect|dns|temporary failure|refused|proxy/i.test(s))
+      return "网络异常，请检查网络后重试";
+    if (/\.json|\bread\b|\bwrite\b|os error|拒绝写入|access denied/i.test(s))
+      return "本机文件读写失败，请重启软件再试；仍失败请联系技术支持";
+    if (/\b401\b|token|未登录|登录已过期/i.test(s)) return "登录已过期，请重新登录";
+    if (/\b402\b|license|到期|续费/i.test(s)) return "服务已到期，续费后恢复使用";
+    if (/\b429\b|too many|频繁/i.test(s)) return "操作太频繁，请稍等一会再试";
+    return "操作失败，请重试；多次失败请联系技术支持";
+  }
   // A29: 事实卡核对向导 (pending = 从上传资料提取、待商家逐条盖章的原子事实卡)
   let pendingCards = $state([]);
   let factBusyId = $state("");   // 正在确认/编辑的卡 id (按钮 busy)
@@ -355,7 +373,7 @@
       await invoke("kb_embed_rebuild");
       embedTestNote = "重建任务已启动, 后台慢慢算 (不阻塞 UI), 几分钟后重新查询";
       setTimeout(loadEmbedCount, 3000);
-    } catch (e) { embedTestNote = "重建失败: " + e; }
+    } catch (e) { embedTestNote = "重建失败: " + errText(e); }
     setTimeout(() => embedRebuilding = false, 1000);
   }
   async function testEmbedSearch() {
@@ -369,7 +387,7 @@
         embedTestNote = "无候选 (相似度 < 0.70 或 KB 未索引)";
       }
     } catch (e) {
-      embedTestNote = "查询失败: " + e;
+      embedTestNote = "查询失败: " + errText(e);
     }
     embedTesting = false;
   }
@@ -407,7 +425,7 @@
       contactNewId = "";
       contactNewProfile = "";
       refreshProfiles();
-    } catch (e) { contactNote = "保存失败: " + e; }
+    } catch (e) { contactNote = "保存失败: " + errText(e); }
   }
 
   function editContact(p) {
@@ -423,7 +441,7 @@
       await invoke("profile_delete", { chatId });
       contactNote = `已删除: ${chatId}`;
       refreshProfiles();
-    } catch (e) { contactNote = "删除失败: " + e; }
+    } catch (e) { contactNote = "删除失败: " + errText(e); }
   }
 
   // v3.1: 用户自定义人设编辑器
@@ -520,19 +538,19 @@
           personaNote = "已保存并应用为方案人设";
           await loadKbPacks();
         } catch (e2) {
-          personaNote = "已保存, 应用为方案人设失败: " + e2;
+          personaNote = "已保存, 应用为方案人设失败: " + errText(e2);
         }
       }
       await loadPersonas();
       personaEditing = null;
-    } catch (e) { personaNote = "保存失败: " + e; }
+    } catch (e) { personaNote = "保存失败: " + errText(e); }
   }
   async function deletePersona(id) {
     if (!confirm("确认删除这个人设?")) return;
     try {
       await invoke("persona_delete_custom", { id });
       await loadPersonas();
-    } catch (e) { alert("删除失败: " + e); }
+    } catch (e) { alert("删除失败: " + errText(e)); }
   }
 
   // A22(老板 9/3): A18 的前端尺寸恢复已删除 — 它和后端 apply_saved_geom (config.json.window_geom)
@@ -548,6 +566,7 @@
   let newKw = $state("");
   let newReply = $state("");
   let rulesLoaded = $state(false);
+  let rulesNote = $state(""); // 终审 9/22: 规则保存失败内联告警 (失败静默=又一个"以为存了实际没存")
   function defaultRules() {
     return {
       keyword: { enabled: false, entries: [] },
@@ -618,7 +637,7 @@
       //   不用等 30 分钟的 tick (否则显示 700/700 与云端 33/700 对不上)
       quota = await invoke("limits_status");
     } catch (e) {
-      quotaDetailErr = String(e);
+      quotaDetailErr = errText(e);
     }
     quotaDetailLoading = false;
   }
@@ -675,10 +694,12 @@
     if (!rules.time_window.end)   { rules.time_window.end   = "22:00"; }
     try {
       await invoke("rules_save", { rulesCfg: rules });
+      rulesNote = ""; // 成功清掉旧告警
     } catch (e) {
       // 失败回退到 localStorage (防止后端宕机时配置丢失)
       try { localStorage.setItem("wechat_ai_rules", JSON.stringify(rules)); } catch (_) {}
-      console.error("[rules_save] 后端失败, 已存 localStorage:", e);
+      // 终审 9/22: 保存失败必须可见 — 否则"以为存了实际没存", 重启后时段/关键词"自己消失"
+      rulesNote = errText(e) + "（本次改动暂存在本机浏览器，重启软件后需重新保存）";
     }
   }
   function addKeyword() {
@@ -700,10 +721,12 @@
     invoke("get_reply_pace").then(p => { replyPace = p; }).catch(() => {});
   });
   function setReplyPace(p) {
+    const prev = replyPace;
     replyPace = p;
     invoke("set_reply_pace", { pace: p })
-      .then(np => { replyPace = np; })
-      .catch(e => console.error("[set_reply_pace] 失败:", e));
+      .then(np => { replyPace = np; rulesNote = ""; })
+      // 终审 9/22: 失败要回滚选中态并可见 — 此前静默, 界面选中了实际后端没存, 脱节到下次重读
+      .catch(e => { replyPace = prev; rulesNote = errText(e); });
   }
 
   // 老板 9/8 拍板: 快递查询 = 专业版/无限版专属; 标准版/体验版点击 → 提示升级
@@ -720,13 +743,11 @@
   }
   // v5.3 我的昵称 (群聊@检测用)
   let myNickname = $state("");
-  // v5.3 群聊 @我 toggle
-  let groupMentionOnly = $state(false);
   let uploadBusy = $state(false);
   let uploadNote = $state("");
 
   // ── 设置 ──
-  let autoSend = $state(true);
+  // 终审 9/22: autoSend/groupMentionOnly 两个假开关已删 (不连后端不落盘, 界面改如实说明)
   let settingNote = $state("");
 
   // ── v5.9.0 (老板 9/16 拍板): 声音复刻「录制我的声音」──
@@ -816,11 +837,11 @@
         } catch (e) {
           stopVoiceQrPoll();
           voiceQrState = "error";
-          voiceQrError = String(e);
+          voiceQrError = errText(e);
         }
       }, 2500);
     } catch (e) {
-      voiceQrError = String(e);
+      voiceQrError = errText(e);
       voiceQrState = "error";
     } finally { voiceBusy = false; }
   }
@@ -849,7 +870,7 @@
         : "还是没检测到。请确认 VB-Cable 已安装完成（安装后可能需要重启一次电脑），再点「重新检测」。";
     } catch (e) {
       voiceCable = false;
-      voiceNote = "检测失败: " + e;
+      voiceNote = "检测失败: " + errText(e);
     }
   }
   // v5.9.11 (老板 9/18 拍板 A+B): VB-CABLE 随软件一键安装。驱动安装必须管理员 ——
@@ -865,8 +886,8 @@
       pushFlow("success", "语音声卡", msg.replace(/\*\*/g, ""));
       voiceCable = await invoke("voice_cable_available").catch(() => voiceCable);
     } catch (e) {
-      voiceNote = String(e);
-      pushFlow("error", "语音声卡", String(e));
+      voiceNote = errText(e);
+      pushFlow("error", "语音声卡", errText(e));
     } finally {
       voiceInstalling = false;
     }
@@ -904,7 +925,7 @@
       weatherCity = (weatherCityInput || "").trim();
       weatherNote = weatherCity ? `已保存：${weatherCity}` : "已清空（天气功能关闭）";
       weatherNoteOk = true;
-    } catch (e) { weatherNote = String(e); weatherNoteOk = false; }
+    } catch (e) { weatherNote = errText(e); weatherNoteOk = false; }
     finally { weatherBusy = false; }
   }
   async function testWeather() {
@@ -912,7 +933,7 @@
     try {
       const t = await invoke("weather_test", { offset: 0 });
       weatherNote = t; weatherNoteOk = true;
-    } catch (e) { weatherNote = String(e); weatherNoteOk = false; }
+    } catch (e) { weatherNote = errText(e); weatherNoteOk = false; }
     finally { weatherBusy = false; }
   }
   // v5.9.7 (老板 9/17 客户实报): 引擎未启用 → 主页常驻横幅 + 一键启用 (不用去翻设置页找按钮)
@@ -956,7 +977,7 @@
       const def = voiceMics.find(m => m.is_default) || voiceMics[0];
       voiceMic = def ? def.name : "";
       if (!voiceMics.length) voiceNote = "没有检测到麦克风，请检查设备后点「重新检测」。";
-    } catch (e) { voiceNote = "读取麦克风失败: " + e; }
+    } catch (e) { voiceNote = "读取麦克风失败: " + errText(e); }
   }
   async function rescanMics() {
     try {
@@ -964,7 +985,7 @@
       const def = voiceMics.find(m => m.is_default) || voiceMics[0];
       if (def) voiceMic = def.name;
       voiceNote = voiceMics.length ? "" : "没有检测到麦克风，请检查设备。";
-    } catch (e) { voiceNote = "读取麦克风失败: " + e; }
+    } catch (e) { voiceNote = "读取麦克风失败: " + errText(e); }
   }
   async function startVoiceRec() {
     voiceNote = "";
@@ -981,7 +1002,7 @@
         } catch {}
       }, 80);
     } catch (e) {
-      voiceNote = String(e);
+      voiceNote = errText(e);
       voiceStage = "intro";
     }
   }
@@ -994,7 +1015,7 @@
       voiceStage = "result";
       await loadVoiceMaterial();
     } catch (e) {
-      voiceNote = String(e);
+      voiceNote = errText(e);
       voiceStage = "intro";
     } finally {
       voiceBusy = false;
@@ -1026,7 +1047,7 @@
       voiceStage = "result";
       await loadVoiceMaterial();
     } catch (e) {
-      voiceNote = String(e);
+      voiceNote = errText(e);
     } finally {
       voiceBusy = false;
     }
@@ -1040,7 +1061,7 @@
       voiceNote = "";
       await loadVoiceMaterial();
     } catch (e) {
-      voiceNote = String(e);
+      voiceNote = errText(e);
     } finally {
       voiceBusy = false;
     }
@@ -1052,14 +1073,14 @@
     if (on && !voiceProfile?.enabled) { voiceEnableConfirm = true; return; }
     try {
       voiceProfile = await invoke("voice_profile_set", { enabled: on, voice: null, voiceName: null, replyMode: null });
-    } catch (e) { voiceNote = String(e); }
+    } catch (e) { voiceNote = errText(e); }
   }
   async function confirmVoiceEnable() {
     voiceEnableConfirm = false;
     try {
       voiceProfile = await invoke("voice_profile_set", { enabled: true, voice: null, voiceName: null, replyMode: null });
       voiceNote = "已开启语音回复。";
-    } catch (e) { voiceNote = String(e); }
+    } catch (e) { voiceNote = errText(e); }
   }
   // v5.9.1 (老板 9/17 拍板): 语音回复时机 — 客户发语音时 / 所有回复
   // v5.9.3 防呆 (老板 9/17 实测报"选了所有回复却没生效"): invoke 返回的是内存值,
@@ -1073,7 +1094,7 @@
       if ((back?.reply_mode || "voice_for_voice") !== m) {
         voiceNote = "语音回复时机没能保存成功, 请再点一次; 若反复失败, 请用「问题反馈」把日志发我们。";
       }
-    } catch (e) { voiceNote = String(e); }
+    } catch (e) { voiceNote = errText(e); }
   }
   // v5.9.2: label 由按钮传入 (音色 id 已是 qwen-audio-3.0-tts-plus-xxx 长串,
   //   不能再当展示名存进 profile —— 否则界面会把一长串模型名回显给客户)
@@ -1084,7 +1105,7 @@
       const voice = v === "mine" ? (voiceProfile?.cloned_voice_id || "") : v;
       if (!voice) { voiceNote = "还没有复刻音色，请先录制并上传。"; return; }
       voiceProfile = await invoke("voice_profile_set", { enabled: null, voice, voiceName: name });
-    } catch (e) { voiceNote = String(e); }
+    } catch (e) { voiceNote = errText(e); }
   }
   // 试听当前音色 (合成一句 → 默认扬声器播, 不切任何设备)
   async function previewVoice() {
@@ -1092,7 +1113,7 @@
     try {
       await invoke("voice_say", { text: "您好，欢迎光临，请问有什么可以帮您？" });
       await invoke("voice_preview_play");
-    } catch (e) { voiceNote = String(e); }
+    } catch (e) { voiceNote = errText(e); }
     finally { voiceBusy = false; }
   }
   // 测试一条 (只发文件传输助手, 后端有 OCR 会话闸)
@@ -1101,7 +1122,7 @@
     try {
       const r = await invoke("voice_test_send", { text: "您好，欢迎光临，请问有什么可以帮您？我们这款商品现在有现货。" });
       voiceNote = `已发到文件传输助手（${r.secs} 秒语音），请在微信里点开听效果。`;
-    } catch (e) { voiceNote = String(e); }
+    } catch (e) { voiceNote = errText(e); }
     finally { voiceBusy = false; }
   }
   /// 录制窗里的实时判定 → 颜色 (与后端语音卡同源, 不搞第二套标准)
@@ -1219,7 +1240,7 @@
         updater.state = "idle"; // 有真新版 → 显示「立即更新」按钮
       }
     } catch (e) {
-      updater.error = "检查失败: " + String(e);
+      updater.error = "检查失败: " + errText(e); // 终审 9/22: 后端原始串 (HTTP GET: ...) 不见客户
       updater.state = "idle";
     }
   }
@@ -1239,7 +1260,7 @@
       settingNote = `正在升级到 v${updater.cachedInfo.version}…\n升级完成后会自动重启。`;
     } catch (e) {
       // 后端已把"下载/校验失败"翻译成人话 (含已下载量/建议), 直接展示
-      updater.error = String(e);
+      updater.error = errText(e);
       updater.state = "idle";
     } finally {
       stopDlWatch();
@@ -1251,23 +1272,38 @@
       await invoke("updater_clear_cached_update");
       updater.cachedInfo = null;
     } catch (e) {
-      updater.error = "清除失败: " + String(e);
+      updater.error = "清除失败: " + errText(e);
     }
   }
 
-  // 启动时: 读启动自检缓存 (appVersion 由 initStatus → getVersion() 负责, 不重复取)
-  //   9/21: 只认真新版 — 缓存里是旧版 (云源落后) 时直接清掉, 横幅不展示「立即更新」
+  // 启动时: 读启动自检缓存。终审 9/22 修竞态: appVersion 初始是空串, 等 initStatus 异步回填;
+  //   旧写法在 onMount 赢了竞态时 isRemoteNewer(新版, "") 恒 false → 把后端启动自检刚写入的
+  //   真新版缓存清掉, 更新触达被自己削弱成只剩手动检查。现在先自己取版本, 取不到就不动缓存。
   onMount(async () => {
     try {
+      if (!appVersion) {
+        try { appVersion = await getVersion(); } catch { /* initStatus 会再填 */ }
+      }
       const cached = await invoke("updater_get_cached_update");
       if (cached && cached.version) {
-        if (isRemoteNewer(cached.version, appVersion)) {
+        if (appVersion && isRemoteNewer(cached.version, appVersion)) {
           updater.cachedInfo = cached;
-        } else {
+        } else if (appVersion) {
+          // 只有确认了本地版本且缓存确实是旧版才清; 版本未知时宁可不动 (不清缓存不展示)
           try { await invoke("updater_clear_cached_update"); } catch {}
         }
       }
     } catch {}
+    // 终审 9/22: 客户端长期挂着也要能收到新版 — 每 4 小时静默查一次 (方向闸在前端 isRemoteNewer, 静默失败不打扰)
+    const periodicCheck = async () => {
+      try {
+        const info = await invoke("updater_check_default");
+        if (info && info.version && appVersion && isRemoteNewer(info.version, appVersion)) {
+          updater.cachedInfo = info;
+        }
+      } catch (e) { console.error("[update] 定时检查失败", e); }
+    };
+    setInterval(periodicCheck, 4 * 60 * 60 * 1000);
   });
 
   // ── X 关闭弹窗 (老板 8/25 12:33+ 拍板: 最小化/退出 + 记住选择) ──
@@ -1289,6 +1325,17 @@
   //   这里把 unlisten 与 clearInterval 统一收进数组, 由启动 $effect 的清理函数一次性执行。
   const startCleanups = [];
   let bootStarted = false;
+  let bootLoadFail = $state(false); // 终审 9/22: 启动加载任一失败 → 顶部一行可点重试
+  function retryBootLoads() {
+    bootLoadFail = false;
+    loadPersonas().catch(() => { bootLoadFail = true; });
+    loadKb().catch(() => { bootLoadFail = true; });
+    loadKbPacks().catch(() => { bootLoadFail = true; });
+    loadSuggestions().catch(() => { bootLoadFail = true; });
+    refreshMedia().catch(() => { bootLoadFail = true; });
+    loadWhitelist().catch(() => { bootLoadFail = true; });
+    loadBlacklist().catch(() => { bootLoadFail = true; });
+  }
 
   /// 登记式监听: 捕获 unlisten 供统一注销。
   ///   同时把每个 listen 各自 try/catch —— 原实现是 5 个 await 顺序注册, 任何一个
@@ -1493,7 +1540,7 @@
       reportNote = `已收集 ${r.files} 个文件, 保存在: ${r.dir}`;
       try { await invoke("open_report_dir", { dir: r.dir }); } catch (e) { console.log("[report] 打开目录失败:", e); }
     } catch (e) {
-      reportNote = "收集失败: " + e;
+      reportNote = "收集失败: " + errText(e);
     } finally {
       reportBusy = false;
     }
@@ -1503,7 +1550,7 @@
     try {
       await invoke("open_feedback_mailto");
     } catch (e) {
-      reportNote = "打开邮件客户端失败: " + e + " (可手动发邮件到 22109906@qq.com 并附上日志文件夹)";
+      reportNote = "打开邮件客户端失败: " + errText(e) + " (可手动发邮件到 22109906@qq.com 并附上日志文件夹)";
     }
   }
   let authNote = $state("");
@@ -1637,7 +1684,7 @@
       refData = r?.data ?? r;
       refNote = "";
     } catch (e) {
-      refNote = String(e);
+      refNote = errText(e);
     }
   }
 
@@ -1661,7 +1708,7 @@
       refNote = "绑定成功";
       bindCodeInput = "";
     } catch (e) {
-      refNote = String(e);
+      refNote = errText(e);
     } finally {
       bindBusy = false;
     }
@@ -1676,7 +1723,7 @@
       refNote = amount !== "" ? `提现申请已提交 (¥${amount}), 转账后会直接到你的微信` : "提现申请已提交";
       await loadReferral();
     } catch (e) {
-      refNote = String(e);
+      refNote = errText(e);
     } finally {
       refBusy = false;
     }
@@ -1694,7 +1741,7 @@
       await refreshAccount();
       await refreshLicense();
     } catch (e) {
-      redeemNote = String(e);
+      redeemNote = errText(e);
     } finally {
       redeemBusy = false;
     }
@@ -1731,7 +1778,7 @@
         if (smsCooldown <= 0) clearInterval(timer);
       }, 1000);
     } catch (e) {
-      authErr = "发送失败: " + e;
+      authErr = "发送失败: " + errText(e);
     } finally {
       authBusy = false;
     }
@@ -1759,7 +1806,7 @@
       await invoke("auth_save_credentials", { phone: authPhoneInput, password: rememberLogin ? authPwdInput : null });
       await refreshAccount();
     } catch (e) {
-      authErr = "注册失败: " + e;
+      authErr = "注册失败: " + errText(e);
     } finally {
       authBusy = false;
     }
@@ -1789,7 +1836,7 @@
       invoke("auth_save_credentials", { phone: authPhoneInput, password: rememberLogin ? authPwdInput : null })
         .catch(e => console.error("[post-login save_credentials]", e));
     } catch (e) {
-      authErr = "登录失败: " + e;
+      authErr = "登录失败: " + errText(e);
     } finally {
       authBusy = false;
     }
@@ -1848,7 +1895,7 @@
       authPwdInput2 = "";
       authSmsCode = "";
     } catch (e) {
-      authErr = "重置失败: " + e;
+      authErr = "重置失败: " + errText(e);
     } finally {
       authBusy = false;
     }
@@ -2196,8 +2243,8 @@
         return;
       }
       statusKind = "error";
-      statusText = "启动失败: " + e;
-      pushFlow("error", "启动", "启动失败: " + e);
+      statusText = "启动失败: " + errText(e);
+      pushFlow("error", "启动", "启动失败: " + errText(e));
     }
   }
 
@@ -2211,8 +2258,8 @@
       pushFlow("idle", "停止", "消息识别已停止");
     } catch (e) {
       statusKind = "error";
-      statusText = "停止失败: " + e;
-      pushFlow("error", "停止", "停止失败: " + e);
+      statusText = "停止失败: " + errText(e);
+      pushFlow("error", "停止", "停止失败: " + errText(e));
     }
   }
 
@@ -2242,8 +2289,8 @@
       }, 1000);
     } catch (e) {
       statusKind = "error";
-      statusText = "立即回复失败: " + e;
-      pushFlow("error", "手动", "立即回复失败: " + e);
+      statusText = "立即回复失败: " + errText(e);
+      pushFlow("error", "手动", "立即回复失败: " + errText(e));
     }
   }
 
@@ -2271,7 +2318,7 @@
       const p = await invoke("history_export_csv");
       exportPath = String(p || "");
     } catch (e) {
-      exportNote = "导出失败: " + e;
+      exportNote = "导出失败: " + errText(e);
     } finally {
       exportBusy = false;
     }
@@ -2294,7 +2341,7 @@
       await loadKbStaleCount();
       await refreshKb();
     } catch (e) {
-      kbStaleNote = "标记失败: " + e;
+      kbStaleNote = "标记失败: " + errText(e);
     } finally {
       kbStaleBusy = false;
       if (kbStaleNote) setTimeout(() => { if (kbStaleNote.startsWith("已标记")) kbStaleNote = ""; }, 4000);
@@ -2317,7 +2364,7 @@
       await loadKbConflicts();
       await refreshKb();
     } catch (e) {
-      kbConflictNote = "处理失败: " + e;
+      kbConflictNote = "处理失败: " + errText(e);
     } finally {
       kbConflictBusyId = null;
       if (kbConflictNote) setTimeout(() => { if (kbConflictNote.startsWith("已处理")) kbConflictNote = ""; }, 4000);
@@ -2382,7 +2429,7 @@
       await loadKbPacks();
       await loadPersonas();
       kbPackNote = "已切换方案人设";
-    } catch (e) { alert("设置失败: " + e); }
+    } catch (e) { alert("设置失败: " + errText(e)); }
   }
 
   async function resetDlgPersona() {
@@ -2393,7 +2440,7 @@
       await loadKbPacks();
       await loadPersonas();
       kbPackNote = "已恢复包默认人设";
-    } catch (e) { alert("恢复失败: " + e); }
+    } catch (e) { alert("恢复失败: " + errText(e)); }
   }
 
   async function removeDlgCustom(pid) {
@@ -2401,7 +2448,7 @@
     try {
       await invoke("persona_delete_custom", { id: pid });
       await loadPersonas();
-    } catch (e) { alert("删除失败: " + e); }
+    } catch (e) { alert("删除失败: " + errText(e)); }
   }
 
   function newDlgCustom() {
@@ -2435,7 +2482,7 @@
       await loadPersonas();   // 后端 apply 会切换 active persona, 前端跟着刷新
       await refreshKb();      // KB 列表(条目数)也需刷新
     } catch (e) {
-      kbPackNote = "启用失败: " + e;
+      kbPackNote = "启用失败: " + errText(e);
     } finally {
       kbPackBusy = false;
     }
@@ -2453,7 +2500,7 @@
       await loadPersonas();
       await refreshKb();
     } catch (e) {
-      kbPackNote = "切换失败: " + e;
+      kbPackNote = "切换失败: " + errText(e);
     } finally {
       kbPackBusy = false;
     }
@@ -2493,7 +2540,7 @@
       await loadSuggestions();
       await refreshKb();   // KB 条目列表会多出"采纳建议"分类
     } catch (e) {
-      kbSugNote = "采纳失败: " + e;
+      kbSugNote = "采纳失败: " + errText(e);
     } finally {
       adoptingId = null;
     }
@@ -2507,7 +2554,7 @@
       kbSuggestions = kbSuggestions.filter(x => x.id !== s.id);
       await loadSuggestions();
     } catch (e) {
-      kbSugNote = "忽略失败: " + e;
+      kbSugNote = "忽略失败: " + errText(e);
     }
   }
 
@@ -2517,7 +2564,7 @@
       const entries = await invoke("kb_pack_entries", { industry: p.industry });
       packEditor = { industry: p.industry, name: p.name, entries, note: "" };
     } catch (e) {
-      kbPackNote = "读取条目失败: " + e;
+      kbPackNote = "读取条目失败: " + errText(e);
     }
   }
 
@@ -2532,7 +2579,7 @@
       await loadKbPacks();                       // 卡片上的条目数同步
       await refreshKb();                          // 激活包改动影响命中, KB 计数同步
     } catch (e) {
-      if (packEditor) packEditor.note = "刷新失败: " + e;
+      if (packEditor) packEditor.note = "刷新失败: " + errText(e);
     }
   }
 
@@ -2606,7 +2653,7 @@
       await invoke("profile_set_user", { chatId: profileEditing, userProfile: text });
       profileNote = text ? "已保存备注" : "已清空备注";
       await refreshProfiles();
-    } catch (e) { profileNote = "保存失败: " + e; }
+    } catch (e) { profileNote = "保存失败: " + errText(e); }
   }
 
   // 9/20 手动挡: AI 画像直接保存 (可清空)。这是 ai_profile 的日常修改入口。
@@ -2616,7 +2663,7 @@
       await invoke("profile_set_ai", { chatId: profileEditing, aiProfile: profileAiInput.trim() });
       profileNote = profileAiInput.trim() ? "已保存 AI 画像" : "已清空 AI 画像";
       await refreshProfiles();
-    } catch (e) { profileNote = "保存失败: " + e; }
+    } catch (e) { profileNote = "保存失败: " + errText(e); }
   }
 
   // 9/20 手动挡: 生成改为"出草稿" —— 后端生成完经 profile-draft 事件把草稿填进编辑框,
@@ -2628,7 +2675,7 @@
     try {
       await invoke("profile_generate_ai", { chatId });
     } catch (e) {
-      profileNote = "生成失败: " + e;
+      profileNote = "生成失败: " + errText(e);
       profileGenerating = false;
     }
   }
@@ -2640,7 +2687,7 @@
       await invoke("kb_manual_add", { q: kbQInput.trim(), a: kbAInput.trim() });
       kbQInput = ""; kbAInput = ""; kbNote = "已保存到资料库";
       await refreshKb();
-    } catch (e) { kbNote = "保存失败: " + e; }
+    } catch (e) { kbNote = "保存失败: " + errText(e); }
   }
 
   async function removeManualKb(q) {
@@ -2648,8 +2695,9 @@
     if (!confirm(`确定删除这条知识吗？\n\n问题：${q}\n\n删除后 AI 不再知道这个答案，且无法恢复。`)) return;
     try {
       await invoke("kb_manual_remove", { q });
+      kbNote = "已删除";
       await refreshKb();
-    } catch (e) { console.error(e); }
+    } catch (e) { kbNote = errText(e); } // 终审 9/22: 删不掉不能毫无动静
   }
 
   // ══ v5.9.6 (老板 9/17 反馈"知识库条目不能编辑/删除") ══
@@ -2678,7 +2726,7 @@
       kbNote = "已保存修改";
       cancelEditKb();
       await refreshKb();
-    } catch (e) { kbNote = "保存失败: " + e; }
+    } catch (e) { kbNote = "保存失败: " + errText(e); }
     finally { kbEditBusy = false; }
   }
 
@@ -2686,8 +2734,9 @@
     if (!confirm(`确定删除这条 AI 学到的知识吗？\n\n问题：${q}\n\n删除后 AI 不再使用它，且无法恢复。`)) return;
     try {
       await invoke("kb_auto_entry_remove", { q, sourceRef: sourceRef || "" });
+      kbNote = "已删除";
       await refreshKb();
-    } catch (e) { console.error(e); }
+    } catch (e) { kbNote = errText(e); } // 终审 9/22: 删不掉不能毫无动静
   }
 
   async function refreshMedia() {
@@ -2725,7 +2774,7 @@
       factNote = "已采纳，进入知识库";
       await refreshPending();
       await refreshKb();
-    } catch (e) { factNote = "采纳失败: " + e; }
+    } catch (e) { factNote = "采纳失败: " + errText(e); }
     factBusyId = "";
     setTimeout(() => { if (factNote.startsWith("已采纳")) factNote = ""; }, 3000);
   }
@@ -2735,7 +2784,7 @@
     try {
       await invoke("fact_discard", { id });
       await refreshPending();
-    } catch (e) { factNote = "删除失败: " + e; }
+    } catch (e) { factNote = "删除失败: " + errText(e); }
     factBusyId = "";
   }
 
@@ -2750,7 +2799,7 @@
       await invoke("fact_edit", { id: factEditing.id, topic: factEditing.topic, attr: factEditing.attr, value: factEditing.value });
       factEditing = null;
       await refreshPending();
-    } catch (e) { factNote = "保存失败: " + e; }
+    } catch (e) { factNote = "保存失败: " + errText(e); }
     factBusyId = "";
   }
 
@@ -2759,7 +2808,7 @@
       const n = await invoke("fact_discard_doc", { sourceRef: ref });
       factNote = n > 0 ? `已丢弃该资料 ${n} 张未核对卡` : "";
       await refreshPending();
-    } catch (e) { factNote = "丢弃失败: " + e; }
+    } catch (e) { factNote = "丢弃失败: " + errText(e); }
   }
 
   // pending 卡按来源文档分组 (source_ref)
@@ -2825,7 +2874,7 @@
       }
       uploadBusy = false;
       await refreshMedia();
-    } catch (e) { uploadBusy = false; uploadNote = "上传失败: " + e; }
+    } catch (e) { uploadBusy = false; uploadNote = "上传失败: " + errText(e); }
   }
 
   // v5.6.1 (老板 9/7 ②): 发送素材场景说明 — AI 总结 + 用户弹窗核实修改
@@ -2848,44 +2897,52 @@
 
   async function saveSendConfirmAll() {
     if (!sendConfirmItems) return;
-    let saved = 0;
+    let saved = 0, failed = 0;
     for (const row of sendConfirmItems) {
       const d = (row.desc || "").trim();
       if (!d) continue;
       try {
         await invoke("media_send_set_desc", { sourceRef: row.source_ref, desc: d });
         saved++;
-      } catch (e) { console.log(e); }
+      } catch (e) { failed++; console.error(e); } // 终审 9/22: 失败要计数上报, 不能静默
     }
     sendConfirmItems = null;
     await refreshMedia();
     if (saved > 0) uploadNote = `已保存 ${saved} 份场景说明 — 客户索要资料时 AI 按说明匹配该发哪份`;
+    if (failed > 0) uploadNote = (uploadNote ? uploadNote + "；" : "") + `⚠ ${failed} 份保存失败，请重试`;
   }
 
   async function saveSendDesc(ref) {
     try {
       await invoke("media_send_set_desc", { sourceRef: ref, desc: sendDescDraft });
       editingSendRef = "";
+      uploadNote = "场景说明已保存";
       await refreshMedia();
-    } catch (e) { console.log(e); }
+    } catch (e) { uploadNote = errText(e); } // 终审 9/22: 失败可见
   }
 
   // v5.38.8 (老板 9/10 拍板 A): 泛化索要兜底素材 — 客户只说"发个图片看看"没点名时发它
   async function setSendDefault(ref) {
     try {
       await invoke("media_set_default", { sourceRef: ref });
+      uploadNote = "已设为默认素材";
       await refreshMedia();
-    } catch (e) { console.log(e); }
+    } catch (e) { uploadNote = errText(e); } // 终审 9/22: 失败可见
   }
 
   async function deleteMedia(ref) {
-    try { await invoke("media_delete", { sourceRef: ref }); } catch (e) { console.log(e); }
+    try {
+      await invoke("media_delete", { sourceRef: ref });
+      uploadNote = "已删除";
+    } catch (e) { uploadNote = errText(e); } // 终审 9/22: 失败可见
     await refreshMedia();
     await refreshKb();
   }
 
   async function loadWhitelist() {
-    whitelist = await invoke("wl_get");
+    try {
+      whitelist = await invoke("wl_get");
+    } catch (e) { listNote = errText(e); } // 终审 9/22: 读失败不能再裸抛 (boot/保存后都会调)
   }
 
   async function loadBlacklist() {
@@ -2909,7 +2966,7 @@
     try {
       await invoke("bl_save", { list: blacklist });
       listNote = msg;
-    } catch (e) { listNote = "保存失败: " + e; }
+    } catch (e) { listNote = "保存失败: " + errText(e); }
   }
 
   async function saveBlacklist() {
@@ -2943,7 +3000,7 @@
     try {
       await invoke("wl_save", { list: whitelist });
       listNote = msg;
-    } catch (e) { listNote = "保存失败: " + e; }
+    } catch (e) { listNote = "保存失败: " + errText(e); }
   }
 
   async function saveWhitelist() {
@@ -2961,7 +3018,7 @@
       await invoke("set_my_nickname", { nickname: myNickname.trim() });
       settingNote = "昵称已保存";
       listNote = "昵称已保存, 立即生效"; // 该按钮在名单页(群聊@ tab), settingNote 在这页看不见
-    } catch (e) { settingNote = "保存失败: " + e; listNote = "保存失败: " + e; }
+    } catch (e) { settingNote = "保存失败: " + errText(e); listNote = "保存失败: " + errText(e); }
   }
 
   // 9/9 老板拍板: 设置页"服务连接"卡删除, testConnect 一并清理
@@ -3003,16 +3060,21 @@
       })
       .catch((e) => console.warn("[boot] trigger_status 查询失败:", e));
     initStatus();
-    loadPersonas();
-    loadKb();
-    loadKbPacks();   // 行业套包列表 (卡片渲染依据)
-    loadSuggestions();   // A13-2: AI 建议列表
-    refreshMedia();
-    loadKbStaleCount();   // F2: KB 时效提醒数 (页面加载拉一次, 之后随 refreshKb 同步)
-    loadKbConflicts();    // F4: KB 待裁决冲突 (页面加载拉一次)
-    loadWhitelist();
-    loadBlacklist();
-    refreshProfiles();  // v3.1: 加载联系人画像
+    // 终审 9/22: 启动加载统一 catch — 旧写法裸调, 偶发 IPC 失败 = 人设/资料卡片空白
+    //   且 bootStarted 闸保证本次运行不再重试, 客户结论只会是"软件坏了"。失败时留一行可点重试。
+    const bootLoads = [];
+    const bootLoad = (p, name) => bootLoads.push(p.catch((e) => { console.error("[boot]", name, e); bootLoadFail = true; }));
+    bootLoad(loadPersonas(), "personas");
+    bootLoad(loadKb(), "kb");
+    bootLoad(loadKbPacks(), "kbPacks");   // 行业套包列表 (卡片渲染依据)
+    bootLoad(loadSuggestions(), "suggestions");   // A13-2: AI 建议列表
+    bootLoad(refreshMedia(), "media");
+    bootLoad(loadKbStaleCount(), "stale");   // F2: KB 时效提醒数 (页面加载拉一次, 之后随 refreshKb 同步)
+    bootLoad(loadKbConflicts(), "conflicts");    // F4: KB 待裁决冲突 (页面加载拉一次)
+    bootLoad(loadWhitelist(), "whitelist");
+    bootLoad(loadBlacklist(), "blacklist");
+    bootLoad(refreshProfiles(), "profiles");  // v3.1: 加载联系人画像
+    // (rules 由 v5.14 专属 $effect 加载, 这里不重复调)
     // v5.7.9 (老板 9/12 "联系人画像好像没有自动出来"): 画像列表此前仅启动加载一次,
     //   AI 运行时生成/刷新后界面永远看不到 → 30s 轮询刷新 (invoke 轻量, 只读内存 map)
     const tProfiles = setInterval(refreshProfiles, 30000);
@@ -3286,6 +3348,13 @@
       </div>
     {/if}
   </header>
+
+  <!-- 终审 9/22: 启动数据加载失败 → 一行可点重试 (旧版失败静默, 列表空白一整天) -->
+  {#if bootLoadFail && authed}
+    <div class="note" style="margin: 0 12px 8px; color:#c0392b; cursor:pointer;" onclick={retryBootLoads} role="button" tabindex="0" onkeydown={(e) => e.key === "Enter" && retryBootLoads()}>
+      ⚠ 部分数据加载失败，请点这里重试
+    </div>
+  {/if}
 
   <!-- 老板 8/28 16:25+ 拍板: 主页彻底去掉未激活横幅 (状态只在账号内显示 + 说明) -->
   <!-- 旧代码已删除:
@@ -3651,6 +3720,7 @@
     <section class="rules-section">
       <div class="section-title">规则</div>
       <p class="hint">自定义触发/回复规则，覆盖默认行为</p>
+      {#if rulesNote}<div class="note" style="margin: 0 0 8px; color:#c0392b;">⚠ {rulesNote}</div>{/if}
 
       <!-- 规则 1: 关键词触发 -->
       <div class="rule-card">
@@ -3854,7 +3924,7 @@
             <strong>什么是兜底回复？</strong><br/>
             • 命中本地知识库（资料）时, 直接发送资料里的预设答案<br/>
             • 未命中知识库时, 发送通用友好话术（如"您好, 客服稍后回复"）<br/>
-            • 不调用任何 LLM, 完全本地运行, 不消耗云端额度
+            • 不使用云端AI, 完全本地运行, 不消耗云端额度
           </p>
           <p class="account-status-desc">
             <strong>激活后</strong>：每条消息都由云端 AI (文字图片都能看懂) 实时生成回复, 支持文字、图片理解、多轮上下文、个性化人设、行业知识库匹配。
@@ -3917,7 +3987,7 @@
         {#if kbConflicts.length > 0}
           <div class="kb-group">
             <div class="kb-group-h">
-              <span class="kb-group-title">KB 待裁决</span>
+              <span class="kb-group-title">知识库待裁决</span>
               <span class="kb-group-hint">新学到的问答和已有条目高度相似，留哪个由您定</span>
             </div>
             {#each kbConflicts as c (c.id)}
@@ -4289,12 +4359,10 @@
           <div class="rule-card-head">
             <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
             <span class="rule-card-title">群聊仅回复 @我的消息</span>
-            <label class="rule-switch">
-              <input type="checkbox" bind:checked={groupMentionOnly} />
-              <span class="rule-switch-slider"></span>
-            </label>
+            <span class="note" style="margin: 0;">已开启</span>
           </div>
-          <p class="rule-card-desc">开启后, AI 只在群聊里被 @ 时才回复 (留空昵称等于关闭群聊回复)</p>
+          <!-- 终审 9/22: 原"开关"是纯装饰 (不连后端不落盘, 后端写死"必须被@才回"), 两档都骗人 → 撤开关改如实说明 -->
+          <p class="rule-card-desc">AI 只在群聊里被 @ 时才回复; 昵称留空 = 不回复任何群聊。想聊的群请把昵称填在下面。</p>
         </div>
         <div class="card">
           <div class="setting-row">
@@ -4463,7 +4531,8 @@
         {/if}
         {#if updater.state === "downloading" || updater.error}
           <div class="setting-row">
-            <span class="hint">下载慢或失败时，可用浏览器直接下载（支持断点续传）：</span>
+            <!-- 终审 9/22: 补"装完怎么继续" — 旧版客户手动装完找不到入口只会慌着重装 -->
+            <span class="hint">下载慢或失败时，可用浏览器直接下载（支持断点续传）。下载完双击安装包，装完桌面图标打开即是新版：</span>
             <div class="row" style="display:flex;gap:8px;">
               <button onclick={openManualDownload}>手动下载</button>
               {#if updater.state === "downloading"}
@@ -4481,13 +4550,11 @@
 
       <!-- v5.6.0 (老板 9/6 拍板): 我的昵称已迁到"名单 → 群聊@"tab, 设置页不再重复 -->
 
+      <!-- 终审 9/22: 原"自动发送"开关是纯装饰 (不连后端不落盘, AI 一直自动发) — 留着会让客户误以为关掉有手动确认 → 撤开关改如实说明 -->
       <div class="card">
         <div class="setting-row">
           <span>自动发送</span>
-          <span class="hint">开启后 AI 回复自动发送，关闭后需要手动确认</span>
-          <button class="toggle {autoSend ? 'on' : ''}" onclick={() => autoSend = !autoSend}>
-            {autoSend ? "开" : "关"}
-          </button>
+          <span class="hint">开启状态。AI 回复会自动发送，无需逐条确认。</span>
         </div>
       </div>
 

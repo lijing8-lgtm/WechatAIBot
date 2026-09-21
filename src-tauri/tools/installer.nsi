@@ -12,7 +12,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.9.20"
+!define APP_VERSION "5.9.21"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -199,6 +199,8 @@ Section "${APP_NAME} (必须)" SecMain
   ; v5.5.1: onnxruntime*.dll 剔除 — paddle-ocr-rs 静态链接 ONNX
   ; v5.5.2 (9/5): 输入辅助 DLL 加回 — 老板指令"防检测风险", clipboard 兜底改键盘通道; 用户看不见的零文档零菜单
   File "${STAGING_DIR}\${APP_EXE}"
+  ; 终审 9/22: 崩溃自愈第三轨 — keepalive.vbs + 计划任务 WeikeAI-KeepAlive (见下方自启登记段)
+  File "${STAGING_DIR}\keepalive.vbs"
   ; v5.8.21 (9/15 客户实测): VC++ 运行库 app-local —— 客户机没装 VC++ 2015-2022 运行库时
   ;   exe 起不来 (弹"找不到 MSVCP140_1.dll"; 主 exe 静态导入这 4 个 DLL, onnxruntime 静态链接带入)。
   ;   微软官方允许运行库 DLL 随应用转发, 放 exe 旁边即可。必须存在 — staging 侧已是硬校验,
@@ -403,7 +405,7 @@ Section "${APP_NAME} (必须)" SecMain
   ; === α″ 支柱① (9/10 老板拍板): 登录自启登记 ===
   ;   bot 绝不能是任何终端的子进程 (ZCode 重启杀 bot 根因)。
   ;   HKCU Run: 用户态零提权, 覆盖"登录自启"主诉求;
-  ;   计划任务 WeikeAI-Bot (AtLogOn + RestartCount=3 崩溃重启): 提权安装时升级此轨,
+  ;   计划任务 WeikeAI-Bot (AtLogOn): 提权安装时升级此轨,
   ;   非提升环境 schtasks 被拒则静默保留 Run 键 (双轨由 install-autostart.ps1 同逻辑维护)。
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WeikeAI-Bot" "$\"$INSTDIR\${APP_EXE}$\""
   ;   计划任务轨: NSIS RequestExecutionLevel=user 时可能拒绝, 静默失败不影响 Run 键兜底
@@ -413,6 +415,13 @@ Section "${APP_NAME} (必须)" SecMain
     ; 计划任务成功 → 删 Run 键, 避免登录双轨同起 (single-instance 兜底之外再消冗余)
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WeikeAI-Bot"
   ${EndIf}
+
+  ; === 终审 9/22: 崩溃自愈第三轨 (进程消失类死亡无人拉起) ===
+  ;   keepalive.vbs 每 5 分钟查一次: 进程不存在 且 run-state clean=0 (非正常退出) 才拉回;
+  ;   用户正常退出 (clean=1) 绝不打扰。panic=abort/访问冲突不走进程内钩子, 只能靠外部监督。
+  ;   静默失败 (权限/旧系统) 不影响其余轨道, 无副作用。
+  nsExec::ExecToLog 'schtasks /Create /TN WeikeAI-KeepAlive /TR "wscript.exe \"$INSTDIR\keepalive.vbs\"" /SC MINUTE /MO 5 /RL LIMITED /F'
+  Pop $0
 
   ; === v5.6.0 (9/6): 老 v5.6.0 路径自动清理 (HKLM HKCU 双清) ===
   ;   老板机器上可能残留 C:\Program Files\WechatAIBot-Rust (UAC 静默拒绝时建到一半)
@@ -454,6 +463,8 @@ Section "Uninstall"
   ; α″ 支柱①: 清登录自启双轨 (Run 键 + 计划任务)
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "WeikeAI-Bot"
   nsExec::ExecToLog 'schtasks /Delete /TN WeikeAI-Bot /F'
+  ; 终审 9/22: 清崩溃自愈计划任务
+  nsExec::ExecToLog 'schtasks /Delete /TN WeikeAI-KeepAlive /F'
   ; 删快捷方式
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$DESKTOP\WechatAIBot-Rust.lnk"

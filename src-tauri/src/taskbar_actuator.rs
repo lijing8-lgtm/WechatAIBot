@@ -1015,7 +1015,7 @@ fn load_taskbar_templates() -> Result<Vec<TaskbarTpl>, String> {
                 let rgba = img.to_rgba8();
                 let mask = build_icon_mask(&rgba);
                 let inside = mask.iter().filter(|&&m| m).count();
-                runtime_log::warn(&format!(
+                runtime_log::debug(&format!(
                     "[taskbar] 模板 {}: {}x{} 图标本体 {}/{} 像素 (遮罩匹配, 背景不参与)",
                     name, rgba.width(), rgba.height(), inside, mask.len()
                 ));
