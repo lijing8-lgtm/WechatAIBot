@@ -294,6 +294,21 @@
   //   显示 5.6.0 (与实际 5.8.x 不符), 与云端版本的"已是最新"比较也会拿错值。
   //   改成空串 = "版本未知": 显示侧与比较侧都按未知处理, 绝不冒充某个具体版本号。
   let appVersion = $state("");
+  // 9/21 降级事故修复: 横幅/更新按钮只认"真新版" — version.json 落后本地时 (如 5.9.19 已装、
+  //   云端还挂 5.9.18), 旧判据 `version !== appVersion` 会把旧版当"发现新版"展示, 一点「立即更新」
+  //   就把新装版覆盖回旧版 (老板机 10:49 实锤: 5.9.19 装完 26 分钟被拖回 5.9.18)。
+  function verParts(v) {
+    return String(v || "").split(/[^\d]+/).filter(Boolean).map(Number);
+  }
+  function isRemoteNewer(remote, local) {
+    const r = verParts(remote), l = verParts(local);
+    if (!r.length || !l.length) return false; // 解析不出 → 宁可不显示更新入口
+    for (let i = 0; i < Math.max(r.length, l.length); i++) {
+      const a = r[i] || 0, b = l[i] || 0;
+      if (a !== b) return a > b;
+    }
+    return false;
+  }
   // A29: 事实卡核对向导 (pending = 从上传资料提取、待商家逐条盖章的原子事实卡)
   let pendingCards = $state([]);
   let factBusyId = $state("");   // 正在确认/编辑的卡 id (按钮 busy)
@@ -1192,10 +1207,15 @@
       const info = await invoke("updater_check_default");
       updater.cachedInfo = info;
       updater.lastCheckAt = new Date().toLocaleString("zh-CN", { hour12: false });
-      if (info.version === appVersion) {
+      if (!isRemoteNewer(info.version, appVersion)) {
+        // 云端版本不比本地新 (同版或更旧) → 不当更新展示; 落后时顺手清掉启动缓存防误装
+        if (updater.cachedInfo && !isRemoteNewer(updater.cachedInfo.version, appVersion)) {
+          try { await invoke("updater_clear_cached_update"); } catch {}
+          updater.cachedInfo = null;
+        }
         updater.state = "done";
       } else {
-        updater.state = "idle"; // 有新版 → 显示「立即更新」按钮
+        updater.state = "idle"; // 有真新版 → 显示「立即更新」按钮
       }
     } catch (e) {
       updater.error = "检查失败: " + String(e);
@@ -1211,7 +1231,8 @@
     // v5.8.16: 下载全程显示进度 (事件 + 1s 轮询兜底)
     startDlWatch();
     try {
-      await invoke("updater_download_and_install", { versionInfo: updater.cachedInfo });
+      // 9/21: guarded 版 = 后端再做一次"目标版本必须比本地新"方向核验 (防降级安装的最后一道闸)
+      await invoke("updater_download_and_install_guarded", { versionInfo: updater.cachedInfo });
       // NSIS 装完会拉起新进程 (带 --update), 当前进程即将被覆盖
       // 给用户一个 Toast 提示即将重启
       settingNote = `正在升级到 v${updater.cachedInfo.version}…\n升级完成后会自动重启。`;
@@ -1234,11 +1255,16 @@
   }
 
   // 启动时: 读启动自检缓存 (appVersion 由 initStatus → getVersion() 负责, 不重复取)
+  //   9/21: 只认真新版 — 缓存里是旧版 (云源落后) 时直接清掉, 横幅不展示「立即更新」
   onMount(async () => {
     try {
       const cached = await invoke("updater_get_cached_update");
       if (cached && cached.version) {
-        updater.cachedInfo = cached;
+        if (isRemoteNewer(cached.version, appVersion)) {
+          updater.cachedInfo = cached;
+        } else {
+          try { await invoke("updater_clear_cached_update"); } catch {}
+        }
       }
     } catch {}
   });
@@ -4357,7 +4383,7 @@
               {:else if dlProgress?.total}正在下载 {Math.round(dlProgress.percent)}%
               {:else if dlProgress?.got}正在下载 {fmtSize(dlProgress.got)}
               {:else}正在下载安装包…{/if}
-            {:else if updater.cachedInfo && updater.cachedInfo.version !== appVersion}
+            {:else if updater.cachedInfo && isRemoteNewer(updater.cachedInfo.version, appVersion)}
               发现新版 v{updater.cachedInfo.version}（当前 v{appVersion || "未知"}）
             {:else if updater.lastCheckAt}
               已是最新{appVersion ? ` v${appVersion}` : ""}（{updater.lastCheckAt}）
@@ -4371,7 +4397,7 @@
             </button>
           {/if}
         </div>
-        {#if updater.cachedInfo && updater.cachedInfo.version !== appVersion && updater.state === "idle"}
+        {#if updater.cachedInfo && isRemoteNewer(updater.cachedInfo.version, appVersion) && updater.state === "idle"}
           <div class="setting-row">
             <span class="hint">{updater.cachedInfo.changelog || "无更新说明"}</span>
             <div class="row" style="display:flex;gap:8px;">

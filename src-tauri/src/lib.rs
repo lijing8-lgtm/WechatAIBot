@@ -1533,6 +1533,8 @@ fn get_app_version() -> String {
 #[tauri::command(async)]
 fn updater_check_default() -> Result<serde_json::Value, String> {
     let info = updater::check_update(crate::updater::DEFAULT_VERSION_URL)?;
+    // 9/21 降级事故: 云源版本 ≤ 本地时也原样返回 (前端只把它当"已是最新"处理,
+    //   不再展示「立即更新」; 这里不加 Err 以免设置页显示"检查失败"吓人)
     Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
 }
 
@@ -1552,6 +1554,29 @@ fn updater_get_cached_update() -> Option<serde_json::Value> {
 //   原因是下载吃了系统代理 (127.0.0.1:2080) 只有 43~51 KB/s (直连实测 20+ MB/s),
 //   叠加"同步命令占界面线程"→ 用户看到的就是"点更新, 软件卡死"。
 //   现在: 命令出界面线程; 下载直连优先+超时兜底 (见 updater.rs)。
+// 9/21 降级事故闸: 用户点「立即更新」前最后的一道方向核验 —
+//   目标版本必须真比本地新才放行下载+静默装, 否则拒绝 (旧版判据只有前端 confirm,
+//   version.json 落后期间旧缓存会指挥新装版"升级"回旧版)
+#[tauri::command(async)]
+async fn updater_download_and_install_guarded(
+    app: tauri::AppHandle,
+    version_info: serde_json::Value,
+) -> Result<String, String> {
+    let candidate = version_info
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let local = env!("CARGO_PKG_VERSION");
+    if candidate.is_empty() || !crate::updater::is_newer(&candidate, local) {
+        return Err(format!(
+            "云端版本 v{} 不比当前 v{} 新, 已阻止更新 (防降级安装; 确需重装请到官网手动下载)",
+            candidate, local
+        ));
+    }
+    updater_download_and_install(app, version_info)
+}
+
 #[tauri::command(async)]
 fn updater_download_and_install(
     app: tauri::AppHandle,
@@ -1635,6 +1660,13 @@ fn spawn_startup_update_check() {
                         crate::runtime_log::warn(&format!("[updater] 写缓存失败: {}", e));
                     }
                 } else {
+                    // 9/21 降级事故配套: 云源版本 ≤ 本地时, 顺手清掉 pending 缓存 —
+                    //   否则旧缓存 (云源落后期间写入的) 会挂在前端横幅, 而旧判据只比
+                    //   "版本号不同"不比方向, 一点「立即更新」就把新装版覆盖回旧版
+                    if updater::read_cached_update().is_some() {
+                        let _ = updater::clear_cached_update();
+                        crate::runtime_log::info("[updater] 启动自检: 云源版本不比本地新, 已清旧版升级缓存 (防降级误装)");
+                    }
                     crate::runtime_log::info(&format!(
                         "[updater] 启动自检: 已是最新 v{}",
                         local_version
@@ -2749,6 +2781,7 @@ pub fn run() {
             updater_check_default,
             updater_get_cached_update,
             updater_download_and_install,
+            updater_download_and_install_guarded,
             updater_progress,
             updater_clear_cached_update,
             get_app_version,
