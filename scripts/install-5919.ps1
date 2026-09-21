@@ -2,7 +2,7 @@
 # 铁律: 不能 Start-Process -Wait; 轮询判据 = FileVersion 翻新 5.9.19 + SHA256 逐字节终验。
 #   装机会停掉正在服务的旧版进程, 直到点「开始运行」— 必须老板点头才跑本脚本。
 #   本版起: 出厂语料/内置人设云端下发, 装机后首登自动拉取 (data/brain_cache DPAPI 缓存)。
-param([string]$ExpectedSha = "903e0a43a69a3a30fae20dd95ff5fc42ecaba40ed2781b0192c1d50bb2e03ffc")
+param([string]$ExpectedSha = "79749cca13d7cea264c8a6b923b3f000dca04706f031b1a82b9e1823f1150b9f")
 $ErrorActionPreference = "Stop"
 $Setup = "D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\微客AI助手_5.9.19_x64-setup.exe"
 $Target = "$env:LOCALAPPDATA\微客AI助手\wechat-ai-bot.exe"
@@ -53,8 +53,11 @@ Write-Output "  ver  = $($item.VersionInfo.FileVersion)"
 Write-Output "  size = $([math]::Round($item.Length/1MB,2)) MB"
 Write-Output "  sha  = $((Get-FileHash $Target -Algorithm SHA256).Hash.ToLower())"
 
-Write-Output "[5/5] 大脑上云核验: 安装包内不得残留出厂语料/内置人设"
+Write-Output "[5/5] 大脑上云核验: 新包不携带语料; 升级机的 5.9.18 旧语料属合法残留 (云端拉取自动覆盖), 仅提示不拦"
 $nsisExtractCheck = Get-ChildItem (Join-Path (Split-Path $Target) 'data') -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'packs' }
-if ($nsisExtractCheck) { throw "装机位出现 data\packs — 5.9.19 包不应携带语料 (云端下发)" }
-Write-Output "  data\packs 不随包 OK (云端语料首登自动拉取)"
+if ($nsisExtractCheck) {
+  Write-Output ("  提示: 升级保留旧 data\packs ({0} 个文件) — 非新包携带 (staging 闸已验), cloud_brain 首登拉取后自动覆盖" -f (Get-ChildItem $nsisExtractCheck[0].FullName -File -ErrorAction SilentlyContinue).Count)
+} else {
+  Write-Output "  无 data\packs (全新装机干净) — 云端语料首登自动拉取"
+}
 Write-Output "INSTALL-5919-OK"

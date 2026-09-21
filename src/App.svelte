@@ -4905,7 +4905,8 @@
         <div class="close-text" style="text-align: left;">
           <!-- 9/20 手动挡: AI 画像可编辑 — 生成只出草稿填进编辑框, 保存才落盘; 不保存=不生效 -->
           <div class="profile-section-label">AI 画像 (可直接编辑, {profileObj.message_count || 0} 轮)</div>
-          <textarea bind:value={profileAiInput} rows="4" maxlength="300" placeholder="暂无 AI 画像。可手写, 或点下方「生成草稿」让 AI 根据最近聊天起草。"></textarea>
+          <!-- 9/21 老板实拍反馈"输入框太小": 嵌在 .close-text 里吃不到弹窗 flex 拉伸 → 显式撑满 -->
+          <textarea bind:value={profileAiInput} rows="4" maxlength="300" style="width: 100%; box-sizing: border-box; resize: vertical;" placeholder="暂无 AI 画像。可手写, 或点下方「生成草稿」让 AI 根据最近聊天起草。"></textarea>
           <div style="display: flex; gap: 8px; margin-top: 8px;">
             <button class="btn btn-secondary btn-sm" disabled={profileGenerating} onclick={() => refreshProfileAi(profileEditing)}>{profileGenerating ? '生成中…' : '生成草稿'}</button>
             <button class="btn btn-primary btn-sm" onclick={saveProfileAi}>保存 AI 画像</button>
