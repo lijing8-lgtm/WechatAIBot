@@ -684,7 +684,8 @@ pub fn judge_attachment(samples: &[Option<bool>]) -> AttachVerdict {
 }
 
 /// 提交前采样 (真机 IO): 返回三态判定 (v5.9.14 起供硬闸使用)
-fn note_attachment_arrival(hwnd: HWND, kind: &str) -> AttachVerdict {
+///   expect = 素材文件名主干 (如 "产品报价单") — 像素判"未入框"时作 OCR 兜底针名。
+fn note_attachment_arrival(hwnd: HWND, kind: &str, expect: Option<&str>) -> AttachVerdict {
     let mut samples: Vec<Option<bool>> = Vec::new();
     for i in 0..3 {
         std::thread::sleep(std::time::Duration::from_millis(if i == 0 { 400 } else { 350 }));
@@ -700,7 +701,32 @@ fn note_attachment_arrival(hwnd: HWND, kind: &str) -> AttachVerdict {
             break; // 已经确认进框, 不必再等
         }
     }
-    match judge_attachment(&samples) {
+    let mut verdict = judge_attachment(&samples);
+    // 9/21 真机实锤 (老板报"报价单没点发送"): 固定点采样 (right-100, bottom-100) 在当前
+    //   窗口宽度下落在附件卡片左侧的空白区 → 误判"没贴上" → 中止 → 下一轮再贴一份 (连发现象)。
+    //   兜底: 像素判"未入框"时 OCR 全窗找文件名 — 见名即算入框 (卡片在框内 = 粘贴已生效)。
+    if verdict == AttachVerdict::NeverSeen {
+        if let Some(stem) = expect {
+            if !stem.is_empty() && crate::ocr::ocr_ready() {
+                match crate::capture::capture_window(hwnd) {
+                    Ok(cap) => match crate::ocr::ocr_run(&cap.bgr, cap.width as i32, cap.height as i32) {
+                        Ok(lines) => {
+                            if lines.iter().any(|l| l.text.contains(stem)) {
+                                crate::runtime_log::warn(&format!(
+                                    "[input] {} 入框确认 ✓ (固定点采样未命中, OCR 兜底见文件名 '{}') — 采样几何陈旧, 以 OCR 为准",
+                                    kind, stem
+                                ));
+                                verdict = AttachVerdict::Seen;
+                            }
+                        }
+                        Err(e) => crate::runtime_log::warn(&format!("[input] OCR 兜底识别失败 (维持原判): {}", e)),
+                    },
+                    Err(e) => crate::runtime_log::warn(&format!("[input] OCR 兜底截图失败 (维持原判): {}", e)),
+                }
+            }
+        }
+    }
+    match verdict {
         AttachVerdict::Seen => {
             crate::runtime_log::warn(&format!(
                 "[input] {} 入框确认 ✓ (Ctrl+V 后输入框已见附件预览)",
@@ -803,6 +829,7 @@ pub fn set_clipboard_dib(path: &str, hwnd: HWND) -> Result<(), String> {
 fn paste_and_confirm(
     hwnd: HWND,
     kind: &str,
+    expect: Option<&str>,
     refill_clipboard: impl Fn() -> Result<(), String>,
 ) -> Result<bool, String> {
     refill_clipboard()?;
@@ -813,7 +840,7 @@ fn paste_and_confirm(
         //   否则就是"点了发送、报了成功、客户什么都没收到"
         return Err(format!("Ctrl+V 未被系统接受 (注入 0 个事件): 已中止本轮发送, 未点提交 ({})", kind));
     }
-    let mut verdict = note_attachment_arrival(hwnd, kind);
+    let mut verdict = note_attachment_arrival(hwnd, kind, expect);
     if verdict == AttachVerdict::NeverSeen {
         // v5.9.14 硬闸配套自救: 剪贴板偶发被吞/焦点抖动 → 重放一次再确认
         crate::runtime_log::warn(&format!(
@@ -822,15 +849,24 @@ fn paste_and_confirm(
         refill_clipboard()?;
         std::thread::sleep(std::time::Duration::from_millis(120));
         if send_paste()? > 0 {
-            verdict = note_attachment_arrival(hwnd, &format!("{}(重试)", kind));
+            verdict = note_attachment_arrival(hwnd, &format!("{}(重试)", kind), expect);
         }
     }
     match verdict {
         AttachVerdict::Seen => Ok(true),
         AttachVerdict::Unknown => Ok(false),
-        AttachVerdict::NeverSeen => Err(format!(
-            "{}未进输入框 (重放粘贴后仍未见到附件预览), 已中止提交不假报成功 — 消息保留, 本条转下一轮", kind
-        )),
+        AttachVerdict::NeverSeen => {
+            // 9/21: 中止前清空输入框 — 重放粘贴会在框里留残卡, 下一轮再贴就叠两份
+            //   (老板截图实锤两份报价单卡)。清空 = 本轮彻底放弃, 不留任何半成品。
+            if let Err(e) = clear_input_box() {
+                crate::runtime_log::warn(&format!("[input] 中止后清空输入框失败 (可能留残卡): {}", e));
+            } else {
+                crate::runtime_log::warn("[input] 中止提交, 已清空输入框残卡");
+            }
+            Err(format!(
+                "{}未进输入框 (重放粘贴后仍未见到附件预览), 已中止提交不假报成功 — 消息保留, 本条转下一轮", kind
+            ))
+        }
     }
 }
 
@@ -841,7 +877,8 @@ pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
     let _fg = ForegroundScope::arm(hwnd); // v5.38.9: 覆盖 Ctrl+V 到 UIA/Enter 提交的整段
     let mut confirmed = false;
     if media_mode() == "paste" {
-        confirmed = paste_and_confirm(hwnd, "图片", || set_clipboard_dib(path, hwnd))?;
+        let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned());
+        confirmed = paste_and_confirm(hwnd, "图片", stem.as_deref(), || set_clipboard_dib(path, hwnd))?;
     } else {
         use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
         let ds = DragSource::new_image(path)?;
@@ -862,7 +899,8 @@ pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
     let mut confirmed = false;
     if media_mode() == "paste" {
         let owned: Vec<&str> = paths.to_vec();
-        confirmed = paste_and_confirm(hwnd, "文件", || set_clipboard_files(&owned, hwnd))?;
+        let stem = std::path::Path::new(paths[0]).file_stem().map(|s| s.to_string_lossy().into_owned());
+        confirmed = paste_and_confirm(hwnd, "文件", stem.as_deref(), || set_clipboard_files(&owned, hwnd))?;
     } else {
         use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
         let owned: Vec<String> = paths.iter().map(|s| s.to_string()).collect();

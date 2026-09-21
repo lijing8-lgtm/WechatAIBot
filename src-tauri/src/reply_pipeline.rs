@@ -1120,10 +1120,12 @@ fn call_llm_dispatch(
                 if let Some(u) = &resp.usage {
                     crate::stats::record_llm_usage(u.prompt_tokens, u.completion_tokens);
                 }
-                // 上下文写入: 剥记账行 + 按台账已办结话题剥分句 (与 ai.rs 同款三通道防线)
+                // 上下文写入: 剥记账行 + 剥素材标记 + 按台账已办结话题剥分句 (与 ai.rs 同款三通道防线;
+                //   素材标记不剥会被碎片过滤器整条拒收, 连正文一起丢 — 9/21 真机日志实锤)
                 let ctx_profile = crate::profile::profile_get(br.chat_id.as_str());
                 let (text_no_ledger, _) = crate::profile::extract_ledger_line(&resp.text);
-                let text_for_ctx = crate::profile::strip_closed_topics(&text_no_ledger, &ctx_profile.ledger);
+                let (text_no_marker, _) = crate::ai::extract_media_refs(&text_no_ledger);
+                let text_for_ctx = crate::profile::strip_closed_topics(&text_no_marker, &ctx_profile.ledger);
                 crate::context::CONTEXT.push(
                     br.chat_id.as_str(),
                     crate::context::ChatMessage { role: "user".into(), content: ctx_user.to_string() },
