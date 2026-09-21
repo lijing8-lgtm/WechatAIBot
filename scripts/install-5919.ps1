@@ -2,12 +2,19 @@
 # 铁律: 不能 Start-Process -Wait; 轮询判据 = FileVersion 翻新 5.9.19 + SHA256 逐字节终验。
 #   装机会停掉正在服务的旧版进程, 直到点「开始运行」— 必须老板点头才跑本脚本。
 #   本版起: 出厂语料/内置人设云端下发, 装机后首登自动拉取 (data/brain_cache DPAPI 缓存)。
-param([string]$ExpectedSha = "79749cca13d7cea264c8a6b923b3f000dca04706f031b1a82b9e1823f1150b9f")
+param([string]$ExpectedSha = "")
+# 基准哈希默认取 target\release\wechat-ai-bot.exe (构建即源产物, 逐字节比对=装机完整性终验;
+#   显式传参可覆盖)。此前写死装机包外壳哈希导致终验误报 (外壳≠内层exe), 9/21 已修正口径。
 $ErrorActionPreference = "Stop"
 $Setup = "D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\bundle\nsis\微客AI助手_5.9.19_x64-setup.exe"
 $Target = "$env:LOCALAPPDATA\微客AI助手\wechat-ai-bot.exe"
 
-if ($ExpectedSha -eq "REPLACE_EXE_SHA") { throw "期望 SHA 未填 — 先出包再装机, 判据不许退化为只看版本号" }
+if (-not $ExpectedSha -or $ExpectedSha -eq "REPLACE_EXE_SHA") {
+  $refExe = "D:\minimax_backup\workspace\WechatAIBot-Rust\src-tauri\target\release\wechat-ai-bot.exe"
+  if (-not (Test-Path $refExe)) { throw "基准产物不存在: $refExe (先 cargo build)" }
+  $ExpectedSha = (Get-FileHash $refExe -Algorithm SHA256).Hash.ToLower()
+  Write-Output "基准SHA(取自构建产物) = $ExpectedSha"
+}
 if (-not (Test-Path $Setup)) { throw "安装包不存在: $Setup" }
 
 Write-Output "[0/5] 注册表 InstallDir 核对 (防 C:WechatAI-LocalTest 劫持)"
