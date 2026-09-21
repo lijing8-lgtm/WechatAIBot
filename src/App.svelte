@@ -316,6 +316,7 @@
   let factNote = $state("");
   let whitelist = $state([]);
   let whitelistInput = $state("");
+  let listNote = $state(""); // 9/21: 名单页内联反馈 — settingNote 只在设置页渲染, 名单页点保存/添加原本毫无可见反馈
 
   // ═══ v5.8.11 (老板 9/13 拍板"做"): 首启三步引导 + 空名单静默失效告警 ═══
   //   为什么必须有: 「严格白名单模式」默认开着, 而名单初始为空 → 新客户装完直接点"开始运行"
@@ -2892,44 +2893,75 @@
   }
 
   async function addBlacklist() {
-    if (!blacklistInput.trim()) return;
-    blacklist = [...blacklist, blacklistInput.trim()];
+    const name = blacklistInput.trim();
+    if (!name) return;
+    if (!blacklist.includes(name)) blacklist = [...blacklist, name];
     blacklistInput = "";
+    await persistBlacklist("已添加并保存, 立即生效");
   }
 
   async function removeBlacklist(name) {
     blacklist = blacklist.filter((b) => b !== name);
+    await persistBlacklist("已删除并保存, 立即生效");
+  }
+
+  async function persistBlacklist(msg) {
+    try {
+      await invoke("bl_save", { list: blacklist });
+      listNote = msg;
+    } catch (e) { listNote = "保存失败: " + e; }
   }
 
   async function saveBlacklist() {
-    try {
-      await invoke("bl_save", { list: blacklist });
-      settingNote = "黑名单已保存";
-    } catch (e) { settingNote = "保存失败: " + e; }
+    // 9/21 老板报"加了白名单仍提示不在白名单": 有客户输完名字直接点「保存」,
+    //   输入框里的字从不进列表 → 保存的是旧名单。输入框非空时先当作添加再存。
+    const name = blacklistInput.trim();
+    if (name) {
+      if (!blacklist.includes(name)) blacklist = [...blacklist, name];
+      blacklistInput = "";
+    }
+    await persistBlacklist("黑名单已保存, 立即生效");
   }
 
   async function addWhitelist() {
-    if (!whitelistInput.trim()) return;
-    whitelist = [...whitelist, whitelistInput.trim()];
+    const name = whitelistInput.trim();
+    if (!name) return;
+    if (!whitelist.includes(name)) whitelist = [...whitelist, name];
     whitelistInput = "";
+    // 9/21 事故: 旧版「添加」只改内存, 必须再点底部「保存」才落盘 — 漏点 = 名单页
+    //   看着已加、whitelist.json 没有, 重启/重挂载即丢, 拦截提示照旧。改成即时落盘
+    //   + 后端热重载, 名单页顶部给可见反馈。
+    await persistWhitelist("已添加并保存, 立即生效");
   }
 
   async function removeWhitelist(name) {
     whitelist = whitelist.filter((w) => w !== name);
+    await persistWhitelist("已删除并保存, 立即生效");
+  }
+
+  async function persistWhitelist(msg) {
+    try {
+      await invoke("wl_save", { list: whitelist });
+      listNote = msg;
+    } catch (e) { listNote = "保存失败: " + e; }
   }
 
   async function saveWhitelist() {
-    try {
-      await invoke("wl_save", { list: whitelist });
-      settingNote = "名单已保存";
-    } catch (e) { settingNote = "保存失败: " + e; }
+    // 同 saveBlacklist: 输入框还有字就先当作添加再存, 两种操作习惯都落盘
+    const name = whitelistInput.trim();
+    if (name) {
+      if (!whitelist.includes(name)) whitelist = [...whitelist, name];
+      whitelistInput = "";
+    }
+    await persistWhitelist("名单已保存, 立即生效");
   }
 
   async function saveNickname() {
     try {
       await invoke("set_my_nickname", { nickname: myNickname.trim() });
       settingNote = "昵称已保存";
-    } catch (e) { settingNote = "保存失败: " + e; }
+      listNote = "昵称已保存, 立即生效"; // 该按钮在名单页(群聊@ tab), settingNote 在这页看不见
+    } catch (e) { settingNote = "保存失败: " + e; listNote = "保存失败: " + e; }
   }
 
   // 9/9 老板拍板: 设置页"服务连接"卡删除, testConnect 一并清理
@@ -4192,9 +4224,10 @@
         <button class="btn btn-sm" class:btn-primary={listsTab === "black"} onclick={() => (listsTab = "black")}>黑名单</button>
         <button class="btn btn-sm" class:btn-primary={listsTab === "group"} onclick={() => (listsTab = "group")}>群聊@</button>
       </div>
+      {#if listNote}<div class="note" style="margin: 0 0 8px;">{listNote}</div>{/if}
 
       {#if listsTab === "white"}
-        <p class="hint">白名单 = 你想让 AI 自动回复的联系人。配合下方"回复范围"开关使用 — 严格模式下, 只有白名单内客户才会被自动回复, 其余一律跳过。</p>
+        <p class="hint">白名单 = 你想让 AI 自动回复的联系人。配合下方"回复范围"开关使用 — 严格模式下, 只有白名单内客户才会被自动回复, 其余一律跳过。输完名字点「添加」即保存生效, 无须再点保存、无须重启。</p>
         <!-- v5.7.5 (9/11 老板拍板): 该开关现真正交闸。开=仅白名单; 关=全部回复。默认开 -->
         <div class="rule-card">
           <div class="rule-card-head">
