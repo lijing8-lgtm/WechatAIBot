@@ -924,7 +924,13 @@ fn is_voice_duration_marker(t: &str) -> bool {
 /// v5.9.5 (老板 9/17 晚 "语音稍长就读不到转写"根因配套): 从时长角标里抠出秒数。
 ///   `5"` → 5, `12"` → 12, OCR 误读壳 (`刃3"` / `”12"`) 也照抠数字 (角标里的引号可能是撇号/双引号)。
 ///   解析不到数字 → 0 (调用方只拿它做"帧间角标是否变长"的比较, 0 只会保守地不触发延长)。
+///   9/21 事故补: 非 is_voice_duration_marker 的块一律 0 — 旧实现对着**任意文本**抽数字,
+///   李女士会话把聊天时间戳 "12:42" 抠成 1242 秒 → 转写等待预算被顶到 24s 上限,
+///   每条语音白等半分钟 (runtime.log 12:42:29/12:43:15 铁证 "角标=1242s")。
 fn parse_duration_secs(t: &str) -> u32 {
+    if !is_voice_duration_marker(t) {
+        return 0;
+    }
     let mut digits = String::new();
     for c in t.chars() {
         if c.is_ascii_digit() {
@@ -939,18 +945,25 @@ fn parse_duration_secs(t: &str) -> u32 {
 pub const VOICE_UNCONVERTED_PLACEHOLDER: &str = "[客户发了一条语音消息, 语音转文字没成功, 你没听清内容]";
 
 /// v5.7.8 (老板 9/11 夜 "语音都转出文字了, 但 AI 说没看到" 拍板修一):
-///   展开态语音的已记录转写匹配 — vy±56px 窗口内找 voice_done 记录过的转写文本块,
-///   取最下面一组 (y 差 <25 视为同一段转写的折行), 自上而下拼接。
+///   展开态语音的已记录转写匹配 — vy±110px 窗口内找 voice_done 记录过的转写文本块,
+///   以最长命中块为锚, 只拼与锚同段的折行 (y 差 <25), 自上而下拼接。
 ///   判定窗口与 transcription_expanded (v5.6.1) 完全一致; 找不到返回 None。
 /// v5.7.9: 阈值 ≥6→≥4 (5 字转写 "看到了吗?" 曾被漏); 加 own 颜色过滤
 ///   (自己的绿色气泡块永不参与匹配 — 防记录污染后被自己气泡误命中)。
+/// 9/21: 窗口 56→110 (下方) — 56 漏掉渲染在 ~57-61px 的转写 → 防折叠闸失效 →
+///   再右键一次 = 菜单第一项已是"收起文字" → 折叠 (李女士 12:42 轮铁证);
+///   配套"盲取最下面一组"改"锚同段" — 窗口放宽后独立更晚消息不再被误当转写 (merges 测试锁)。
 fn find_expanded_transcription(
     blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, vy: i32, already_done: &[String],
 ) -> Option<String> {
     let mut hits: Vec<(i32, String)> = Vec::new();
     for b in blocks {
         let bt = b.text.trim();
-        if bt.chars().count() < 4 || b.y < vy - 12 || b.y > vy + 56 {
+        // 9/21 事故: 56px 下界太窄 — 李女士 12:42 轮转写渲染在图标下方 ~57-61px,
+        //   防折叠闸漏判 → 主链再右键一次 = 菜单第一项已是"收起文字" → 折叠 (老板实拍)。
+        //   下方窗口放宽到 110 (与 find_transcription_near_voice 同窗): 气泡高度本就 ~60-70px,
+        //   老转写都在 vy 上方 (上界不动); 误命中风险由 own 颜色 + 文本内容匹配兜住。
+        if bt.chars().count() < 4 || b.y < vy - 12 || b.y > vy + 110 {
             continue;
         }
         // v5.8.12: 旧版这里直接用绝对量颜色判据 → 深色主题下自己气泡被判成对方 (判据失效)
@@ -968,19 +981,20 @@ fn find_expanded_transcription(
         return None;
     }
     hits.sort_by_key(|(y, _)| *y);
-    // 取最下面一组折行: 从最大 y 往上, y 差 >25 断开 (跟 extract_peer_latest_line 合并语义一致)
-    let mut group: Vec<String> = Vec::new();
-    let mut last_y: Option<i32> = None;
-    for (y, t) in hits.iter().rev() {
-        if let Some(ly) = last_y {
-            if ly - *y > 25 {
-                break;
-            }
-        }
-        group.push(t.clone());
-        last_y = Some(*y);
+    // 9/21 语义修正: 窗口放宽到 vy+110 后, 下面可能进来**独立**的更晚文字消息
+    //   (旧"盲取最下面一组"会选中它, 转写反被丢掉 — merges 测试实抓)。
+    //   改成取**最上面一组**为转写: 转写折行紧贴图标 (窗口里最靠上的命中段),
+    //   独立更晚的消息必然在它下方且与折行 y 差 >25 断开; 长度不可靠
+    //   ("更下面的独立文字消息"10 字 = 折行首段 10 字, max_by_key 平手时取后者)。
+    let first_y = hits[0].0;
+    let group: Vec<String> = hits
+        .iter()
+        .filter(|(y, _)| (*y - first_y).abs() < 25)
+        .map(|(_, t)| t.clone())
+        .collect();
+    if group.is_empty() {
+        return None;
     }
-    group.reverse();
     Some(group.concat())
 }
 
@@ -1234,6 +1248,31 @@ fn transcribe_voice_at(
         "[watcher] 逐条回复: 定向转写第 y={} 条语音 (图标窗口 ({},{}) → 屏幕 ({},{}))",
         target_y, vx, vy, screen_x, screen_y
     ));
+    // 9/21 折叠事故第二道闸 (李女士 12:43 两轮铁证): peer_msg_identity 读不到转写时,
+    //   在右键**之前**再查一次 voice_done 已记录转写 — 上轮刚转过/刚折叠的语音, 转写文本
+    //   可能仍以 OCR 抖动形态挂在 vy±110 内 (identity 的窗口/颜色判据比这里严)。
+    //   命中 → 直接采用, 绝不右键: 已转文字的气泡再右键, 菜单第一项是"收起文字" = 折叠。
+    {
+        let done: Vec<String> = WATCHER.voice_done.lock().unwrap()
+            .get(&(hwnd.0 as i64)).cloned().unwrap_or_default();
+        if !done.is_empty() {
+            if let Some(tr) = find_transcription_near_voice(blocks, &cap.bgr, w, h, target_y)
+                .filter(|tr| done.iter().any(|p| {
+                    let pn = p.trim();
+                    let tn = tr.trim();
+                    pn.chars().count() >= 4 && tn.chars().count() >= 4
+                        && (pn.contains(tn) || tn.contains(pn))
+                }))
+            {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 定向转写: y={} 的转写已在 voice_done 且展开态命中 '{}' → 直接采用, 不右键 (防折叠)",
+                    target_y, tr
+                ));
+                // 交回新截图/新块没意义 (没点击, 画面没变), 直接构造结果
+                return Some((tr, cap.clone(), blocks.to_vec()));
+            }
+        }
+    }
     if let Err(e) = crate::input::convert_voice_to_text(screen_x, screen_y) {
         crate::runtime_log::warn(&format!("[watcher] 定向转写: convert_voice_to_text 失败: {}", e));
         return None;
@@ -2057,13 +2096,14 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 //   但老语音的转写一直挂在聊天记录里 (李女士会话 23:29-23:31 四轮全部误判跳过右键, runtime.log 铁证),
                 //   新语音永远没被转换 → OCR 只剩时长 "5\"" 喂 LLM → 硬解成 "价格5块"/"9号链接" 回复串台。
                 //   修: 只认声波图标**同一气泡**附近的块 — vy 是倒序扫描选出的最新语音图标 (pipeline.rs 从下到上命中即停),
-                //   图标下方 ~56px 内只可能是本气泡的转写文字; 老转写都在 vy 上方, 一刀切断误判。
+                //   图标下方 ~110px 内只可能是本气泡的转写文字; 老转写都在 vy 上方, 一刀切断误判。
+                //   9/21 事故: 原 56px 下界漏掉渲染在 ~57-61px 的转写 → 闸失效 → 再右键 = 折叠 (见 find_expanded_transcription)。
                 let transcription_expanded = !already_done.is_empty() && blocks.iter().any(|b| {
                     let bt = b.text.trim();
                     // v5.7.9: ≥6→≥4 (5 字转写 "看到了吗?" 曾被漏) + own 绿色块不参与
                     if bt.chars().count() < 4
                         || b.y < vy - 12
-                        || b.y > vy + 56
+                        || b.y > vy + 110
                     {
                         return false;
                     }
@@ -4744,6 +4784,10 @@ mod tests {
         assert_eq!(parse_duration_secs("\"6\""), 6);
         assert_eq!(parse_duration_secs("好的"), 0, "无数字 → 0 (保守不触发延长)");
         assert_eq!(parse_duration_secs(""), 0);
+        // 9/21 事故回归: 非角标文本一律 0 — "12:42" 曾被抠成 1242s → 等待预算顶满 24s
+        assert_eq!(parse_duration_secs("12:42"), 0);
+        assert_eq!(parse_duration_secs("2026-09-21"), 0);
+        assert_eq!(parse_duration_secs("在吗，中午吃饭了吗？"), 0);
     }
 
     // ==== v5.8.0 语音转写直读 (老板 9/12 "转出文字了但 AI 没看到" 根治) ====
@@ -4895,25 +4939,36 @@ mod tests {
 
     #[test]
     fn expanded_transcription_window_bounds() {
-        // 窗口边界: vy-12 以上 / vy+56 以下的块不算 (老转写都在 vy 上方, 一刀切断)
+        // 窗口边界: vy-12 以上 / vy+110 以下的块不算 (老转写都在 vy 上方, 一刀切断)
+        //   9/21 放宽: 原 56 下界漏掉渲染在 ~57-61px 的转写 → 防折叠闸失效 (12:42 李女士轮铁证)
         let blocks = vec![
             ocr_line("上一条语音的老转写文本", 470), // vy-30: 窗口上方 → 排除
-            ocr_line("放在很下面的一条转写", 600),   // vy+100: 窗口下方 → 排除
+            ocr_line("放在很下面的一条转写", 620),   // vy+120: 窗口下方 → 排除
         ];
         let done = vec![
             "上一条语音的老转写文本".to_string(),
             "放在很下面的一条转写".to_string(),
         ];
         assert!(find_expanded_transcription(&blocks, &grey_bgr(), 600, 800, 500, &done).is_none());
+        // 9/21 回归: 57-61px 的转写必须命中 (此前 56px 闸漏判 → 再右键 = 折叠)
+        let hit = find_expanded_transcription(
+            &[ocr_line("在吗，中午吃饭了吗？", 560)],
+            &grey_bgr(), 600, 800, 500,
+            &["在吗，中午吃饭了吗？".to_string()],
+        );
+        assert_eq!(hit.as_deref(), Some("在吗，中午吃饭了吗？"));
     }
 
     #[test]
     fn expanded_transcription_merges_wrapped_lines() {
-        // 转写折行成两块 (y 差 <25) → 自上而下拼接; 窗口外 (vy+100) 的块本就不参与
+        // 转写折行成两块 (y 差 <25) → 自上而下拼接;
+        //   9/21 窗口放宽到 vy+110 后, vy+100 的"更下面的独立文字消息"进了窗口 —
+        //   但"取最下面一组折行 (y 差 >25 断开)"的合并语义保证它不会被并进上一段
+        //   (600 与 550 差 50 > 25 → 断开), 拼接结果只含折行两块。
         let blocks = vec![
             ocr_line("再发一下你们的地址和", 528),
             ocr_line("收货的城市名称呗", 550),      // 与上行差 22 → 同段折行
-            ocr_line("更下面的独立文字消息", 600),   // vy+100: 窗口外 → 排除
+            ocr_line("更下面的独立文字消息", 600),   // 与上行差 50 → 独立段, 取最下面一组
         ];
         let done = vec![
             "再发一下你们的地址和".to_string(),

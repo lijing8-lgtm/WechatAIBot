@@ -43,6 +43,7 @@ pub fn dpi_scale_for_window(hwnd: HWND) -> f64 {
 }
 
 /// 截屏结果 (复用现有 screenshot::ScreenCapture 结构, 便于调用方无侵入切换)
+#[derive(Clone)]
 pub struct WindowCapture {
     pub width: u32,
     pub height: u32,
