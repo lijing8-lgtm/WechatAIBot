@@ -622,24 +622,60 @@ pub fn add_pack(order_id: i64) -> bool {
     added
 }
 
-/// KB 直出包装: 短事实加口语引子 (A26 rot_pick 轮换), 长话术原样直出
-pub fn wrap_kb_direct(ans: &str) -> String {
+/// KB 直出包装: 短事实加口语引子 (A26 rot_pick 轮换), 长话术原样直出。
+/// v5.9.22 改良 (老板 9/22 拍板"上"):
+///   ①前缀池 3→5, 口径对齐称谓硬约束 (无"您") 与"哈少用" (无"哈");
+///   ②同一联系人第二次撞到同一个答案 → "跟你说过了"短确认, 不再原样直出
+///     (KB 直出没有 LLM 参与不换说法, 同题直出两遍最穿帮; 内容仍一致, 变的是说法)。
+pub fn wrap_kb_direct(chat_title: &str, ans: &str) -> String {
     let a = ans.trim();
     if a.is_empty() {
         return String::new();
     }
+    let repeat = {
+        let mut m = kb_last_direct();
+        let hit = m.get(chat_title).map(|prev| prev == a).unwrap_or(false);
+        if m.len() > 200 {
+            m.clear(); // 内存卫生: 白名单会话有限, 200 是极端兜底
+        }
+        m.insert(chat_title.to_string(), a.to_string());
+        hit
+    };
+    if repeat {
+        return format!("跟你说过了 {}", a);
+    }
     if a.chars().count() > 30 {
         return a.to_string();
     }
-    format!("{}{}", crate::ai::rot_pick(&["在的，", "在的 ", ""]), a)
+    format!(
+        "{}{}",
+        crate::ai::rot_pick(&["在的，", "在的 ", "嗯 ", "这个啊 ", ""]),
+        a
+    )
 }
 
-/// 留言模式话术 (KB 未命中时的 0 token 兜底, 轮换防模板感)
+/// 同会话上一次 KB 直出的答案 (同题二次短确认判据; 进程内, 重启即清 = 自然冷却)。
+/// OnceLock+Mutex: HashMap::new 非 const, static 直写编译不过 (E0015)。
+fn kb_last_direct() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, String>> {
+    static CELL: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// 留言模式话术 (KB 未命中时的 0 token 兜底, 轮换防模板感)。
+/// v5.9.22 改良 (老板 9/22 拍板"上"): 3→8 条, 去掉"您" (对齐称谓硬约束) 与"哈"。
 pub fn message_mode_text() -> String {
     crate::ai::rot_pick(&[
-        "稍等，我核实一下再回您",
-        "这个问题我确认下，回您",
-        "收到，我先核对下细节",
+        "稍等 我核实下再回",
+        "这个问题我确认下 回头就回你",
+        "收到 我先核对下细节",
+        "在的 这个我问清楚就回",
+        "稍等 我去问下就回你",
+        "这个我得确认下 稍等",
+        "嗯 这个稍等我核实下",
+        "收到啦 稍等我问清楚再回",
     ])
     .to_string()
 }
@@ -804,6 +840,47 @@ pub fn cloud_quota_fetch_impl() -> Result<serde_json::Value, String> {
 mod tests {
     use super::plan_allows_express;
     use super::plan_allows_voice;
+
+    /// v5.9.22 改良 (老板 9/22 拍板"上"): KB 直出 — 同题二次短确认 + 前缀池口径
+    #[test]
+    fn kb_direct_repeat_gets_short_confirm_prefix() {
+        let ans = "智能灯泡15元一个";
+        // 第一发: 正常包装 (含答案, 不是"跟你说过了"开头)
+        let first = super::wrap_kb_direct("测试会话A", ans);
+        assert!(first.contains(ans), "答案必须原样保留: {first}");
+        assert!(!first.starts_with("跟你说过了"), "首发不该是短确认: {first}");
+        // 第二发同题同答案: 必须换说法 (短确认前缀)
+        let second = super::wrap_kb_direct("测试会话A", ans);
+        assert!(second.starts_with("跟你说过了"), "同题二发必须短确认: {second}");
+        // 换个联系人: 同一答案对新人仍是正常首发 (不串会话)
+        let other = super::wrap_kb_direct("测试会话B", ans);
+        assert!(!other.starts_with("跟你说过了"), "不同会话不应被上家会话带成重复: {other}");
+        // 长答案 (>30 字) 二发同样短确认
+        let long = "这款灯泡15元一个 黄光白光可调 质保一年 江浙沪满50元包邮 次日达 假一赔十";
+        let l1 = super::wrap_kb_direct("测试会话C", long);
+        assert_eq!(l1, long, "首发长答案应原样直出");
+        let l2 = super::wrap_kb_direct("测试会话C", long);
+        assert!(l2.starts_with("跟你说过了"), "长答案同题二发也应短确认: {l2}");
+        // 空答案恒空
+        assert_eq!(super::wrap_kb_direct("测试会话D", "   "), "");
+    }
+
+    /// v5.9.22 改良: 留言模式池 — 无"您"无"哈"无句号 (对齐称谓硬约束与"哈少用")
+    #[test]
+    fn message_mode_pool_clean_and_rotating() {
+        let mut picks = Vec::new();
+        for _ in 0..8 {
+            picks.push(super::message_mode_text());
+        }
+        for p in &picks {
+            assert!(!p.is_empty());
+            assert!(!p.contains('您'), "留言模式不得出现'您': {p}");
+            assert!(!p.contains('哈'), "留言模式不得出现'哈' (老板 9/22): {p}");
+            assert!(!p.contains('。'), "留言模式不带句号: {p}");
+        }
+        let uniq: std::collections::HashSet<&String> = picks.iter().collect();
+        assert_eq!(uniq.len(), 8, "8 连发应轮遍全部变体 (rot_pick 原子轮换): {picks:?}");
+    }
 
     /// 老板 9/8 拍板: 快递查询是专业版 / 无限版专属
     #[test]

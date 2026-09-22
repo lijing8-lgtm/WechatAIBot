@@ -1,7 +1,6 @@
 {
-    "version": "5.9.20",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.20-setup.zip",
-    "sha256": "bcb6a6d43c25f12cc125b86abdd4ce78b5aa8c1d983c182e354208c99cc78dd0",
-    "changelog": "v5.9.20 更新：名单更好用了 — 添加联系人后立即保存生效，不用再单独点保存，每次添加/删除都会显示保存结果，加了名单马上就能回复；语音消息转出的文字不会再被误点收起，接待更连贯；客户开口索要文件（如报价单）时发送更可靠。上一版 v5.9.19: AI 回复的聪明程度与稳定性全面升级。",
-    "mandatory": true
+    "version": "5.9.21",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.21-setup.zip",
+    "sha256": "167a8fc90e50258c732c6f92753af99cf883e723707f4244b9743aeb2aff8eee",
+    "changelog": "v5.9.21 更新：软件意外退出后会自动恢复，后台接待不中断；保存、删除等操作都会明确提示结果；新增自动检查更新，有新版会第一时间提醒；多项细节打磨，接待更稳更快。"
 }

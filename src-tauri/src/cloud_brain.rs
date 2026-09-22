@@ -429,6 +429,10 @@ pub struct DecideRequest {
     /// 客户手头的事 (进行中且未冷却)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ledger_topics: Vec<String>,
+    /// 方案B (老板 9/22 拍板"上"): 该联系人最近 ≤3 条我方回复 (每条 ≤100 字, 已剥标记)。
+    ///   服务端据此注入"你最近回过的话→必须换说法"块, 防"同题同答"。空 = 旧客户端, 不注入。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_replies: Vec<String>,
     /// 表情教学块 (客户端按会话哈希闸渲染, 空串=不注入)
     #[serde(skip_serializing_if = "String::is_empty")]
     pub emoji_block: String,
@@ -564,6 +568,21 @@ mod tests {
         assert!(!s.contains("user_prompt_core"), "空 core 不应序列化: {s}");
         assert!(!s.contains("history"), "空 history 不应序列化: {s}");
         assert!(!s.contains("persona_builtin"));
+        assert!(!s.contains("recent_replies"), "空 recent_replies 不应序列化 (旧客户端兼容口径): {s}");
+    }
+
+    #[test]
+    fn test_decide_request_recent_replies_serializes() {
+        // 方案B (老板 9/22 "上"): 有值时必须出网, 服务端据此注入"别重复说法"块
+        let req = DecideRequest {
+            chat_id: "wechat:张三".into(),
+            user_text: "多少钱".into(),
+            recent_replies: vec!["智能灯泡15元一个，满50包邮".into()],
+            ..Default::default()
+        };
+        let s = serde_json::to_string(&req).unwrap();
+        assert!(s.contains("recent_replies"), "有值必须序列化: {s}");
+        assert!(s.contains("智能灯泡15元一个"), "回复原文必须原样上报: {s}");
     }
 
     #[test]

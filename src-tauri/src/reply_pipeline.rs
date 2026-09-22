@@ -796,7 +796,7 @@ impl ReplyPipeline {
             } else {
                 String::new()
             };
-            let kb_direct = crate::limits::wrap_kb_direct(&kb_ans);
+            let kb_direct = crate::limits::wrap_kb_direct(chat_title, &kb_ans);
             if !kb_direct.is_empty() {
                 crate::runtime_log::warn("[pipeline] 额度撞墙 → KB 直出模式 (0 token 实质回复)");
                 result.reason = if result.reason.is_empty() {
@@ -821,6 +821,9 @@ impl ReplyPipeline {
             // 大脑上云 (v5.9.19, 老板 9/20 拍板): 决策模式启用 → 原文+本地渲染块+素材清单+上下文
             //   上报云端组提示词+调 LLM (模板收归服务端); 失败 fallthrough 本地组装链
             let brain_req = if crate::cloud_brain::decide_enabled() {
+                // 方案B (老板 9/22 拍板"上"): 该联系人最近 3 条我方回复 → 服务端注入"别重复说法"。
+                //   失败静默回空 — 防重复是增益, 绝不能挡回复主链。
+                let recent = self.history.recent_bot_replies(chat_title, 3).unwrap_or_default();
                 Some(build_decide_request(
                     &chat_id_key,
                     &final_user_text,
@@ -831,6 +834,7 @@ impl ReplyPipeline {
                     &chat_title,
                     smalltalk,
                     &profile,
+                    &recent,
                     bubble_png,
                 ))
             } else {
@@ -1168,6 +1172,7 @@ fn build_decide_request(
     chat_title: &str,
     smalltalk: bool,
     profile: &crate::profile::Profile,
+    recent_replies: &[String],
     bubble_png: Option<&[u8]>,
 ) -> crate::cloud_brain::DecideRequest {
     let mut req = crate::cloud_brain::DecideRequest {
@@ -1218,6 +1223,21 @@ fn build_decide_request(
             .collect();
     }
     req.emoji_block = crate::emoji_codes::emoji_prompt_block_for_chat(chat_title);
+    // 方案B (老板 9/22 拍板"上"): 最近 3 条我方回复上报 — 每条剥 SEND 标记行/截 100 字/相邻去重。
+    //   防重复是增益: 这里只清洗, 取数失败的空 vec 在上游已静默。
+    req.recent_replies = recent_replies
+        .iter()
+        .filter_map(|r| {
+            let joined = r
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("[SEND_"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let t = truncate_chars(joined.split_whitespace().collect::<Vec<_>>().join(" ").trim(), 100);
+            if t.is_empty() { None } else { Some(t) }
+        })
+        .collect::<Vec<_>>();
+    req.recent_replies.dedup();
     // 发送资料库清单 (服务端渲染规则 + 幻觉剥除; is_sendable_ref 末闸仍是最终权威)
     req.media = crate::media::media_list_send()
         .iter()
