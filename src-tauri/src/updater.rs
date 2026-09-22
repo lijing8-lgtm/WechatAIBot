@@ -152,6 +152,47 @@ pub struct VersionInfo {
     /// v5.7.0: 是否强制升级 (mandatory=true → 启动时强制安装, 用户跳不过)
     #[serde(default)]
     pub mandatory: bool,
+    /// v5.9.24 (老板 9/22 拍板 Ed25519): 对 `sha256` 字段那串 64 字符小写十六进制 (ASCII 字节,
+    /// 无尾换行) 的 Ed25519 签名, base64。发布链 add-update-sig.ps1 注入; 本客户端在
+    /// check_update 里验签, **fail-closed**: 缺字段/验不过 = 没有这次更新 (见 verify_manifest_sig)。
+    #[serde(default)]
+    pub sig: String,
+}
+
+/// v5.9.24: 更新验签公钥 (Ed25519, 32 字节)。私钥在发布机 %USERPROFILE%\.weikeai-signing\
+/// (不入库), 公钥入库 scripts/signing/weikeai_update_pub.pem。重新导出配方 (勿手抄!):
+///   node -e "const c=require('crypto'),f=require('fs');const k=c.createPublicKey(f.readFileSync('scripts/signing/weikeai_update_pub.pem'));const d=k.export({type:'spki',format:'der'});console.log(d.subarray(d.length-32).toString('hex'))"
+/// 上面这串就是本常量的 64 位十六进制。live 测试对 (5.9.23 清单) 同时钉死配对正确性。
+/// ⚠换密钥 = 老客户端全部失联, 换钥必须连同本版客户端一起换代。
+const UPDATE_PUBKEY: [u8; 32] = [
+    0x71, 0xe4, 0x02, 0xaf, 0xe3, 0x8e, 0x12, 0x6b, 0x1a, 0x03, 0x87, 0x05, 0x28, 0x12, 0xa5, 0x3e,
+    0xf8, 0xe8, 0x45, 0x21, 0x4b, 0xb7, 0x2e, 0x5b, 0x2e, 0x91, 0x7e, 0x65, 0x0f, 0xe9, 0xc5, 0x30,
+];
+
+/// v5.9.24: 清单验签 (check_update 的唯一闸, 所有调用方都经过它)。
+///   设计口径:
+///   - 签的是 **sha256 字段的原文字节** (64 位小写 hex, ASCII, 无换行) —— 与签名脚本一致;
+///     这样哪怕攻击者同时换了 url+sha256, 没有私钥也签不出来。
+///   - fail-closed: 空 sig / 空 sha256 / 解码失败 / 验不过 → 一律 Err。
+///     调用方 (check_update) 转成人话错误; 界面表现为"暂无新版本", 不吓客户。
+///   - verify_strict (而非 verify): 拒批量签名 (mutable public key) 变体, 供应链加固。
+pub fn verify_manifest_sig(info: &VersionInfo) -> Result<(), String> {
+    use base64::Engine as _;
+    if info.sha256.is_empty() {
+        return Err("清单缺 sha256".to_string());
+    }
+    if info.sig.is_empty() {
+        return Err("清单缺签名 (sig)".to_string());
+    }
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(info.sig.trim())
+        .map_err(|e| format!("签名 base64 解码失败: {e}"))?;
+    let sig = ed25519_dalek::Signature::from_slice(&sig_bytes)
+        .map_err(|e| format!("签名格式非法: {e}"))?;
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&UPDATE_PUBKEY)
+        .map_err(|e| format!("内置公钥非法 (构建异常): {e}"))?;
+    key.verify_strict(info.sha256.as_bytes(), &sig)
+        .map_err(|_| "清单签名校验失败 (疑似更新源被篡改)".to_string())
 }
 
 /// v5.7.0 拍板: 比较本地版本 vs 云端版本
@@ -201,6 +242,13 @@ pub fn check_update(version_url: &str) -> Result<VersionInfo, String> {
     let body = resp.text().map_err(|e| format!("read body: {}", e))?;
     let info: VersionInfo =
         serde_json::from_str(&body).map_err(|e| format!("parse version.json: {}", e))?;
+    // v5.9.24 (老板 9/22 拍板): Ed25519 验签 fail-closed — 清单没签名/签不对 = 不认为有更新。
+    //   域名白名单+SHA256 防的是下载篡改; 这一层防的是**清单本身被伪造** (CDN/DNS/证书级投毒)。
+    //   warn 可见: 客户侧不弹窗 (表现为静默不更新), 发布链漏签在老板机日志里会喊出来。
+    if let Err(e) = verify_manifest_sig(&info) {
+        crate::runtime_log::warn(&format!("[updater] 清单验签拒绝: {e} (version={})", info.version));
+        return Err(format!("更新清单不可信: {e}"));
+    }
     // version.json 里给的下载地址在此先校验一次 (下载前还会再校验, 这里让错误尽早暴露)
     validate_download_url(&info.url)?;
     Ok(info)
@@ -602,6 +650,58 @@ pub fn start_new_version(exe_path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // v5.9.24: Ed25519 验签三态。真值对 = 线上 5.9.23 清单的 sha256+sig (openssl 独立复验过),
+    //   等于把"内置公钥 ↔ 发布私钥"的配对钉死进测试: 常量抄错/换钥不换对, 测试必红。
+    fn live_manifest() -> VersionInfo {
+        VersionInfo {
+            version: "5.9.23".into(),
+            url: "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.23-setup.zip".into(),
+            changelog: String::new(),
+            sha256: "35f7fcee4f8b79ae94a97cb42d1cbfe4b5bcf8a805d7c0da845ad064eacbbca6".into(),
+            mandatory: false,
+            sig: "c5bq1A44Xlrozn3XfqXvVdyNYpb1qqVaVo7Wfq6yUYb45rKC57XRkVBUjtSRr/M7IVv/Ju/5Eck0fJK9GcgqBw=="
+                .into(),
+        }
+    }
+
+    #[test]
+    fn verify_manifest_sig_accepts_live_pair() {
+        assert!(verify_manifest_sig(&live_manifest()).is_ok(), "线上真实清单对必须验过 (公钥常量与发布私钥配对)");
+    }
+
+    #[test]
+    fn verify_manifest_sig_fail_closed() {
+        // 篡改 sha256 (换投毒包) → 拒
+        let mut v = live_manifest();
+        v.sha256 = v.sha256.replace('a', "b0");
+        assert!(verify_manifest_sig(&v).is_err(), "sha256 被改必须拒");
+        // 缺 sig (旧清单/漏签) → 拒 (fail-closed: 宁可不更新)
+        let mut v = live_manifest();
+        v.sig = String::new();
+        assert!(verify_manifest_sig(&v).is_err(), "空签名必须拒");
+        // 缺 sha256 → 拒
+        let mut v = live_manifest();
+        v.sha256 = String::new();
+        assert!(verify_manifest_sig(&v).is_err(), "空sha256必须拒");
+        // 签名垃圾字节 → 拒
+        let mut v = live_manifest();
+        v.sig = "!!!not-base64!!!".into();
+        assert!(verify_manifest_sig(&v).is_err(), "非法签名编码必须拒");
+        // 长度不对的合法 base64 (63 字节解码 → Signature::from_slice 拒)
+        let mut v = live_manifest();
+        v.sig = v.sig[..80].to_string();
+        assert!(verify_manifest_sig(&v).is_err(), "截断签名必须拒");
+    }
+
+    #[test]
+    fn version_info_old_cache_without_sig_field_parses() {
+        // v5.7.0 pending_update.json 存量缓存无 sig 字段 → serde default 兜住, 不得解析炸
+        let old = r#"{"version":"5.9.0","url":"https://x/y.zip","sha256":"ab","mandatory":false}"#;
+        let info: VersionInfo = serde_json::from_str(old).expect("旧缓存必须可解析");
+        assert_eq!(info.sig, "");
+        assert!(verify_manifest_sig(&info).is_err(), "无签名清单 fail-closed");
+    }
 
     #[test]
     fn test_is_newer() {

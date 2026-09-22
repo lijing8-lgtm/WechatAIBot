@@ -338,24 +338,27 @@ impl HistoryStore {
         Ok(())
     }
 
-    /// 方案B (老板 9/22 拍板"上"): 该联系人最近 n 条我方回复 (新→旧)。
-    ///   供 decide 请求注入"你最近回过的话"块, 防"同题同答" (服务端模板据此换说法)。
+    /// 方案B (老板 9/22 拍板"上"): 该联系人最近 n 条我方回复 (新→旧), 带 created_at。
+    ///   v5.9.24b: 一并回 created_at (rfc3339), 调用方拼 "text｜28分钟前" 时间标记 —
+    ///   防"一周前的价格被当新事实" (点评采纳: 记忆必须带时效)。
     ///   空 chat_title 直接回空 (F1 迁移前旧行 chat_title='' 会串会话, 不能给);
     ///   失败报错给调用方静默跳过 — 防重复是增益, 绝不影响回复主链。
-    pub fn recent_bot_replies(&self, chat_title: &str, n: usize) -> Result<Vec<String>, String> {
+    pub fn recent_bot_replies(&self, chat_title: &str, n: usize) -> Result<Vec<(String, String)>, String> {
         if chat_title.is_empty() {
             return Ok(Vec::new());
         }
         let conn = self.connect()?;
         let mut stmt = conn
             .prepare(
-                "SELECT bot_reply FROM history \
+                "SELECT bot_reply, created_at FROM history \
                  WHERE chat_title = ?1 AND bot_reply != '' \
                  ORDER BY id DESC LIMIT ?2",
             )
             .map_err(|e| format!("查询 recent_bot_replies 失败: {}", e))?;
         let rows = stmt
-            .query_map(params![chat_title, n as i64], |row| row.get::<_, String>(0))
+            .query_map(params![chat_title, n as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| format!("读取 recent_bot_replies 失败: {}", e))?;
         let mut out = Vec::new();
         for r in rows {
@@ -934,10 +937,13 @@ mod tests {
         s.save("李女士", "问3", "", "auto").unwrap(); // 空回复必须被过滤
         s.save("李女士", "问4", "答4", "auto").unwrap();
         s.save("王先生", "问X", "答X", "auto").unwrap(); // 别人的会话不能串进来
-        let got = s.recent_bot_replies("李女士", 3).unwrap();
+        let got: Vec<String> = s.recent_bot_replies("李女士", 3).unwrap().into_iter().map(|(t, _)| t).collect();
         assert_eq!(got, vec!["答4".to_string(), "答2".to_string(), "答1".to_string()]);
-        let one = s.recent_bot_replies("李女士", 1).unwrap();
+        let one: Vec<String> = s.recent_bot_replies("李女士", 1).unwrap().into_iter().map(|(t, _)| t).collect();
         assert_eq!(one, vec!["答4".to_string()]);
+        // v5.9.24b: created_at 必须随行带回 (调用方据此拼时间标记)
+        let with_ts = s.recent_bot_replies("李女士", 1).unwrap();
+        assert!(!with_ts[0].1.is_empty(), "created_at 不得为空");
         assert!(s.recent_bot_replies("没人", 3).unwrap().is_empty());
         // 空 chat_title 守卫: 迁移前旧行 chat_title='' 不得串会话
         assert!(s.recent_bot_replies("", 3).unwrap().is_empty());

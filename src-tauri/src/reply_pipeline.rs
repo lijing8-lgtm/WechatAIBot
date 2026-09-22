@@ -1172,7 +1172,7 @@ fn build_decide_request(
     chat_title: &str,
     smalltalk: bool,
     profile: &crate::profile::Profile,
-    recent_replies: &[String],
+    recent_replies: &[(String, String)],
     bubble_png: Option<&[u8]>,
 ) -> crate::cloud_brain::DecideRequest {
     let mut req = crate::cloud_brain::DecideRequest {
@@ -1223,18 +1223,23 @@ fn build_decide_request(
             .collect();
     }
     req.emoji_block = crate::emoji_codes::emoji_prompt_block_for_chat(chat_title);
-    // 方案B (老板 9/22 拍板"上"): 最近 3 条我方回复上报 — 每条剥 SEND 标记行/截 100 字/相邻去重。
+    // 方案B (老板 9/22 拍板"上"): 最近 3 条我方回复上报 — 每条拼时间标记 (v5.9.24b 点评采纳:
+    //   "较早的价格只作参考"), 剥 SEND 标记行/截 100 字/相邻去重。
     //   防重复是增益: 这里只清洗, 取数失败的空 vec 在上游已静默。
     req.recent_replies = recent_replies
         .iter()
-        .filter_map(|r| {
+        .filter_map(|(r, ts)| {
             let joined = r
                 .lines()
                 .filter(|l| !l.trim_start().starts_with("[SEND_"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let t = truncate_chars(joined.split_whitespace().collect::<Vec<_>>().join(" ").trim(), 100);
-            if t.is_empty() { None } else { Some(t) }
+            let body = truncate_chars(joined.split_whitespace().collect::<Vec<_>>().join(" ").trim(), 90);
+            if body.is_empty() {
+                return None;
+            }
+            let label = ago_label(ts);
+            Some(if label.is_empty() { body } else { format!("{}｜{}", body, label) })
         })
         .collect::<Vec<_>>();
     req.recent_replies.dedup();
@@ -1391,8 +1396,8 @@ fn inject_ambiguous_msg_hint(system: String, user_text: &str, user_prompt: Strin
     }
     let pattern = if is_time { "时间戳" } else { "短文本" };
     let hint = format!(
-        "\n\n## 消息上下文提示\n客户最新一条消息解析为 `{}` ({}). 内容可能不清晰 (OCR 误识别或客户只发了时间/单字).\n\
-         不要套开场白 (如 '您好, 有什么可以帮您'), 礼貌问一句: '亲, 您是想了解 X 吗?' 或 '方便说下您的具体需求吗?' 等, 引导客户明确意图.",
+        "\n\n## 消息上下文提示\n客户最新一条消息解析为 `{}` ({}). 内容可能不清晰 (识别误码或客户只发了时间/单字).\n\
+         不要套开场白, 随口问一句: '咱是想了解 X?' 或 '具体看哪块?' 等, 引导客户明确意图.",
         trimmed, pattern
     );
     crate::runtime_log::warn(&format!(
@@ -1400,6 +1405,27 @@ fn inject_ambiguous_msg_hint(system: String, user_text: &str, user_prompt: Strin
         pattern, trimmed
     ));
     (system, format!("{}{}", user_prompt, hint))
+}
+
+/// v5.9.24b (点评采纳"记忆必须带时间"): rfc3339 → 相对时间标签 (刚刚 / X分钟前 / X小时前 / X天前)。
+///   解析失败回空串 (调用方省略标记, 宁缺勿错)。用于 recent_replies 上报文本的时效后缀。
+fn ago_label(created_at_rfc3339: &str) -> String {
+    let Ok(ts) = chrono::DateTime::parse_from_rfc3339(created_at_rfc3339) else {
+        return String::new();
+    };
+    let secs = (chrono::Utc::now() - ts.with_timezone(&chrono::Utc)).num_seconds();
+    if secs < 0 {
+        return "刚刚".to_string(); // 时钟回拨容忍
+    }
+    if secs < 60 {
+        "刚刚".to_string()
+    } else if secs < 3600 {
+        format!("{}分钟前", secs / 60)
+    } else if secs < 86400 {
+        format!("{}小时前", secs / 3600)
+    } else {
+        format!("{}天前", secs / 86400)
+    }
 }
 
 /// 截断到 max_chars 字符 (对标 alpha9 L229-232: llmResp[..300])
@@ -1621,6 +1647,20 @@ mod tests {
             updated_at: 0,
             cooldown_until: 0,
         }
+    }
+
+    // v5.9.24b: 记忆时间标记 (点评采纳"防旧价格被当新事实") — 三档粒度 + 坏输入回空
+    #[test]
+    fn ago_label_buckets_and_guards() {
+        use chrono::{TimeDelta, Utc};
+        let mk = |secs_ago: i64| (Utc::now() - TimeDelta::try_seconds(secs_ago).unwrap()).to_rfc3339();
+        assert_eq!(ago_label(&mk(10)), "刚刚");
+        assert_eq!(ago_label(&mk(120)), "2分钟前");
+        assert_eq!(ago_label(&mk(7200)), "2小时前");
+        assert_eq!(ago_label(&mk(172800)), "2天前");
+        // 非法/空时间串 → 回空 (调用方省略标记, 宁缺勿错)
+        assert_eq!(ago_label(""), "");
+        assert_eq!(ago_label("not-a-timestamp"), "");
     }
 
     /// 9/13 滤旧账: 已办结话题的旧话术 (2-gram 命中) 必须被剔出 few-shot
