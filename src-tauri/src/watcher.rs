@@ -394,6 +394,30 @@ fn sanitize_self_reveal(text: &str) -> String {
     out
 }
 
+/// v5.9.26 (老板 9/22 令"哈少用"; 切 glm 主模型后实测出现逗号位单哈):
+///   确定性剥离"半句尾/句尾的孤字哈"。只动**单个**哈, 且该哈后面紧跟句读或到结尾:
+///   - 保留 "哈哈"/"哈哈哈" 连串 (对方讲笑话时允许回一次) 与词内哈 (哈士奇/哈利)
+///   - 剥 "我真不跟别家比哈，" → "我真不跟别家比，"
+///   为什么必须确定性: 提示词压的是概率, 口头禅类高频词靠提示词永远有漏网 (实测 3 条漏 1)。
+fn strip_clause_tail_ha(text: &str) -> String {
+    const TAIL: [char; 13] = ['，', ',', '。', '！', '!', '？', '?', '~', '～', ' ', '、', '；', ';'];
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for i in 0..cs.len() {
+        let c = cs[i];
+        if c == '哈' {
+            let prev_ha = i > 0 && cs[i - 1] == '哈';
+            let next_ha = i + 1 < cs.len() && cs[i + 1] == '哈';
+            let at_tail = i + 1 == cs.len() || TAIL.contains(&cs[i + 1]) || cs[i + 1] == '\n';
+            if !prev_ha && !next_ha && at_tail {
+                continue; // 剥掉
+            }
+        }
+        out.push(c);
+    }
+    out.trim().to_string()
+}
+
 fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> String {
     // 1) 台账内部标记 — 绝不穿帮
     let (t, _) = crate::profile::extract_ledger_line(text);
@@ -411,6 +435,9 @@ fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> Strin
     let (clean0, _leaked) = sanitize_reply_media_leak(&gated, &send_lib);
     // 4) v5.8.10: 自曝自动化用语 (自动回复/机器人客服/AI客服…) — 客户可见文案的最后一道闸
     let clean = sanitize_self_reveal(&clean0);
+    // 4.5) v5.9.26 (老板 9/22 令"哈少用"; glm 主模型实测出现逗号位单哈):
+    //   确定性地剥掉"半句尾/句尾的孤字哈" —— 提示词是概率约束, 这类高频口头禅必须有末闸。
+    let clean = strip_clause_tail_ha(&clean);
     if clean.trim().is_empty() {
         // 全被剥空 → 绝不给客户发空白 (与"沉默比复读更糟"同一条铁律)
         return crate::ai::rot_pick(&["哈哈 是吧", "嗯嗯 是呢", "好嘞", "对的对的"]).to_string();
@@ -583,6 +610,7 @@ pub fn block_is_own(b: &OcrLine, bgr: &[u8], w: i32, h: i32) -> bool {
 ///   它也覆盖"最下面是旧问题、我们的答复在它下面"的布局 (那时最下面那条正是我方气泡)。
 pub fn newest_bubble_is_own(
     blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, chat_left: i32, roi_bottom: i32,
+    peer_image_top: Option<i32>,
 ) -> bool {
     let nav_top = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_TEXT_BOTTOM);
     let mut bottom: Option<&OcrLine> = None;
@@ -601,6 +629,19 @@ pub fn newest_bubble_is_own(
     }
     match bottom {
         Some(b) => {
+            // v5.9.26 (老板 9/22 实测 "图片第一时间没识别, 反而是跳过了"): 图片气泡不在 OCR 文字块里
+            //   (气泡内文字已被剔除) → 只看文字会把"最下面是我们自己的旧回复"判成自己发的,
+            //   而画面上真正的最后一条是**对方刚发的图片** → 整轮跳过, 图片永远没人回。
+            //   判据: 对方图片气泡顶端落在最后一条文字中线之下 = 图片比所有文字都新 → 最新一条是对方图片。
+            if let Some(iy) = peer_image_top {
+                if iy >= b.y + b.h / 2 {
+                    crate::runtime_log::warn(&format!(
+                        "[watcher] 最新一条归属判定: 对方图片气泡(y={}) 在最后一条文字(y={}, '{}') 之下 → 最新是客户图片, 不跳过",
+                        iy, b.y, b.text.trim()
+                    ));
+                    return false;
+                }
+            }
             let v = judge_bubble_own(b, bgr, w, h, chat_left);
             // 关键分支一律 WARN (release 下 info 是 no-op): 判错就是"该回不回"或"复读"两类 P0
             if v.is_own {
@@ -2565,7 +2606,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     }
 
     let chat_left_for_side = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
-    if newest_bubble_is_own(&blocks, &cap.bgr, w, h, chat_left_for_side, roi.bottom) {
+    if newest_bubble_is_own(
+        &blocks, &cap.bgr, w, h, chat_left_for_side, roi.bottom,
+        image_bubble.as_ref().map(|b| b.rect.1), // v5.9.26: 图片气泡参与"最新一条是谁发的"判定
+    ) {
         // v5.9.7 (老板 9/17 反馈 "AI 经常回复上一个问题, 而不是最新的一条信息"): 旧逻辑一刀切跳过。
         //   "最下面一条是我们自己发的" ≠ "没有新客户消息": 客户完全可能在我们**生成/打字**期间又发一条
         //   (画面顺序 Q1, Q2, 我们的回复A1 — A1 在最下面)。此时 Q2 从没被回复过, 旧逻辑直接 return,
@@ -4593,6 +4637,22 @@ pub(crate) fn normalize_for_echo(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// v5.9.26 (老板 9/22 令"哈少用"): 半句尾/句尾孤字哈确定性剥离。
+    ///   边界钉死: 连串哈哈 (玩笑) 与词内哈 (哈士奇) 一个字都不许动。
+    #[test]
+    fn strip_clause_tail_ha_boundaries() {
+        assert_eq!(strip_clause_tail_ha("我真不跟别家比哈，咱就说实在的"), "我真不跟别家比，咱就说实在的");
+        assert_eq!(strip_clause_tail_ha("行哈"), "行");
+        assert_eq!(strip_clause_tail_ha("那就先这样哈~"), "那就先这样~");
+        // 保留: 玩笑连串 / 词内哈 / 句尾两个哈
+        assert_eq!(strip_clause_tail_ha("哈哈 这图太魔性了"), "哈哈 这图太魔性了");
+        assert_eq!(strip_clause_tail_ha("哈哈哈"), "哈哈哈");
+        assert_eq!(strip_clause_tail_ha("你养的是哈士奇吗"), "你养的是哈士奇吗");
+        assert_eq!(strip_clause_tail_ha("哈利波特那种"), "哈利波特那种");
+        // 句中单独哈 (非句尾) 不动 — 只治口头禅尾音, 不做无根据改写
+        assert_eq!(strip_clause_tail_ha("咱哈一声就行"), "咱哈一声就行");
+    }
+
     // ══ v5.9.3 语音标记剥离 (老板 9/17 拍板: 带表情的短句要能上语音) ══
     fn emoji_wl() -> Vec<String> {
         ["微笑", "呲牙", "流泪"]
@@ -5635,14 +5695,44 @@ mod tests {
             line("我们的回复", 1100, 495, 240, 20),
         ];
         assert!(
-            newest_bubble_is_own(&blocks, &bgr, w, h, chat_left, roi_bottom),
+            newest_bubble_is_own(&blocks, &bgr, w, h, chat_left, roi_bottom, None),
             "最下面一条是自己发的 → 闸门应当跳过本轮 (防复读)"
         );
         // 去掉自己那条 → 最下面是客户消息 → 不能跳过
         let only_peer = vec![line("客户的问题", 350, 195, 300, 20)];
         assert!(
-            !newest_bubble_is_own(&only_peer, &bgr, w, h, chat_left, roi_bottom),
+            !newest_bubble_is_own(&only_peer, &bgr, w, h, chat_left, roi_bottom, None),
             "最下面一条是客户的 → 必须照常回复"
+        );
+    }
+
+    /// v5.9.26 (老板 9/22 实测 "图片第一时间没识别, 反而是跳过了"): 最新一条是**对方图片**时,
+    ///   图片气泡不进 OCR 文字块 → 只看文字会误判"最下面是我们自己发的" → 整轮跳过。
+    ///   判据: 图片气泡顶端在最后一条文字中线之下 = 图片更新 → 闸门必须放行 (图片要有人回)。
+    #[test]
+    fn newest_bubble_gate_lets_peer_image_through() {
+        let w = 1400;
+        let h = 900;
+        let chat_left = 280;
+        let roi_bottom = 760;
+        let mut bgr = canvas(w, h, (31, 30, 30));
+        // 自己旧回复 (右, y=500) —— 文字只有这一条, 会被判成"自己发的"
+        fill(&mut bgr, w, 1050, 490, 1350, 530, (138, 206, 52));
+        let blocks = vec![line("我们的旧回复", 1100, 495, 240, 20)];
+        // 无图片 → 照旧跳过 (防复读行为不能松)
+        assert!(
+            newest_bubble_is_own(&blocks, &bgr, w, h, chat_left, roi_bottom, None),
+            "无图片时维持原判: 最下面是自己发的 → 跳过"
+        );
+        // 客户图片气泡在文字之下 (y=600) → 最新一条是客户图片 → 不跳过
+        assert!(
+            !newest_bubble_is_own(&blocks, &bgr, w, h, chat_left, roi_bottom, Some(600)),
+            "客户图片比所有文字都新 → 必须放行, 图片要有人回"
+        );
+        // 图片在文字之上 (y=300, 是旧图) → 最新一条仍是自己的回复 → 照旧跳过 (不复读)
+        assert!(
+            newest_bubble_is_own(&blocks, &bgr, w, h, chat_left, roi_bottom, Some(300)),
+            "图片在文字上方=旧图 → 维持跳过 (防复读)"
         );
     }
 
