@@ -5,7 +5,7 @@
   "icon": "layers",
   "description": "通用基础方案：销售顾问人设 + 微客AI 产品专业知识库（价目/试用/激活/售后/安全）",
   "author": "weike",
-  "updated_at": 1789283357,
+  "updated_at": 1790090169,
   "persona": {
     "id": "pack_common",
     "name": "微客AI·销售顾问",
@@ -1804,6 +1804,28 @@
       "priority": 5,
       "source": "manual",
       "created_at": 1789283357,
+      "source_ref": "pack:common",
+      "locked": false
+    },
+    {
+      "q": "跟别家比, 你们软件好在哪",
+      "a": "就三点实在的: 装在你自己电脑上跑, 不用给微信密码也不用验证码; 按你自己的资料和说话风格回, 像你本人在这接; 拿不准的 (投诉、退款、超权限砍价) 会提醒你本人处理, 不瞎答。想先看效果, 可以先上 7 天试用。",
+      "keywords": [
+        "别家",
+        "其他软件",
+        "对比",
+        "好在哪",
+        "优势",
+        "区别",
+        "为什么选你们",
+        "跟别的不一样",
+        "哪个好",
+        "比别家"
+      ],
+      "category": "基础信息",
+      "priority": 5,
+      "source": "manual",
+      "created_at": 1790090169,
       "source_ref": "pack:common",
       "locked": false
     }

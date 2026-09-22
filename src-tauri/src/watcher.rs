@@ -394,6 +394,13 @@ fn sanitize_self_reveal(text: &str) -> String {
     out
 }
 
+/// v5.9.26 (提示词三遍审查): 成对 markdown 星号 (** / __) 剥离。
+///   模板里出现过 `**必须**` 这类强调写法, 模型会模仿着发给客户 —— 微信里看到 **文字** 就是穿帮。
+///   只剥成对标记, 不动单个 * ; 与云端 brain.js stripMdStars 同判据。
+fn strip_md_stars(text: &str) -> String {
+    text.replace("**", "").replace("__", "")
+}
+
 /// v5.9.26 (老板 9/22 令"哈少用"; 切 glm 主模型后实测出现逗号位单哈):
 ///   确定性剥离"半句尾/句尾的孤字哈"。只动**单个**哈, 且该哈后面紧跟句读或到结尾:
 ///   - 保留 "哈哈"/"哈哈哈" 连串 (对方讲笑话时允许回一次) 与词内哈 (哈士奇/哈利)
@@ -435,9 +442,8 @@ fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> Strin
     let (clean0, _leaked) = sanitize_reply_media_leak(&gated, &send_lib);
     // 4) v5.8.10: 自曝自动化用语 (自动回复/机器人客服/AI客服…) — 客户可见文案的最后一道闸
     let clean = sanitize_self_reveal(&clean0);
-    // 4.5) v5.9.26 (老板 9/22 令"哈少用"; glm 主模型实测出现逗号位单哈):
-    //   确定性地剥掉"半句尾/句尾的孤字哈" —— 提示词是概率约束, 这类高频口头禅必须有末闸。
-    let clean = strip_clause_tail_ha(&clean);
+    // 4.5) v5.9.26: 成对星号 + 半句尾孤字哈 确定性剥离 (提示词是概率约束, 这类穿帮/口头禅必须有末闸)
+    let clean = strip_clause_tail_ha(&strip_md_stars(&clean));
     if clean.trim().is_empty() {
         // 全被剥空 → 绝不给客户发空白 (与"沉默比复读更糟"同一条铁律)
         return crate::ai::rot_pick(&["哈哈 是吧", "嗯嗯 是呢", "好嘞", "对的对的"]).to_string();
@@ -5749,6 +5755,15 @@ mod tests {
             !newest_bubble_is_own(&only_peer, &bgr, w, h, chat_left, roi_bottom, None),
             "最下面一条是客户的 → 必须照常回复"
         );
+    }
+
+    /// v5.9.26 (提示词三遍审查): 成对星号剥离 (穿帮防护)。单个 * 不动。
+    #[test]
+    fn strip_md_stars_pairs_only() {
+        assert_eq!(strip_md_stars("**必须**追加标记"), "必须追加标记");
+        assert_eq!(strip_md_stars("好嘞 这就发你"), "好嘞 这就发你");
+        assert_eq!(strip_md_stars("3*4 等于 12"), "3*4 等于 12");
+        assert_eq!(strip_md_stars("__重点__"), "重点");
     }
 
     /// v5.9.26 (all_voice 边界): 图片指纹账 — 同一张图 5 分钟内不再放行 (防同图复读),

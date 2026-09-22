@@ -24,7 +24,9 @@ const path = require("path");
 const BRAIN_DIR = process.env.BRAIN_DIR || path.join(__dirname, "..", "brain");
 const DECIDE_MAX_CHARS = parseInt(process.env.BRAIN_DECIDE_MAX_CHARS || "30000", 10);
 const DECIDE_MAX_HISTORY = 20;              // 客户端 CONTEXT 10 轮 = 20 条, 这里同上限
-const DECIDE_MAX_MEDIA = 50;
+// v5.9.24 (老板 9/22 晚 "限制10份"): 与客户端 SEND_MAX_FILES=10 同口径兜底 —
+//   老客户端清单再长, 进 prompt/可验发的也只有前 10 份 (防清单稀释小模型发送规则遵守力)。
+const DECIDE_MAX_MEDIA = 10;
 const DECIDE_MAX_IMAGES = 6;                // 与叮当 ai/reply 的 images[:6] 同档
 const BLOCK_MAX_CHARS = 8000;               // 单个渲染块上限 (kb/rag/express 等)
 
@@ -61,28 +63,47 @@ const NOTE_RULE =
   "\n\n## 记事规则 (仅状态变化时用)\n对方这条消息让某件事的状态变了 (提出新需求/推进/办结/取消/明确说不需要) 时, 在回复最后一行单独输出一行, 格式:\n⟦记⟧事项|状态|对方原话\n状态只能写: 进行中/已办结/已拒绝\n例: 对方说\"我自己装好了，不需要了\" → 正常回复完, 最后一行写 ⟦记⟧换灯泡|已办结|我自己装好了，不需要了\n其余任何情况都绝对不要输出⟦记⟧那行, 正常回复就好。\n";
 
 const BREVITY_RULE =
-  "\n\n## 说话的分寸\n一次回复就 1~2 句话, 说完就停。只有对方明确要求详细介绍时才多说几句。绝不要一口气输出一大段文字, 没人爱看长篇大论。\n";
+  "\n\n## 说话的分寸\n一次回复就 1~2 句话, 说完就停; 对方明确要求详细介绍才可多说。追加 ⟦记⟧ 行和 [SEND_*] 标记行不算句数。\n";
 
+// v5.9.22 (老板 9/22 拍板 "上, 另外哈少用"): ①语气词预算去掉"哈"并单列收紧 ②例句去"您"/"哈"
+// v5.9.24 (老板 9/22 午 二次拍板 "先改云端模板, 可给大一些自由, 让它回复最新话题"):
+//   防重复由"禁令体"改成**两步流程判定** — 9/21 素材规则已实证 qwen3.8-flash 只稳守
+//   流程化步骤, 禁令体实测被 KB 逐字锚定压过 (产品推介同一句逐字 3 遍实录)。
+//   新增 PROGRESS_RULES"推进对话": 治"反复聊一个话题走不出来"。
+//   ⚠此块与客户端 ai.rs inject_style_rules 逐字节对齐, 改一边必须同步另一边。
+// v5.9.26 (老板 9/22 实测"瞎编不存在的功能"): STYLE_RULES 增产品能力红线 (只照资料库讲/没写过的功能不许提/不跟别家比) + 删"给个真实案例" (诱导编造)。与客户端 ai.rs 逐字节同步。
+// v5.9.24b (老板 9/22 晚 "按你经验执行 + 提示词省 token"): 风格与推进合并去重 + 转写容错一句 +
+//   删内部注记 ("李女士实证/老板 9/10" 等对模型无指令价值)。⚠素材流程块 (mediaRulesBlock)
+//   是 9/21 事故实测换来的 (6/6 遵守), 一字不动。本两块与客户端 ai.rs inject_style_rules 逐字节同步。
 const STYLE_RULES =
   "\n\n[回复风格] 像真人微信打字:\n" +
-  "- 不用句号、书名号、分号、破折号、省略号\n" +
-  "- 不列举不分点, 一句内逗号不超 2 个, 疑问句一个 ?\n" +
-  "- 语气词是调味料不是主食: 三条回复里最多一条以 哈/呢/呀/嘛 收尾;\n" +
-  "不要重复你上一条消息用的收尾方式; 多数回复直接以内容结尾, 不加语气词\n" +
-  "- 好=价格表发您啦 看下哈  差=您好, 价格表已发您, 请查收。\n" +
-  "- 对方连发多条时合并理解只回一条, 绝不说刚说过的话 (李女士 3 条同款回复实证, 老板 9/10)\n";
+  "- 不用句号、书名号、分号、破折号、省略号; 一句逗号不超 2 个; 疑问句只一个 ?; 不列举不分点\n" +
+  "- 好=价格表这就发来 看下  差=您好, 价格表已发您, 请查收\n" +
+  "- 语气词是调味料: 三条里最多一条以 呢/呀/嘛 收尾, 别重复上一条的收尾\n" +
+  "- 「哈」基本禁用: 只有对方讲了笑话才回一次哈哈; 任何半句的结尾都不许带哈 (句尾和逗号结尾都不行)\n" +
+  "- 开头别每条一样; 寒暄别老「在的」, 换 嗯/来了/说/咋了\n" +
+  "- 对方消息若是语音转的文字读不通, 按口语和上下文猜真实意图, 别回没听懂\n" +
+  "- 连发多条合并理解只回一条, 绝不说刚说过的话\n" +
+  "- 对方发图就按图里的内容回, 不写「配图」「图片消息」这类字\n" +
+  "- 产品能力只照上面给的资料和知识库讲: 没写过的功能 (对接哪个平台/能读啥数据) 不许提, 也不跟别家比; 拿不准就说这个我确认下, 末尾加 [NEED_BOSS]\n" +
+  "- 先对照「你最近回过的话」和对话记录判一遍: 对方这个问题你答过了吗?\n" +
+  "答过 → 两步走: ①认一句 (跟你说过了/刚说了) ②必须往前推, 不许只把老答案再抄一遍:\n" +
+  "可以问一句他啥场景/最在意哪块, 或直接给下一步 (先装个试用看效果)\n" +
+  "没答过 → 正常答\n";
+
+const PROGRESS_RULES =
+  "\n[推进对话] 优先回对方最新的点, 他换话题你跟换, 别守旧话题; 你上条问的话他没接就别重问, 想问换个新的;\n" +
+  "同话题两轮没进展可自然开新话头 (场景/反馈/试用), 一次最多推一步; 对方没兴趣就收住\n";
 
 const CALLEE_RULES =
   "\n[称谓硬约束] 客户称谓统一用「咱」「咱们」或直接无称谓, 严禁用:\n" +
   "- 「亲」 / 「亲爱的」 / 「家人们」 (客服腔)\n" +
   "- 「您」 / 「您好」 / 「请问您」 (敬称过度)\n" +
   "- 「老板」/「老板在吗」自指\n" +
-  "例: 好=咱看下哈 / 收到啦  差=亲,您看下哈 / 您好,这边帮您看。\n";
+  "例: 好=咱看下 / 收到啦  差=亲,您看下 / 您好,这边帮您看。\n";
 
 const LANG_RULES =
-  "[语言跟随] 对方用什么语言发消息, 你就用同一语言回复(简中/繁中/英/日/韩/俄等);\n" +
-  "- 对方中英夹杂就跟着重夹杂; 专有名词/价格/型号保持原文不翻译\n" +
-  "- 你的外语要像该语言母语的日常口语, 不要书面腔; 上面的打字风格规则同样适用于外语回复\n";
+  "[语言跟随] 对方用什么语言你就用什么回, 中英夹杂跟着夹杂; 价格型号专名不译; 外语用母语日常口语, 上面的打字规则同样适用\n";
 
 // 与客户端 ai.rs style_variant 同一组微风格 (chat_id FNV-1a 64 取模, 同一联系人恒定)
 const STYLE_VARIANTS = [
@@ -131,7 +152,11 @@ function identityBlock(idn) {
   return s;
 }
 
-// 客户端 ai.rs:539-557 素材清单+发送规则逐字节移植 (决策核心, 只在服务端存在)
+// v5.9.20 修正: 报价单等资料索要场景, qwen3.8-flash 对发送规则遵守是概率性的
+// (实测"把你的报价单给我发一份" 3 发 2 中 1 漏 — 漏的那发只回"好嘞 这就发您"零标记)。
+// 重构 mediaRulesBlock: ①判定流程化(先判要不要→要就必须带标记) ②用清单第一个文件做
+// 真实示例锚点 ③明示"口头承诺不带标记=任务失败"。防骚扰方向不变(问价/闲聊仍一律不发)。
+// ⚠铁律: 这块模板改了必须同步客户端 ai.rs 的素材发送规则块 (下一版客户端合入)。
 function mediaRulesBlock(media) {
   if (!media.length) return "";
   let hint = "\n\n[可发送资料库, 客户索要资料时按需发送, 只允许发送下面列出的文件]:\n";
@@ -139,14 +164,20 @@ function mediaRulesBlock(media) {
     const tag = m.kind === "image" ? "SEND_IMAGE" : "SEND_FILE";
     hint += `- ${m.filename}: ${m.desc} → [${tag}:${m.path}]\n`;
   }
+  const ex = media[0];
+  const exTag = ex.kind === "image" ? "SEND_IMAGE" : "SEND_FILE";
   hint +=
-    "[发送规则]: 先判断客户这条消息有没有**明确开口索要资料** (说出资料名/文件名, 或说\"发我一份\"\"发个XX\"\"把XX发来\")。只是问价格、问产品、问功能、闲聊, 都不算索要 → 只用文字回复, 绝不追加任何标记。\n" +
-    "只有客户明确开口索要, 且上面清单里有对应文件 → 在回复最末尾原样追加对应方括号标记, 一行一个, 不要写在正文里。\n" +
-    "标记必须单独占一行 (先换行再写标记), 绝对不能和正文挤在同一行。\n" +
-    "判断有没有只看上面的文件名: 客户索要的资料名与任一文件名相同或明显指同一份 (如\"产品报价单\"=产品报价单.txt) → 必须发, 不要被别的知识库内容带偏、也不要反问。\n" +
-    "上面没有的资料一律不发, 回复: 目前没有这份资料, 我让老板补上。不追加标记。绝不编造路径。\n" +
+    "[发送判定 — 每条客户消息都必须先过这一步, 与回复长短无关]:\n" +
+    "第一步: 客户有没有开口要资料? 算「要」的: 提到资料名/文件名 (如\"报价单\"), 或说\"发我一份\"\"发个XX\"\"把XX发来\"\"给我一份\"。\n" +
+    "不算「要」的: 只是问价格、问产品、问功能、闲聊 → 只用文字回复, 绝不追加任何标记 (防骚扰铁律, 不能违反)。\n" +
+    "第二步: 判定=「要」→ 回复末尾必须追加对应标记: 先换行, 标记单独占一行, 把清单里那个方括号串原样照抄 (一字不改)。\n" +
+    "只说\"好嘞这就发你\"却不带标记 = 任务失败 = 骗客户, 绝不允许。标记是回复的一部分, 不是可选项。\n" +
+    "判定只看上面清单的文件名: 客户要的与任一文件名相同或明显指同一份 (如\"报价单\"=产品报价单.txt) → 直接发, 不要反问, 不要被知识库内容带偏。\n" +
+    "客户要的资料清单里没有 → 回复: 目前没有这份资料, 我让人补上。不追加标记, 绝不编造路径。\n" +
     "学习类资料(不在上表)任何时候都不发送。\n" +
-    "客户没有明确开口要时绝不主动发送任何资料/图片 — 哪怕话术上下文提到了资料名 (比如自己在推销里说\"您发报价单是想看哪款\"), 那不是客户在要, 发了就是骚扰。只有客户本人明确开口要, 才追加标记。";
+    "示例: 客户说\"把" + ex.filename + "发我一份\" → 你的回复形如 (第一行说法可以自然变化, 第二行标记必须原样照抄):\n" +
+    "好嘞 这就发你\n" +
+    "[" + exTag + ":" + ex.path + "]";
   return hint;
 }
 
@@ -185,6 +216,14 @@ function buildSystem(b, media) {
       if (typeof t === "string" && t.trim()) sys += `- ${t.trim()}\n`;
     }
   }
+  // 方案B (老板 9/22 "上"): 客户端上报的该联系人最近几条我方回复 —
+  //   v5.9.24 措辞改口径: 它是"别复读的对照", 不是"照着聊的范例" (实测原文注入反成话题锚定)。
+  if (Array.isArray(b.recent_replies) && b.recent_replies.length) {
+    sys += "\n\n## 你最近回过的话 (别照抄; 较早的价格/说法仅供参考)\n";
+    for (const t of b.recent_replies.slice(0, 3)) {
+      if (typeof t === "string" && t.trim()) sys += `- ${t.trim()}\n`;
+    }
+  }
   // 表情教学块 (客户端按会话哈希闸渲染, 原文拼接)
   if (typeof b.emoji_block === "string" && b.emoji_block) sys += b.emoji_block;
   // 恒定规则
@@ -192,6 +231,7 @@ function buildSystem(b, media) {
   sys += BREVITY_RULE;
   // 风格注入 (inject_style_rules 全套, 顺序一致)
   sys += STYLE_RULES;
+  sys += PROGRESS_RULES;
   sys += CALLEE_RULES;
   sys += `[你的打字习惯] ${styleVariant(b.chat_id)}\n`;
   sys += LANG_RULES;
@@ -213,6 +253,30 @@ function buildUser(b) {
 // 素材标记提取 + 清单校验 (客户端 extract_media_refs 对应实现; 幻觉路径一律剥除)
 // 校验通过的标记**按客户端 watcher 惯例拼回文本尾部** (单独占一行) —
 // 发送链路保持与本地组装完全一致: watcher 对最终文本 extract_media_refs → is_sendable_ref 末闸。
+// v5.9.26 (老板 9/22 令"哈少用"): 半句尾/句尾孤字哈确定性剥离。
+//   只动单个哈且后接句读/结尾; "哈哈"/"哈哈哈" 连串 (玩笑) 与词内哈 (哈士奇/哈利) 一个字不动。
+//   与客户端 watcher.rs strip_clause_tail_ha 同判据 (双保险: 老客户端靠这层)。
+// v5.9.26 (提示词三遍审查): 成对 markdown 星号剥离。
+//   模板里出现过 **必须** 这类强调写法, 模型会模仿着发给客户 —— 微信里看到 **文字** 就是穿帮。
+//   只剥成对的 ** (含 __), 不动单个 * (防误伤正常内容); 与客户端同判据 (老客户端靠这层)。
+function stripMdStars(t) {
+  return String(t).replace(/\*\*/g, "").replace(/__/g, "");
+}
+function stripClauseTailHa(t) {
+  const TAIL = "，,。！!？?~～ 、；;\n";
+  let out = "";
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === "哈") {
+      const prevHa = i > 0 && t[i - 1] === "哈";
+      const nextHa = i + 1 < t.length && t[i + 1] === "哈";
+      const atTail = i + 1 === t.length || TAIL.indexOf(t[i + 1]) >= 0;
+      if (!prevHa && !nextHa && atTail) continue;
+    }
+    out += c;
+  }
+  return out.trim();
+}
 function extractAndValidateMedia(raw, media) {
   const allow = new Set();
   for (const m of media) { allow.add(m.path); allow.add(m.filename); }
@@ -305,6 +369,10 @@ function makeBrainRouter(deps) {
             .map((m) => ({ filename: String(m.filename), desc: String(m.desc || ""), path: String(m.path), kind: m.kind === "image" ? "image" : "file" }))
         : [];
       const ledgerTopics = Array.isArray(b.ledger_topics) ? b.ledger_topics : [];
+      // 方案B (老板 9/22 "上"): 最多 3 条 × 100 字, 客户端已截好这里只兜底
+      const recentReplies = Array.isArray(b.recent_replies)
+        ? b.recent_replies.filter((x) => typeof x === "string" && x.trim()).slice(0, 3).map((x) => x.trim().slice(0, 100))
+        : [];
 
       const userId = req.user.user_id;
       const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
@@ -326,7 +394,7 @@ function makeBrainRouter(deps) {
 
       try {
         const sys = buildSystem(
-          { ...b, profile_ai: profileAi, profile_user: profileUser, emoji_block: emojiBlock, ledger_topics: ledgerTopics },
+          { ...b, profile_ai: profileAi, profile_user: profileUser, emoji_block: emojiBlock, ledger_topics: ledgerTopics, recent_replies: recentReplies },
           media
         );
         const user = buildUser({ ...b, user_prompt_core: userPromptCore, user_extra_tail: userExtraTail });
@@ -344,8 +412,11 @@ function makeBrainRouter(deps) {
           messages.push({ role: "user", content: user });
         }
 
+        // v5.9.24c: 带素材清单的轮次强制升 qwen3.8-flash — 9/21 素材规则 6/6 稳定是在 3.8 实测的,
+        //   9/22 降本切 3.7 后回归复测出现"问价误挂标记/口头承诺"概率性抬头 (规则遵守是模型能力活)。
+        //   只有传了素材清单的请求变贵一档 (占比小, 成本可控), 纯问答轮留在 3.7 省钱。
         const upstream = await callUpstreamAI(messages, {
-          model: UPSTREAM_MODEL,
+          model: media.length ? (process.env.BRAIN_STRICT_MODEL || "qwen3.8-flash") : UPSTREAM_MODEL,
           max_tokens: DEFAULT_MAX_TOKENS,
           temperature: 0.7,
         });
@@ -356,9 +427,21 @@ function makeBrainRouter(deps) {
           try { quota.refund(userId); } catch (_) {}
           return res.status(502).json({ success: false, error: "empty_content", message: "AI 服务暂时不可用, 本次未消耗额度, 请稍后重试" });
         }
-        const { text, media_refs } = extractAndValidateMedia(raw, media);
+        let { text, media_refs } = extractAndValidateMedia(raw, media);
+        // v5.9.24c 服务端末闸 (确定性): 纯询价/闲聊轮模型偶发概率性误挂素材标记 (9/21 流程规则
+        //   在 qwen3.8 实测 6/6+0误发, 9/22 切 3.7 后回归复测出现问价误发) — 防骚扰是老板铁律,
+        //   确定性闸比提示词可靠。判定词 = 素材规则里「算要」的口径 (提文件名 / 发我|来一份类措辞)。
+        const ASK_RE = /发我|发个|发份|发一[下份]?|发来|发过|发吧|给我|来一?份|上(?:一)?份|整一份|报个价|报价单|价格表|清[单表]|资料|文件|手册|样本|案例/;
+        if (media_refs.length && !ASK_RE.test(userText)) {
+          console.warn("[SPAM-GUARD] uid=" + userId + " 非索要轮误挂标记×" + media_refs.length + " 已剥除: user=" + userText.slice(0, 24));
+          text = text.replace(/\n?\[(SEND_FILE|SEND_IMAGE):[^\]\n]+\]/g, "").trim();
+          media_refs = [];
+        }
+        text = stripClauseTailHa(stripMdStars(text));
+        if (!text.trim()) { text = "嗯嗯 是呢"; } // 剥空兜底: 绝不给客户发空白
         console.log(`[BRAIN] uid=${userId} OK chars=${raw.length} media=${media_refs.length}/${media.length} hist=${history.length}`);
-        res.json({ success: true, text, media_refs, usage: (upstream && upstream.usage) || null, model: UPSTREAM_MODEL });
+        // v5.9.25: model 如实回报 (glm 主通道/qwen 回退/deepseek 备胎走的哪个, 上游体里有)
+        res.json({ success: true, text, media_refs, usage: (upstream && upstream.usage) || null, model: (upstream && upstream.model) || UPSTREAM_MODEL });
       } catch (e) {
         console.error(`[BRAIN] ERROR: ${e.message}`);
         try { quota.refund(userId); } catch (_) {}
