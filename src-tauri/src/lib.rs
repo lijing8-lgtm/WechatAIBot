@@ -348,8 +348,10 @@ pub fn active_wechat_pid() -> Vec<i32> {
 
 #[tauri::command(async)] // v5.9.17: 模型加载秒级, 不占主线程 (9/20 冻死案底收尾)
 fn ocr_init(models_dir: String) -> Result<String, String> {
-    ocr::ocr_init(&models_dir)?;
-    Ok(format!("ocr ready, dir={}", models_dir))
+    // 9/22 审计【中】: models_dir 此前零校验, 套 guard_local_path 收口到程序目录内
+    let safe = guard_ocr_models_dir(&models_dir)?;
+    ocr::ocr_init(&safe.to_string_lossy())?;
+    Ok(format!("ocr ready, dir={}", safe.display()))
 }
 
 #[tauri::command]
@@ -453,10 +455,9 @@ fn voice_record_cancel() -> serde_json::Value {
 }
 
 /// 兜底路径: 已有录音文件直接导入, 走同一条素材处理链。
-/// 这里**不能**用 guard_local_path —— 客户从系统文件选择框挑的录音通常在桌面/下载目录,
-/// 落在程序目录之外, 用了会把合法文件全拒掉。安全性由两点保证:
-///   ① 路径唯一来源是系统文件选择对话框 (客户亲自授权那一个文件);
-///   ② 我们只"读"它, 产出永远写进 data/voice/。
+/// 9/22 安全审计【中】: 原注释以"路径来自系统文件选择框、只读"为由不设闸 —— 审计拍板收口
+/// (webview 侧失陷时"选择框来源"在后端不可证明): 套 guard_local_path + 限定语音目录,
+/// 见 guard_voice_import_path。客户从桌面/下载目录挑的录音会被拒, 需先放进 data\voice\。
 #[tauri::command]
 async fn voice_import_file(path: String) -> Result<serde_json::Value, String> {
     // v5.9.16: 解码 + DSP 处理链秒级, offload 出主线程。
@@ -464,7 +465,8 @@ async fn voice_import_file(path: String) -> Result<serde_json::Value, String> {
         if path.trim().is_empty() {
             return Err("未选择文件".into());
         }
-        crate::voice::process_file(&path)
+        let safe = guard_voice_import_path(&path)?;
+        crate::voice::process_file(&safe.to_string_lossy())
     })
     .await
     .map_err(|e| format!("join: {e}"))?
@@ -1058,6 +1060,80 @@ fn gate_sendable_path(path: &str) -> Result<std::path::PathBuf, String> {
     Ok(crate::screenshot::data_path(&rel))
 }
 
+/// 9/22 安全审计【中】`ocr_init` 的 models_dir 参数收口。
+/// 原实现把 invoke 给的任意目录直接交给 ocr::ocr_init 去加载外部 onnx —— 现套
+/// guard_local_path: 只允许程序目录 (安装目录 / data) 内的模型子目录, 拒 `..` 与
+/// 盘符越界的绝对路径。内部启动路径固定传 `data_path("models")` (boot 初始化线程), 不受影响。
+fn guard_ocr_models_dir(models_dir: &str) -> Result<std::path::PathBuf, String> {
+    guard_local_path(models_dir)
+}
+
+/// 9/22 安全审计【高】`voice_import_file` 的 path 收口 (只读, 但仍是任意文件读原语)。
+/// 原注释 (见 voice_import_file) 以"路径来自系统文件选择框、只读"为由不套闸 —— 审计拍板改为
+/// 收口: 复用 guard_local_path (程序目录内, 拒 `..`/盘符越界, 父目录 canonicalize 参与比对),
+/// 再要求父目录落在 data\voice\ 语音目录内。客户录音需先放进软件 data\voice\ 再导入。
+fn guard_voice_import_path(path: &str) -> Result<std::path::PathBuf, String> {
+    const HINT: &str = "出于安全考虑, 只能导入软件目录 data\\voice 文件夹内的录音 (请先把录音放进来再导入)";
+    let abs = guard_local_path(path).map_err(|_| HINT.to_string())?;
+    let voice_root = crate::voice::voice_dir();
+    let n_root = crate::screenshot::norm_for_compare(&voice_root);
+    let n_parent =
+        crate::screenshot::norm_for_compare(abs.parent().unwrap_or_else(|| std::path::Path::new(".")));
+    if !n_parent.starts_with(&n_root) {
+        return Err(HINT.into());
+    }
+    Ok(abs)
+}
+
+/// 9/22 安全审计【高】`media_upload` 的 src_path 收口。
+/// 原实现零校验直读: webview 侧失陷即可把本机任意文件指进来, 经"资料学习"抽文本送 LLM /
+/// 落发送库 → 本机任意文件外传。三重闸:
+///   ① 复用 guard_local_path: 目录前缀必须在程序目录内 (拒 `..`、拒盘符越界绝对路径,
+///      父目录 canonicalize 参与比对 → 目录级符号链接逃逸同样被拦);
+///   ② 扩展名白名单 = media.rs 双库支持面并集 (图片/文档/视频);
+///   ③ 显式拒绝符号链接 (文件本体是链接、目标在目录外时 ① 看不出来)。
+/// 注: 客户从文件选择框挑的程序目录外文件会被拒 —— 需先放进软件 data\ 目录。
+fn guard_media_upload_path(src_path: &str) -> Result<std::path::PathBuf, String> {
+    let abs = guard_local_path(src_path).map_err(|_| {
+        "出于安全考虑, 只能上传软件安装目录内 (data 文件夹) 的文件, 请先把文件放进来再上传".to_string()
+    })?;
+    // 与 media.rs media_upload / media_upload_send 的支持面保持一致
+    // (视频只走发送库, 学习库侧由 media.rs 再拒一次, 这里按外发面收口不细分 purpose)。
+    const OK_EXTS: [&str; 16] = [
+        "png", "jpg", "jpeg", "bmp", "webp", "gif", "txt", "md", "pdf", "docx", "xlsx", "pptx",
+        "mp4", "mov", "avi", "mkv",
+    ];
+    let ext = abs
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !OK_EXTS.contains(&ext.as_str()) {
+        let shown = if ext.is_empty() { "(无扩展名)".to_string() } else { format!(".{}", ext) };
+        return Err(format!("不支持的文件类型: {}", shown));
+    }
+    if let Ok(md) = std::fs::symlink_metadata(&abs) {
+        if md.file_type().is_symlink() {
+            return Err("这个文件是快捷方式/链接, 请直接选择原文件".into());
+        }
+    }
+    Ok(abs)
+}
+
+/// 9/22 安全审计【中】更新器防降级闸补"下载前重拉"复检。
+/// guarded 只核了**前端传入**的 candidate, inner 里重拉到的 fresh 版本直接进 download_and_verify
+/// —— 服务端回滚 / 两次请求间内容变化时, 本地新版会被覆盖回旧版。拿到 fresh 后必须再过一次
+/// 同口径方向闸。文案与 guarded 的既有方向闸逐字一致 (对外可懂、无内部术语)。
+fn ensure_fresher_than_local(remote_version: &str, local_version: &str) -> Result<(), String> {
+    if crate::updater::is_newer(remote_version, local_version) {
+        Ok(())
+    } else {
+        Err(format!(
+            "云端版本 v{} 不比当前 v{} 新, 已阻止更新 (防降级安装; 确需重装请到官网手动下载)",
+            remote_version, local_version
+        ))
+    }
+}
+
 #[tauri::command(async)] // v5.9.17: 拟人发送序列含多处 sleep (生产链本就在 worker 线程跑同款, COM 各调用自初始化)
 fn send_image(path: String) -> Result<String, String> {
     let abs = gate_sendable_path(&path)?;
@@ -1635,6 +1711,9 @@ fn updater_download_and_install_inner(
             serde_json::from_value(version_info).map_err(|e| format!("invalid version_info: {}", e))?
         }
     };
+    // 9/22 审计【中】: 重拉到的 fresh 版本不许绕过方向闸 —— 与 guarded 同口径复检,
+    //   把"服务端回滚 / 两次请求间换包 → 本地新版被覆盖回旧版"这条路堵死。
+    ensure_fresher_than_local(&info.version, env!("CARGO_PKG_VERSION"))?;
     let zip_path = updater::download_and_verify(&info)?;
     let inst_dir = std::env::current_exe()
         .ok()
@@ -1919,9 +1998,12 @@ fn media_upload(
     purpose: String,
     desc: Option<String>,
 ) -> Result<crate::media::MediaItem, String> {
+    // 9/22 审计【高】: src_path 此前零校验, 套 guard_media_upload_path (目录前缀 + 扩展名白名单)
+    let safe = guard_media_upload_path(&src_path)?;
+    let src = safe.to_string_lossy().to_string();
     match purpose.as_str() {
-        "send" => crate::media::media_upload_send(&src_path, desc.as_deref().unwrap_or("")),
-        _ => crate::media::media_upload(&src_path),
+        "send" => crate::media::media_upload_send(&src, desc.as_deref().unwrap_or("")),
+        _ => crate::media::media_upload(&src),
     }
 }
 
@@ -3394,6 +3476,142 @@ mod send_gate_tests {
         // 路径在发送库目录内但不在册 (测试进程旁无 index.json) → 末闸拒绝
         let r = gate_sendable_path("data/media_send/never_uploaded.png");
         assert!(r.is_err(), "不在册素材必须拒绝: {:?}", r);
+    }
+}
+
+// ===== 9/22 安全审计 4 项修复的单测: media_upload / ocr_init / voice_import_file 路径收口 + 更新器防降级复检 =====
+#[cfg(test)]
+mod path_guard_audit_tests {
+    use super::*;
+
+    // ---------- ① media_upload (高) ----------
+    #[test]
+    fn media_upload_guard_allows_in_dir_allowed_ext() {
+        // 程序目录内 + 白名单扩展名 → 放行 (前端真实走 data/ 相对路径, 不能改坏功能)
+        assert!(
+            guard_media_upload_path("data/kb_general_upload_probe_922.pdf").is_ok(),
+            "data/ 相对路径 + .pdf 必须放行"
+        );
+        assert!(
+            guard_media_upload_path("data/media_upload_probe_922.png").is_ok(),
+            "图片扩展名必须放行"
+        );
+    }
+
+    #[test]
+    fn media_upload_guard_rejects_traversal_and_outside_dir() {
+        // 穿越
+        let r = guard_media_upload_path("data/../../../../Windows/System32/drivers/etc/hosts");
+        assert!(r.is_err(), ".. 穿越必须拒: {:?}", r);
+        // 程序目录外绝对路径 (webview 失陷指到系统文件 → 任意文件外传原语)
+        let r = guard_media_upload_path(r"C:\Windows\System32\drivers\etc\hosts");
+        assert!(r.is_err(), "程序目录外绝对路径必须拒: {:?}", r);
+        // 空
+        assert!(guard_media_upload_path("   ").is_err(), "空路径必须拒");
+        // 错误文案是友好版 (不透出内部目录语义)
+        let e = guard_media_upload_path(r"C:\Windows\win.ini").unwrap_err();
+        assert!(e.contains("出于安全考虑"), "错误应为友好提示: {}", e);
+    }
+
+    #[test]
+    fn media_upload_guard_rejects_non_whitelisted_extension() {
+        // 目录内但扩展名不在 media.rs 支持面并集 → 拒 (双库都不认的类型没有正当上传理由)
+        let r = guard_media_upload_path("data/evil_not_allowed_922.json");
+        assert!(r.is_err(), ".json 必须拒: {:?}", r);
+        let e = guard_media_upload_path("data/evil_not_allowed_922.json").unwrap_err();
+        assert!(e.contains("不支持的文件类型"), "错误应指明类型问题: {}", e);
+        // 无扩展名同样拒
+        let r = guard_media_upload_path("data/no_extension_probe_922");
+        assert!(r.is_err(), "无扩展名必须拒: {:?}", r);
+        // exe 本体即便在程序目录内也拒 (白名单外)
+        let r = guard_media_upload_path("WechatAIBot.exe");
+        assert!(r.is_err(), ".exe 必须拒 (白名单外): {:?}", r);
+    }
+
+    #[test]
+    fn media_upload_guard_rejects_symlink() {
+        // 文件本体是符号链接、目标在目录外: ①的父目录检查看不出来 → ③显式拒。
+        // Windows 建符号链接要管理员/开发者模式, 没权限就跳过 (不能让 CI 红)。
+        let data_dir = crate::screenshot::data_path("");
+        let _ = std::fs::create_dir_all(&data_dir);
+        let link = data_dir.join("symlink_probe_922.txt");
+        let real = std::env::current_exe().unwrap(); // 真实存在的文件当链接目标
+        let _ = std::fs::remove_file(&link);
+        if std::os::windows::fs::symlink_file(&real, &link).is_err() {
+            eprintln!("[skip] 无符号链接权限, 跳过 media_upload_guard_rejects_symlink");
+            return;
+        }
+        let rel = "data/symlink_probe_922.txt";
+        let r = guard_media_upload_path(rel);
+        let e = r.as_ref().err().cloned();
+        let _ = std::fs::remove_file(&link);
+        assert!(r.is_err(), "符号链接文件必须拒: {:?}", r);
+        let e = e.expect("符号链接必须返回错误");
+        assert!(e.contains("链接"), "错误应提示是链接: {}", e);
+    }
+
+    // ---------- ② ocr_init (中) ----------
+    #[test]
+    fn ocr_models_dir_guard_allows_data_models() {
+        // boot 初始化线程固定传 data_path("models"), 必须放行
+        assert!(guard_ocr_models_dir("data/models").is_ok(), "data/models 必须放行");
+    }
+
+    #[test]
+    fn ocr_models_dir_guard_rejects_traversal_and_outside_dir() {
+        let r = guard_ocr_models_dir("data/../../../../evil_models");
+        assert!(r.is_err(), ".. 穿越必须拒: {:?}", r);
+        let r = guard_ocr_models_dir(r"C:\evil\onnx_models");
+        assert!(r.is_err(), "程序目录外绝对路径必须拒: {:?}", r);
+        assert!(guard_ocr_models_dir("").is_err(), "空目录必须拒");
+    }
+
+    // ---------- ③ voice_import_file (高) ----------
+    #[test]
+    fn voice_import_guard_allows_voice_dir() {
+        // 真实录音目录 data\voice 内 → 放行 (文件不必存在, 校验的是父目录)
+        assert!(
+            guard_voice_import_path("data/voice/import_probe_922.wav").is_ok(),
+            "data/voice/ 内路径必须放行"
+        );
+    }
+
+    #[test]
+    fn voice_import_guard_rejects_outside_voice_dir() {
+        // 程序目录内但不在 data\voice → 拒 (任意程序目录文件读原语同样要收)
+        let r = guard_voice_import_path("data/media/import_probe_922.wav");
+        assert!(r.is_err(), "data\\voice 外必须拒: {:?}", r);
+        // 错误带操作提示 (HINT)
+        let e = guard_voice_import_path("data/config.json").unwrap_err();
+        assert!(e.contains("data\\voice"), "错误应提示放进 data\\voice: {}", e);
+    }
+
+    #[test]
+    fn voice_import_guard_rejects_traversal_and_outside_program_dir() {
+        let r = guard_voice_import_path("data/voice/../../../Windows/win.ini");
+        assert!(r.is_err(), ".. 穿越必须拒: {:?}", r);
+        let r = guard_voice_import_path(r"C:\Users\Public\secret.wav");
+        assert!(r.is_err(), "程序目录外绝对路径必须拒: {:?}", r);
+        assert!(guard_voice_import_path("   ").is_err(), "空路径必须拒");
+    }
+
+    // ---------- ④ 更新器防降级复检 (中) ----------
+    #[test]
+    fn fresh_version_check_blocks_downgrade_and_equal() {
+        let local = env!("CARGO_PKG_VERSION");
+        // 比本地旧 → 拒 (服务端回滚场景)
+        let e = ensure_fresher_than_local("0.0.1", local).unwrap_err();
+        assert!(e.contains("不比当前"), "错误文案须与 guarded 方向闸一致: {}", e);
+        assert!(e.contains("防降级"), "错误文案须含防降级说明: {}", e);
+        // 与本地相同 → 拒 (同版本重装无新信息, 与 guarded 口径一致)
+        assert!(ensure_fresher_than_local(local, local).is_err(), "同版本必须拒");
+        // 空版本 (接口回脏数据) → is_newer=false → 拒
+        assert!(ensure_fresher_than_local("", local).is_err(), "空远程版本必须拒");
+        // 明显更大的版本 → 放行
+        assert!(
+            ensure_fresher_than_local("9999.0.0", local).is_ok(),
+            "更高版本必须放行"
+        );
     }
 }
 
