@@ -45,6 +45,8 @@ Thumbs.db
 # User secret
 data/config.local.json
 *.pem
+# Ed25519 更新签名公钥可以入库 (私钥在仓库外 %USERPROFILE%\.weikeai-signing\)
+!scripts/signing/*.pem
 *.key
 
 # OS

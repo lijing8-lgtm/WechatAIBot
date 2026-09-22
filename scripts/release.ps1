@@ -29,6 +29,10 @@ $Setup  = Join-Path $ProjectRoot ("src-tauri\target\release\bundle\nsis\微客AI
 $ZipOut = Join-Path $ProjectRoot ("release_artifacts\WeikeAI-v" + $Ver + "-setup.zip")
 $Target = "$env:LOCALAPPDATA\微客AI助手\wechat-ai-bot.exe"
 $Key = "$env:USERPROFILE\.ssh\dingdang_ecs.pem"
+# D组 SSH 固定指纹 (老板审计 D 项): 换掉 StrictHostKeyChecking=no, 用仓库内固定主机公钥。
+#   取指纹: ssh-keygen -lf scripts\server_known_hosts
+#   主机重装/换密钥时才需要更新此文件 (否则发版机会拒绝连接 = 故意的)。
+$KH = Join-Path $ProjectRoot "scripts\server_known_hosts"
 $Ecs = "root@59.110.222.241"
 Write-Host ("== release: v" + $Ver + " (单源 Cargo.toml)")
 
@@ -127,17 +131,24 @@ if ($Deploy) {
   $zipName = Split-Path $ZipOut -Leaf
   $sha = (Get-FileHash $ZipOut -Algorithm SHA256).Hash.ToLower()
   Write-Host ("[deploy] 本地 zip sha = " + $sha)
-  scp -i $Key -o StrictHostKeyChecking=no $ZipOut ("${ecs}:/var/www/dingdang.asia/microai/downloads/" + $zipName + ".new") | Out-Null
+  scp -i $Key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=NUL $ZipOut ("${ecs}:/var/www/dingdang.asia/microai/downloads/" + $zipName + ".new") | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "zip 上传失败" }
-  ssh -i $Key -o StrictHostKeyChecking=no $ecs ("cd /var/www/dingdang.asia/microai/downloads && echo '" + $sha + "  " + $zipName + ".new' | sha256sum -c - && mv " + $zipName + ".new " + $zipName + " && ls -la " + $zipName)
+  ssh -i $Key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=NUL $ecs ("cd /var/www/dingdang.asia/microai/downloads && echo '" + $sha + "  " + $zipName + ".new' | sha256sum -c - && mv " + $zipName + ".new " + $zipName + " && ls -la " + $zipName)
   if ($LASTEXITCODE -ne 0) { throw "云端 SHA 校验失败" }
   & $Node scripts\gen-version-json.cjs $Changelog
   if ($LASTEXITCODE -ne 0) { throw "version.json 生成失败" }
+  # D组 Ed25519 签名 (老板 9/22 拍板"先做"): 给 version.json 的 sha256 加签, 客户端验签 fail-closed。
+  #   旧客户端 serde 默认忽略未知 sig 字段 -> 万台存量机器零影响; 签名/验签任一步失败 = 抛, 停在上传之前。
+  Run-Step ("powershell -NoProfile -ExecutionPolicy Bypass -File scripts\add-update-sig.ps1")
+  # 上传前兜底断言: 没签上不许 scp (防未来重排步骤把签名步骤弄丢)
+  $sigNow = $null
+  try { $sigNow = (Get-Content release-artifacts\version.json -Raw -Encoding UTF8 | ConvertFrom-Json).sig } catch { }
+  if (-not $sigNow) { throw "version.json 缺 sig 字段 — 拒绝上传未签名清单" }
   & $Node scripts\site-replace.cjs
   if ($LASTEXITCODE -ne 0) { throw "官网版本替换失败" }
-  scp -i $Key -o StrictHostKeyChecking=no release-artifacts\version.json "${ecs}:/var/www/dingdang.asia/microai/version.json" | Out-Null
+  scp -i $Key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=NUL release-artifacts\version.json "${ecs}:/var/www/dingdang.asia/microai/version.json" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "version.json 上传失败" }
-  scp -i $Key -o StrictHostKeyChecking=no website\index.html "${ecs}:/var/www/dingdang.asia/microai/index.html" | Out-Null
+  scp -i $Key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=NUL website\index.html "${ecs}:/var/www/dingdang.asia/microai/index.html" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "index.html 上传失败" }
   # 部署后联检: 云端 version.json 已指新版 + 下载头 200
   $live2 = Invoke-RestMethod -Uri ("https://dingdang.asia/microai/version.json?t=" + (Get-Random))

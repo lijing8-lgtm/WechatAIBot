@@ -1,6 +1,7 @@
 {
-    "version": "5.9.21",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.21-setup.zip",
-    "sha256": "167a8fc90e50258c732c6f92753af99cf883e723707f4244b9743aeb2aff8eee",
-    "changelog": "v5.9.21 更新：软件意外退出后会自动恢复，后台接待不中断；保存、删除等操作都会明确提示结果；新增自动检查更新，有新版会第一时间提醒；多项细节打磨，接待更稳更快。"
+    "version": "5.9.23",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.23-setup.zip",
+    "sha256": "35f7fcee4f8b79ae94a97cb42d1cbfe4b5bcf8a805d7c0da845ad064eacbbca6",
+    "sig": "c5bq1A44Xlrozn3XfqXvVdyNYpb1qqVaVo7Wfq6yUYb45rKC57XRkVBUjtSRr/M7IVv/Ju/5Eck0fJK9GcgqBw==",
+    "changelog": "v5.9.23 更新：回复更自然，同样的问题会换着说法回答；修复同一句话重复回复的问题；部分行业资料加载失败已修复。"
 }
