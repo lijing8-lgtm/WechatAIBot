@@ -28,6 +28,25 @@ if (process.env.DASHSCOPE_KEYS_CIPHER && process.env.DASHSCOPE_KEY_PASS) {
   }
 }
 
+// v5.9.25 (老板 9/22 令 "云端你用 glm-5.3-flash 这个模型吧, 我有 codingplan"):
+//   GLM 编码套餐专属端点 (OpenAI 兼容)。9/22 实测: 5 把 key 全通; 思考模式默认开,
+//   必须 thinking:{type:'disabled'} (否则 reasoning 吃延迟); **带图消息会被 coding 端点
+//   忽略且输出错乱 → 看图直答一律路由回 DashScope qwen 池**。解密失败不致命: glmPool 为空
+//   = 自动整体回退 qwen 老链路 (100% 必回优先于模型偏好)。
+if (process.env.GLM_KEYS_CIPHER && process.env.GLM_KEY_PASS) {
+  try {
+    const cp = require("child_process");
+    const decrypted = cp.execSync(
+      `echo "${process.env.GLM_KEYS_CIPHER}" | base64 -d | openssl enc -aes-256-cbc -d -pbkdf2 -pass "pass:${process.env.GLM_KEY_PASS}"`,
+      { encoding: "utf8", shell: "/bin/bash" }
+    ).trim();
+    process.env.GLM_KEYS = decrypted;
+    console.log(`[INIT] GLM_KEYS decrypted (${decrypted.split(',').length} keys, cipher mode)`);
+  } catch (e) {
+    console.error("[INIT] GLM_KEYS decrypt FAIL (回退 qwen 链路):", e.message);
+  }
+}
+
 
 
 const express = require("express");
@@ -51,6 +70,14 @@ const KEY_COOLDOWN_MS = parseInt(process.env.KEY_COOLDOWN_MS || "30000");
 //   接受 enable_thinking=false, OpenAI 兼容响应), 不需要新 key/新账号。
 //   FALLBACK_MODEL="" 可一键关闭; 备胎独立超时预算, 不让客户白等满 60s。
 const FALLBACK_MODEL = process.env.FALLBACK_MODEL !== undefined ? process.env.FALLBACK_MODEL : "deepseek-v4.1-flash";
+// v5.9.25 GLM coding-plan 通道参数 (见文件头注释)
+const GLM_MODEL = process.env.GLM_MODEL || "glm-5.3-flash";
+const GLM_BASE = process.env.GLM_BASE || "https://open.bigmodel.cn/api/coding/paas/v4";
+// v5.9.25 当晚老板看账单拍板回退: "后台大模型还是要改回qwen3.7-flash, 其他太贵" →
+//   glm 不再默认上位, 改由 GLM_PRIMARY=1 显式开启 (key 与通道保留, 想切回改一行 .env 重启即可)。
+const GLM_PRIMARY = process.env.GLM_PRIMARY === "1";
+// glm 上位后, DashScope 池 (看图直答 + glm 失败兜底) 钉死用 qwen —— 不能拿 glm 模型名去调 DashScope
+const QWEN_MODEL = process.env.QWEN_MODEL || "qwen3.7-flash";
 const FALLBACK_TIMEOUT_MS = parseInt(process.env.FALLBACK_TIMEOUT_MS || "20000", 10);
 // 请求体上限 (旧码全部无上限: 一条 quota 可以换来任意大的上游账单)
 //   注: 客户端 json 提取用 4096 max_tokens, 所以上限必须 >= 4096
@@ -255,14 +282,108 @@ async function callFallbackAI(messages, options, primaryErr) {
   }
 }
 
-// 对外唯一入口: qwen 池失败 (含 A31 的"超时换同厂 key 无用"立即失败路径) → 跨厂商备胎一次。
-//   这正是 A31 结论的另一半: 超时时换 key 没用, **换模型厂商**才有用 (9/14 叮当小宝 Qwen 超时
-//   切 GLM 答对的同型实证)。备胎也挂 → 原样抛 qwen 错误 → 上层 503 + 退款, 语义不变。
+// ============ v5.9.25: GLM coding-plan 池 (老板 9/22 令) ============
+const GLM_KEYS = (process.env.GLM_KEYS || "").split(",").map((s) => s.trim()).filter(Boolean);
+const glmPool = {
+  keys: GLM_KEYS.map((key, id) => ({ id, key, cooldownUntil: 0, failures: 0 })),
+  rr: 0,
+  pickNext: function () {
+    const now = Date.now();
+    const available = this.keys.filter((k) => k.cooldownUntil <= now);
+    if (available.length === 0) {
+      const soonest = this.keys.slice().sort((a, b) => a.cooldownUntil - b.cooldownUntil)[0];
+      if (soonest) console.warn(`[GLM] 全部冷却中, 兜底使用 key#${soonest.id}`);
+      return soonest || null;
+    }
+    const L = this.keys.length;
+    available.sort((a, b) => {
+      if (a.failures !== b.failures) return a.failures - b.failures;
+      return ((a.id - this.rr + L) % L) - ((b.id - this.rr + L) % L);
+    });
+    this.rr = (this.rr + 1) % L;
+    return available[0];
+  },
+  markSuccess(id) { const k = this.keys.find((x) => x.id === id); if (k) { k.cooldownUntil = 0; k.failures = 0; } },
+  markFailed(id, status) {
+    const k = this.keys.find((x) => x.id === id); if (!k) return;
+    k.failures += 1;
+    if (status === 401 || status === 403 || status === 429 || status >= 500) k.cooldownUntil = Date.now() + KEY_COOLDOWN_MS;
+  },
+  quarantine(id, why) {
+    const k = this.keys.find((x) => x.id === id); if (!k) return;
+    k.cooldownUntil = Number.POSITIVE_INFINITY; k.failures += 1;
+    const alive = this.keys.filter((x) => x.cooldownUntil <= Date.now()).length;
+    console.error(`[GLM] key#${id} 永久隔离 (${why}), 剩余 ${alive}/${this.keys.length}`);
+  },
+};
+console.log(`[INIT] glm-pool loaded: ${glmPool.keys.length} keys, model=${GLM_MODEL}`);
+
+// 消息里是否带图 (content 为数组且含 image_url) — coding 端点不支持视觉, 实测图片被丢弃
+function messagesHaveImages(messages) {
+  return (messages || []).some(
+    (m) => Array.isArray(m.content) && m.content.some((p) => p && p.type === "image_url")
+  );
+}
+
+// GLM coding 端点调用 (结构对齐 callQwenPool: 多 key 轮转 + cooldown + 401/403 隔离)。
+//   关思考 = thinking:{type:'disabled'} (9/22 实测: 该端点不认 enable_thinking, 默认开思考)。
+async function callGlmPool(messages, options = {}) {
+  if (glmPool.keys.length === 0) throw new Error("GLM_KEYS empty");
+  const maxRetries = Math.min(3, glmPool.keys.length);
+  let lastErr = null;
+  for (let i = 0; i < maxRetries; i++) {
+    const k = glmPool.pickNext();
+    if (!k) { throw new Error(`all_glm_keys_cooling_down`); }
+    const body = { model: GLM_MODEL, messages, thinking: { type: "disabled" } };
+    if (options.max_tokens) body.max_tokens = options.max_tokens;
+    if (options.temperature !== undefined) body.temperature = options.temperature;
+    try {
+      const r = await axios.post(`${GLM_BASE}/chat/completions`, body, {
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${k.key}` },
+        timeout: UPSTREAM_TIMEOUT_MS,
+        validateStatus: () => true,
+      });
+      if (r.status >= 200 && r.status < 300) {
+        glmPool.markSuccess(k.id);
+        return r.data;
+      }
+      const preview = typeof r.data === "string" ? r.data.slice(0, 200) : JSON.stringify(r.data).slice(0, 200);
+      lastErr = `status=${r.status} body=${preview}`;
+      console.warn(`[GLM] key#${k.id} failed: ${lastErr}, trying next`);
+      glmPool.markFailed(k.id, r.status);
+      if (r.status === 401 || r.status === 403) { glmPool.quarantine(k.id, `status=${r.status}`); continue; }
+    } catch (e) {
+      lastErr = e.message;
+      console.warn(`[GLM] key#${k.id} exception: ${e.message}`);
+      if (e.code === "ECONNABORTED" || /timeout/i.test(e.message)) {
+        throw new Error(`upstream_timeout: ${e.message}`); // 同 A31 结论: 超时换 key 无用
+      }
+      glmPool.markFailed(k.id, 0);
+    }
+  }
+  throw new Error(`glm_all_keys_failed: ${lastErr}`);
+}
+
+// 对外唯一入口 (v5.9.25 路由): GLM_PRIMARY=1 时文本请求走 GLM coding-plan 主池;
+//   带图请求永远走 DashScope qwen (coding 端点不支持视觉, 实测图片被丢);
+//   glm 未开启/挂/无 key → DashScope qwen 池 → 仍挂则 deepseek 备胎 (老链路语义零改动)。
+//   注意 glm 主模式下 options.model 会是 "glm-…" 名, 调 DashScope 前必须换成 QWEN_MODEL。
 async function callUpstreamAI(messages, options = {}) {
+  const hasImages = messagesHaveImages(messages);
+  const glmUsable = GLM_PRIMARY && glmPool.keys.length > 0 && !hasImages;
+  if (glmUsable) {
+    try {
+      return await callGlmPool(messages, options);
+    } catch (e) {
+      console.warn(`[GLM] 主通道失败 (${String(e.message).slice(0, 120)}) → 回退 DashScope qwen`);
+    }
+  }
+  const dm = { ...options };
+  if (!dm.model || String(dm.model).startsWith("glm")) dm.model = QWEN_MODEL;
   try {
-    return await callQwenPool(messages, options);
+    return await callQwenPool(messages, dm);
   } catch (e) {
-    const fb = await callFallbackAI(messages, options, e.message);
+    const fb = await callFallbackAI(messages, dm, e.message);
     if (fb) return fb;
     throw e;
   }
@@ -420,6 +541,25 @@ res.setHeader("Access-Control-Allow-Credentials", "true");
   }
   next();
 });
+
+// ========================================================================
+// 决策大脑上云 (v5.9.19, 老板 9/20 拍板 "1,2,3都上云"): 三接口详见 src/brain.js
+//   GET  /api/brain/config  拟人参数下发 / GET /api/brain/corpus 出厂语料下发
+//   POST /api/brain/decide  云端决策 (组提示词+调LLM, 模板收归服务端)
+//   闸与账与 /api/ai/chat 同口径 (auth/rateLimit/license 402/quota.consume+refund),
+//   deps 注入复用本文件现有实现, 不绕任何一道。回滚 = 删掉这一段挂载 + restart。
+// ========================================================================
+app.use(require("./brain").makeBrainRouter({
+  authMiddleware,
+  rateLimit,
+  callUpstreamAI,
+  getUserPlanActive,
+  licenseBlocked,
+  licenseGate,
+  quota,
+  UPSTREAM_MODEL,
+  DEFAULT_MAX_TOKENS,
+}));
 
 // 健康检查
 app.get("/health", (req, res) => {
@@ -1137,6 +1277,13 @@ app.get("/internal/health", (req, res) => {
       active: keyInfo.filter((k) => k.active).length,
       keys: keyInfo,
     },
+    // v5.9.25: GLM coding-plan 池状态 (primary=false = 只做备胎不主用, 老板 9/22 晚账单回退)
+    glm_pool: {
+      total: glmPool.keys.length,
+      active: glmPool.keys.filter((k) => k.cooldownUntil <= now).length,
+      model: GLM_MODEL,
+      primary: GLM_PRIMARY && glmPool.keys.length > 0,
+    },
     uptime: process.uptime(),
     time: new Date().toISOString(),
   });
@@ -1160,13 +1307,6 @@ app.post("/internal/quota-bonus", (req, res) => {
   res.json({ success: true, results });
 });
 
-// 全局错误处理
-// v5.8.10: 参数名不能叫 err —— 它会遮蔽模块级响应助手 err(), 于是 err(500, ...) 变成
-//   "把 Error 对象当函数调", TypeError 覆盖真实错误 (Express 退回默认处理器)。
-app.use((e, req, res, next) => {
-  console.error("[UNHANDLED]", e);
-  res.status(500).json({ code: 500, message: "internal error" });
-});
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 天气查询 (高德 Web 服务 API) — POST /api/weather/query
@@ -1288,6 +1428,26 @@ app.post("/api/weather/query", authMiddleware, rateLimit, async (req, res) => {
   }
 });
 
+
+// 全局错误处理 (终审 9/22 挪位: 原在 1185 行, 天气等其后注册的路由不受它保护 → 挪到所有路由之后)
+// v5.8.10: 参数名不能叫 err —— 它会遮蔽模块级响应助手 err(), 于是 err(500, ...) 变成
+//   "把 Error 对象当函数调", TypeError 覆盖真实错误 (Express 退回默认处理器)。
+app.use((e, req, res, next) => {
+  console.error("[UNHANDLED]", e);
+  res.status(500).json({ code: 500, message: "internal error" });
+});
+
+// 终审 9/22: async 路由漏 try/catch 的进程级兜底 — Express 4 接不住 async 抛错,
+//   新版 Node 对 unhandledRejection 默认直接结束进程 (整条大脑下线 5-10s)。
+//   rejection 记日志不退出 (请求级失败不该拖垮进程); uncaughtException 状态不可信 →
+//   记日志 + exit(1) 让 systemd 5s 拉回 (ExecStartPre 已保证端口让位, 不会撞 EADDRINUSE)。
+process.on("unhandledRejection", (reason) => {
+  console.error("[UNHANDLED-REJECTION]", reason);
+});
+process.on("uncaughtException", (e) => {
+  console.error("[UNCAUGHT]", e);
+  process.exit(1);
+});
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(
