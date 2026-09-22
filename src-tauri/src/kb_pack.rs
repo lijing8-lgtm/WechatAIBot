@@ -799,6 +799,7 @@ mod tests {
             ("industry_onsite.json", "pack_onsite", "上门调度师傅"),
             ("industry_local_store.json", "pack_local_store", "门店店长"),
             ("industry_hr.json", "pack_hr", "HR经理"),
+            ("industry_weikeai.json", "pack_weikeai", "微客AI·销售顾问"),
         ];
         for (file, want_id, want_name) in cases {
             let text = match file {
@@ -806,6 +807,7 @@ mod tests {
                 "industry_ecommerce.json" => include_str!("../../data/packs/industry_ecommerce.json"),
                 "industry_onsite.json" => include_str!("../../data/packs/industry_onsite.json"),
                 "industry_local_store.json" => include_str!("../../data/packs/industry_local_store.json"),
+                "industry_weikeai.json" => include_str!("../../data/packs/industry_weikeai.json"),
                 _ => include_str!("../../data/packs/industry_hr.json"),
             };
             let pack = parse_pack(text).unwrap_or_else(|e| panic!("{} 解析失败: {}", file, e));
@@ -821,23 +823,37 @@ mod tests {
         assert!(edu.persona.is_none(), "edu 不应带内嵌 persona (builtin 接管)");
     }
 
-    // v5.8.10: 通用基础方案的人设 (= 微客AI 销售顾问) 纳入出厂定稿闸。
-    //   它是 pack_state.generic_persona 的默认落点, 且 load_base() 每次启动都会把它 upsert 进
-    //   persona.json → 这个文件一改, 所有没选行业方案的客户机立刻跟着变。
-    //   同时锁死产品知识条目: 报价/试用/退款/激活/安全 五个必答, 且价目必须是封版价。
+    // v5.8.10: 通用基础方案的人设纳入出厂定稿闸。v5.9.27 起它=通用接待 (微客AI销售QA已拆往
+    //   industry_weikeai), 仍是 pack_state.generic_persona 的默认落点, load_base() 启动 upsert。
+    //   产品知识条目锁 (报价/试用/退款/激活/安全 + 封版价) 随拆包平移到 industry_weikeai 守卫。
     #[test]
     fn base_common_is_sales_consultant_with_finalized_product_kb() {
+        // v5.9.27 (老板 9/22 令"首下体验"): base_common 只留通用商家场景, 微客AI自身销售QA
+        //   拆到 industry_weikeai — 否则商家客户的"多少钱"会被灌微客AI价格表 (首下污染)。
         let base = parse_pack(include_str!("../../data/packs/base_common.json"))
             .expect("base_common.json 解析失败");
         let bp = base.persona.expect("base_common 必须带内嵌 persona (通用基础方案的人设)");
         assert_eq!(bp.id, "pack_common", "人设 id 漂移: activate_generic_persona 按此 id 回落");
-        assert_eq!(bp.name, "微客AI·销售顾问");
-        assert!(bp.system_prompt.contains("销售顾问"), "人设必须是销售顾问");
+        assert_eq!(bp.name, "通用接待");
+        assert!(bp.system_prompt.contains("别承认也别解释"), "人设必须对齐 9/22 岔开裁决");
         let chars = bp.system_prompt.chars().filter(|c| !c.is_whitespace()).count();
-        assert!((200..=330).contains(&chars), "prompt 去空格 {} 字越界 (出厂区间 200~330)", chars);
-        assert!(bp.examples.len() >= 3, "examples 少于 3 条");
+        assert!((100..=260).contains(&chars), "prompt 去空格 {} 字越界 (出厂区间 100~260)", chars);
 
+        // 拆包守卫: 微客AI自身产品 QA 不得留在 base_common (商家机器人会被污染)
         let qs: Vec<&str> = base.entries.iter().map(|e| e.q.as_str()).collect();
+        for must_not in ["多少钱 / 价格表", "有免费试用吗", "能退款吗", "付款后多久生效 / 怎么激活"] {
+            assert!(!qs.contains(&must_not), "微客AI产品条目 \"{}\" 残留在 base_common (拆包回退)", must_not);
+        }
+
+        // 微客AI销售包: 产品知识 + 价格锁 (原价目保护平移到这里)
+        let wk = parse_pack(include_str!("../../data/packs/industry_weikeai.json"))
+            .expect("industry_weikeai.json 解析失败");
+        let wp = wk.persona.expect("industry_weikeai 必须带销售顾问人设");
+        assert_eq!(wp.id, "pack_weikeai", "销售包人设 id 漂移");
+        assert!(wp.system_prompt.contains("销售顾问"), "销售包人设必须是销售顾问");
+        assert!(wp.system_prompt.contains("别承认也别解释"), "销售包人设必须对齐 9/22 岔开裁决");
+        assert!(wp.system_prompt.contains("我帮你申请一下"), "销售包人设不得教「我给您申请一下」");
+        let wqs: Vec<&str> = wk.entries.iter().map(|e| e.q.as_str()).collect();
         for need in [
             "多少钱 / 价格表",
             "有免费试用吗",
@@ -845,9 +861,9 @@ mod tests {
             "付款后多久生效 / 怎么激活",
             "会不会封号",
         ] {
-            assert!(qs.contains(&need), "缺产品知识条目: {}", need);
+            assert!(wqs.contains(&need), "微客AI销售包缺产品知识条目: {}", need);
         }
-        let price = base.entries.iter().find(|e| e.q == "多少钱 / 价格表").unwrap();
+        let price = wk.entries.iter().find(|e| e.q == "多少钱 / 价格表").unwrap();
         for want in ["68", "238", "488", "408", "1,428", "2,980", "19.8"] {
             assert!(price.a.contains(want), "价目缺 {} → 可能报旧价", want);
         }

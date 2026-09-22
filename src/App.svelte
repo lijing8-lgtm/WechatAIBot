@@ -3567,7 +3567,11 @@
               <span><b>传资料（可以跳过）</b><em>价目表 / 手册 / 客服 FAQ 传上去就会学，报价按原文答</em></span>
             </button>
           </div>
-          <div class="onboard-foot">不确定怎么弄？左侧「设置」页里有逐步图文说明。</div>
+          <div class="onboard-foot">
+            <span>不确定怎么弄？左侧「设置」页里有逐步图文说明。</span>
+            <!-- 老板 9/22 令"做好引导, 包括让用户看帮助内容": 首启卡直达完整帮助 -->
+            <button class="onboard-link" onclick={() => (showHelp = true)}>看完整帮助 →</button>
+          </div>
         </div>
       {/if}
 
@@ -6631,7 +6635,7 @@
   .onboard-step b { font-size: 13.5px; }
   .onboard-step em { font-style: normal; font-size: 12.5px; color: var(--fg-mute, #6b7280); line-height: 1.5; }
   .onboard-step.done b { opacity: .65; }
-  .onboard-foot { margin-top: 8px; font-size: 12.5px; color: var(--fg-mute, #6b7280); }
+  .onboard-foot { margin-top: 8px; font-size: 12.5px; color: var(--fg-mute, #6b7280); display: flex; align-items: center; gap: 10px; }
 
   .tcard {
     flex: 1;
