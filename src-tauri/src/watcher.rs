@@ -1728,6 +1728,37 @@ fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<String, &'static str
 ///   接受此边界 (老板 9/20 拍板不做过度防呆: 软件重启后输入框状态本就不归我们管)。
 static PENDING_MANUAL_DRAFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// v5.9.26: 图片轮"刚回过这张图"的本地账 (hwnd → (PNG 内容指纹, 时刻))。
+///   为什么需要它: 图片轮放行判据 (图片气泡在所有文字之下 = 最新一条是客户图片) 落在**画面布局**上,
+///   而我方回复不一定留文字气泡 —— `all_voice` 模式回的是语音, 画面里图片依旧在所有文字之下
+///   → 判据反复命中 = 同一张图被反复回 (复读事故的一种)。用 PNG 指纹(内容) + 5 分钟窗口区分
+///   "同一张图的重渲染/滚动" vs "客户又发了一张/隔了很久又发一遍" (后者指纹不同或超窗 → 照常回)。
+static LAST_IMAGE_ANSWERED: once_cell::sync::Lazy<std::sync::Mutex<std::collections::HashMap<i64, (u64, std::time::Instant)>>> =
+    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// PNG 内容指纹 (FNV-1a 64, 与 style_variant 同族算法; 只用于"是不是同一张图")。
+fn image_png_fingerprint(png: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in png {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 这张图是不是刚回过 (指纹相同且 5 分钟窗口内)。
+fn image_recently_answered(hwnd: HWND, png: &[u8]) -> bool {
+    let fp = image_png_fingerprint(png);
+    let m = LAST_IMAGE_ANSWERED.lock().unwrap();
+    matches!(m.get(&(hwnd.0 as i64)), Some((f, t)) if *f == fp && t.elapsed().as_secs() < 300)
+}
+
+/// 图片轮真的发出去之后记账 (在发送链里调用, 与 remember_answered_inbound 同位置语义)。
+fn remember_image_answered(hwnd: HWND, png: &[u8]) {
+    let mut m = LAST_IMAGE_ANSWERED.lock().unwrap();
+    m.insert(hwnd.0 as i64, (image_png_fingerprint(png), std::time::Instant::now()));
+}
+
 /// v5.9.25: 把草稿打进微信输入框但不回车。坐标口径抄 send_reply_to_wechat 步骤3 (右下-100)。
 fn stage_manual_draft(hwnd: HWND, text: &str, clear_first: bool) -> Result<(), String> {
     let mut rect = windows::Win32::Foundation::RECT::default();
@@ -2608,7 +2639,17 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     let chat_left_for_side = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
     if newest_bubble_is_own(
         &blocks, &cap.bgr, w, h, chat_left_for_side, roi.bottom,
-        image_bubble.as_ref().map(|b| b.rect.1), // v5.9.26: 图片气泡参与"最新一条是谁发的"判定
+        // v5.9.26: 图片气泡参与"最新一条是谁发的"判定; 刚回过的那张图不再参与 (防 all_voice 下同图复读)
+        image_bubble.as_ref().and_then(|b| {
+            if image_recently_answered(hwnd, &b.png_bytes) {
+                crate::runtime_log::warn(
+                    "[watcher] 图片轮: 这张图刚回过 (指纹 + 5min 窗) → 不参与放行判定 (防同图复读)",
+                );
+                None
+            } else {
+                Some(b.rect.1)
+            }
+        }),
     ) {
         // v5.9.7 (老板 9/17 反馈 "AI 经常回复上一个问题, 而不是最新的一条信息"): 旧逻辑一刀切跳过。
         //   "最下面一条是我们自己发的" ≠ "没有新客户消息": 客户完全可能在我们**生成/打字**期间又发一条
@@ -3556,6 +3597,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // v5.8.1: 记账 — 本轮已回复这条客户消息 (供占位紧窗判定用) + 最近发送时刻
     //   (放在文字气泡循环之后 = 真的发出去了才记, 发送被拦截/失败时不会误记账)
     remember_answered_inbound(hwnd, &chat_title, peer_latest.trim());
+    // v5.9.26: 图片轮同时记"这张图回过" (指纹账) — 供下一轮放行判据排除同一张图 (all_voice 复读防护)。
+    if let Some(png) = bubble_png_for_llm.as_deref() {
+        remember_image_answered(hwnd, png);
+    }
     // v5.9.11 (逐条回复): 画面里还有"没回过"的对方消息吗?
     //   有 → **不记本帧单飞闸**: 记了就等于宣布"这个画面处理完了", 下一轮早退会把剩下那几条
     //   一起挡掉 —— 这正是"只回了第一条"的另一半根因。全部回完才记账, 闸门照常生效防复读。
@@ -5706,7 +5751,23 @@ mod tests {
         );
     }
 
-    /// v5.9.26 (老板 9/22 实测 "图片第一时间没识别, 反而是跳过了"): 最新一条是**对方图片**时,
+    /// v5.9.26 (all_voice 边界): 图片指纹账 — 同一张图 5 分钟内不再放行 (防同图复读),
+    ///   换一张图/隔久了 = 新消息, 必须照常回 (100%必回铁律优先)。
+    #[test]
+    fn image_recently_answered_distinguishes_png() {
+        let hwnd = HWND(4242usize as *mut core::ffi::c_void);
+        let png_a = vec![1u8, 2, 3, 4, 5];
+        let png_b = vec![9u8, 8, 7];
+        assert!(!image_recently_answered(hwnd, &png_a), "没记过 → 不是刚回过");
+        remember_image_answered(hwnd, &png_a);
+        assert!(image_recently_answered(hwnd, &png_a), "同一张图 → 刚回过, 不放行");
+        assert!(!image_recently_answered(hwnd, &png_b), "换了一张图 → 新消息, 必须回");
+        assert!(!image_recently_answered(HWND(99usize as *mut core::ffi::c_void), &png_a), "别的会话窗口的账不串");
+        assert_eq!(image_png_fingerprint(&png_a), image_png_fingerprint(&[1u8, 2, 3, 4, 5]));
+        assert_ne!(image_png_fingerprint(&png_a), image_png_fingerprint(&[5u8, 4, 3, 2, 1]));
+    }
+
+
     ///   图片气泡不进 OCR 文字块 → 只看文字会误判"最下面是我们自己发的" → 整轮跳过。
     ///   判据: 图片气泡顶端在最后一条文字中线之下 = 图片更新 → 闸门必须放行 (图片要有人回)。
     #[test]
