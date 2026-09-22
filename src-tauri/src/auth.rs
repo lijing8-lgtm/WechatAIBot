@@ -731,8 +731,10 @@ pub fn send_sms(phone: &str, purpose: &str) -> Result<Value, String> {
 }
 
 pub fn register(phone: &str, sms_code: &str, password: &str, referral_code: Option<&str>) -> Result<Value, String> {
-    // v5.14 (老板 8/31 16:56+ 拍板): 推荐码透传给云端 (云端负责建立关系 + 双方各得 7 天时长)
+    // v5.14 (老板 8/31 16:56+ 拍板): 推荐码透传给云端 (云端负责建立关系, 首单 20%/续费 10% 返佣)
     //   空 / None 时不送字段 (避免云端误把空串当作有效推荐码)
+    //   v5.9.27 (9/23 审计): 字段名改 "ref" — 旧名 "referralCode" 服务端从不读,
+    //     推荐关系从上线起就没绑上过 (生产 Users.ReferrerId 全 NULL 实锤); 云端现已两个名都收。
     let mut body = serde_json::json!({
         "phone": phone,
         "smsCode": sms_code,
@@ -741,7 +743,7 @@ pub fn register(phone: &str, sms_code: &str, password: &str, referral_code: Opti
     if let Some(code) = referral_code {
         let code = code.trim();
         if !code.is_empty() {
-            body["referralCode"] = serde_json::Value::String(code.to_string());
+            body["ref"] = serde_json::Value::String(code.to_string());
         }
     }
     let r = call_wechatbot_auth("POST", "/api/auth/register", Some(&body), None)?;

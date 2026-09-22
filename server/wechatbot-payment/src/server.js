@@ -526,6 +526,8 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
       url_qrcode: await inlineQrDataUrl(result.url_qrcode),
       url: result.url,
       oderid: result.oderid,
+      // v5.9.27: 实付金额 (报价后再扣佣金抵扣) — 客户端弹窗直接显示, 别再自己拿报价减
+      pay_amount: finalAmount,
       // M3: 报价随单返回, 客户端支付弹窗显示"抵扣¥X, 实付¥Y"
       quote: quote ? { action: quote.action, pay: quote.pay, credit: quote.credit, extendDays: quote.extendDays, message: quote.message } : null,
       // 9/18 推荐佣金抵扣: 本单用佣金抵了多少钱 (前端可显示"佣金抵扣¥X, 实付¥Y")

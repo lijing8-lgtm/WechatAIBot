@@ -12,6 +12,8 @@ const round2 = (n) => Math.round(n * 100) / 100;
 // 佣金入账: 订单 PAID + 买家有推荐人 → Commissions 插一行 (OrderId 唯一 = 幂等)。
 // 首单/续费判定 = 买家此前的**套餐** PAID 订单数 (0 = 首单 20%, 否则 10%);
 //   加油包不计佣也不参与首单判定 (老板 9/18 拍板"加油包不计入佣金范围"), 先买加油包再买套餐仍算首单。
+//   v5.9.27 (9/23 审计): 首单判定排除 0 元单 (激活码兑换 REDEEM-*) —— 卡密不是真实付款,
+//   老用户只兑换过卡密再真金付款, 推荐人仍应拿首单 20%, 不能被 0 元单压成 10%。
 // 失败只打日志不上抛 —— 佣金是派生权益, 宁可漏了用 backfill 补, 不能影响付款激活主链。
 async function accrueReferralCommission(conn, userId, orderId) {
   try {
@@ -19,7 +21,7 @@ async function accrueReferralCommission(conn, userId, orderId) {
     const referrerId = uRows[0] && uRows[0].ReferrerId;
     if (!referrerId) return null;
     const [prior] = await conn.query(
-      "SELECT COUNT(*) AS n FROM Orders WHERE Hwid = ? AND Status = 'PAID' AND Id < ? AND Plan != 'pack700'",
+      "SELECT COUNT(*) AS n FROM Orders WHERE Hwid = ? AND Status = 'PAID' AND Id < ? AND Plan != 'pack700' AND Amount > 0",
       [`uid:${userId}`, orderId]
     );
     const rate = prior[0].n === 0 ? REFERRAL_RATE_FIRST : REFERRAL_RATE_RENEW;

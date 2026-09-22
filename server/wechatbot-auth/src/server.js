@@ -225,7 +225,9 @@ const REFERRAL_RATE_FIRST = parseFloat(process.env.REFERRAL_RATE_FIRST || "0.20"
 const REFERRAL_RATE_RENEW = parseFloat(process.env.REFERRAL_RATE_RENEW || "0.10");
 const COMMISSION_FREEZE_DAYS = parseInt(process.env.COMMISSION_FREEZE_DAYS || "7", 10);
 const WITHDRAW_MIN = parseFloat(process.env.WITHDRAW_MIN || "50");
-const REF_LINK_BASE = process.env.REF_LINK_BASE || "https://dingdang.asia/register";
+// v5.9.27 (9/23 审计): 代码里的旧默认 /register 页面不存在(nginx 404)。
+//   生产 .env 用的是 /microai/register.html (网页注册页, 支持 ?ref= 预填推荐码), 默认值对齐它。
+const REF_LINK_BASE = process.env.REF_LINK_BASE || "https://dingdang.asia/microai/register.html";
 const REF_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; // 32个无歧义字符 (去 0/O/1/I/L)
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -397,13 +399,15 @@ app.post("/api/auth/send-sms", async (req, res) => {
       console.log(`[SEND-SMS] IP=${req_ip} 注册频率过高, 拒 (anti-bot)`);
       return res.status(429).json(err(429, "注册请求过于频繁, 请 1 小时后再试 (反 AI 加固)"));
     }
-    if (!["register", "change_password"].includes(p))
+    // v5.9.27 (9/23 审计): 客户端「忘记密码」页发 purpose="forgot" (App.svelte sendSmsCode("forgot")),
+    //   白名单原来只有 register/change_password → 忘记密码连验证码都发不出, 全断。补上 forgot。
+    if (!["register", "change_password", "forgot"].includes(p))
       return res.status(400).json(err(400, "purpose 必须是 register 或 change_password"));
 
 // send-sms 注册场景: 加 IP 风控
 
-    // 改密场景: 必须已注册才发（防止枚举）
-    if (p === "change_password") {
+    // 改密/找回场景: 必须已注册才发（防止枚举; 不存在时也回 sent:true, 不暴露"没注册过"）
+    if (p === "change_password" || p === "forgot") {
       const [rows] = await pool.query("SELECT Id FROM Users WHERE PhoneOrEmail = ? LIMIT 1", [phone]);
       if (rows.length === 0) {
         console.log(`[SEND-SMS] change_password phone=${maskPhone(phone)} 不存在 → 防枚举`);
@@ -433,7 +437,11 @@ app.post("/api/auth/send-sms", async (req, res) => {
 // ===========================================================================
 app.post("/api/auth/register", async (req, res) => {
   try {
-    const { phone, smsCode, password, ref } = req.body || {};
+    const { phone, smsCode, password } = req.body || {};
+    // v5.9.27 (9/23 审计): 客户端 v5.9.25 及以前发的参数名是 referralCode (auth.rs register),
+    //   服务端只读 ref → 推荐关系从上线起就没绑上过 (生产 Users.ReferrerId 全 NULL 实锤)。
+    //   两个参数名都收, 推荐链接 ?ref= 与客户端字段都不断。
+    const ref = String((req.body && (req.body.ref || req.body.referralCode)) || "").trim();
     if (!phone || !smsCode || !password) {
       return res.status(400).json(err(400, "手机号/验证码/密码 不能为空"));
     }
@@ -676,6 +684,44 @@ app.post("/api/auth/change-password", authMiddleware, async (req, res) => {
     res.json(ok({ changed: true }, "密码修改成功"));
   } catch (e) {
     console.error("[CHANGE-PWD] ERROR", e);
+    res.status(500).json(err(500, "服务异常: " + e.message));
+  }
+});
+
+// ===========================================================================
+// 4.5 忘记密码重置 (免 JWT, 靠短信验证码) — v5.9.27 (9/23 审计) 补:
+//   客户端 v5.8.x 起就有「忘记密码」页, 调 POST /api/auth/reset-password {phone, smsCode, newPassword}
+//   (auth.rs reset_password, 注释声称 8/27 已有此端点 —— 实际服务端从未实现, 全断)。
+//   密码强度与 register/change-password 同口径; 验证码 purpose 必须是 send-sms 发的 "forgot"。
+// ===========================================================================
+app.post("/api/auth/reset-password", async (req, res) => {
+  try {
+    const { phone, smsCode, newPassword } = req.body || {};
+    if (!phone || !smsCode || !newPassword) {
+      return res.status(400).json(err(400, "手机号/验证码/新密码 不能为空"));
+    }
+    if (!/^1[3-9]\d{9}$/.test(phone)) {
+      return res.status(400).json(err(400, "手机号格式不正确"));
+    }
+    if (newPassword.length < 6) return res.status(400).json(err(400, "密码至少 6 位"));
+    if (!/[a-zA-Z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      return res.status(400).json(err(400, "密码必须包含字母和数字"));
+    }
+    // 先验号存在再消费验证码: 号不存在时不烧码, 用户换个已注册的号还能用同一条码? 不 ——
+    // 码按 phone 存, 换号本来就要重发; 这里先查只是给出更准确的报错。
+    const [rows] = await pool.query("SELECT Id FROM Users WHERE PhoneOrEmail = ? LIMIT 1", [phone]);
+    if (rows.length === 0) {
+      console.log(`[RESET-PWD] phone=${maskPhone(phone)} 未注册 → 防枚举回 404`);
+      return res.status(404).json(err(404, "该手机号尚未注册"));
+    }
+    const v = consumeCode(phone, smsCode, "forgot");
+    if (!v.ok) return res.status(400).json(err(400, v.message));
+    const hash = await bcrypt.hash(newPassword, 10);
+    await pool.query("UPDATE Users SET PasswordHash = ? WHERE Id = ?", [hash, rows[0].Id]);
+    console.log(`[RESET-PWD] userId=${rows[0].Id} phone=${maskPhone(phone)} 密码重置成功`);
+    res.json(ok({ reset: true }, "密码重置成功, 请用新密码登录"));
+  } catch (e) {
+    console.error("[RESET-PWD] ERROR", e);
     res.status(500).json(err(500, "服务异常: " + e.message));
   }
 });

@@ -595,5 +595,33 @@
   </div>
 </footer>
 
+<!-- v5.9.27 (9/23): 推荐链落地 — 旧 REF_LINK_BASE 指向 /register 是 404, 现指向本页;
+     ?ref=推荐码 → 顶部横幅展示+一键复制, 朋友下载后在 App 注册页填这个码 (绑定推荐关系) -->
+<div id="ref-banner" style="display:none;position:fixed;top:0;left:0;right:0;z-index:999;background:#0f2b25;color:#eafff7;padding:10px 16px;font-size:14px;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.35)">
+  <span>朋友推荐你来的？注册时填推荐码
+    <b id="ref-code" style="letter-spacing:2px;color:#1dd1a1"></b></span>
+  <button id="ref-copy" style="margin-left:10px;background:#1dd1a1;color:#06281f;border:0;border-radius:6px;padding:4px 14px;font-size:13px;cursor:pointer">复制</button>
+  <button id="ref-close" style="margin-left:6px;background:transparent;color:#9fd8c6;border:0;font-size:16px;cursor:pointer">×</button>
+</div>
+<script>
+(function () {
+  try {
+    var ref = new URLSearchParams(location.search).get("ref") || "";
+    ref = ref.trim().toUpperCase();
+    if (!/^[2-9A-HJ-NP-Z]{4,16}$/.test(ref)) return;
+    document.getElementById("ref-code").textContent = ref;
+    document.getElementById("ref-banner").style.display = "block";
+    document.getElementById("ref-copy").onclick = function () {
+      var self = this;
+      (navigator.clipboard ? navigator.clipboard.writeText(ref) : Promise.reject())
+        .catch(function () {}).finally(function () { self.textContent = "已复制"; });
+    };
+    document.getElementById("ref-close").onclick = function () {
+      document.getElementById("ref-banner").style.display = "none";
+    };
+  } catch (e) { /* 横幅属于锦上添花, 任何异常都别影响落地页 */ }
+})();
+</script>
+
 </body>
 </html>

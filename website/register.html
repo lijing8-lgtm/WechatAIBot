@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>注册账号 - 微客AI助手</title>
+<meta name="description" content="注册微客AI助手账号，注册即送 7 天试用。好友推荐注册购买，推荐人可得 20% 佣金。">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--bg:#ffffff;--card:#f8f9fb;--bd:#e8ecf1;--t:#1a1a2e;--t2:#5a6070;--t3:#9098a6;--accent:#4f46e5;--accent2:#6366f1;--dg:#ef4444;--ok:#10b981}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:var(--t);line-height:1.7;background:linear-gradient(135deg,#eeefff 0%,#f8f9ff 50%,#fff 100%);min-height:100vh}
+.container{max-width:480px;margin:0 auto;padding:48px 24px}
+.card{background:#fff;border:1px solid var(--bd);border-radius:16px;padding:40px 32px;box-shadow:0 8px 30px rgba(79,70,229,.08)}
+.logo{text-align:center;font-size:22px;font-weight:800;color:var(--accent);margin-bottom:6px}
+.sub{text-align:center;color:var(--t2);font-size:14px;margin-bottom:28px}
+.field{margin-bottom:16px}
+.field label{display:block;font-size:13px;font-weight:600;color:var(--t2);margin-bottom:6px}
+.field input{width:100%;padding:12px 14px;border:1px solid var(--bd);border-radius:8px;font-size:15px;outline:none;transition:border .2s}
+.field input:focus{border-color:var(--accent)}
+.field input[readonly]{background:var(--card);color:var(--accent);font-weight:700;letter-spacing:2px}
+.code-row{display:flex;gap:10px}
+.code-row input{flex:1}
+.btn-code{padding:12px 16px;border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap}
+.btn-code:disabled{border-color:var(--bd);color:var(--t3);cursor:not-allowed}
+.btn-main{width:100%;padding:14px;border:none;background:var(--accent);color:#fff;border-radius:8px;font-size:16px;font-weight:700;cursor:pointer;margin-top:8px}
+.btn-main:hover{background:var(--accent2)}
+.btn-main:disabled{background:var(--t3);cursor:not-allowed}
+.hint{font-size:12px;color:var(--t3);margin-top:6px}
+.msg{margin-top:16px;padding:12px 14px;border-radius:8px;font-size:14px;display:none}
+.msg.err{display:block;background:#fef2f2;color:var(--dg);border:1px solid #fecaca}
+.msg.ok{display:block;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+.reward{margin-top:20px;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px 16px;font-size:13px;color:var(--t2)}
+.reward b{color:var(--accent)}
+.hide{display:none}
+.success-icon{text-align:center;font-size:48px;margin-bottom:12px}
+.actions{display:flex;gap:12px;margin-top:20px}
+.actions a{flex:1;text-align:center;padding:12px;border-radius:8px;font-size:14px;font-weight:600;text-decoration:none}
+.a-primary{background:var(--accent);color:#fff}
+.a-outline{border:1px solid var(--bd);color:var(--t2)}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="card" id="form-card">
+    <div class="logo">微客AI助手</div>
+    <div class="sub">注册即送 7 天试用 · 微信自动回复效率软件</div>
+    <div class="field">
+      <label>手机号</label>
+      <input id="phone" type="tel" maxlength="11" placeholder="11位手机号" autocomplete="tel">
+    </div>
+    <div class="field">
+      <label>短信验证码</label>
+      <div class="code-row">
+        <input id="smscode" type="text" maxlength="6" placeholder="6位验证码" inputmode="numeric">
+        <button class="btn-code" id="btn-send" onclick="sendCode()">获取验证码</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>设置密码</label>
+      <input id="password" type="password" placeholder="至少6位，须包含字母和数字" autocomplete="new-password">
+      <div class="hint">密码用于客户端登录，请牢记</div>
+    </div>
+    <div class="field" id="ref-field">
+      <label>推荐码（选填）</label>
+      <input id="ref" type="text" maxlength="8" placeholder="有推荐码就填，注册后不可修改" style="text-transform:uppercase">
+    </div>
+    <button class="btn-main" id="btn-reg" onclick="doRegister()">注册并开通 7 天试用</button>
+    <div class="msg" id="msg"></div>
+    <div class="reward">
+      💰 <b>推荐计划</b>：把你的推荐链接发给朋友，TA 首次付费你拿 <b>20%</b> 佣金、TA 续费你拿 <b>10%</b>，佣金可抵扣自己的续费，满 ¥50 可提现。注册登录客户端后在"推荐"页查看。
+    </div>
+  </div>
+
+  <div class="card hide" id="ok-card">
+    <div class="success-icon">✅</div>
+    <div class="logo" style="font-size:18px">注册成功</div>
+    <div class="sub" id="ok-sub">7 天试用已开通到你的账号</div>
+    <div class="actions">
+      <a class="a-primary" href="/microai/">下载客户端</a>
+      <a class="a-outline" href="/microai/faq/">使用帮助</a>
+    </div>
+    <div class="hint" style="text-align:center;margin-top:14px">打开微客AI助手客户端 → 用刚注册的手机号+密码登录即可</div>
+  </div>
+</div>
+<script>
+var API = "/wechatbot/auth/api/auth";
+function $(id){ return document.getElementById(id); }
+function showMsg(text, isOk){
+  var m = $("msg");
+  m.className = "msg " + (isOk ? "ok" : "err");
+  m.textContent = text;
+}
+// ?ref=CODE 预填推荐码 (顺带存 localStorage, 用户跳走再回来不丢)
+var params = new URLSearchParams(location.search);
+var refCode = (params.get("ref") || localStorage.getItem("wk_ref") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+if (refCode) {
+  localStorage.setItem("wk_ref", refCode);
+  $("ref").value = refCode;
+  $("ref").readOnly = true;
+}
+function validPhone(p){ return /^1[3-9]\d{9}$/.test(p); }
+var counting = 0;
+function sendCode(){
+  var phone = $("phone").value.trim();
+  if (!validPhone(phone)) { showMsg("请先输入正确的 11 位手机号"); return; }
+  if (counting > 0) return;
+  var btn = $("btn-send");
+  btn.disabled = true; btn.textContent = "发送中...";
+  fetch(API + "/send-sms", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phone: phone, purpose: "register" })
+  }).then(function(r){ return r.json(); }).then(function(j){
+    if (j.code === 0) {
+      showMsg("验证码已发送，请查收短信", true);
+      counting = 60;
+      var t = setInterval(function(){
+        counting--;
+        btn.textContent = counting + "s 后重发";
+        if (counting <= 0) { clearInterval(t); btn.disabled = false; btn.textContent = "获取验证码"; }
+      }, 1000);
+    } else {
+      btn.disabled = false; btn.textContent = "获取验证码";
+      showMsg(j.message || "验证码发送失败");
+    }
+  }).catch(function(e){ btn.disabled = false; btn.textContent = "获取验证码"; showMsg("网络异常: " + e.message); });
+}
+function doRegister(){
+  var phone = $("phone").value.trim();
+  var code = $("smscode").value.trim();
+  var pwd = $("password").value;
+  var ref = ($("ref").value || "").trim().toUpperCase();
+  if (!validPhone(phone)) { showMsg("手机号格式不正确"); return; }
+  if (!code) { showMsg("请输入短信验证码"); return; }
+  if (pwd.length < 6 || !/[a-zA-Z]/.test(pwd) || !/[0-9]/.test(pwd)) { showMsg("密码至少 6 位，且须包含字母和数字"); return; }
+  var btn = $("btn-reg");
+  btn.disabled = true; btn.textContent = "注册中...";
+  fetch(API + "/register", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phone: phone, smsCode: code, password: pwd, ref: ref || undefined })
+  }).then(function(r){ return r.json().then(function(j){ return { status: r.status, j: j }; }); }).then(function(res){
+    if (res.j && res.j.code === 0) {
+      localStorage.removeItem("wk_ref");
+      $("form-card").classList.add("hide");
+      $("ok-card").classList.remove("hide");
+    } else {
+      btn.disabled = false; btn.textContent = "注册并开通 7 天试用";
+      showMsg((res.j && res.j.message) || "注册失败 (" + res.status + ")");
+    }
+  }).catch(function(e){ btn.disabled = false; btn.textContent = "注册并开通 7 天试用"; showMsg("网络异常: " + e.message); });
+}
+</script>
+</body>
+</html>

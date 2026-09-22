@@ -2008,6 +2008,11 @@
     showQrDialog = false;
   }
 
+  // 9/23 审计: 订单状态原来是裸英文 (PENDING/PAID...), 客户可见文案禁英文红线
+  function payStatusCn(s) {
+    return ({ PENDING: "待支付", UNPAID: "待支付", PAID: "已支付", ACTIVATED: "已激活", FAILED: "下单失败", SUCCESS: "已支付" })[s] || s;
+  }
+
   async function buyPlan(planId) {
     if (payBusy) return;  // 老板 9/6 修: 防连点重复建单
     payBusy = true; authErr = "";
@@ -2035,10 +2040,14 @@
       const tradeNo = orderResult.trade_no;
       const orderCreatedAt = Date.now();
       qrTimer = setInterval(async () => {
-        // 老板 9/6 修: 订单龄 > 2h 仍 PENDING → 判二维码过期, 停止无意义轮询展示
+        // 老板 9/6 修: 订单龄 > 2h 仍 PENDING → 判二维码过期。
+        // 9/23 审计修: 旧码过期后照旧每 5s 发 2-3 个请求 (挂一晚上=上万请求) → 过期降为 30s 一查,
+        //   迟到付款仍会被查到并报成功, 只是慢些
         if (Date.now() - orderCreatedAt > QR_MAX_AGE_MS && payOrderStatus === "PENDING") {
           qrStale = true;
+          if (Date.now() - payLastCheck < 30000) return;
         }
+        payLastCheck = Date.now();
         try {
           // M2: 加油包订单 → 查订单 PAID 即到账 (verify 信号对加油包无意义)
           if (planId === "pack700") {
@@ -3279,9 +3288,13 @@
         <!-- 弹窗的套餐与金额一律取本单 (服务端 create-order 回传的 plan), 不能用 selectedPlan 兜底:
              加油包(pack700)下单不会改 selectedPlan, 旧码会把 ¥19.8 显示成当前高亮档位的价 (如 ¥1,428) -->
         {#if orderResult?.quote && orderResult.quote.credit > 0}
-          <p class="qr-price">金额: ¥{orderResult.quote.pay} <s class="qr-list-strike">¥{qrOrderedPlan().price}</s> ({orderResult.quote.action === "buyup" ? "已付抵本金" : "剩余价值抵扣"} ¥{orderResult.quote.credit})</p>
+          <p class="qr-price">金额: ¥{orderResult.pay_amount ?? orderResult.quote.pay} <s class="qr-list-strike">¥{qrOrderedPlan().price}</s> ({orderResult.quote.action === "buyup" ? "已付抵本金" : "剩余价值抵扣"} ¥{orderResult.quote.credit})</p>
         {:else}
-          <p class="qr-price">金额: ¥{orderResult?.quote?.pay ?? qrOrderedPlan().price}</p>
+          <p class="qr-price">金额: ¥{orderResult?.pay_amount ?? orderResult?.quote?.pay ?? qrOrderedPlan().price}</p>
+        {/if}
+        {#if orderResult?.commission_used > 0}
+          <!-- 9/23 审计: 9/18 起下单会自动用佣金抵扣, 旧弹窗只显示抵扣前价, 扫码实付比显示的少 -->
+          <p class="qr-tip subtle">已用推荐佣金抵扣 ¥{orderResult.commission_used}, 上面就是实际要付的</p>
         {/if}
         {#if orderResult.url_qrcode && !qrStale}
           <img class="qr-img" src={orderResult.url_qrcode} alt="支付二维码" onerror={() => (qrStale = true)} />
@@ -3296,7 +3309,7 @@
         <p class="qr-tip">请用微信扫描二维码完成支付, 支付成功后套餐自动激活</p>
         <p class="qr-tip subtle">订单号: {orderResult.trade_no}</p>
         <p class="qr-tip status-line" class:paid={payOrderStatus === "PAID"} class:active={payOrderStatus === "ACTIVATED"}>
-          订单状态: {payOrderStatus} (每 5 秒自动刷新)
+          订单状态: {payStatusCn(payOrderStatus)} (每 5 秒自动刷新{qrStale ? ", 二维码过期后降为 30 秒" : ""})
         </p>
         {#if payForcing}
           <p class="qr-tip subtle">正在强制刷新激活状态...</p>
@@ -3865,8 +3878,13 @@
         <div class="account-row"><span class="account-label">累计佣金</span><span>¥{refData?.balance?.total_earned ?? "0.00"}</span></div>
         <div class="row" style="margin-top: 8px;">
           <button class="btn btn-secondary btn-sm" onclick={copyRefLink}>复制推荐链接</button>
-          <button class="btn btn-primary btn-sm" onclick={withdrawReferral} disabled={refBusy || !refData || !(refData?.balance?.available > 0)}>
-            {refBusy ? "提交中..." : "申请提现"}
+          <!-- 9/23 审计: 旧码可用余额 >0 就亮按钮, 点了必然被服务端"满¥50"打回; 改为按门槛亮, 不足时按钮直说还差多少 -->
+          <button class="btn btn-primary btn-sm" onclick={withdrawReferral}
+            disabled={refBusy || !refData || !((refData?.balance?.available ?? 0) >= (refData?.withdraw_min ?? 50))}>
+            {refBusy ? "提交中..."
+              : (refData && (refData?.balance?.available ?? 0) < (refData?.withdraw_min ?? 50))
+                ? `满 ¥${refData?.withdraw_min ?? 50} 可提现`
+                : "申请提现"}
           </button>
         </div>
         {#if !bindDone}

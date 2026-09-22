@@ -88,7 +88,7 @@ async function cmdBackfill() {
     `SELECT o.Id, o.Hwid FROM Orders o
      JOIN Users u ON u.Id = CAST(SUBSTRING(o.Hwid, 5) AS UNSIGNED)
      WHERE o.Status = 'PAID' AND o.Hwid LIKE 'uid:%' AND u.ReferrerId IS NOT NULL
-       AND o.Plan != 'pack700'
+       AND o.Plan != 'pack700' AND o.Amount > 0
        AND NOT EXISTS (SELECT 1 FROM Commissions c WHERE c.OrderId = o.Id)
      ORDER BY o.Id`);
   if (rows.length === 0) { console.log("(无漏账订单, 账本完整)"); return; }
