@@ -96,11 +96,19 @@ if ($Install) {
     }
   }
   if (-not $ok) { throw ("装机超时: 180s 未达成 版本=" + $Ver + "+SHA匹配") }
-  # 装机后必查进程 FileVersion (铁律): 静默安装会拉起新进程
+  # 装机后必查进程 FileVersion (铁律) + 强制重启 (9/22 事故修):
+  #   NSIS 静默路径 ExecShell 自启的实例 **webview 输入可能是死的** — 界面渲染正常但
+  #   所有点击无效 (老板 "点开始运行没反应", 复现实锤: 侧栏导航都不动、后端零日志)。
+  #   杀掉 NSIS 拉起的实例, 直接重新拉起一次, 输入即恢复正常。
   Start-Sleep -Seconds 3
+  Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Seconds 2
+  $appDir = Split-Path $Target
+  Start-Process -FilePath $Target -WorkingDirectory $appDir | Out-Null
+  Start-Sleep -Seconds 6
   $p = Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($p) { Write-Host ("[install] 进程在跑 FileVersion=" + $p.MainModule.FileVersionInfo.FileVersion) }
-  else { Write-Host "[install] 提示: 新进程未自启 (非静默更新路径), 手动启动即可" }
+  if ($p) { Write-Host ("[install] 已重启, 进程 FileVersion=" + $p.MainModule.FileVersionInfo.FileVersion + " (PID=" + $p.Id + ")") }
+  else { Write-Host "[install] 警告: 重启后进程未在跑, 请手动启动" }
   Write-Host "[install] OK"
 }
 
