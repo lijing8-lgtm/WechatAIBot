@@ -172,10 +172,14 @@ function buildSystem(b, media) {
   let sys;
   let haveIdentity = true;
   if (b.persona && typeof b.persona.builtin === "string" && b.persona.builtin) {
-    // 出厂人设: 语料库里按 id 解析 (模板不出客户端)
+    // 出厂人设: 语料库里按 id 解析 (模板不出客户端)。
+    // v5.9.27 (老板 9/23 拍板"首装默认通用接待"): 首装 active=pack_common, 该人设不在
+    //   corpus presets (其唯一源=base_common 内嵌 persona), 这里补一跳解析, 免得落 40 字兜底。
     const c = loadCorpus() || {};
     const presets = (c.persona && c.persona.presets) || [];
-    const p = presets.find((x) => x && x.id === b.persona.builtin);
+    const baseP = c.packs && c.packs.base_common && c.packs.base_common.persona;
+    const p = presets.find((x) => x && x.id === b.persona.builtin)
+      || (baseP && baseP.id === b.persona.builtin ? baseP : null);
     sys = p && p.system_prompt ? p.system_prompt : PERSONA_FALLBACK;
   } else if (typeof b.persona_text === "string" && b.persona_text.trim()) {
     // 商家自定义人设 (客户端已拼好, 含身份块则 identity 字段为空 → identityBlock 返回 "")

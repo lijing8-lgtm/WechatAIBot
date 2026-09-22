@@ -428,8 +428,9 @@ impl AiClient {
         }
         store.presets.retain(|p| p.id != id);
         if store.active == id {
-            // v5.6.0 (9/6 修复): weike_ai 已在人设精简时删除, 回退到实际存在的 microai_sales
-            store.active = "microai_sales".to_string();
+            // v5.9.27 (老板 9/23 拍板"首装默认通用接待"): 删的是 active 人设 → 回退通用接待
+            //   (pack_common; 旧回退 microai_sales 会把商家机器人翻成微客AI销售, 与默认人设矛盾)
+            store.active = "pack_common".to_string();
         }
         let path = crate::screenshot::data_path("persona.json");
         let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;

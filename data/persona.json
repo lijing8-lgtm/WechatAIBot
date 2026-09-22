@@ -1,6 +1,6 @@
 {
   "version": 4,
-  "active": "microai_sales",
+  "active": "pack_common",
   "presets": [
     {
       "id": "course_consultant",
