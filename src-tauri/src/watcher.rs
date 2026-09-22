@@ -1682,6 +1682,21 @@ fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<String, &'static str
 ///   现在: 失败一次立即中止本轮, 错误串经 main_loop Err 分支 → STATUS 红条人话化展示失败原因,
 ///   由老板/用户决定下一步 (宁可少发, 不可重发/乱发)。
 /// v5.9.0: 语音优先 —— 过闸的气泡先试语音, 失败**静默**降级文字 (降级原因进日志, 客户无感)。
+/// v5.9.25: 输入框里是否还压着我们打进去、店主没按回车发出的人工审核草稿。
+///   进程内标志 (重启即清)。重启后旧草稿若还在框里再来新回复 → 新草稿会拼在旧草稿后 ——
+///   接受此边界 (老板 9/20 拍板不做过度防呆: 软件重启后输入框状态本就不归我们管)。
+static PENDING_MANUAL_DRAFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// v5.9.25: 把草稿打进微信输入框但不回车。坐标口径抄 send_reply_to_wechat 步骤3 (右下-100)。
+fn stage_manual_draft(hwnd: HWND, text: &str, clear_first: bool) -> Result<(), String> {
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.map_err(|e| format!("取微信窗口位置失败: {}", e))?;
+    if rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0 {
+        return Err("微信窗口尺寸异常".to_string());
+    }
+    crate::input::stage_text_in_box(hwnd, rect.right - 100, rect.bottom - 100, text, clear_first)
+}
+
 /// v5.9.1: in_voice = 本轮对方来的是否语音消息 (语音回复时机闸用)。
 fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) -> Result<(), String> {
     match voice_reply_gate(text, in_voice) {
@@ -3317,6 +3332,56 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     ));
     let fires_before = trigger_fires_total();
     crate::reply_pipeline::stage_mark(6); // A45 看门狗埋点: 微信发送段 (TSF/剪贴板/键鼠)
+    // ============ v5.9.25 人工审核模式 (老板 9/22 深夜拍板"自动发送的开关补上") ============
+    //   开关关 (默认开=老行为零感知): 纯文字轮把回复**打进微信输入框但不按回车**,
+    //   桌面通知店主"过目后按 Enter 发出"。素材轮/语音轮不在此列 (边界口径 =
+    //   settings::manual_stage 单测钉死): 文件通道与语音链根本不经过输入框回车,
+    //   扣下来只会造成"文字说发而文件躺着"的穿帮 → 照旧自动发。
+    //   ⚠ 假开关教训入档: 5.9.21 撤掉的旧"自动发送"开关是纯前端 state, 不连后端不落盘
+    //   —— 本分支读的是 settings 进程权威态 (config.json 恢复), 拨了真的会停下。
+    if crate::settings::manual_stage(crate::settings::auto_send(), !media_refs.is_empty(), in_voice) {
+        // 会话核对 (与首气泡 P0-1 同口径): LLM 那几秒老板可能切了聊天窗, 草稿不能打进别人会话。
+        //   人工模式拦到切会话 → 直接放弃本轮草稿 (不降级自动发! 降级 = 把话打进老板正看的会话)
+        let now_title = reidentify_chat_title_band(hwnd, roi.left, roi.right);
+        if session_switched(&chat_title, &now_title) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤9 人工草稿: 锚 '{}' → 现 '{}' → 放弃本轮草稿 (防打进错误会话)",
+                chat_title, now_title
+            ));
+            crate::stats::record_session_guard();
+            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 本轮草稿取消".to_string());
+            return Err("会话已切走, 本轮草稿取消".to_string());
+        }
+        // 多气泡合并成一条多行草稿: 人工模式"一次过目一次回车"优先于拆条节奏感
+        let draft = bubbles.join("\n");
+        // 上一轮草稿还压框 (进程内记得; 只接管我们打进去的框) → 先清后打, 新回复覆盖旧草稿
+        let had_pending = PENDING_MANUAL_DRAFT.swap(false, std::sync::atomic::Ordering::SeqCst);
+        match stage_manual_draft(hwnd, &draft, had_pending) {
+            Ok(()) => {
+                PENDING_MANUAL_DRAFT.store(true, std::sync::atomic::Ordering::SeqCst);
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 步骤9 人工审核: 草稿 {} 字已打进输入框未回车 (覆盖旧草稿={})",
+                    draft.chars().count(),
+                    had_pending
+                ));
+                STATUS.publish(
+                    BotStage::Waiting,
+                    chat_title.clone(),
+                    "回复已打进输入框，请过目后按回车发出".to_string(),
+                );
+                crate::reply_pipeline::notify_boss_needed(&chat_title, "有 1 条回复在输入框等你发送", "manual");
+                // ⚠ 必须回 Err 不是 Ok: main_loop 收到 Ok 会 publish "已回复" (9/9 P0 教训) —
+                //   草稿还没发出去, 报"已回复"就是骗店主。Err 的代价只是第 2 轮捞漏多跑一次,
+                //   而该消息已被 dedup 标记 → 第 2 轮空转, 无害。trace 里这条原因反而如实可见。
+                return Err("回复已打进输入框, 等你按回车发出".to_string());
+            }
+            // 打不进框 (窗口没了/前台被占) → 覆盖标记已消耗, 落回自动发送链 (永不丢单)
+            Err(e) => crate::runtime_log::warn(&format!(
+                "[watcher] 步骤9 人工草稿失败 ({}) → 本轮自动发送兜底 (永不丢单)",
+                e
+            )),
+        }
+    }
     // v5.8.18 (老板 9/14 拍板 单飞闸方案 B · 观察哨兵):
     //   发送前把"60s 内已发过的内容"取一次作基线 (整轮只读一次库, 不逐条查)。
     //   本轮内已发的气泡也累加进去 → 同一轮拆条出两条相同内容同样能被看到。

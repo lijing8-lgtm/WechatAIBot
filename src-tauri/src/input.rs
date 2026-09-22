@@ -468,6 +468,21 @@ pub fn paste_text_only(text: &str, hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+/// v5.9.25 (老板 9/22 深夜拍板"自动发送的开关补上"): 人工审核模式的**打进输入框但不回车**。
+///   与发送链同一套严格前台闸: click 定位输入框 → (上一轮草稿还压着 → 清框, 清框键与登记同
+///   scope —— 前台切走绝不把"全选+删除"打进别人的窗口) → 剪贴板 → Ctrl+V。到此为止, 回车留给店主。
+pub fn stage_text_in_box(hwnd: HWND, x: i32, y: i32, text: &str, clear_first: bool) -> Result<(), String> {
+    click_at(x, y)?;
+    let _fg = ForegroundScope::arm(hwnd);
+    if clear_first {
+        clear_input_box()?;
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+    set_clipboard_text(text, hwnd)?;
+    send_paste()?;
+    Ok(())
+}
+
 // 批 B: 发图片 (CF_HDROP) + Ctrl+V + Enter
 // 老板 v2.5.7.121 DemoSender 没发图, 老板 v5 走 clipboard file drop (CF_HDROP) 一次拖 N 个
 // 微信 4.1 4.1.13.6 接收 file drop, 我们 CF_HDROP + Ctrl+V + Enter

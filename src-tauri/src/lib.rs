@@ -49,6 +49,7 @@ mod screenshot;
 mod semantic_cache; // A30-D12(老板 9/3 拍板): 语义缓存 — 只缓存商家盖章答案的 7 天直返
 mod stats;       // v5.3 (老板 8/25 17:45+ 拍板: 统计驾驶舱)
 mod status;
+mod settings;     // v5.9.25 (老板 9/22 深夜拍板): 真·行为开关 (自动发送等), 进程态+config.json+启动恢复三件套
 mod trigger;          // v5.2 Phase 1 (A1 占位)
 mod unread_jumper;    // v5.2.3 老板 8/25 14:07+ 拍 A: 双击绿圆+row1 切未读 (对标 SwitchToUnreadChat)
 mod updater;
@@ -1578,6 +1579,27 @@ fn get_reply_pace() -> String {
     crate::reply_pace::get_pace().to_string()
 }
 
+// v5.9.25 (老板 9/22 深夜 "自动发送的开关补上"): 真开关三件套之二 (命令+落盘)。
+//   前端拨动 → set_auto_send 写进程态 + config.json; 发送路径 (watcher) 直读 settings::auto_send()。
+#[tauri::command]
+fn get_auto_send() -> bool {
+    crate::settings::auto_send()
+}
+
+#[tauri::command]
+fn set_auto_send(on: bool) -> Result<bool, String> {
+    crate::settings::set_auto_send(on);
+    // 持久化到 data/config.json auto_send 字段 (读失败/解析失败一律中止写入 — 同 set_my_nickname 防清配置)
+    let path = screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).map_err(|e| format!("read config.json: {} (拒绝写入防止丢配置)", e))?;
+    let mut v: serde_json::Value = serde_json::from_str(&s)
+        .map_err(|e| format!("parse config.json: {} (拒绝写入防止丢配置)", e))?;
+    v["auto_send"] = serde_json::Value::Bool(on);
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
+        .map_err(|e| format!("write config.json: {}", e))?;
+    Ok(on)
+}
+
 // = v5.3 统计驾驶舱 =
 #[tauri::command]
 fn stats_get() -> serde_json::Value {
@@ -2894,6 +2916,8 @@ pub fn run() {
             // A27 (老板拍板 D8): 回复节奏挡位
             set_reply_pace,
             get_reply_pace,
+            set_auto_send,
+            get_auto_send,
             stats_get,
             stats_save,
             stats_load,

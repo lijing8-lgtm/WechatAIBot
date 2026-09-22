@@ -713,6 +713,24 @@
     rules.keyword.entries = rules.keyword.entries.filter((_, i) => i !== idx);
     saveRules();
   }
+  // v5.9.25 (老板 9/22 深夜 "自动发送的开关补上"): 真开关 — 状态以后端 settings::auto_send 为权威,
+  //   拨动走 set_auto_send 落盘 config.json。关掉 = AI 把回复打进微信输入框后**不按回车**,
+  //   桌面通知你过目后亲手按 Enter 发出 (带资料/语音的轮次仍自动发, 文件与语音不走输入框)。
+  //   5.9.21 撤掉的旧开关是纯前端内存 state (拨了不起作用=假开关, 终审实锤) — 本次三件套补齐:
+  //   后端进程态 + config.json 持久化 + 每次进设置页重读后端 (防页面切换丢状态, replyPace 同款教训)。
+  let autoSend = $state(true); // 默认开 = 与历史行为一致, 老客户升级零感知
+  $effect(() => {
+    if (page !== "settings") return;
+    invoke("get_auto_send").then(v => { autoSend = !!v; }).catch(() => {});
+  });
+  function setAutoSend(on) {
+    const prev = autoSend;
+    autoSend = on; // 乐观更新
+    invoke("set_auto_send", { on }).catch(() => {
+      autoSend = prev; // 后端落盘失败 → 拨回, 界面绝不骗人 (开关说谎 = 5.9.21 老病根)
+    });
+  }
+
   // A27 (拍板 D8): 回复节奏挡位 (natural=从容自然 / fast=快速响应, 后端默认 fast = 老板 9/11 拍板)
   let replyPace = $state("natural");
   $effect(() => {
@@ -4550,11 +4568,23 @@
 
       <!-- v5.6.0 (老板 9/6 拍板): 我的昵称已迁到"名单 → 群聊@"tab, 设置页不再重复 -->
 
-      <!-- 终审 9/22: 原"自动发送"开关是纯装饰 (不连后端不落盘, AI 一直自动发) — 留着会让客户误以为关掉有手动确认 → 撤开关改如实说明 -->
+      <!-- v5.9.25 (老板 9/22 深夜拍板): 开关补真 — 终审撤假开关时留的说明卡升级为可拨动开关。
+           关闭语义 (与后端 watcher 人工审核分支一字不差): 回复打进输入框, 人按回车才发出。 -->
       <div class="card">
         <div class="setting-row">
-          <span>自动发送</span>
-          <span class="hint">开启状态。AI 回复会自动发送，无需逐条确认。</span>
+          <div>
+            <span>自动发送</span><br/>
+            <span class="hint">
+              {#if autoSend}
+                开启中 · AI 写好回复自动按回车发出
+              {:else}
+                关闭中 · AI 把回复打进微信输入框, 由你过目后按回车发出 (要发资料/语音的消息仍自动发)
+              {/if}
+            </span>
+          </div>
+          <button class="toggle {autoSend ? 'on' : ''}" onclick={() => setAutoSend(!autoSend)}>
+            {autoSend ? "开" : "关"}
+          </button>
         </div>
       </div>
 

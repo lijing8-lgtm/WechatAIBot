@@ -7113,7 +7113,7 @@ dependencies = [
 
 [[package]]
 name = "wechat-ai-bot"
-version = "5.9.24"
+version = "5.9.25"
 dependencies = [
  "base64 0.22.1",
  "chrono",

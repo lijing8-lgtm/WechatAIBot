@@ -139,7 +139,7 @@ fn strip_sticker_marker(text: &str) -> (String, Option<String>) {
 }
 
 /// 通知真人老板需要介入: 系统 Toast + 前端事件 (多端同步, 老板手机上直接回复)
-fn notify_boss_needed(chat_title: &str, preview: &str, source: &str) {
+pub(crate) fn notify_boss_needed(chat_title: &str, preview: &str, source: &str) {
     let body = format!("【{}】{}", chat_title, preview);
     crate::runtime_log::warn(&format!("[boss] 需人工介入 source={} chat='{}' preview='{}'", source, chat_title, preview));
     use tauri_plugin_notification::NotificationExt;
