@@ -223,8 +223,11 @@ fn media_send_save() -> Result<(), String> {
 /// 上传发送素材: 只登记不学习 (老板 9/4: "发送的材料内容不需要学习, 只需要匹配好发送场景")
 /// desc = 场景说明 (空则用文件名), 复用 kb_q 字段存
 pub fn media_upload_send(src_path: &str, desc: &str) -> Result<MediaItem, String> {
-    // v5.6.0 (老板 9/6 参照微泡素材库拍板): 发送库配额 — 最多 100 个文件, 单文件上限 50MB
-    const SEND_MAX_FILES: usize = 100;
+    // v5.6.0 (老板 9/6 参照微泡素材库拍板): 发送库配额 — 单文件上限 50MB
+    // v5.9.24 (老板 9/22 晚拍板 "限制10份"): 份数 100→10 — 清单过长会稀释小模型对发送规则的
+    //   注意力 (每份一行进 system prompt) 且放大"选错同名资料"概率; 现全服最大真实清单=4 份,
+    //   10 = 2.5 倍余量。云端 brain.js DECIDE_MAX_MEDIA=10 同口径兜底 (老客户端截前 10)。
+    const SEND_MAX_FILES: usize = 10;
     const SEND_MAX_BYTES: u64 = 50 * 1024 * 1024;
     let src = Path::new(src_path);
     if !src.exists() {
