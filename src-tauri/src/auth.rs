@@ -916,7 +916,10 @@ use base64::Engine as _;
 
 const DPAPI_PREFIX: &str = "dpapi:";
 
-/// 明文 → "dpapi:<b64>"; 加密失败 (极端) 退回明文存储, 绝不阻断登录主链
+/// 明文 → "dpapi:<b64>"。
+/// v5.9.27 (9/23 审计): 加密失败时旧码退回**明文落盘** —— config.json 里躺明文密码,
+/// 比"记住密码失效一次"严重得多。现在失败返回空串 = 不记住 (下次手输), 调用方均兼容:
+/// password 存空 = 未记住; brain 缓存存空 = 读缓存 miss 重拉。
 pub fn dpapi_protect(plain: &str) -> String {
     if plain.is_empty() {
         return String::new();
@@ -941,8 +944,8 @@ pub fn dpapi_protect(plain: &str) -> String {
             &mut out,
         );
         if r.is_err() || out.pbData.is_null() || out.cbData == 0 {
-            crate::runtime_log::warn("[auth] DPAPI protect 失败 → 密码退回明文存储 (兼容)");
-            return plain.to_string();
+            crate::runtime_log::warn("[auth] DPAPI protect 失败 → 本次不落盘 (明文不再退回存储)");
+            return String::new();
         }
         let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize);
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
