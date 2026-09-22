@@ -82,7 +82,7 @@ function verifyCode(phone, code, purpose) {
     r.attempts = (r.attempts || 0) + 1;
     if (r.attempts >= SMS_MAX_ATTEMPTS) {
       smsCodes.delete(phone); // 猜错太多次: 直接作废, 必须重新获取
-      console.warn(`[SMS] phone=${phone} 尝试超限(${SMS_MAX_ATTEMPTS}), 验证码已作废`);
+      console.warn(`[SMS] phone=${maskPhone(phone)} 尝试超限(${SMS_MAX_ATTEMPTS}), 验证码已作废`);
       return { ok: false, message: "验证码错误次数过多, 请重新获取验证码" };
     }
     return { ok: false, message: "验证码错误" };
@@ -216,6 +216,81 @@ function planToPeriod(plan) {
 }
 
 // ========================================================================
+// 推荐返佣 (老板 9/18 拍板): 注册绑推荐人 → 被推荐人每笔实付, 推荐人拿 首单20%/续费10%
+// 冻结7天(覆盖退款窗口), 提现门槛¥50, 抵扣续费在 payment 服务做。
+// 余额全部派生 (账本 append-only), 与 payment 服务 referral-common.js 的口径必须一致:
+//   可用 = Σ佣金(未冲销且已解冻) − Σ订单抵扣(PAID 或 24h内PENDING) − Σ提现(PENDING+PAID)
+// ========================================================================
+const REFERRAL_RATE_FIRST = parseFloat(process.env.REFERRAL_RATE_FIRST || "0.20");
+const REFERRAL_RATE_RENEW = parseFloat(process.env.REFERRAL_RATE_RENEW || "0.10");
+const COMMISSION_FREEZE_DAYS = parseInt(process.env.COMMISSION_FREEZE_DAYS || "7", 10);
+const WITHDRAW_MIN = parseFloat(process.env.WITHDRAW_MIN || "50");
+const REF_LINK_BASE = process.env.REF_LINK_BASE || "https://dingdang.asia/register";
+const REF_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; // 32个无歧义字符 (去 0/O/1/I/L)
+const round2 = (n) => Math.round(n * 100) / 100;
+
+function maskPhone(p) {
+  const s = String(p || "");
+  return s.length >= 7 ? s.slice(0, 3) + "****" + s.slice(-4) : s;
+}
+
+// 给没有推荐码的用户生成 (8位无歧义大写, 唯一索引兜底并发)
+async function ensureRefCode(userId) {
+  const [rows] = await pool.query("SELECT ReferralCode FROM Users WHERE Id = ? LIMIT 1", [userId]);
+  if (rows[0] && rows[0].ReferralCode) return rows[0].ReferralCode;
+  for (let i = 0; i < 5; i++) {
+    let code = "";
+    for (let j = 0; j < 8; j++) code += REF_CODE_ALPHABET[crypto.randomInt(0, REF_CODE_ALPHABET.length)];
+    const [r] = await pool.query("UPDATE Users SET ReferralCode = ? WHERE Id = ? AND ReferralCode IS NULL", [code, userId]);
+    if (r.affectedRows === 1) return code;
+  }
+  const [again] = await pool.query("SELECT ReferralCode FROM Users WHERE Id = ? LIMIT 1", [userId]);
+  if (again[0] && again[0].ReferralCode) return again[0].ReferralCode;
+  throw new Error("推荐码生成失败(重试5次撞唯一索引)");
+}
+
+// 绑定推荐人: 先到先得, 绑后不可改; 自己绑自己/已绑/码不存在 → 拒
+async function bindReferrer(conn, userId, code) {
+  const clean = String(code || "").trim().toUpperCase();
+  if (!clean) return { ok: false, message: "推荐码不能为空" };
+  const [owner] = await conn.query("SELECT Id FROM Users WHERE ReferralCode = ? LIMIT 1", [clean]);
+  if (!owner || owner.length === 0) return { ok: false, message: "推荐码不存在" };
+  if (owner[0].Id === userId) return { ok: false, message: "不能填自己的推荐码" };
+  const [r] = await conn.query("UPDATE Users SET ReferrerId = ? WHERE Id = ? AND ReferrerId IS NULL", [owner[0].Id, userId]);
+  if (r.affectedRows === 0) return { ok: false, message: "已绑定过推荐人, 不能修改" };
+  await conn.query("UPDATE Users SET ReferralCount = ReferralCount + 1 WHERE Id = ?", [owner[0].Id]);
+  return { ok: true, referrerId: owner[0].Id };
+}
+
+// 余额派生 (口径见顶部注释; payment 服务下单抵扣用同一口径)
+async function referralBalances(userId, conn) {
+  const c = conn || pool;
+  const [[pos]] = await c.query(
+    `SELECT COALESCE(SUM(Amount),0) AS amt FROM Commissions
+     WHERE UserId = ? AND Status IN ('FROZEN','AVAILABLE') AND (Status = 'AVAILABLE' OR UnlockAt <= NOW(6))`, [userId]);
+  const [[off]] = await c.query(
+    `SELECT COALESCE(SUM(CommissionUsed),0) AS amt FROM Orders
+     WHERE Hwid = ? AND CommissionUsed IS NOT NULL
+       AND (Status = 'PAID' OR (Status = 'PENDING' AND CreatedAt > DATE_SUB(NOW(6), INTERVAL 24 HOUR)))`, [`uid:${userId}`]);
+  const [[pay]] = await c.query(
+    `SELECT COALESCE(SUM(CASE WHEN Status='PENDING' THEN Amount ELSE 0 END),0) AS pending,
+            COALESCE(SUM(CASE WHEN Status='PAID' THEN Amount ELSE 0 END),0) AS paid
+     FROM PayoutRequests WHERE UserId = ? AND Status IN ('PENDING','PAID')`, [userId]);
+  const [[agg]] = await c.query(
+    `SELECT COALESCE(SUM(CASE WHEN Status != 'REVERSED' THEN Amount ELSE 0 END),0) AS earned,
+            COALESCE(SUM(CASE WHEN Status = 'FROZEN' AND UnlockAt > NOW(6) THEN Amount ELSE 0 END),0) AS frozen
+     FROM Commissions WHERE UserId = ?`, [userId]);
+  return {
+    available: Math.max(0, round2(pos.amt - off.amt - pay.pending - pay.paid)),
+    frozen: round2(agg.frozen),
+    total_earned: round2(agg.earned),
+    offset_used: round2(off.amt),
+    pending_payout: round2(pay.pending),
+    paid_payout: round2(pay.paid),
+  };
+}
+
+// ========================================================================
 // 路由
 // ========================================================================
 const app = express();
@@ -331,7 +406,7 @@ app.post("/api/auth/send-sms", async (req, res) => {
     if (p === "change_password") {
       const [rows] = await pool.query("SELECT Id FROM Users WHERE PhoneOrEmail = ? LIMIT 1", [phone]);
       if (rows.length === 0) {
-        console.log(`[SEND-SMS] change_password phone=${phone} 不存在 → 防枚举`);
+        console.log(`[SEND-SMS] change_password phone=${maskPhone(phone)} 不存在 → 防枚举`);
         return res.json(ok({ sent: true }, "验证码已发送"));
       }
     }
@@ -345,7 +420,7 @@ app.post("/api/auth/send-sms", async (req, res) => {
       console.error("[SEND-SMS] 云片发送失败", e.message);
       return res.status(500).json(err(500, "短信发送失败: " + e.message));
     }
-    console.log(`[SEND-SMS] phone=${phone} purpose=${p} 验证码已发送`);
+    console.log(`[SEND-SMS] phone=${maskPhone(phone)} purpose=${p} 验证码已发送`);
     res.json(ok({ sent: true }, "验证码已发送"));
   } catch (e) {
     console.error("[SEND-SMS] ERROR", e);
@@ -358,7 +433,7 @@ app.post("/api/auth/send-sms", async (req, res) => {
 // ===========================================================================
 app.post("/api/auth/register", async (req, res) => {
   try {
-    const { phone, smsCode, password } = req.body || {};
+    const { phone, smsCode, password, ref } = req.body || {};
     if (!phone || !smsCode || !password) {
       return res.status(400).json(err(400, "手机号/验证码/密码 不能为空"));
     }
@@ -373,7 +448,7 @@ app.post("/api/auth/register", async (req, res) => {
     // A39 反 AI: 同 phone 24h 内只能 register 一次
     //   v5.8.10: 这里只**判断**, 不写冷静期 (旧码在此就把号码锁 24h → 验证码输错也锁, 还能被恶意烧号)
     if (isPhoneInRegisterCooldown(phone)) {
-      console.log("[REGISTER] phone=" + phone + " 24h 内已注册过, 拒");
+      console.log(`[REGISTER] phone=${maskPhone(phone)} 24h 内已注册过, 拒`);
       return res.status(429).json(err(429, "该手机号 24h 内已注册, 请直接登录或换号注册"));
     }
 
@@ -423,6 +498,19 @@ app.post("/api/auth/register", async (req, res) => {
       console.error("[REGISTER] 体验版开通 FAIL:", e.message);
     }
 
+    // 推荐码绑定 (老板 9/18): 注册请求带 ref=推荐码 → 先到先得绑 ReferrerId (失败不影响注册本身)
+    if (ref) {
+      try {
+        const b = await bindReferrer(pool, userId, ref);
+        if (!b.ok) console.log(`[REGISTER] userId=${userId} 推荐码未绑定: ${b.message}`);
+        else console.log(`[REGISTER] userId=${userId} 已绑定推荐人 userId=${b.referrerId}`);
+      } catch (e) {
+        console.warn("[REGISTER] 推荐码绑定异常(不影响注册):", e.message);
+      }
+    }
+    // 新用户立刻有自己的推荐码 (注册即分享; 失败可由 summary 懒生成兜底)
+    try { await ensureRefCode(userId); } catch (e) { console.warn("[REGISTER] 生成推荐码失败:", e.message); }
+
     // 清除验证码
     smsCodes.delete(phone);
 
@@ -433,7 +521,7 @@ app.post("/api/auth/register", async (req, res) => {
       { expiresIn: JWT_EXPIRES_IN }
     );
 
-    console.log(`[REGISTER] phone=${phone} userId=${userId} 注册成功`);
+    console.log(`[REGISTER] phone=${maskPhone(phone)} userId=${userId} 注册成功`);
     res.json({
       code: 0,
       message: "注册成功",
@@ -480,7 +568,7 @@ function noteLoginFail(phone, ip) {
   const pc = _bumpLoginFail("p:" + phone, LOGIN_FAIL_MAX_PHONE, now);
   const ic = _bumpLoginFail("i:" + ip, LOGIN_FAIL_MAX_IP, now);
   if (pc === LOGIN_FAIL_MAX_PHONE || ic === LOGIN_FAIL_MAX_IP) {
-    console.warn(`[LOGIN] 触发登录限流 phone=${phone} ip=${ip} (phoneFails=${pc} ipFails=${ic})`);
+    console.warn(`[LOGIN] 触发登录限流 phone=${maskPhone(phone)} ip=${ip} (phoneFails=${pc} ipFails=${ic})`);
   }
 }
 function clearLoginFails(phone, ip) {
@@ -538,7 +626,7 @@ app.post("/api/auth/login", async (req, res) => {
     // 套餐状态
     const account = await getActiveSubscription(row.Id);
 
-    console.log(`[LOGIN] phone=${phone} userId=${row.Id} 登录成功, plan=${account.plan || "none"}, days_left=${account.days_left}`);
+    console.log(`[LOGIN] phone=${maskPhone(phone)} userId=${row.Id} 登录成功, plan=${account.plan || "none"}, days_left=${account.days_left}`);
     res.json({
       code: 0,
       message: "ok",
@@ -584,7 +672,7 @@ app.post("/api/auth/change-password", authMiddleware, async (req, res) => {
     await pool.query("UPDATE Users SET PasswordHash = ? WHERE Id = ?", [hash, userId]);
 
     smsCodes.delete(phone);
-    console.log(`[CHANGE-PWD] userId=${userId} phone=${phone} 密码修改成功`);
+    console.log(`[CHANGE-PWD] userId=${userId} phone=${maskPhone(phone)} 密码修改成功`);
     res.json(ok({ changed: true }, "密码修改成功"));
   } catch (e) {
     console.error("[CHANGE-PWD] ERROR", e);
@@ -626,6 +714,103 @@ app.get("/api/auth/verify", authMiddleware, async (req, res) => {
   }
 });
 
+// ===========================================================================
+// 7. 推荐返佣 (老板 9/18 拍板): 首单20%/续费10%, 冻结7天, 满50提现
+// ===========================================================================
+
+// 我的推荐码/链接 + 佣金余额 + 明细
+app.get("/api/referral/summary", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const code = await ensureRefCode(userId);
+    const [me] = await pool.query("SELECT ReferralCount FROM Users WHERE Id = ? LIMIT 1", [userId]);
+    const balances = await referralBalances(userId);
+    const [commissions] = await pool.query(
+      `SELECT c.Id, c.Amount, c.Rate, c.Status, c.CreatedAt, c.UnlockAt, u.PhoneOrEmail AS FromPhone
+       FROM Commissions c JOIN Users u ON u.Id = c.FromUserId
+       WHERE c.UserId = ? ORDER BY c.Id DESC LIMIT 20`, [userId]);
+    const [payouts] = await pool.query(
+      "SELECT Id, Amount, Status, RequestedAt, ProcessedAt, Note FROM PayoutRequests WHERE UserId = ? ORDER BY Id DESC LIMIT 10", [userId]);
+    res.json(ok({
+      ref_code: code,
+      ref_link: `${REF_LINK_BASE}?ref=${code}`,
+      referred_count: me[0] ? me[0].ReferralCount : 0,
+      rate_first: REFERRAL_RATE_FIRST,
+      rate_renew: REFERRAL_RATE_RENEW,
+      freeze_days: COMMISSION_FREEZE_DAYS,
+      withdraw_min: WITHDRAW_MIN,
+      balance: balances,
+      commissions: commissions.map((r) => ({ ...r, FromPhone: maskPhone(r.FromPhone) })),
+      payouts,
+    }));
+  } catch (e) {
+    console.error("[REFERRAL-SUMMARY] ERROR", e);
+    res.status(500).json(err(500, "服务异常: " + e.message));
+  }
+});
+
+// 补绑推荐人: 只给"注册时没填/功能上线前的老用户" — 硬约束: 从未付费过才允许
+app.post("/api/referral/bind", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const { code } = req.body || {};
+    const [me] = await pool.query("SELECT ReferrerId FROM Users WHERE Id = ? LIMIT 1", [userId]);
+    if (!me[0]) return res.status(404).json(err(404, "用户不存在"));
+    if (me[0].ReferrerId) return res.status(400).json(err(400, "已绑定过推荐人, 不能修改"));
+    const [paid] = await pool.query("SELECT COUNT(*) AS n FROM Orders WHERE Hwid = ? AND Status = 'PAID'", [`uid:${userId}`]);
+    if (paid[0].n > 0) return res.status(400).json(err(400, "已有付费记录, 不能补绑推荐人"));
+    const b = await bindReferrer(pool, userId, code);
+    if (!b.ok) return res.status(400).json(err(400, b.message));
+    console.log(`[REFERRAL] userId=${userId} 补绑推荐人 userId=${b.referrerId}`);
+    res.json(ok({ bound: true, referrer_id: b.referrerId }, "绑定成功"));
+  } catch (e) {
+    console.error("[REFERRAL-BIND] ERROR", e);
+    res.status(500).json(err(500, "服务异常: " + e.message));
+  }
+});
+
+// 申请提现: 默认全额, 须 ≥¥50 且无进行中的申请; 到账=老板微信手动转账后在后台标记
+// ⚠ mysql2 的 conn.release() 不会自动回滚开放事务 —— 带锁的事务回池会锁死后续请求
+//   (9/18 HTTP 测试实锤: 余额不足的早退路径曾把佣金表间隙锁到 50s 超时)。
+//   所以事务内一律"校验失败就 throw", 由 catch 统一 rollback, 不允许 begin 之后裸 return。
+app.post("/api/referral/withdraw", authMiddleware, async (req, res) => {
+  const reject400 = (m) => { const e = new Error(m); e.userMessage = m; e.httpStatus = 400; return e; };
+  try {
+    const userId = req.user.user_id;
+    const conn = await pool.getConnection();
+    let requested = 0;
+    try {
+      await conn.beginTransaction();
+      // 锁佣金行 + 提现行, 防并发双提
+      await conn.query("SELECT Id FROM Commissions WHERE UserId = ? FOR UPDATE", [userId]);
+      await conn.query("SELECT Id FROM PayoutRequests WHERE UserId = ? FOR UPDATE", [userId]);
+      const [pend] = await conn.query("SELECT Id FROM PayoutRequests WHERE UserId = ? AND Status = 'PENDING' LIMIT 1", [userId]);
+      if (pend.length > 0) throw reject400("已有待处理的提现申请, 请等待处理");
+      const balances = await referralBalances(userId, conn);
+      requested = req.body && req.body.amount !== undefined ? round2(parseFloat(req.body.amount)) : balances.available;
+      if (!Number.isFinite(requested) || requested <= 0 || requested > balances.available) {
+        throw reject400(`可提现余额不足 (可用 ¥${balances.available})`);
+      }
+      if (requested < WITHDRAW_MIN) throw reject400(`满 ¥${WITHDRAW_MIN} 才能提现 (当前可提 ¥${balances.available})`);
+      await conn.query(
+        "INSERT INTO PayoutRequests (UserId, Amount, Status, RequestedAt) VALUES (?, ?, 'PENDING', NOW(6))",
+        [userId, requested]);
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+    console.log(`[REFERRAL] userId=${userId} 申请提现 ¥${requested}`);
+    res.json(ok({ requested }, "提现申请已提交"));
+  } catch (e) {
+    if (e.userMessage) return res.status(e.httpStatus || 400).json(err(e.httpStatus || 400, e.userMessage));
+    console.error("[REFERRAL-WITHDRAW] ERROR", e);
+    res.status(500).json(err(500, "服务异常: " + e.message));
+  }
+});
+
 // 全局错误处理
 // v5.8.10: 参数名不能叫 err —— 它会把模块级的响应助手 `err()` 遮蔽掉,
 //   于是 err(500, ...) 变成"把 Error 对象当函数调用" → TypeError,
@@ -635,6 +820,6 @@ app.use((e, req, res, next) => {
   res.status(500).json({ code: 500, message: "服务异常" });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, "127.0.0.1", () => {
   console.log(`[WECHATBOT-AUTH] listening on ${PORT} (v1.0.0)`);
 });

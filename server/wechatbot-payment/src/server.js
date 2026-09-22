@@ -23,6 +23,8 @@ const axios = require("axios");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 const { v4: uuidv4 } = require("uuid");
+// 推荐返佣共享逻辑 (老板 9/18 拍板): 佣金入账 + 下单抵扣; 口径与 auth 服务 referralBalances 一致
+const { accrueReferralCommission, referralAvailableBalance, round2 } = require("./referral-common");
 
 const PORT = parseInt(process.env.PORT || "4470");
 const JWT_SECRET = process.env.JWT_SECRET; if (!JWT_SECRET) throw new Error("JWT_SECRET env required (发布安全: 不再提供默认值)");
@@ -257,7 +259,7 @@ async function gatewayConfirmsPaid(tradeNo) {
 // 激活套餐 (M3: 升级换购/续费顺延, 结构决定在事务内自算, 与 create-order 同一批纯函数 → 口径一致)
 // 幂等: 只有把订单从 PENDING→PAID 的 affectedRows=1 那次才真正插入, 双回调只生效一次
 // ========================================================================
-async function activateLicense(userId, planId, tradeNo) {
+async function activateLicense(userId, planId, tradeNo, orderId) {
   const plan = PLANS[planId];
   if (!plan) throw new Error(`unknown plan: ${planId}`);
 
@@ -275,6 +277,10 @@ async function activateLicense(userId, planId, tradeNo) {
       console.log(`[ACTIVATE] 幂等跳过 (订单非 PENDING) tradeNo=${tradeNo}`);
       return { skipped: true };
     }
+
+    // 1.5) 推荐佣金入账 (老板 9/18 拍板): 与激活同事务, 激活回滚则佣金一并回滚。
+    //   走到这里的单必然完成了 PENDING→PAID (真金白银已收), 即使下面报价被拒也已收款 → 照常计佣。
+    await accrueReferralCommission(conn, userId, orderId);
 
     // 2) 读当前未过期订阅 (auth getActiveSubscription 同口径: Revoked=0, 取 ExpiresAt 最大, 且未过期)
     const current = await getCurrentLicenseInfo(conn, userId);
@@ -470,11 +476,31 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
     const ts = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
     const tradeNo = `WAI-${ts}-${crypto.randomBytes(3).toString("hex")}`;
 
-    // 2) 写 Orders 表 (PENDING) - Hwid 字段存 "uid:NNN" 用于 notify 反查; Amount=实付 (M3: 可能已抵扣)
-    await pool.query(
-      "INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, LicenseId, Plan, Amount, Status, CreatedAt, Hwid) VALUES (?, ?, NULL, ?, ?, 'PENDING', NOW(6), ?)",
-      [tradeNo, tradeNo, plan, finalAmount, `uid:${userId}`]
-    );
+    // 2) 佣金抵扣 + 订单落库 同一事务 (老板 9/18 拍板"佣金可抵扣续费"):
+    //    FOR UPDATE 锁该用户佣金行防并发双花; 抵扣记 Orders.CommissionUsed;
+    //    FAILED / 超24h未支付的订单不占余额 (余额派生口径自动释放, 无需显式回滚)。
+    //    至少留 ¥0.01 走虎皮椒 (避免 0 元单)。
+    let commissionUsed = 0;
+    {
+      const connC = await pool.getConnection();
+      try {
+        await connC.beginTransaction();
+        await connC.query("SELECT Id FROM Commissions WHERE UserId = ? AND Status IN ('FROZEN','AVAILABLE') FOR UPDATE", [userId]);
+        const avail = await referralAvailableBalance(connC, userId);
+        commissionUsed = round2(Math.min(Math.max(avail, 0), Math.max(0, finalAmount - 0.01)));
+        if (commissionUsed > 0) finalAmount = round2(finalAmount - commissionUsed);
+        await connC.query(
+          "INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, LicenseId, Plan, Amount, Status, CreatedAt, Hwid, CommissionUsed) VALUES (?, ?, NULL, ?, ?, 'PENDING', NOW(6), ?, ?)",
+          [tradeNo, tradeNo, plan, finalAmount, `uid:${userId}`, commissionUsed > 0 ? commissionUsed : null]
+        );
+        await connC.commit();
+      } catch (e) {
+        await connC.rollback().catch(() => {});
+        throw e;
+      } finally {
+        connC.release();
+      }
+    }
 
     // 3) 调虎皮椒下单 (M3: 金额用实付, 构造浅拷贝不动 PLANS)
     let result;
@@ -492,7 +518,7 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
       return res.status(400).json(err(400, `下单失败: ${result.errmsg} (${result.errcode})`));
     }
 
-    console.log(`[CREATE-ORDER] userId=${userId} plan=${plan} tradeNo=${tradeNo} list=¥${planObj.price} pay=¥${finalAmount}${quote ? " action=" + quote.action : ""} qr=${result.url_qrcode || result.url}`);
+    console.log(`[CREATE-ORDER] userId=${userId} plan=${plan} tradeNo=${tradeNo} list=¥${planObj.price} pay=¥${finalAmount}${quote ? " action=" + quote.action : ""}${commissionUsed > 0 ? " 佣金抵扣=¥" + commissionUsed : ""} qr=${result.url_qrcode || result.url}`);
     res.json(ok({
       trade_no: tradeNo,
       plan: planObj,
@@ -502,6 +528,8 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
       oderid: result.oderid,
       // M3: 报价随单返回, 客户端支付弹窗显示"抵扣¥X, 实付¥Y"
       quote: quote ? { action: quote.action, pay: quote.pay, credit: quote.credit, extendDays: quote.extendDays, message: quote.message } : null,
+      // 9/18 推荐佣金抵扣: 本单用佣金抵了多少钱 (前端可显示"佣金抵扣¥X, 实付¥Y")
+      commission_used: commissionUsed > 0 ? commissionUsed : null,
     }));
   } catch (e) {
     console.error("[CREATE-ORDER] ERROR", e);
@@ -620,9 +648,11 @@ app.post("/api/payment/notify", async (req, res) => {
       }
       // 真正把 +700 记进云端账本 (唯一做硬闸的地方)。
       await creditPackToCloud(userId, PACK700_BONUS, tradeNo);
+      // 推荐佣金: 加油包不计佣 (老板 9/18 拍板"加油包不计入佣金范围"), 故不调 accrueReferralCommission。
+      //   首单判定同样排除 pack700 (见 referral-common), 先买加油包再买套餐仍算首单 20%。
       return res.send("success");
     }
-    const r = await activateLicense(userId, order.Plan, tradeNo);
+    const r = await activateLicense(userId, order.Plan, tradeNo, order.Id);
     console.log(`[NOTIFY] 激活成功 tradeNo=${tradeNo} userId=${userId} plan=${order.Plan} licenseId=${r.licenseId}`);
     res.send("success");
   } catch (e) {
@@ -668,6 +698,87 @@ app.get("/api/payment/license", authMiddleware, async (req, res) => {
   }
 });
 
+// ===========================================================================
+// 激活码兑换 (需要 JWT): POST /api/payment/redeem { code }
+//   渠道卡/补偿卡: 老板用 referral-admin.js gen-codes 生成 → 用户在软件「账号」页兑换。
+//   走与购买完全相同的激活链 (activateLicense: 续费顺延/升级补差/降级拒绝 同一套规则),
+//   落一张 0 元订单 (订单列表可见, 审计可查); 0 元单不计推荐佣金 (见 referral-common 闸)。
+//   时序: 事务A 锁码+验码+占码(affectedRows 并发闸)+落订单 → activateLicense(自带事务)
+//         → 激活异常/被拒则退码+订单标 FAILED (激活码未消耗, 用户可重试)。
+// ===========================================================================
+app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
+  const reject400 = (m) => { const e = new Error(m); e.userMessage = m; e.httpStatus = 400; return e; };
+  try {
+    const userId = req.user.user_id;
+    const code = String((req.body && req.body.code) || "").trim().toUpperCase().replace(/[\s-]/g, "");
+    if (!code || code.length < 8 || code.length > 32 || !/^[A-Z0-9]+$/.test(code)) {
+      return res.status(400).json(err(400, "请输入正确的激活码"));
+    }
+    const releaseCode = async () => {
+      await pool.query(
+        "UPDATE ActivationCodes SET Status='UNUSED', UsedByUserId=NULL, UsedAt=NULL WHERE Code=? AND UsedByUserId=?",
+        [code, userId]);
+      await pool.query(
+        "UPDATE Orders SET Status='FAILED' WHERE HupijiaoTradeNo=? AND Status IN ('PENDING','PAID')",
+        [`REDEEM-${code}`]);
+    };
+
+    // 事务A: 锁码 + 验码 + 占码 + 落 0 元订单
+    const conn = await pool.getConnection();
+    let orderPlan = "";
+    let orderId = 0;
+    try {
+      await conn.beginTransaction();
+      const [locked] = await conn.query(
+        "SELECT Id, Plan, Status FROM ActivationCodes WHERE Code = ? LIMIT 1 FOR UPDATE", [code]);
+      if (locked.length === 0) throw reject400("激活码不存在, 请检查后重试");
+      if (locked[0].Status === "USED") throw reject400("这个激活码已被使用");
+      if (locked[0].Status !== "UNUSED") throw reject400("这个激活码已作废, 请联系客服");
+      orderPlan = locked[0].Plan;
+      const [take] = await conn.query(
+        "UPDATE ActivationCodes SET Status='USED', UsedByUserId=?, UsedAt=NOW(6) WHERE Id=? AND Status='UNUSED'",
+        [userId, locked[0].Id]);
+      if (take.affectedRows === 0) throw reject400("这个激活码已被使用");
+      const [ins] = await conn.query(
+        `INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, Plan, Amount, Status, CreatedAt, Hwid)
+         VALUES (?, ?, ?, 0.00, 'PENDING', NOW(6), ?)`,
+        [`REDEEM-${code}`, `REDEEM-${code}`, orderPlan, `uid:${userId}`]);
+      orderId = ins.insertId;
+      await conn.commit();
+    } catch (e0) {
+      await conn.rollback().catch(() => {});
+      conn.release();
+      if (e0.userMessage) return res.status(400).json(err(400, e0.userMessage));
+      throw e0;
+    }
+    conn.release();
+
+    // 激活 (activateLicense 自带事务, 与付款同一条链)
+    let activated;
+    try {
+      activated = await activateLicense(userId, orderPlan, `REDEEM-${code}`, orderId);
+    } catch (eAct) {
+      console.error(`[REDEEM] 激活异常退码 code=${code} userId=${userId}: ${eAct.message}`);
+      await releaseCode();
+      return res.status(500).json(err(500, "兑换失败, 请稍后重试; 若持续失败请联系客服 (激活码未消耗)"));
+    }
+    if (activated && activated.rejected) {
+      console.log(`[REDEEM] 降级被拒退码 code=${code} userId=${userId} plan=${orderPlan}`);
+      await releaseCode();
+      return res.status(400).json(err(400, "这张激活码对应的套餐低于你当前套餐, 暂时用不了; 可以到期后再兑换或转给需要的人 (激活码未消耗)"));
+    }
+
+    const [lic] = await pool.query(
+      "SELECT Plan, ExpiresAt FROM Licenses WHERE UserId = ? AND Revoked = 0 ORDER BY ExpiresAt DESC LIMIT 1", [userId]);
+    console.log(`[REDEEM] 兑换成功 code=${code} userId=${userId} plan=${orderPlan} → ${lic[0] ? lic[0].ExpiresAt : "?"}`);
+    res.json(ok({ plan: orderPlan, expires_at: lic[0] ? lic[0].ExpiresAt : null }, "兑换成功"));
+  } catch (e) {
+    if (e.userMessage) return res.status(e.httpStatus || 400).json(err(e.httpStatus || 400, e.userMessage));
+    console.error("[REDEEM] ERROR", e);
+    res.status(500).json(err(500, "服务异常: " + e.message));
+  }
+});
+
 // 全局错误处理
 // v5.8.10: 参数名不能叫 err —— 它会遮蔽模块级响应助手 err(), 于是 err(500, ...) 变成
 //   "把 Error 对象当函数调" → TypeError 覆盖真实错误 (Express 退回默认处理器)。
@@ -676,6 +787,6 @@ app.use((e, req, res, next) => {
   res.status(500).json({ code: 500, message: "服务异常" });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, "127.0.0.1", () => {
   console.log(`[WECHATBOT-PAYMENT] listening on ${PORT} (v1.0.0)`);
 });
