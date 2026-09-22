@@ -1077,9 +1077,17 @@ fn is_timestamp_like(t: &str) -> bool {
 }
 
 /// v5.8.1: 归一化客户消息文本 (去空白 + 去标点) — 去重比对用 (v5.8.3 起仅供单测/复用)
+/// v5.9.23 (9/22 老板实测"一句话回复两遍"): 必须剥掉 "[配图]" 占位 —
+///   记账侧 remember 的是 peer_latest (文字+图片混合时步骤5.6 拼了 "\n[配图]", 真机 LLM
+///   入参铁证 "在吗？吃饭了吗？\n[配图]"), 查询侧身份是纯转写/纯 OCR 文本, 永远不带占位 →
+///   旧键 "在吗吃饭了吗[配图]" ≠ "在吗吃饭了吗", 且短句 <10 字连模糊兜底都不启用 →
+///   账本恒判"没回过" → 逐条回复循环把同一条反复回 (真机连回 5 轮, 补轮预算 4 才刹住;
+///   第4/5轮回声闸换说法两次失败按铁律放行原回复 = 老板看到的"同一句回两遍")。
+///   两侧都走本函数归一化 → 统一剥占位即键一致; "[图片消息]" 不剥 (它是图片身份本体)。
 #[allow(dead_code)]
 fn normalize_inbound(t: &str) -> String {
-    t.chars()
+    t.replace("[配图]", "")
+        .chars()
         .filter(|c| {
             !c.is_whitespace()
                 && !matches!(
@@ -5846,6 +5854,32 @@ mod answered_inbound_tests {
         // 4) 别的窗口互不影响 (账本按 hwnd 分)
         let other = HWND(0x5EED_0002 as *mut _);
         assert_eq!(answered_inbound_state(other, "这个多少钱"), None);
+    }
+
+    #[test]
+    fn v5923_ledger_key_strips_peitu_placeholder() {
+        // 9/22 老板真机实测"一句话回复两遍"根因回归:
+        //   记账侧 remember 的是 peer_latest — 文字+图片混合时 watcher 步骤5.6 拼了 "\n[配图]"
+        //   (真机 LLM 入参铁证 "在吗？吃饭了吗？\n[配图]"); 查询侧身份是纯转写/纯 OCR 文本。
+        //   旧 normalize 保留 "[配图]" → 记 "在吗吃饭了吗[配图]" / 查 "在吗吃饭了吗" 永不相等,
+        //   且短句 <10 字连模糊兜底都不启用 → 账本恒判 Some(false)="没回过" → 逐条回复循环
+        //   把同一条反复回 (真机连回 5 轮, 补轮预算 4 才刹住; 第4/5轮回声闸换说法失败按
+        //   铁律放行原回复 = 老板看到的同一句回两遍)。修法: 归一化两侧统一剥占位。
+        let hw = HWND(0x5EED_0003 as *mut _);
+        assert_eq!(answered_inbound_state(hw, "在吗？吃饭了吗？"), None, "账本空");
+        remember_answered_inbound(hw, "会话A", "在吗？吃饭了吗？\n[配图]");
+        assert_eq!(
+            answered_inbound_state(hw, "在吗？吃饭了吗？"),
+            Some(true),
+            "带 [配图] 记的账, 纯转写查询必须命中 (否则同一条被当新消息反复回)"
+        );
+        // 图片消息同理: 记 "[图片消息]\n[配图]" / 查 "[图片消息]"
+        remember_answered_inbound(hw, "会话A", "[图片消息]\n[配图]");
+        assert_eq!(answered_inbound_state(hw, "[图片消息]"), Some(true));
+        // 没带占位的正常记账不受影响
+        remember_answered_inbound(hw, "会话A", "这个多少钱");
+        assert_eq!(answered_inbound_state(hw, "这个多少钱"), Some(true));
+        assert_eq!(answered_inbound_state(hw, "发什么快递"), Some(false));
     }
 }
 
