@@ -95,10 +95,14 @@ fn state_path() -> std::path::PathBuf {
 
 // ====== 纯逻辑 (无 IO, 供单测) ======
 
-/// industry 代号校验: 只允许 ^[a-z_]{2,20}$ (防路径穿越)
+/// industry 代号校验: 只允许 ^[a-z0-9_]{2,20}$ (防路径穿越)
+/// v5.9.23 (9/22): 放开 ASCII 数字 — 出厂包 industry_b2b 的代号 "b2b" 带数字,
+///   旧规则 [a-z_] 从上线起就判它非法: 云端语料落盘被拒 (runtime.log 实锤
+///   "语料包 industry_b2b 落盘失败: 非法语料包 key"), 且 metas_from_dir/boot 同闸
+///   把该包整只屏蔽 (6/7 包生效)。数字不构成路径穿越 (无 ./\\), 放开是安全的。
 fn industry_valid(s: &str) -> bool {
     (2..=20).contains(&s.chars().count())
-        && s.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// v5.7.1 纯函数 (供单测): 预置扫描的文件名过滤 (跳过 .bak_a26/.kwbak 等残留)
@@ -256,7 +260,7 @@ pub fn apply(industry: String) -> Result<usize, String> {
 fn apply_inner(industry: String, persona_sync: bool) -> Result<usize, String> {
     if !industry_valid(&industry) {
         return Err(format!(
-            "非法 industry 代号: {} (只允许 2-20 位小写字母/下划线)",
+            "非法 industry 代号: {} (只允许 2-20 位小写字母/数字/下划线)",
             industry
         ));
     }
@@ -912,12 +916,16 @@ mod tests {
         assert!(!industry_valid("../x"));
         assert!(!industry_valid("a/b"));
         assert!(!industry_valid("ECOMMERCE")); // 大写拒绝
-        assert!(!industry_valid("e1")); // 数字拒绝
         assert!(!industry_valid("a")); // 长度 <2 拒绝
         assert!(!industry_valid(""));
+        assert!(!industry_valid("b.2")); // 点号拒绝 (路径穿越)
         assert!(industry_valid("ecommerce"));
         assert!(industry_valid("local_store"));
         assert!(industry_valid("onsite"));
+        // 9/22 修复: 数字放开 — 出厂包 b2b 的代号带数字, 旧规则判它非法致整包被屏蔽
+        assert!(industry_valid("b2b"));
+        assert!(industry_valid("e1"));
+        assert!(industry_valid("a1_b2"));
     }
 
     #[test]
