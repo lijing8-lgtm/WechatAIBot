@@ -1,7 +1,7 @@
 {
-    "version": "5.9.25",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.25-setup.zip",
-    "sha256": "326e89867c233de38a6a0c4a8a821b21ad61ffc5472bbc09cd41925100d05d28",
-    "sig": "qraGVelmkokB696hpiVdNBlt7cuuD833QHRFjkR2DROphCUaMUtFAFD/tZfIoPg+Vjf6fbaijzB8gz2m0wcEBA==",
-    "changelog": "v5.9.25 更新：回复话术更自然，同一个问题会换着说法回、话题能往前聊；新增自动发送开关，可设为人工过目后再发；一次可发送的素材上限 10 份；更新安全加固。"
+    "version": "5.9.27",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.27-setup.zip",
+    "sha256": "e763a97935ebc1ca33970c21dc655270c7d52cac8f72a296c76e4bf00f1cbfb8",
+    "sig": "4y/sdjmlCu3/l6vfI/F1eHA3jwx/kESm4mC3y115OPVbL4Me2LrQiEEmmwHEu0kR94dtt666dCTqSxPYYSonDA==",
+    "changelog": "回复更像真人：语气更自然，对方没接话会自然换话题，不再反复追问同一个点；表情使用更克制；重复打开程序时自动只保留一个；修复已知问题，运行更稳定。"
 }
