@@ -1359,6 +1359,17 @@ pub fn build_prompt_v2(
     //   "别提X"式的注入反而把话题字样带进 LLM 注意力 (别想大象效应)。
     //   历史条目仍留在台账数据里: 滤旧账 (reply_pipeline 3.1) 靠它掐断旧话术复活路径,
     //   画像页可查。寒暄轮跳过 (记事规则恒在, 不受影响)。
+    //
+    // v5.9.28 (老板 9/24 P1「半夜11点半了还在说吃饭」的直接根因):
+    //   账本条目**没有时效** —— 一条 9/17 记的"吃饭"会以"进行中"永远注入。
+    //   真机实锤: wechat_老婆.json 的 ledger 里 `吃饭/进行中/updated_at=9-17 15:06`,
+    //   到 9/24 已卡 6.4 天, 期间**每一轮**都给 LLM 注入
+    //     "## 客户手头的事 … - 吃饭"
+    //   ⇒ AI 于是把"吃饭"当成长期待办, 深夜(23:00)还在追问"晚上吃什么/饭给你留着"。
+    //   修: 超过 LEDGER_STALE_SECS 没更新的进行中条目**不再注入** (数据保留, 只是不进
+    //   提示词) —— 一顿饭的事隔 12 小时就不该再当"手头的事"念叨。
+    //   为什么是"不再注入"而不是"自动标记已办结": 自动改客户台账状态会污染画像页展示,
+    //   而且旧话题哪天被重新提起时, 记事项自然会把 updated_at 刷新回来。
     if !ledger.is_empty() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1367,6 +1378,7 @@ pub fn build_prompt_v2(
         let open: Vec<&crate::profile::LedgerEntry> = ledger
             .iter()
             .filter(|e| !e.is_closed() && !e.in_cooldown(now))
+            .filter(|e| !crate::profile::is_ledger_stale(e, now))
             .collect();
         if !open.is_empty() {
             sys.push_str("\n\n## 客户手头的事 (心里有数就行, 对方没接话就不要反复追)\n");
@@ -1840,27 +1852,38 @@ mod phase2_tests {
     fn test_build_prompt_v2_ledger_injects_only_open_items() {
         // 9/13 老板拍板: 已办结/冷却中的事项直接从提示词移除 —
         //   不提醒"它不存在" ("别提X"反而把话题字样带进注意力); 只注进行中条目
+        // 9/24: 时间戳必须用当前时刻 —— 本测只验"状态"这一个轴;
+        //   时效轴由 profile::ledger_stale_gate_bounds_topic_age 单独负责,
+        //   这里给 updated_at=1 会让三条全判过期, 把状态断言一起带塌。
+        let now = now_unix();
         let kb_ctx = KbContext::empty();
         let ledger = vec![
             crate::profile::LedgerEntry {
                 topic: "架子安装".to_string(),
                 status: crate::profile::LEDGER_DONE.to_string(),
                 note: "我自己装好了".to_string(),
-                updated_at: 1,
+                updated_at: now,
                 cooldown_until: 0,
             },
             crate::profile::LedgerEntry {
                 topic: "约师傅".to_string(),
                 status: crate::profile::LEDGER_ACTIVE.to_string(),
                 note: String::new(),
-                updated_at: 1,
+                updated_at: now,
                 cooldown_until: i64::MAX, // 冷却中 → 同样不注
             },
             crate::profile::LedgerEntry {
                 topic: "换纱窗".to_string(),
                 status: crate::profile::LEDGER_ACTIVE.to_string(),
                 note: String::new(),
-                updated_at: 1,
+                updated_at: now,
+                cooldown_until: 0,
+            },
+            crate::profile::LedgerEntry {
+                topic: "吃饭".to_string(),
+                status: crate::profile::LEDGER_ACTIVE.to_string(),
+                note: String::new(),
+                updated_at: now - crate::profile::LEDGER_STALE_SECS - 60, // 卡了 12h+ → 不注
                 cooldown_until: 0,
             },
         ];
@@ -1868,6 +1891,10 @@ mod phase2_tests {
         assert!(sys.contains("换纱窗"), "进行中事项应注入 (可自然跟进)");
         assert!(!sys.contains("架子安装"), "已办结事项必须从提示词整个移除");
         assert!(!sys.contains("约师傅"), "冷却中事项同样移除 (先放下 = 不让它知道)");
+        assert!(
+            !sys.contains("吃饭"),
+            "超过时效的进行中条目必须不注入 — 半夜追问吃饭的根因"
+        );
         assert!(!sys.contains("绝对不要主动再提"), "禁止式注入已废 (别想大象)");
         assert!(!sys.contains("先放下别提"));
         // 记事规则恒在 (寒暄轮也要记账), 且例子不含真实业务词

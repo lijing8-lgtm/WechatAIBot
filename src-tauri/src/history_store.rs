@@ -716,6 +716,117 @@ impl HistoryStore {
         Ok(items)
     }
 
+    /// v5.9.28 (老板 9/24 P1): **按会话隔离**的相似历史检索 —— 回复主链该用这一支。
+    ///
+    /// 两个必须同时成立的隔离(本函数把两件事一次做掉):
+    ///
+    /// ① **按会话隔离** (真机实锤): 原 `search_similar` 不认会话, 全库 LIKE。实测
+    ///    query="报价单" 时 5/5 条全部来自「李女士」会话, 而调用方是「文件传输助手」——
+    ///    AI 照着**别的客户**的往来记录当范文, 把 A 客户的商品名/价格/语气学给 B 客户。
+    ///
+    /// ② **排除哨兵行** (老板 9/24 问"它从哪里知道对方要听课？"的**真正答案**):
+    ///    `sent_bubble::<chat>` / `last_reply::<chat>` / `sent_card::<chat>` 这几类行车
+    ///    **不是客户消息**, 是我们自己为防复读(OCR 比对)写的内部记账 —— user_msg 里存的
+    ///    是**我方发出的原话**。原检索不过滤它们, 于是 AI 把自己发的句子当成"对方说过的话"
+    ///    再喂回给 LLM, 形成**自问自答的回声闭环**:
+    ///      9/21 对方真说过一次"我下课了" → AI 回"你下课直接回来吃"
+    ///      → watcher 把这句存进 sent_bubble::老婆 → 下一轮它被当"对方消息"命中"
+    ///      → 教材里出现"听课/下课" → AI 越说越信, 最后变成每晚都"你刚下课？"
+    ///    真机证据: query="好好听课" 命中 #1786 [sent_bubble::老婆]; query="都快十一点了"
+    ///    命中 #1816/#1817 (last_reply/sent_bubble)。全库此类哨兵共 43 条。
+    ///    导出 CSV 早就排除这几类了(见 export_csv), RAG 这一路当时漏了。
+    ///
+    /// 隔离口径: `chat_title` 精确相等。空 chat_title (F1 迁移前的脏行) 一律不给 ——
+    ///   与 `recent_bot_replies` 同一守卫, 空标题串会话是已修过的老坑。
+    ///
+    /// 命中不足时**不**回退到全库 (那正是污染源): 宁少给教材, 不给错教材。
+    pub fn search_similar_in_chat(
+        &self,
+        chat_title: &str,
+        query: &str,
+        top_k: usize,
+    ) -> Result<Vec<HistoryItem>, String> {
+        if chat_title.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.connect()?;
+        let keywords = extract_keywords(query);
+        let mut items = Vec::new();
+
+        // 哨兵/内部记录排除 (与我们自己导出一致口径)
+        const SENTINEL_EXCL: &str = "source NOT LIKE 'ocr_snapshot::%' \
+             AND source NOT LIKE 'last_reply::%' \
+             AND source NOT LIKE 'sent_bubble::%' \
+             AND source NOT LIKE 'sent_card::%'";
+
+        if keywords.is_empty() {
+            // 无关键词 → 本会话最近 top_k 条 (仍排除哨兵)
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT id, user_msg, bot_reply, source, created_at FROM history \
+                     WHERE chat_title = ?1 AND {} ORDER BY id DESC LIMIT ?2",
+                    SENTINEL_EXCL
+                ))
+                .map_err(|e| format!("prepare 失败: {}", e))?;
+            let rows = stmt
+                .query_map(params![chat_title, top_k as i64], |row| {
+                    Ok(HistoryItem {
+                        id: row.get(0)?,
+                        user_msg: row.get(1)?,
+                        bot_reply: row.get(2)?,
+                        source: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
+                })
+                .map_err(|e| format!("query 失败: {}", e))?;
+            for r in rows {
+                items.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
+            }
+        } else {
+            // (kw1 LIKE ?1 OR kw2 LIKE ?2 ...) AND chat_title = ?N AND 非哨兵
+            let cond: Vec<String> = (0..keywords.len())
+                .map(|i| format!("user_msg LIKE ?{}", i + 1))
+                .collect();
+            let chat_ph = keywords.len() + 1;
+            let limit_ph = keywords.len() + 2;
+            let sql = format!(
+                "SELECT id, user_msg, bot_reply, source, created_at FROM history \
+                 WHERE ({}) AND chat_title = ?{} AND {} ORDER BY id DESC LIMIT ?{}",
+                cond.join(" OR "),
+                chat_ph,
+                SENTINEL_EXCL,
+                limit_ph
+            );
+            let like_patterns: Vec<String> =
+                keywords.iter().map(|kw| format!("%{}%", kw)).collect();
+            let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::new();
+            for p in &like_patterns {
+                params_vec.push(p);
+            }
+            params_vec.push(&chat_title);
+            let top_k_param: i64 = top_k as i64;
+            params_vec.push(&top_k_param);
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| format!("prepare 失败: {}", e))?;
+            let rows = stmt
+                .query_map(params_vec.as_slice(), |row| {
+                    Ok(HistoryItem {
+                        id: row.get(0)?,
+                        user_msg: row.get(1)?,
+                        bot_reply: row.get(2)?,
+                        source: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
+                })
+                .map_err(|e| format!("query 失败: {}", e))?;
+            for r in rows {
+                items.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
+            }
+        }
+        Ok(items)
+    }
+
     /// 取最近 N 条 (无关键词场景)
     #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
     pub fn recent(&self, top_k: usize) -> Result<Vec<HistoryItem>, String> {
@@ -990,6 +1101,118 @@ mod tests {
         let r = s.search_similar("发货", 5).unwrap();
         assert!(!r.is_empty());
         assert!(r[0].user_msg.contains("发货"));
+        std::fs::remove_file(path).ok();
+    }
+
+    // v5.9.28 (老板 9/24 P1): 会话隔离检索 —— 教材不许跨会话串味。
+    //   复刻真机事故: query="报价单" 在「文件传输助手」里检索到 5/5 条全是「李女士」的往来。
+    #[test]
+    fn test_search_similar_in_chat_isolates_sessions() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        // 李女士会话: 大量报价单往来
+        for i in 0..5 {
+            s.save("李女士", &format!("把报价单发我{}", i), &format!("行 这就发您{}", i), "auto")
+                .unwrap();
+        }
+        // 文件传输助手: 完全没提过报价单
+        s.save("文件传输助手", "小程序", "您是想看新上的课还是查进度", "auto").unwrap();
+
+        // 旧接口(全库): 会捞到别的会话 —— 这就是污染, 保留旧行为但主链不再用
+        let cross = s.search_similar("报价单", 5).unwrap();
+        assert!(
+            cross.iter().any(|r| r.user_msg.contains("把报价单发我")),
+            "旧接口本就会跨会话(用于反向证明隔离生效)"
+        );
+
+        // 新接口: 本会话没提过报价单 → 必须一条都不给 (宁少给不错给)
+        let scoped = s.search_similar_in_chat("文件传输助手", "报价单", 5).unwrap();
+        assert!(
+            scoped.is_empty(),
+            "本会话没提过的话题, 绝不能拿别会话的当教材; 实际拿到 {:?}",
+            scoped.iter().map(|r| r.user_msg.clone()).collect::<Vec<_>>()
+        );
+
+        // 本会话真提过 → 只回本会话的
+        let own = s.search_similar_in_chat("李女士", "报价单", 5).unwrap();
+        assert_eq!(own.len(), 5, "本会话有 5 条, 应全部拿到");
+        assert!(
+            own.iter().all(|r| r.user_msg.contains("把报价单发我")),
+            "隔离后必须全部来自李女士会话 (她的问句带编号)"
+        );
+
+        // 无关键词分支同样要隔离: 空会话 vs 有内容的会话
+        let empty_chat = s.search_similar_in_chat("查无此会话", "", 5).unwrap();
+        assert!(empty_chat.is_empty(), "无关键词也不许回退全库");
+
+        // 空 chat_title (F1 迁移前脏行) 一律不给 — 与 recent_bot_replies 同守卫
+        assert!(
+            s.search_similar_in_chat("", "报价单", 5).unwrap().is_empty(),
+            "空 chat_title 必须回空 (否则串会话)"
+        );
+        assert!(
+            s.search_similar_in_chat("   ", "报价单", 5).unwrap().is_empty(),
+            "空白 chat_title 也必须回空"
+        );
+
+        std::fs::remove_file(path).ok();
+    }
+
+    // v5.9.28 (老板 9/24「它从哪里知道对方要听课？」的根因回归):
+    //   哨兵行 (sent_bubble::/last_reply::/sent_card::) 里 user_msg 存的是**我方发出的原话**,
+    //   不是客户消息。若被 RAG 当"对方说过的话"喂回 LLM, 就形成自问自答回声闭环:
+    //   对方偶然说一次"我下课了" → AI 回复被记进 sent_bubble → 下轮当教材命中 → 越说越信。
+    //   真机证据: query="好好听课" 命中 #1786 [sent_bubble::老婆]。
+    #[test]
+    fn test_search_similar_in_chat_excludes_sentinels() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        // 真实一来一往: 对方问, 我方答
+        s.save("老婆", "周末想去看电影", "行 那我订票", "auto").unwrap();
+        // 哨兵行: 我方发出的原话被记账 (user_msg 里也是我方的话)
+        s.save_last_reply("老婆", "行 那我订票").unwrap();
+        s.save_sent_bubble("老婆", "行 那我订票").unwrap();
+
+        // 哨兵行确实进了库 (否则这条测试没意义)
+        let all = s.search_similar("行 那我订票", 10).unwrap();
+        assert!(
+            all.iter().any(|r| r.source.starts_with("sent_bubble::") || r.source.starts_with("last_reply::")),
+            "哨兵行应当已写入(用于证明下面真的被排除)"
+        );
+
+        // 新接口: 必须只回真实那一轮, 哨兵行一条都不许出现。
+        //   注意检索只 LIKE 匹配 user_msg —— 真实行的 user_msg 是**客户问句**, 哨兵行的
+        //   user_msg 是**我方回复**, 所以用"看电影"(只在客户问句里)当 query 才能命中真实行。
+        let got = s.search_similar_in_chat("老婆", "看电影", 10).unwrap();
+        assert!(
+            got.iter().all(|r| !r.source.starts_with("sent_bubble::")
+                && !r.source.starts_with("last_reply::")
+                && !r.source.starts_with("sent_card::")
+                && !r.source.starts_with("ocr_snapshot::")),
+            "RAG 教材里绝不许出现内部哨兵行(否则 AI 会把自己的话学成客户的话); 实际: {:?}",
+            got.iter().map(|r| (r.source.clone(), r.user_msg.clone())).collect::<Vec<_>>()
+        );
+        assert!(
+            got.iter().any(|r| r.user_msg == "周末想去看电影"),
+            "真实那一轮必须还在"
+        );
+
+        // 关键回归: 拿**我方回复原话**当 query (真机事故形态 query="好好听课") ——
+        //   旧接口会命中哨兵行; 新接口必须一条都不给 (本会话真实行里没这句)
+        let boiler = s.search_similar_in_chat("老婆", "行 那我订票", 10).unwrap();
+        assert!(
+            boiler.is_empty(),
+            "哨兵原文当 query 时不许回吐任何行(这正是「听课」越说越信的机制); 实际: {:?}",
+            boiler.iter().map(|r| (r.source.clone(), r.user_msg.clone())).collect::<Vec<_>>()
+        );
+
+        // 无关键词分支也要排哨兵
+        let got2 = s.search_similar_in_chat("老婆", "", 10).unwrap();
+        assert!(
+            got2.iter().all(|r| !r.source.starts_with("sent_bubble::") && !r.source.starts_with("last_reply::")),
+            "无关键词分支同样不许带哨兵行"
+        );
+
         std::fs::remove_file(path).ok();
     }
 

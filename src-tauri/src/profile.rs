@@ -50,6 +50,29 @@ impl LedgerEntry {
     }
 }
 
+/// v5.9.28 (老板 9/24 P1): 进行中条目多久没更新就**不再注入**提示词。
+///
+/// 真机根因: `wechat_老婆.json` 的 ledger 里有一条 9/17 记的 `吃饭/进行中`,
+/// 因为账本没有时效, 它一路以"客户手头的事"注入到 9/24 (卡了 6.4 天),
+/// AI 于是深夜 23:00 还在追问"晚上吃什么""饭给你保温着"。
+///
+/// 取值 12 小时: 一顿饭/一次上门这类日常事由隔夜+半个白天没动静就不该再念叨;
+/// 又留足跨夜余量("晚上定的事明早接着办"仍算手头的事)。
+/// 注意**不清数据、不改状态** —— 只是这一轮不注入; 对方哪天重提, 记事项会把
+/// updated_at 刷新回来, 自然恢复跟进。
+pub const LEDGER_STALE_SECS: i64 = 12 * 3600;
+
+/// 该条目是否已"过期"到不该再往提示词里注入。
+///   判据用 updated_at (账本最近一次推进的时刻), 不是 cooldown_until ——
+///   冷却管的是"连追 3 轮先闭嘴 2 小时", 这里管的是"这事早已翻篇"。
+///   updated_at=0 (旧数据缺字段) 视为过期: 与其拿一条无时间依据的事去打扰客户, 不如不注入。
+pub fn is_ledger_stale(e: &LedgerEntry, now: i64) -> bool {
+    if e.updated_at <= 0 {
+        return true;
+    }
+    now.saturating_sub(e.updated_at) > LEDGER_STALE_SECS
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Profile {
     pub chat_id: String,
@@ -471,6 +494,47 @@ fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // v5.9.28 (老板 9/24 P1「半夜11点半还在说吃饭」根因回归):
+    //   账本条目没有时效 → 9/17 记的"吃饭"一路注入到 9/24 (6.4 天), AI 深夜还在追问吃饭。
+    #[test]
+    fn ledger_stale_gate_bounds_topic_age() {
+        const DAY: i64 = 86400;
+        let now: i64 = 1_800_000_000;
+
+        let mk = |updated: i64| LedgerEntry {
+            topic: "吃饭".into(),
+            status: LEDGER_ACTIVE.into(),
+            note: "用户询问晚餐安排".into(),
+            updated_at: updated,
+            cooldown_until: 0,
+        };
+
+        // 真机那条: 6.4 天前更新 → 必须判过期 (不再注入)
+        assert!(
+            is_ledger_stale(&mk(now - (6 * DAY + 9 * 3600)), now),
+            "卡了 6.4 天的『吃饭』必须判过期 — 这正是深夜追问的根因"
+        );
+        // 刚更新 → 不过期 (正常跟进)
+        assert!(!is_ledger_stale(&mk(now - 60), now));
+        // 边界内侧: 11 小时 → 仍算手头的事 (跨夜余量)
+        assert!(!is_ledger_stale(&mk(now - 11 * 3600), now));
+        // 边界外侧: 13 小时 → 过期
+        assert!(is_ledger_stale(&mk(now - 13 * 3600), now));
+        // 恰好 12 小时: 不大于阈值 → 不过期 (边界定义: > 才过期)
+        assert!(!is_ledger_stale(&mk(now - LEDGER_STALE_SECS), now));
+        assert!(is_ledger_stale(&mk(now - LEDGER_STALE_SECS - 1), now));
+        // updated_at=0 (旧数据缺字段) → 判过期, 宁可不说也不打扰
+        assert!(is_ledger_stale(&mk(0), now));
+        assert!(is_ledger_stale(&mk(-5), now), "负数时戳同样当过期");
+        // 未来时戳 (时钟回拨) → saturating_sub 兜底, 不 panic 且不判过期
+        assert!(!is_ledger_stale(&mk(now + 3600), now));
+        // 与 is_closed/in_cooldown 正交: 过期判定不管状态, 只管时效
+        let mut done = mk(now - 6 * DAY);
+        done.status = LEDGER_DONE.into();
+        assert!(done.is_closed(), "已办结仍由 is_closed 负责");
+        assert!(is_ledger_stale(&done, now), "已办结也同时满足 stale (分支各自生效)");
+    }
 
     #[test]
     fn profile_path_sanitizes_chinese() {

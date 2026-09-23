@@ -215,6 +215,56 @@ pub(crate) fn whitelist_blocks(strict: bool, in_list: bool) -> bool {
     strict && !in_list
 }
 
+/// v5.9.28 (老板 9/24 P0): 这条"消息"是不是微信**系统提示**(不是人打的字)。
+///   命中 → 回复主链直接 skip, 不生成也不发送。
+///
+/// 为什么单独写一个函数、而不复用 `ai::textbook_junk_hit`:
+///   那支的判据里有 `[配图]` `[图片]` `[文件]` 这类**图片占位符** —— 它们在教材链里
+///   确实该洗掉(学"对着看不见的图说话"会产出幻觉), 但**回复主链绝不能拦**:
+///   真机 57 条 `"...\n[配图]"` 全是真实客户消息("下来接我\n[配图]"), 拦了就违反
+///   "100% 必回"。两处目的不同 ⇒ 判据必须分开, 不能图省事共用。
+///
+/// 判据(纯字面, 零 LLM, 零正则):
+///   ① 通话状态类: "对方已取消" / "已取消" / "通话时长" / "拒接" / "对方忙"
+///   ② 撤回类:     "撤回了一条消息" / "撤回了"
+///   ③ 互动类:     "拍了拍" / "邀请你加入了群聊" / "开启了朋友验证"
+///   ④ 转账红包类: "请收款" / "已被退还" / "已存入零钱"
+///   ⑤ 语音转文字的原始标记 "转文字” 形态 (OCR 读到的按钮文字)
+///
+/// 误伤防线: 判据要求**整条消息基本就是这个提示**(≤24 字), 不做裸包含 ——
+///   否则客户真说的话里带"撤回了"("你刚撤回了啥")也会被拦。
+pub(crate) fn is_wechat_system_notice(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > 24 {
+        return false;
+    }
+    // "撤回了" 必须带"一条消息"才算系统条, 否则"你撤回了啥"会被误伤
+    if t.contains("撤回了一条消息") {
+        return true;
+    }
+    const EXACT_HITS: [&str; 14] = [
+        "对方已取消",
+        "已取消",
+        "通话时长",
+        "拒接",
+        "对方忙",
+        "拍了拍",
+        "开启了朋友验证",
+        "邀请你加入了群聊",
+        "请收款",
+        "已被退还",
+        "已存入零钱",
+        "转文字\"",
+        "转文字”",
+        "对方已挂断",
+    ];
+    // 通话时长形态: "通话时长10:48" / "通话时长 1:23" —— 只有提示条才这么写
+    if t.starts_with("通话时长") {
+        return true;
+    }
+    EXACT_HITS.iter().any(|k| t.contains(k))
+}
+
 impl ReplyPipeline {
     pub fn new(history: HistoryStore, auto_reply_list: Vec<AutoReplyEntry>) -> Self {
         Self {
@@ -324,6 +374,26 @@ impl ReplyPipeline {
             result.reason = "empty_user_text (OCR 无对方有效文本, 不回复防连发)".to_string();
             result.latency_ms = sw.elapsed().as_millis() as u64;
             crate::runtime_log::warn(&format!("[pipeline] 步骤0.1 SKIP: {}", result.reason));
+            return result;
+        }
+
+        // 0.15 (老板 9/24 P0): 微信系统提示不是人话 — 不许当客户消息回复。
+        //   真机实锤 (data/history.db):
+        //     ① #1807 [老婆] 买家="对方已取消" → AI 回"咋取消了？ 挺好的事咋说取消就取消…"
+        //        ⇒ 对方收到的是"老公在追问一件从没发生过的事", 下一句直接回"你傻吧"。
+        //     ② #676 [李攀] 买家="通话时长10:48" → AI 回"收到 这绿色V图标就是微客AI助手"
+        //        (把通话时长条读成对方发的消息)。
+        //   为什么以前没拦住: textbook_junk_hit 里**已经有**"对方已取消"/"撤回了"这些字面,
+        //   但那道闸只用在 ①喂 LLM 的 RAG 教材 ②学习库准入 —— **回复主链从来没查过它**。
+        //   所以同一份判据在"不学坏"上生效, 在"不回错"上完全空转。
+        if is_wechat_system_notice(&user_text) {
+            result.action = "skip".to_string();
+            result.reason = format!(
+                "system_notice (微信系统提示不是客户消息, 不回复): {}",
+                user_text.chars().take(24).collect::<String>()
+            );
+            result.latency_ms = sw.elapsed().as_millis() as u64;
+            crate::runtime_log::warn(&format!("[pipeline] 步骤0.15 SKIP: {}", result.reason));
             return result;
         }
 
@@ -563,11 +633,14 @@ impl ReplyPipeline {
         // 2. RAG 历史相似 (对标 alpha9 L200, topK=5)
         // 9/20: 寒暄轮跳过查库 —— 它的结果在组装 prompt 时会被 empty_rag 丢掉
         //   (寒暄不需要历史教材), 属于白查; 本段之后 filter_rag_against_ledger 对空 Vec 无副作用。
+        // v5.9.28 (老板 9/24 P1): 改走**按会话隔离**的检索 —— 原 search_similar 不分会话,
+        //   实测 query="报价单" 时 5/5 条全来自「李女士」而调用方是「文件传输助手」,
+        //   等于把别的客户的往来当范文教给当前客户 (串味/串话题)。
         let rag_items = if smalltalk {
             Vec::new()
         } else {
             self.history
-                .search_similar(user_text, 5)
+                .search_similar_in_chat(chat_title, user_text, 5)
                 .unwrap_or_default()
         };
         crate::runtime_log::info(&format!("[pipeline] 步骤2 RAG: 拿到 {} 条历史相似", rag_items.len()));
@@ -1628,6 +1701,52 @@ mod tests {
         assert!(!decide_reply_usable("   \n "));
         assert!(decide_reply_usable("在的"));
         assert!(decide_reply_usable("好嘞 这就发您\n[SEND_FILE:uploads/产品报价单.txt]"));
+    }
+
+    // v5.9.28 (老板 9/24 P0): 微信系统提示不许当客户消息回复。
+    //   两侧都要钉死: 真系统条必须拦; 真客户消息(尤其带 [配图] 的)一条都不许误拦。
+    #[test]
+    fn system_notice_is_blocked_real_messages_are_not() {
+        // ——— 必须拦: 真机复现的两条 + 同类系统条 ———
+        // #1807 [老婆] 实测: 回了"咋取消了？…" → 对方回"你傻吧"
+        assert!(is_wechat_system_notice("对方已取消"));
+        // #676 [李攀] 实测: 回了"收到 这绿色V图标就是微客AI助手"
+        assert!(is_wechat_system_notice("通话时长10:48"));
+        assert!(is_wechat_system_notice("通话时长 1:23"));
+        assert!(is_wechat_system_notice("对方已挂断"));
+        assert!(is_wechat_system_notice("对方忙"));
+        assert!(is_wechat_system_notice("拒接"));
+        assert!(is_wechat_system_notice("\"李攀\"撤回了一条消息"));
+        assert!(is_wechat_system_notice("\"小王\"拍了拍我的头像"));
+        assert!(is_wechat_system_notice("我开启了朋友验证"));
+        assert!(is_wechat_system_notice("请收款"));
+        // OCR 读到语音转文字按钮文字 (真机教材里出现过 "转文字”4"")
+        assert!(is_wechat_system_notice("转文字”4\""));
+        assert!(is_wechat_system_notice(" 对方已取消 "));  // 前后空白也要拦
+
+        // ——— 绝不能拦: 真实客户消息 ———
+        // 57 条真机 `[配图]` 类必须放行 (这是本函数与 textbook_junk_hit 分家的原因)
+        assert!(!is_wechat_system_notice("下来接我\n[配图]"));
+        assert!(!is_wechat_system_notice("带钥匙，要给电瓶车充电\n[配图]"));
+        assert!(!is_wechat_system_notice("[图片消息]"));
+        assert!(!is_wechat_system_notice("[图片消息] 最新一条是对方发来的5秒语音消息"));
+        assert!(!is_wechat_system_notice("[文件] 产品报价单.txt"));
+        assert!(!is_wechat_system_notice("这个，巧克力的\n[配图]"));
+        // 客户话里带"撤回"字样 ≠ 系统条 (裸包含会误伤, 所以要求"撤回了一条消息")
+        assert!(!is_wechat_system_notice("你刚撤回了啥"));
+        assert!(!is_wechat_system_notice("我撤回了一个报价，重发你"));
+        // 客户正常问时间/问通话, 别误判
+        assert!(!is_wechat_system_notice("几点了还吃饭"));
+        assert!(!is_wechat_system_notice("刚才那个电话没接到吗"));
+        assert!(!is_wechat_system_notice("晚上吃什么？"));
+        assert!(!is_wechat_system_notice("在吗"));
+        // 空串交给上游 0.1 空文本守卫, 这里不重复判
+        assert!(!is_wechat_system_notice(""));
+        assert!(!is_wechat_system_notice("   "));
+        // 超长文本直接放行 (系统条都很短; 长文本是客户在说话, 宁可放行不可误拦)
+        assert!(!is_wechat_system_notice(
+            "对方已取消你说这事儿闹的我们本来都约好了明天上午九点见面结果他临时有事就取消了我这边还得重新安排时间"
+        ));
     }
 
     fn temp_history() -> HistoryStore {
