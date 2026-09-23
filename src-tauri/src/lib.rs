@@ -2683,11 +2683,46 @@ fn maybe_run_vbcable_elevated_mode() {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// v5.9.27: 进程级单实例裸互斥体 (见 run() 内注释)。持锁失败 = 已有实例在跑/正在起 →
+/// 尽力唤醒老窗口 (FindWindow 按标题, 新启动进程有前台权, SetForegroundWindow 可用),
+/// 然后退出。此时 runtime_log 尚未 init, 不写文件日志 (eprintln 因 windows_subsystem 不可见)。
+fn early_single_instance_or_exit() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    unsafe {
+        // 故意泄漏句柄: 持有到进程退出, 生命周期 = 单实例锁生命周期
+        let _mutex = CreateMutexW(None, true, windows::core::w!("Local\\WeikeAI.SingleInstance.v1"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let hwnd = FindWindowW(PCWSTR::null(), windows::core::w!("微客AI助手"));
+            if let Ok(hwnd) = hwnd {
+                if !hwnd.0.is_null() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+            std::process::exit(0);
+        }
+    }
+}
+
 pub fn run() {
     // v5.9.7: 提权子进程模式 (见上) —— 最早拦截, 写完成即退出
     maybe_run_ime_elevated_mode();
     // v5.9.11: VB-CABLE 提权子进程模式 —— 同款最早拦截
     maybe_run_vbcable_elevated_mode();
+    // v5.9.27 (老板 9/23 "电脑上开了好几个微客软件"): 进程级单实例裸互斥体。
+    //   旧锁 tauri-plugin-single-instance 的互斥在 Tauri 框架 init 深处才拿 (实测 9/23 装机:
+    //   两个实例启动只差 1s, 双双还没爬到插件初始化 → 各自建锁双双通过 = 双开)。
+    //   内核 mutex 在 run() 第一毫秒占坑 = 串行化点, 窗口期物理为零; 持有到进程退出 (故意不关)。
+    //   检测到已有实例: 尽力把老窗口拎到前台, 然后立刻退出 (第二实例不做任何数据读写)。
+    //   soak 挂机测试模式豁免 (它本来就要求先退常驻实例, 早期退出会骗过测试判活)。
+    if !crate::soak::enabled() {
+        early_single_instance_or_exit();
+    }
     // v5.7.9 (老板 9/12 "聊天会导致zcode卡死"): bot 是后台自动化, OCR/模板扫描的 CPU 尖峰
     //   不该跟老板前台应用 (ZCode/微信) 抢核 — 整进程降到低于正常优先级, 前台永远先调度。
     //   WER AppHang_ZCode ×5 与 bot 聊天爆发时段吻合 (9/12 02:10/02:17), 此为无副作用缓解。
