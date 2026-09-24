@@ -1,0 +1,127 @@
+#!/bin/bash
+# weikeai-alert.sh — 微客AI 云端 P0 告警巡检 (老板 9/24 拍板: 告警只发老板, 用户零感知)
+# 5 分钟一轮 (cron)。状态翻转或超冷却才发, 同一异常静默期内不重发。
+# 五道闸 (2026-09-24 现场逐条验证):
+#   G1 云脑 key 池    全 cooldown = 全体客户 AI 静默失效        (吸收旧 key_alert.sh)
+#   G2 三服务 systemd wechatbot-ai/auth/payment + 各自 /health
+#   G3 发布链         version.json 解析失败 / 指向的安装包非 200 (客户卡更新)
+#   G4 磁盘水位       根分区 >=90% (8/27 满盘事故复用)
+#   G5 备份新鲜度     weikeai_license 最新一份 > 26h (9/19 假备份事故: 374B 空壳)
+# 通道 (conf /opt/scripts/weikeai-alert.conf): 优先级 企微webhook > 钉钉webhook > 短信 > 只落日志
+#   全部留空时 = 只写 /var/log/weikeai-alert.log, 不外发 (安全默认)
+set -u
+CONF=/opt/scripts/weikeai-alert.conf
+LOG=/var/log/weikeai-alert.log
+STATE=/var/lib/weikeai-alert/state
+ALERT_ENV=/opt/wechatbot-ai/.alert_env
+[ -f "$CONF" ] && . "$CONF"
+mkdir -p "$STATE"
+
+TS=$(date '+%F %T')
+NOW=$(date +%s)
+COOLDOWN=${ALERT_COOLDOWN:-3600}
+DISK_TH=${ALERT_DISK_THRESHOLD:-90}
+BACKUP_MAX_AGE=${ALERT_BACKUP_MAX_AGE_SECS:-93600}
+AI_PORT=6000
+AUTH_PORT=4460
+PAY_PORT=4470
+VERSION_URL=${ALERT_VERSION_URL:-https://dingdang.asia/microai/version.json}
+BACKUP_DIR=/var/backups/weikeai_license
+
+# ---- 探针 ----
+PROBES=()
+PROBES+=("SVC_ai|$(systemctl is-active wechatbot-ai 2>/dev/null)")
+PROBES+=("SVC_auth|$(systemctl is-active wechatbot-auth 2>/dev/null)")
+PROBES+=("SVC_payment|$(systemctl is-active wechatbot-payment 2>/dev/null)")
+H_ALL=active
+for s in wechatbot-ai wechatbot-auth wechatbot-payment; do
+  [ "$(systemctl is-active "$s" 2>/dev/null)" = active ] || H_ALL=dead
+done
+[ "$H_ALL" = active ] || H_ALL=skip
+H_AUTH=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${AUTH_PORT}/health" 2>/dev/null)
+H_PAY=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PAY_PORT}/health" 2>/dev/null)
+H_AI=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${AI_PORT}/health" 2>/dev/null)
+PROBES+=("HEALTH_auth|${H_AUTH}H${H_ALL}")
+PROBES+=("HEALTH_pay|${H_PAY}H${H_ALL}")
+PROBES+=("HEALTH_ai|${H_AI}H${H_ALL}")
+
+TOKEN=$(grep '^INTERNAL_TOKEN=' /opt/wechatbot-ai/.env 2>/dev/null | head -1 | cut -d= -f2-)
+KP="unread"
+if [ -n "$TOKEN" ]; then
+  KP=$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:${AI_PORT}/internal/health" --max-time 5 \
+    | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{const j=JSON.parse(d);const p=j.key_pool||{};process.stdout.write((p.active!=null?p.active:'?')+'/'+(p.total!=null?p.total:'?'))}catch(e){process.stdout.write('unread')}})" 2>/dev/null)
+fi
+case "$KP" in
+  0/*)  PROBES+=("KEY_POOL|all-cooldown-$KP");;
+  ?*)   [ "${KP%%/*}" != "?" ] && PROBES+=("KEY_POOL|ok-$KP") || PROBES+=("KEY_POOL|probe-fail");;
+  *)    PROBES+=("KEY_POOL|probe-fail");;
+esac
+
+VJ=$(curl -s --max-time 10 "$VERSION_URL" 2>/dev/null)
+ZURL=$(echo "$VJ" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{process.stdout.write(JSON.parse(d).url||'')}catch(e){}})" 2>/dev/null)
+if [ -z "$VJ" ] || [ -z "$ZURL" ]; then
+  PROBES+=("RELEASE|version-json-parse-fail")
+elif [ "$(curl -s -o /dev/null -w '%{http_code}' -I --max-time 10 "$ZURL" 2>/dev/null)" != 200 ]; then
+  PROBES+=("RELEASE|zip-not-200")
+else
+  PROBES+=("RELEASE|ok")
+fi
+
+DISK=$(df -P / | awk 'NR==2{gsub("%","",$5); print $5}')
+PROBES+=("DISK|$([ "${DISK:-100}" -lt "$DISK_TH" ] && echo "ok-${DISK}pct" || echo "high-${DISK}pct")")
+
+# 取"最新"一份备份的 mtime (find 目录序会返回最旧, 必须按 mtime 排)
+NEWEST=$(find "$BACKUP_DIR" -name 'weikeai_license_*.sql.gz' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | awk '{print int($1)}')
+if [ -z "$NEWEST" ]; then
+  PROBES+=("BACKUP|none-found")
+else
+  AGE=$(( NOW - NEWEST ))
+  PROBES+=("BACKUP|$([ "$AGE" -lt "$BACKUP_MAX_AGE" ] && echo fresh || echo "stale-$(( AGE/3600 ))h")")
+fi
+
+# ---- 状态比对 ----
+send_alert() { # $1=gate $2=detail $3=tag
+  local msg="【微客AI云告警】$1 异常: $2"
+  echo "$TS ALERT $1 $2 (state=$3)" >> "$LOG"
+  if [ -n "${WECOM_WEBHOOK:-}" ]; then
+    curl -s -m 8 -X POST "$WECOM_WEBHOOK" -H 'Content-Type: application/json' \
+      -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"$msg\"}}" >/dev/null 2>&1 && return 0
+  fi
+  if [ -n "${DINGTALK_WEBHOOK:-}" ]; then
+    curl -s -m 8 -X POST "$DINGTALK_WEBHOOK" -H 'Content-Type: application/json' \
+      -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"$msg\"}}" >/dev/null 2>&1 && return 0
+  fi
+  if [ -n "${ALERT_SMS_PHONE:-}" ]; then
+    local KEY TPL HEX R SHORT
+    KEY=$(grep '^YUNPIAN_API_KEY=' /opt/wechatbot-auth/.env 2>/dev/null | head -1 | cut -d= -f2-)
+    TPL=${ALERT_SMS_TEMPLATE_ID:-4710720}
+    [ -f "$ALERT_ENV" ] && . "$ALERT_ENV" 2>/dev/null
+    SHORT="${msg:0:20}"
+    HEX=$(printf '%s' "$SHORT" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g')
+    R=$(curl -s -m 8 -X POST 'https://api.yunpian.com/v2/sms/send.json' \
+        -d "api_key=$KEY" -d "mobile=$ALERT_SMS_PHONE" -d "tpl_id=$TPL" \
+        -d "tpl_value=%23msg%23%3D${HEX}" 2>/dev/null)
+    echo "$TS SMS-RESULT ${R:0:160}" >> "$LOG"
+    return 0
+  fi
+  echo "$TS NO-CHANNEL 告警未投递 (只落日志)" >> "$LOG"
+}
+
+for P in "${PROBES[@]}"; do
+  ID="${P%%|*}"; VAL="${P#*|}"
+  if echo "$VAL" | grep -qE '^(ok|fresh|active|200Hactive)'; then OKVAL=GOOD; else OKVAL=BAD; fi
+  PF="$STATE/$ID"
+  PREV=""; PREV_T=0
+  [ -f "$PF" ] && read -r PREV PREV_T < "$PF" 2>/dev/null
+  if [ "$OKVAL" = BAD ]; then
+    if [ "$PREV" != "$VAL" ] || [ $(( NOW - ${PREV_T:-0} )) -ge "$COOLDOWN" ]; then
+      send_alert "$ID" "$VAL" "$([ "$PREV" != "$VAL" ] && echo new || echo repeat)"
+      printf '%s %s\n' "$VAL" "$NOW" > "$PF"
+    fi
+  else
+    if [ "$PREV" != "$VAL" ]; then
+      [ -n "$PREV" ] && echo "$TS RECOVER $ID $PREV -> $VAL" >> "$LOG"
+      printf '%s %s\n' "$VAL" "$NOW" > "$PF"
+    fi
+  fi
+done

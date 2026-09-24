@@ -1,0 +1,18 @@
+# 复制到 /opt/scripts/weikeai-alert.conf (chmod 600)。全部留空 = 只落日志不外发。
+# 告警只发老板, 客户零感知 (9/24 拍板)。投递优先级: 企微webhook > 钉钉webhook > 短信。
+
+# 通道A: 企业微信群机器人 URL (注册企微后一行配置即切换, 将来主通道)
+# WECOM_WEBHOOK=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
+
+# 通道B: 钉钉群机器人 (兼容旧监控)
+# DINGTALK_WEBHOOK=https://oapi.dingtalk.com/robot/send?access_token=xxxx
+
+# 通道C: 云片短信直达老板手机 (key 从 /opt/wechatbot-auth/.env 读; 复用运维通知模板)
+# ⚠ 必须先确认这是老板本人的号, 严禁填客户手机 (内部告警不得外泄给用户)
+# ALERT_SMS_PHONE=
+# ALERT_SMS_TEMPLATE_ID=4710720
+
+# 参数
+ALERT_COOLDOWN=3600
+ALERT_DISK_THRESHOLD=90
+ALERT_BACKUP_MAX_AGE_SECS=93600
