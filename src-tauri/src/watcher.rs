@@ -922,6 +922,56 @@ pub const PEER_DRAIN_MAX: usize = 4;
 ///   每轮开头清零、回复记账处写入 —— 只有"确实回了一条且还有剩"才会被置 true。
 pub static PENDING_AFTER_REPLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+// ── v5.9.29 (李攀 9/24 事故): 输入通道活性降级状态机 ──
+// 根因: ctf_profile_registered (注册表) 只证明"曾经授权过", 不证明输入法此刻
+//   装载在微信进程里 — TIP 只在登录时装载, 且 Windows 首次装载提示可能被用户
+//   "不小心关闭"。这种状态下注册表在、管道死, 每条回复都撞 9/12 红线漏发,
+//   客户观感 = "软件不回消息" (李攀机实拍: 关掉弹窗后一句都发不出)。
+// 策略 (老板 9/24 拍板"全部修复", 覆盖 9/12 老口径): 首轮仍守红线漏一条 (防瞬时
+//   误判), 连续 2 轮硬失败 → 降级粘贴保"100%必回", 后续轮直接旁路 (不再让
+//   客户白等 ~10s 死通道重试), 每 5 轮回探管道, 活了自动回 TSF 并清零计数。
+static CHANNEL_HARD_FAILS: AtomicU32 = AtomicU32::new(0);
+pub(crate) const CHANNEL_DEGRADE_AFTER: u32 = 2;
+pub(crate) const CHANNEL_REPROBE_EVERY: u32 = 5;
+
+/// 纯决策 (可单测): 给定连续硬失败数 + 本轮回探结果 → 本轮走哪条通道。
+///   "tsf"=正常试 TSF; "paste"=已降级, 直接粘贴; "recover"=回探活了, 清零回 TSF
+pub(crate) fn channel_bypass_decision(fails: u32, probe_alive: bool) -> &'static str {
+    if fails < CHANNEL_DEGRADE_AFTER {
+        return "tsf";
+    }
+    if fails % CHANNEL_REPROBE_EVERY == 0 && probe_alive {
+        return "recover";
+    }
+    "paste"
+}
+
+/// 带副作用包装: 返回 true = 本轮直接走粘贴旁路。含"每 5 轮回探"的清零写回。
+fn channel_bypass_paste(wechat_pid: u32) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let f = CHANNEL_HARD_FAILS.load(Relaxed);
+    let probe = f >= CHANNEL_DEGRADE_AFTER
+        && f % CHANNEL_REPROBE_EVERY == 0
+        && crate::tsf_client::wechat_pipe_alive(wechat_pid);
+    match channel_bypass_decision(f, probe) {
+        "recover" => {
+            CHANNEL_HARD_FAILS.store(0, Relaxed);
+            crate::runtime_log::warn("[send] 输入通道回探: 管道已活 → 恢复 TSF 拟人通道");
+            false
+        }
+        "paste" => true,
+        _ => false,
+    }
+}
+
+/// TSF/流式注入成功 = 拟人通道实锤可用 → 降级计数归零 (只在从 >0 掉下来时留一行日志)
+fn note_channel_ok() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if CHANNEL_HARD_FAILS.swap(0, Relaxed) > 0 {
+        crate::runtime_log::warn("[send] 输入通道恢复正常 (TSF/流式走通) → 降级计数清零");
+    }
+}
+
 pub fn pending_after_reply() -> bool {
     PENDING_AFTER_REPLY.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -4407,6 +4457,20 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         );
     }
 
+    // v5.9.29 (李攀 9/24 事故, 老板拍板): 通道已被判降级 (连续硬失败≥2) → 直接粘贴,
+    //   不再让客户白等 ~10s 的死通道重试链 (解析 1.2s + 3×(200ms+3s 硬超时));
+    //   每 5 轮回探管道, 活了自动回 TSF 并清零 (channel_bypass_paste 内部完成)。
+    if !injected && channel_bypass_paste(wechat_pid) {
+        crate::runtime_log::warn("[send] 输入通道已降级 (连续硬失败) → 本条直接走粘贴通道 (100%必回优先)");
+        crate::input::paste_text_only(content, hwnd)?;
+        injected = true;
+        STATUS.publish(
+            BotStage::InputEngineOff,
+            "",
+            "拟人输入通道异常, 回复已先用「粘贴方式」发出 (不漏回)。请重启一次电脑即可自动恢复; 重启后仍未恢复请点主界面「一键启用」。",
+        );
+    }
+
     // v5.9.4 (老板 9/17 拍板): 流式打字 — 先探针拍 (2~4字), 成功=逐拍"敲"进去,
     //   失败=退回整段一次提交 (此刻输入框零字符, 与旧路径完全等价, 无残留风险)。
     // v5.9.7: 必须挂 `!injected` —— 上面粘贴通道已经把整条放进输入框了, 这里再走 TSF 会把同一句
@@ -4421,6 +4485,7 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
                         content.chars().count()
                     ));
                     injected = true;
+                    note_channel_ok(); // v5.9.29: 拟人通道走通 → 清零降级计数
                 }
                 Err(e) => return Err(e),
             }
@@ -4438,6 +4503,7 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
                     tsf_cost_ms
                 ));
                 injected = true;
+                note_channel_ok(); // v5.9.29: 通道恢复实锤 (哪怕上轮刚降级过) → 清零
             }
             crate::tsf_client::TsfResult::Rejected(code) => {
                 crate::runtime_log::warn(&format!(
@@ -4460,6 +4526,7 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
                             ));
                             injected = true;
                             healed = true;
+                            note_channel_ok(); // v5.9.29: 自愈走通同样清零
                         }
                         other => {
                             crate::runtime_log::warn(&format!(
@@ -4512,16 +4579,40 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         }
         if !injected {
             // v5.9.7: 走到这里说明引擎**已启用**但输入通道此刻真的不可用 (DLL 缺失/注册漂移/管道断)。
-            //   守 9/12 红线不降级, 但必须让用户**看得见、点得动** —— 旧的纯日志文案客户根本不知道怎么办。
             // v5.9.8: Err 文案去掉内部话术 ("红线"等), 人话进事件流 (humanize 会认这个串)。
-            let msg = "输入通道异常, 本条未发出".to_string();
-            crate::runtime_log::err(&format!("[send] 输入通道异常 (引擎已启用, 守红线不降级): 本条未发出"));
-            STATUS.publish(
-                BotStage::InputEngineOff,
-                "",
-                "输入引擎异常, 这一条没能发出。请到「设置 → 拟人输入引擎」点一次「启用」修复 (只需确认一次)",
-            );
-            return Err(msg);
+            // v5.9.29 (李攀 9/24 事故, 老板拍板"全部修复" — 覆盖 9/12"宁可漏发也不降级"老口径):
+            //   首轮仍守红线漏一条 (防瞬时误判); 连续 ≥2 轮 = 真坏了, 100%必回优先,
+            //   本条降级粘贴发出, 后续轮由上方 channel_bypass_paste 直接旁路 (不再白等 ~10s),
+            //   每 5 轮回探管道, 活了自动回 TSF (CHANNEL_HARD_FAILS 归零)。
+            let fails =
+                CHANNEL_HARD_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if fails >= CHANNEL_DEGRADE_AFTER {
+                crate::runtime_log::err(&format!(
+                    "[send] 输入通道异常 (引擎已启用, 连续第 {} 轮) → 降级粘贴发出本条 (100%必回优先)",
+                    fails
+                ));
+                crate::input::paste_text_only(content, hwnd)?;
+                injected = true;
+                STATUS.publish(
+                    BotStage::InputEngineOff,
+                    "",
+                    format!(
+                        "输入通道已连续异常 {} 次, 本条已先用「粘贴方式」发出 (不漏回)。请重启一次电脑即可恢复拟人打字; 重启后仍未恢复请点主界面「一键启用」。",
+                        fails
+                    ),
+                );
+            } else {
+                crate::runtime_log::err(&format!(
+                    "[send] 输入通道异常 (引擎已启用, 第 {} 次, 本轮守红线未发)",
+                    fails
+                ));
+                STATUS.publish(
+                    BotStage::InputEngineOff,
+                    "",
+                    "输入引擎异常, 这一条没能发出。若再次出现将自动改用「粘贴方式」保送达; 建议现在重启一次电脑。",
+                );
+                return Err("输入通道异常, 本条未发出".to_string());
+            }
         }
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -4687,6 +4778,20 @@ pub(crate) fn normalize_for_echo(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v5.9.29 (李攀 9/24 事故): 通道降级状态机边界 —
+    ///   0/1 轮硬失败仍守红线试 TSF; 第 2 轮起降级粘贴; 每 5 轮回探, 探活即恢复。
+    #[test]
+    fn channel_bypass_decision_matrix() {
+        assert_eq!(channel_bypass_decision(0, true), "tsf");
+        assert_eq!(channel_bypass_decision(1, true), "tsf"); // 未达阈值, 探活也不提前恢复
+        assert_eq!(channel_bypass_decision(2, false), "paste");
+        assert_eq!(channel_bypass_decision(4, false), "paste");
+        assert_eq!(channel_bypass_decision(5, false), "paste"); // 回探没活 → 继续降级
+        assert_eq!(channel_bypass_decision(5, true), "recover");
+        assert_eq!(channel_bypass_decision(10, true), "recover");
+        assert_eq!(channel_bypass_decision(7, true), "paste"); // 非回探节拍不提前恢复
+    }
 
     /// v5.9.26 (老板 9/22 令"哈少用"): 半句尾/句尾孤字哈确定性剥离。
     ///   边界钉死: 连串哈哈 (玩笑) 与词内哈 (哈士奇) 一个字都不许动。

@@ -1817,6 +1817,79 @@ fn spawn_startup_update_check() {
     });
 }
 
+/// v5.9.29 (老板 9/24 拍板"全部修复" #4): 静默自动升级 — 治"改进发不出去"的系统性死锁。
+///   旧行为: 启动自检发现新版 → 只挂横幅, 下载安装要**人点** → 不会点的存量客户
+///   永远停在旧版 (李攀机实录: 新版的兜底/提醒他机器上一个都没收到)。
+///   安全口径与手动链完全一致, 不开新攻击面:
+///   ① check_update 已 Ed25519 验签 fail-closed; 下载链 SHA256 校验 + 域名钉死;
+///   ② 方向闸 is_newer (云端回滚/落后 → 清缓存绝不当降级通道);
+///   ③ 只在 **引擎停止 + 无人工轮次进行中** 时动手, 干活时段碰到就 60s 后再看;
+///   ④ 每进程一生尝试一次, 失败静默 (下次开机自检自然重来), 不弹窗不打扰;
+///   ⑤ 90s 起步延迟 (装机/keepalive 的瞬时起停先落定); 成功后 inner 已安排
+///      优雅退出让位 → NSIS /S → --update 拉起新版 (全是 5.9.5 既有链)。
+fn spawn_auto_upgrade() {
+    std::thread::spawn(|| {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static TRIED: AtomicBool = AtomicBool::new(false);
+        std::thread::sleep(std::time::Duration::from_secs(90));
+        // 12h 值守窗 (60s/拍), 之后收工 — 开机链/keepalive 会再拉起来
+        for tick in 0..720u32 {
+            // 每 30min 刷一次云源: 长挂机不能只靠开机那一次自检
+            if tick % 30 == 0 {
+                if let Ok(i) = updater::check_update(updater::DEFAULT_VERSION_URL) {
+                    if updater::is_newer(&i.version, env!("CARGO_PKG_VERSION")) {
+                        let _ = updater::write_cached_update(&i);
+                    } else {
+                        let _ = updater::clear_cached_update();
+                    }
+                }
+            }
+            let info = match updater::read_cached_update() {
+                Some(i) => i,
+                None => {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    continue;
+                }
+            };
+            if !updater::is_newer(&info.version, env!("CARGO_PKG_VERSION")) {
+                let _ = updater::clear_cached_update();
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                continue;
+            }
+            if crate::core_trigger::is_running() || crate::main_loop::manual_round_active() {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                continue; // 正在干活 (或刚要开工) → 不打断
+            }
+            if TRIED.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let app = match APP_HANDLE.lock().unwrap().clone() {
+                Some(a) => a,
+                None => {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    continue;
+                }
+            };
+            crate::runtime_log::warn(&format!(
+                "[updater] 静默自动升级开始: v{} → v{} (引擎空闲窗口)",
+                env!("CARGO_PKG_VERSION"),
+                info.version
+            ));
+            let vi = match serde_json::to_value(&info) {
+                Ok(v) => v,
+                Err(e) => {
+                    crate::runtime_log::warn(&format!("[updater] 自动升级序列化失败 (静默): {}", e));
+                    return;
+                }
+            };
+            if let Err(e) = updater_download_and_install_inner(app, vi) {
+                crate::runtime_log::warn(&format!("[updater] 自动升级失败 (静默, 下次开机再试): {}", e));
+            }
+            return; // 成功 = inner 已排退出重启; 失败 = 同样静默收工
+        }
+    });
+}
+
 // v5.7.0: 检测命令行 --update 标志 — NSIS 装完后拉起新进程时传入
 //   当前进程退出, NSIS 覆盖 exe, 新进程启动检测到 pending_update.json 写 log + 不再提示
 fn handle_self_update_cli_flag() {
@@ -3097,6 +3170,8 @@ pub fn run() {
 
             // v5.2: 存 AppHandle 给 status 转发线程
             *APP_HANDLE.lock().unwrap() = Some(app.handle().clone());
+            // v5.9.29 (老板 9/24 拍板): 静默自升级链 (引擎空闲才动手, 一进程一生一次)
+            spawn_auto_upgrade();
             let main_window = app.get_webview_window("main").unwrap();
             let _ = main_window.set_title("微客AI助手");
 

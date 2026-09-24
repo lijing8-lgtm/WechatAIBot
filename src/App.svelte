@@ -914,10 +914,16 @@
     try { imeStatus = await invoke("ime_status"); } catch { imeStatus = null; }
     // v5.9.7 (老板 9/17 客户实报): 引擎没启用 → 主页提示一次 (7 天内点过"暂不"就不再打扰,
     //   但要保证每个新客户装完都能看见 —— 否则回复全走粘贴方式, 客户并不知道可以更好)
+    // v5.9.29 (李攀 9/24 事故): 新增第二形态 — 注册表说授权过、但本会话微信进程里
+    //   没有输入法管道 (Windows 没装载: 首启提示被用户关掉/没重启)。这种状态真会
+    //   持续撞红线漏回复, 不适用 7 天暂不打扰, 横幅常显催"重启电脑一次"。
     try {
       if (imeStatus && imeStatus.profile_ok === false) {
         const until = Number(localStorage.getItem("imeBannerSnoozeUntil") || 0);
-        if (Date.now() > until) imeBannerOn = true;
+        if (Date.now() > until) { imeBannerKind = "enable"; imeBannerOn = true; }
+      } else if (imeStatus && imeStatus.profile_ok === true && imeStatus.pipe_alive === false) {
+        imeBannerKind = "restart";
+        imeBannerOn = true;
       } else if (imeStatus && imeStatus.profile_ok === true) {
         imeBannerOn = false;
       }
@@ -957,14 +963,20 @@
   // v5.9.7 (老板 9/17 客户实报): 引擎未启用 → 主页常驻横幅 + 一键启用 (不用去翻设置页找按钮)
   let imeBannerOn = $state(false);
   let imeBannerMsg = $state("");
+  // v5.9.29: 横幅两形态 — "enable"=从没授权(补那唯一一次 UAC), "restart"=授权过但本会话没装载(重启电脑)
+  let imeBannerKind = $state("enable");
   async function quickEnableIme() {
     imeBusy = true;
     imeBannerMsg = "";
     try {
       const r = await invoke("ime_enable");
-      imeBannerMsg = r === "enabled" ? "已启用 ✓" : "此前已启用 ✓";
+      imeBannerMsg = r === "enabled" ? "已启用 ✓ 之后请勿在 Windows 设置里删除/停用「微客输入法」" : "此前已启用 ✓";
       await loadImeStatus();
-      imeBannerOn = false;
+      // v5.9.29: 档案写好后 Windows 要到**下次登录**才装载 — 管道还没起来时
+      //   loadImeStatus 已把横幅切到"重启电脑"形态, 这里不能再无脑收掉
+      if (!(imeStatus?.profile_ok && imeStatus?.pipe_alive === false)) {
+        imeBannerOn = false;
+      }
     } catch (e) {
       // 取消 UAC / 提权被拒 = 用户选择, 说人话, 不吓人
       imeBannerMsg = "未完成授权。软件会继续用「粘贴方式」正常回复；想启用随时点「一键启用」。";
@@ -975,7 +987,7 @@
     imeBusy = true; imeNote = "";
     try {
       const r = await invoke("ime_enable");
-      imeNote = r === "enabled" ? "已启用拟人输入 ✓" : "此前已启用 ✓";
+      imeNote = r === "enabled" ? "已启用拟人输入 ✓ 之后请勿在 Windows 设置里删除/停用「微客输入法」" : "此前已启用 ✓";
       await loadImeStatus();
       if (imeStatus?.profile_ok) setTimeout(() => { imeDlg = false; imeNote = ""; }, 1500);
     } catch (e) {
@@ -2227,7 +2239,43 @@
   // 旧 calibrate() 函数已删除 (用户手动调用版本)
 
   // v5.4.4 (老板 8/29 13:01+ 铁令): 函数名去 audio 字样 (exe 内嵌 JS 字符串会暴露)
+  // ── v5.9.29 (老板 9/24 拍板"全部修复" #3): 点「开始运行」时补授权 ──
+  //   静默安装 (setup /S) 会把安装器完成页那次"唯一的 UAC 机会"整体跳过 (设计如此:
+  //   后台不弹管理员窗), 兜底按钮又容易被无视 —— 李攀机就是这么停在"从没真授权"状态,
+  //   旧判据下每条回复撞红线漏发。修法: 用户点「开始运行」= 明确声明要让 AI 干活,
+  //   此刻档案缺失就先一张说明窗、再发那**唯一一次** UAC。取消/限流都不挡路:
+  //   照常启动, 发送链自动走粘贴兜底, 横幅继续提示。
+  let imeGateDlg = $state(false);
+  let imeGateBusy = $state(false);
+  let imeGateMsg = $state("");
   async function startBot() {
+    try { imeStatus = await invoke("ime_status"); } catch (_) { imeStatus = null; }
+    if (imeStatus && imeStatus.profile_ok === false) {
+      imeGateMsg = "";
+      imeGateDlg = true;
+      return;
+    }
+    await doStartBot();
+  }
+  async function gateAuthorizeStart() {
+    imeGateBusy = true;
+    try {
+      const r = await invoke("ime_enable");
+      imeGateMsg = r === "enabled" ? "已启用 ✓ (重启电脑一次后, 打字恢复逐字拟人通道)" : "此前已启用 ✓";
+    } catch (_) {
+      imeGateMsg = "未完成授权 — 先照常启动, 回复会用「粘贴方式」发出, 随时可再启用。";
+    }
+    imeGateBusy = false;
+    try { imeStatus = await invoke("ime_status"); } catch (_) {}
+    imeGateDlg = false;
+    await loadImeStatus();
+    await doStartBot();
+  }
+  function gatePasteStart() {
+    imeGateDlg = false;
+    doStartBot();
+  }
+  async function doStartBot() {
     try {
       // v5.9.7 (老板 9/17 "开始运行按钮好像没有作用"): 点的时候**现查一次**微信进程 ——
       //   用户常见顺序是"先开软件, 后开微信", 缓存的 pids 还是空的, 点开始运行会直接失败;
@@ -3450,9 +3498,14 @@
       {#if imeBannerOn}
         <div class="todo-list">
           <div class="todo-banner">
-            <span>⚙ <b>建议启用「拟人输入」引擎：</b>打字会像真人一样一个字一个字敲进微信，降低被判定为机器人操作的风险。{imeBannerMsg}</span>
-            <button class="btn btn-sm btn-primary" disabled={imeBusy} onclick={quickEnableIme}>{imeBusy ? "启用中…" : "一键启用"}</button>
-            <button class="btn btn-sm" onclick={snoozeImeBanner}>暂不</button>
+            {#if imeBannerKind === "restart"}
+              <span>⚠ <b>输入法未装载：</b>这台电脑已授权过，但 Windows 当前没有把「微客输入法」装载进微信（常见于装完/授权后没重启）。<b>重启一次电脑</b>即自动恢复逐字打字；没重启期间回复照常发出（走「粘贴方式」，不漏回）。{imeBannerMsg}</span>
+              <button class="btn btn-sm btn-primary" onclick={loadImeStatus}>重新检查</button>
+            {:else}
+              <span>⚙ <b>建议启用「拟人输入」引擎：</b>打字会像真人一样一个字一个字敲进微信，降低被判定为机器人操作的风险。{imeBannerMsg}</span>
+              <button class="btn btn-sm btn-primary" disabled={imeBusy} onclick={quickEnableIme}>{imeBusy ? "启用中…" : "一键启用"}</button>
+              <button class="btn btn-sm" onclick={snoozeImeBanner}>暂不</button>
+            {/if}
           </div>
         </div>
       {/if}
@@ -4963,6 +5016,28 @@
     </div>
   {/if}
 
+  <!-- v5.9.29 (老板 9/24 拍板 #3): 开始运行前的一次性补授权窗 (静默安装跳过的机会在这里补上) -->
+  {#if imeGateDlg}
+    <div class="close-overlay" onclick={() => { if (!imeGateBusy) gatePasteStart(); }}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()}>
+        <div class="close-title">开始运行前，最后一步：启用拟人输入（一次搞定，以后不再弹）</div>
+        <div class="close-text" style="text-align:left;">
+          检测到这台电脑<b>还没有完成系统授权</b> — 之前的安装是静默方式完成的，按 Windows 安全规定需要管理员确认的那一次被跳过了。<br /><br />
+          点「授权并启动」后系统会弹一个确认框，请选<b>「允许」</b>：我们只向系统登记几项固定的输入法配置，
+          <b>不执行任何额外程序、不读取您的任何资料、不联网</b>。确认一次，永久生效。<br /><br />
+           暂不授权也能用：回复改用「粘贴方式」发出，<b>不漏回</b>，但微信对粘贴类自动化更敏感。<br /><br />
+          {#if imeGateMsg}<span class="hint">{imeGateMsg}</span>{/if}
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-secondary close-btn" disabled={imeGateBusy} onclick={gatePasteStart}>先用粘贴方式启动</button>
+          <button class="btn btn-primary close-btn" disabled={imeGateBusy} onclick={gateAuthorizeStart}>
+            {imeGateBusy ? "等待系统确认…" : "授权并启动（推荐）"}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
   <!-- v5.9.0 (老板 9/16 拍板): 「录制我的声音」弹窗 — 三路入口 -->
   {#if voiceDlg}
     <div class="close-overlay" onclick={closeVoiceDlg}>
@@ -5351,7 +5426,7 @@
             <li><strong>它是干什么的?</strong> 自动回复时,软件需要把回复文字"打"进微信聊天框。"微客 AI 输入"就是软件专用的<strong>自动打字通道</strong>,让文字输入效果更接近真人打字,又快又稳。</li>
             <li><strong>它安全吗?</strong> 它<strong>只在这台电脑内部工作</strong>:只接收微客AI助手的指令,把指定文字送进聊天框。<strong>不连接网络、不记录键盘按键、不收集任何信息</strong>。</li>
             <li><strong>平时会打扰我吗?</strong> 不会。它平时完全静默,只在软件发送自动回复的一瞬间短暂工作,不会弹窗、不会抢您的键盘。您平时打字<strong>继续用自己习惯的输入法</strong>就行。</li>
-            <li><strong>能删除它吗?</strong> 能。在 Windows 设置 → 时间和语言 → 语言和区域里可以随时删除。删除后自动回复会自动改用"复制粘贴"方式输入,功能<strong>依然正常</strong>。不过建议保留,打字方式更接近真人。</li>
+            <li><strong>能删除它吗?</strong> 强烈建议<strong>不要删除、不要停用</strong>。删掉或被其他软件停用后, 自动回复会退回"复制粘贴"方式打字 — 微信对粘贴类自动化更敏感, 存在被判定为机器操作、进而限制功能的风险。万一删了也不慌: 回到软件主界面点「一键启用」, 再重启一次电脑, 就完整恢复。</li>
           </ul>
 
           <hr class="help-hr" />

@@ -109,6 +109,46 @@ fn foreground_hint() -> Option<(u32, u32)> {
     }
 }
 
+/// v5.9.29 (老板 9/24 李攀事故): "注册表说授权过" ≠ "通道真的能用"。
+///   HKLM 输入法档案在、但本登录会话里 Windows 没把 DLL 装载进微信 (用户关掉了
+///   Windows 的输入法装载提示 / 授权后未重启) → 每条回复撞红线漏发。
+///   本探针 = 存活判据: 只枚举管道命名空间 + WaitNamedPipeW 限时 100ms,
+///   **绝不 CreateFileW** (9/5 实锤"存在但未 listen"会无限阻塞), 快且不可能卡死。
+pub fn wechat_pipe_alive(wechat_pid: u32) -> bool {
+    if wechat_pid == 0 {
+        return false;
+    }
+    let prefix = format!("{PIPE_PREFIX}-{wechat_pid}-");
+    let mut found: Option<String> = None;
+    if let Ok(entries) = std::fs::read_dir(r"\\.\pipe\") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with(&prefix) {
+                found = Some(name.to_string());
+                break;
+            }
+        }
+    }
+    let Some(name) = found else { return false };
+    // 实例存在 → 再问一句"有服务端在 listen 吗" (限时, 不满足立即 false)
+    let full = format!(r"\\.\pipe\{name}");
+    let wide: Vec<u16> = OsStr::new(&full).encode_wide().chain(std::iter::once(0)).collect();
+    unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), 100).as_bool() }
+}
+
+/// v5.9.29: 微信主窗口的进程 PID (engine_status 探针用; 微信没开 → None)
+pub fn wechat_main_pid() -> Option<u32> {
+    let hwnd = crate::watcher::find_wechat_main_window()?;
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        None
+    } else {
+        Some(pid)
+    }
+}
+
 /// 纯逻辑 (可测): 从管道命名空间枚举结果里挑目标进程的实例
 #[allow(dead_code)]
 fn pick_pipe_for_pid(names: &[String], pid: u32) -> Option<String> {

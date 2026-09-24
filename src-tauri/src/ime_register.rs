@@ -614,12 +614,28 @@ pub fn selfheal_after_transport_error(err: &str) -> bool {
 
 /// 设置页状态行用: 拟人输入引擎是否可用。
 /// profile_ok=false ⇒ 发送走剪贴板兜底 (能用, 但拟人度低); 用户点「启用」才请求一次管理员。
+///
+/// v5.9.29 (李攀 9/24 事故: 注册表说"已授权", 本会话却没装载输入法, 每条撞红线漏发):
+///   加 `pipe_alive` 维度 —— 注册表授权过 (profile_ok=true) 时探测微信进程管道:
+///   true=通道真可用; false=授权过但没装载 (需重启电脑一次); null=微信没开, 未知不误报。
+///   ⚠ 探测只花 read_dir 枚举 + ≤100ms WaitNamedPipeW, 同步命令里可承受 (9/20 冻死教训:
+///   主线程不许挂秒级 IO —— 这里最坏 0.1s, 不越线)。
 pub fn engine_status() -> serde_json::Value {
     let want = bundled_dll_path().map(|d| d.to_string_lossy().to_lowercase());
     let have = registered_dll_path().map(|h| h.to_lowercase());
+    let profile_ok = ctf_profile_registered();
+    let pipe_alive: Option<bool> = if profile_ok {
+        match crate::tsf_client::wechat_main_pid() {
+            Some(pid) => Some(crate::tsf_client::wechat_pipe_alive(pid)),
+            None => None, // 微信未开 = 无从探测, 不许据此吓用户
+        }
+    } else {
+        None // 没授权过: 走既有「启用」横幅, 与探针无关
+    };
     serde_json::json!({
-        "profile_ok": ctf_profile_registered(),
+        "profile_ok": profile_ok,
         "com_ok": matches!((&want, &have), (Some(w), Some(h)) if w == h),
+        "pipe_alive": pipe_alive,
     })
 }
 

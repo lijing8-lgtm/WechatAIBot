@@ -1,7 +1,7 @@
 {
-    "version": "5.9.27",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.27-setup.zip",
-    "sha256": "e763a97935ebc1ca33970c21dc655270c7d52cac8f72a296c76e4bf00f1cbfb8",
-    "sig": "4y/sdjmlCu3/l6vfI/F1eHA3jwx/kESm4mC3y115OPVbL4Me2LrQiEEmmwHEu0kR94dtt666dCTqSxPYYSonDA==",
-    "changelog": "回复更像真人：语气更自然，对方没接话会自然换话题，不再反复追问同一个点；表情使用更克制；重复打开程序时自动只保留一个；修复已知问题，运行更稳定。"
+    "version": "5.9.28",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.28-setup.zip",
+    "sha256": "3bad1fef88adf3f5c03bc8ed1e7e5662ff57fbd0a57ab02d649f829181a96bd8",
+    "sig": "hbBqlLdiYIfH1KoE2H4/hqdYTcgEFRB2F2UYWZ0fV6hKJd2Xl2+2peukKeomJOuxH0oJJNNhL5zKVKB2wmWUCQ==",
+    "changelog": "v5.9.28 更新：1. 通话记录、撤回提示等系统弹窗不再被当成客户提问去回复；2. 回复只参考这位客户自己的聊天内容，不再串用其他客户的历史；3. 隔了半天的旧话题会自动放下，不再半夜追问吃饭这类事；4. 修复把自己上一句当成客户说的话来回复的问题，对话更自然。"
 }
