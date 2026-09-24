@@ -1,7 +1,7 @@
 {
-    "version": "5.9.29",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.29-setup.zip",
-    "sha256": "2e38e30d504820adc424bc7a3d549984e8aab821ad2cc47d887527def107f133",
-    "sig": "14+pdSeGG5KbaSPO8r41Q/qeWvqAQm4QxL0YVSPgqXYMKrK2rTmxJAgrhAlkPf7w3klgo41eQZhjG1SsZtQrCg==",
-    "changelog": "v5.9.29 更新：1. 打字通道偶发故障时，回复会自动改用备用方式发出，不漏回；2. 软件升级不再需要手动点更新，电脑空闲时自动更新到最新版；3. 启动时会引导一次完成拟人输入设置，从此不再反复提醒；4. 打字组件未装载时会提示重启一次电脑，重启后自动恢复、回复不受影响。"
+    "version": "5.9.30",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.30-setup.zip",
+    "sha256": "856fdec9676b91ff0c1b2810d31779a7826b8cd56426edd3d8a7a3297a3f059a",
+    "sig": "k93j+VwUGnIEyupbg0YK3OnJhSauEL/sq2+MIlKs111IxDVedf9SIQxlIkuQZWjGvqYXNjIzT1tNmy4LiYNZAw==",
+    "changelog": "v5.9.30 更新：1. 联系人卡片上新增「自动回 / 不回复」一键设置，想让AI接待谁，点一下就生效；2. 新客户的消息没被回复时，首页提示下方直接点按钮就能开通，不用到处找设置；3. 卸载重装软件后，名单、人设、学习资料、聊天记录都会保留，不再丢失；4. 全软件文字说明更通俗简单，一看就懂。"
 }
