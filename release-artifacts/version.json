@@ -1,7 +1,7 @@
 {
-    "version": "5.9.28",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.28-setup.zip",
-    "sha256": "3bad1fef88adf3f5c03bc8ed1e7e5662ff57fbd0a57ab02d649f829181a96bd8",
-    "sig": "hbBqlLdiYIfH1KoE2H4/hqdYTcgEFRB2F2UYWZ0fV6hKJd2Xl2+2peukKeomJOuxH0oJJNNhL5zKVKB2wmWUCQ==",
-    "changelog": "v5.9.28 更新：1. 通话记录、撤回提示等系统弹窗不再被当成客户提问去回复；2. 回复只参考这位客户自己的聊天内容，不再串用其他客户的历史；3. 隔了半天的旧话题会自动放下，不再半夜追问吃饭这类事；4. 修复把自己上一句当成客户说的话来回复的问题，对话更自然。"
+    "version": "5.9.29",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.29-setup.zip",
+    "sha256": "2e38e30d504820adc424bc7a3d549984e8aab821ad2cc47d887527def107f133",
+    "sig": "14+pdSeGG5KbaSPO8r41Q/qeWvqAQm4QxL0YVSPgqXYMKrK2rTmxJAgrhAlkPf7w3klgo41eQZhjG1SsZtQrCg==",
+    "changelog": "v5.9.29 更新：1. 打字通道偶发故障时，回复会自动改用备用方式发出，不漏回；2. 软件升级不再需要手动点更新，电脑空闲时自动更新到最新版；3. 启动时会引导一次完成拟人输入设置，从此不再反复提醒；4. 打字组件未装载时会提示重启一次电脑，重启后自动恢复、回复不受影响。"
 }
