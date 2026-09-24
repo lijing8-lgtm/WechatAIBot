@@ -92,6 +92,19 @@ post_webhook() { # $1=url $2=msg → errcode 才算送达
 send_alert() { # $1=gate $2=detail $3=tag
   local msg="【微客AI云告警】$1 异常: $2"
   echo "$TS ALERT $1 $2 (state=$3)" >> "$LOG"
+  # 通道1(主): 企微自建应用 message/send — 单人企业可用, 无需群/机器人 (9/25 老板"云告警"应用)
+  if [ -n "${WECOM_CORP_ID:-}" ] && [ -n "${WECOM_CORP_SECRET:-}" ] && [ -n "${WECOM_AGENT_ID:-}" ]; then
+    local TOK R
+    TOK=$(curl -s -m 8 "https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${WECOM_CORP_ID}&corpsecret=${WECOM_CORP_SECRET}" 2>/dev/null | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+    if [ -n "$TOK" ]; then
+      R=$(curl -s -m 8 -X POST "https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=$TOK" \
+        -H 'Content-Type: application/json' \
+        -d "{\"touser\":\"${WECOM_TO_USER:-@all}\",\"msgtype\":\"text\",\"agentid\":${WECOM_AGENT_ID},\"text\":{\"content\":\"$msg\"}}" 2>/dev/null)
+      echo "$TS APP-RESULT ${R:0:140}" >> "$LOG"
+      case "$R" in *'"errcode":0'*) return 0;; esac
+    fi
+  fi
+  # 通道2: 企微群机器人 webhook (需纯内部群)
   [ -n "${WECOM_WEBHOOK:-}" ]   && post_webhook "$WECOM_WEBHOOK"   "$msg" && return 0
   [ -n "${DINGTALK_WEBHOOK:-}" ] && post_webhook "$DINGTALK_WEBHOOK" "$msg" && return 0
   if [ -n "${ALERT_SMS_PHONE:-}" ]; then
