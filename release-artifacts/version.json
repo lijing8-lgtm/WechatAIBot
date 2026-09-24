@@ -1,7 +1,7 @@
 {
-    "version": "5.9.30",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.30-setup.zip",
-    "sha256": "856fdec9676b91ff0c1b2810d31779a7826b8cd56426edd3d8a7a3297a3f059a",
-    "sig": "k93j+VwUGnIEyupbg0YK3OnJhSauEL/sq2+MIlKs111IxDVedf9SIQxlIkuQZWjGvqYXNjIzT1tNmy4LiYNZAw==",
-    "changelog": "v5.9.30 更新：1. 联系人卡片上新增「自动回 / 不回复」一键设置，想让AI接待谁，点一下就生效；2. 新客户的消息没被回复时，首页提示下方直接点按钮就能开通，不用到处找设置；3. 卸载重装软件后，名单、人设、学习资料、聊天记录都会保留，不再丢失；4. 全软件文字说明更通俗简单，一看就懂。"
+    "version": "5.9.31",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.31-setup.zip",
+    "sha256": "99f5be7abc97d8ac1c29c26585c358a67bba779b2b5955e639f352ff37e49faf",
+    "sig": "PI4SJAHBlDIIiK3nDF/wH5yK8y8t/Xs0FNn8bZmRX1v/sb3ggpURaKAO1iry3kg59YaBHSLpaIZeaDJkxQbDCQ==",
+    "changelog": "v5.9.31 更新：修复了部分电脑上输入法状态提示不准确、误提示重启电脑的问题；输入法正常时不再打扰；界面提示显示更整齐。"
 }
