@@ -149,6 +149,47 @@ pub fn wechat_main_pid() -> Option<u32> {
     }
 }
 
+/// v5.9.31 (老板 9/24 截图实锤 pipe_alive 误报): "输入法装载进微信了吗"的**正确判据**。
+///   管道 (wechat_pipe_alive) 只在输入法被**激活**后存在 —— 引擎空闲、本会话还没回复过
+///   任何一条时同样没管道, 拿它当"没装载"会把健康机器误催重启。
+///   真判据 = 微信进程模块表里有没有 WechatAIBotIme64.dll:
+///   - Some(true)  = Windows 本会话已装载 (李攀案的反面, 健康态, 哪怕管道未开);
+///   - Some(false) = 授权过但本会话没装载 (首载提示被关/授权后没重启) → 才该催重启;
+///   - None        = 微信没开 / 快照权限不足 → 无从探测, 绝不据此吓用户。
+///   纯只读快照枚举, 零副作用, 毫秒级 (9/20 冻死教训: 不许挂秒级 IO)。
+pub fn ime_loaded_in_wechat() -> Option<bool> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Module32First, Module32Next, MODULEENTRY32, TH32CS_SNAPMODULE,
+        TH32CS_SNAPMODULE32,
+    };
+    let pid = wechat_main_pid()?;
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid).ok()?;
+        let mut me = MODULEENTRY32 {
+            dwSize: std::mem::size_of::<MODULEENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        if Module32First(snap, &mut me).is_ok() {
+            loop {
+                let len = me.szModule.iter().position(|&c| c == 0).unwrap_or(me.szModule.len());
+                // windows 0.58 的 szModule 是 [i8; 260] (每元素一个 UTF-16 码元), 逐元素转 u16
+                let units: Vec<u16> = me.szModule[..len].iter().map(|&c| c as u16).collect();
+                let name = String::from_utf16_lossy(&units).to_lowercase();
+                if name == "wechat-aibot-ime64.dll" {
+                    found = true;
+                    break;
+                }
+                if Module32Next(snap, &mut me).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snap);
+        Some(found)
+    }
+}
+
 /// 纯逻辑 (可测): 从管道命名空间枚举结果里挑目标进程的实例
 #[allow(dead_code)]
 fn pick_pipe_for_pid(names: &[String], pid: u32) -> Option<String> {

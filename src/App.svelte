@@ -923,7 +923,7 @@
       if (imeStatus && imeStatus.profile_ok === false) {
         const until = Number(localStorage.getItem("imeBannerSnoozeUntil") || 0);
         if (Date.now() > until) { imeBannerKind = "enable"; imeBannerOn = true; }
-      } else if (imeStatus && imeStatus.profile_ok === true && imeStatus.pipe_alive === false) {
+      } else if (imeStatus && imeStatus.profile_ok === true && imeStatus.ime_loaded === false) {
         imeBannerKind = "restart";
         imeBannerOn = true;
       } else if (imeStatus && imeStatus.profile_ok === true) {
@@ -976,7 +976,7 @@
       await loadImeStatus();
       // v5.9.29: 档案写好后 Windows 要到**下次登录**才装载 — 管道还没起来时
       //   loadImeStatus 已把横幅切到"重启电脑"形态, 这里不能再无脑收掉
-      if (!(imeStatus?.profile_ok && imeStatus?.pipe_alive === false)) {
+      if (!(imeStatus?.profile_ok && imeStatus?.ime_loaded === false)) {
         imeBannerOn = false;
       }
     } catch (e) {
@@ -6850,6 +6850,9 @@
     background: var(--warn-dim, rgba(255,170,0,.08)); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
     border-radius: var(--radius-sm); font-size: 13px; color: var(--warn);
   }
+  /* v5.9.31 (老板 9/24 截图: "重新检查"被挤成竖排贴出窗外): 文字列可伸缩, 按钮永不压缩 */
+  .todo-banner > span { flex: 1; min-width: 0; }
+  .todo-banner > button { flex-shrink: 0; white-space: nowrap; }
   .todo-banner.red {
     background: var(--danger-dim); border-color: color-mix(in srgb, var(--danger) 40%, transparent);
     color: var(--danger); font-weight: 600;

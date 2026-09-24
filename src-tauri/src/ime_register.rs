@@ -624,18 +624,24 @@ pub fn engine_status() -> serde_json::Value {
     let want = bundled_dll_path().map(|d| d.to_string_lossy().to_lowercase());
     let have = registered_dll_path().map(|h| h.to_lowercase());
     let profile_ok = ctf_profile_registered();
-    let pipe_alive: Option<bool> = if profile_ok {
-        match crate::tsf_client::wechat_main_pid() {
-            Some(pid) => Some(crate::tsf_client::wechat_pipe_alive(pid)),
-            None => None, // 微信未开 = 无从探测, 不许据此吓用户
-        }
+    // v5.9.31 (老板 9/24 截图): 探针拆两维 ——
+    //   ime_loaded = DLL 在不在微信模块表 (真·装载判据, 横幅"催重启"只认它);
+    //   pipe_alive = 管道是否在听 (只有输入法被激活后才有, 空闲=没管道属正常, 不再当警报用)。
+    let pid_opt = if profile_ok {
+        crate::tsf_client::wechat_main_pid()
     } else {
-        None // 没授权过: 走既有「启用」横幅, 与探针无关
+        None
+    };
+    let pipe_alive: Option<bool> = pid_opt.map(|pid| crate::tsf_client::wechat_pipe_alive(pid));
+    let ime_loaded: Option<bool> = match pid_opt {
+        Some(_) => crate::tsf_client::ime_loaded_in_wechat(),
+        None => None, // 微信没开/没授权/快照失败 = 无从探测, 不许据此吓用户
     };
     serde_json::json!({
         "profile_ok": profile_ok,
         "com_ok": matches!((&want, &have), (Some(w), Some(h)) if w == h),
         "pipe_alive": pipe_alive,
+        "ime_loaded": ime_loaded,
     })
 }
 
