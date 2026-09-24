@@ -435,8 +435,16 @@ SectionEnd
 
 ; ==== 卸载 Section ====
 Section "Uninstall"
-  ; 删 data\ 整树 (含 models det/rec + chars.txt + config + persona + whitelist + kb_seed + templates + context)
-  RMDir /r "$INSTDIR\data"
+  ; v5.9.30 P0 (客户实报"重新安装后白名单丢失"): 不再删 data\ 整树!
+  ;   data\ 里的 whitelist/blacklist/config/persona/kb_*/stats/rules/history.db/context
+  ;   是客户自己攒的经营数据 —— 卸载重装 (很多用户理解的"升级") 原本=清零, 事故级。
+  ;   只清产品资产 (模型/模板/种子) 与日志, 客户数据原地留存, 重装即回血。
+  RMDir /r "$INSTDIR\data\models"
+  RMDir /r "$INSTDIR\data\templates"
+  RMDir /r "$INSTDIR\data\kb_seed"
+  Delete "$INSTDIR\data\runtime.log"
+  Delete "$INSTDIR\data\runtime.prev.log"
+  Delete "$INSTDIR\data\*.bak_upgrade"
   ; 删主目录所有文件 (EXE + DLLs + Uninstall.exe)
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\WechatAIBot.Trigger.Cpp.dll"

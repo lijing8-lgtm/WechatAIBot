@@ -3989,25 +3989,17 @@ fn pipeline_reason_zh(reason: &str) -> String {
         return format!("套餐已到期，已停止自动回复（{}）", rest);
     }
     if r.starts_with("whitelist:") {
-        // v5.30.1 (老板 9/1 00:37+ 拍板): 拿掉英文部分, 只保留中文 + 名单数量
-        // 旧版: "不在自动回复名单 (whitelist: chat='xxx' not in auto-reply list (in 3 chats))" 英文外漏
-        // 新版: "不在自动回复名单 (共 N 个)" 或 "不在自动回复名单 (名单为空, 最严模式)"
-        //   chat 名由 STATUS.publish 的 chat_title 参数单独传 (前端事件流已展示)
+        // v5.30.1 (老板 9/1 00:37+ 拍板): 拿掉英文部分, 只保留中文。
+        //   chat 名由 STATUS.publish 的 chat_title 参数单独传 (事件流分组头部已展示)。
+        // v5.9.30 (老板 9/24 拍板"小白化"): 旧版"不在自动回复名单 (共 N 个)"是机制语 —
+        //   客户看不懂"名单", 也无处可点。新文案直接指路: 事件行下方有「让它自动回」按钮,
+        //   报错现场即设置现场。原始英文 reason 仍完整落 runtime.log/msg_trace (取证不受影响)。
         let count_zh = if r.contains("empty (most strict") {
-            "名单为空".to_string()
-        } else if let Some(start) = r.find("(in ") {
-            let after = &r[start + 4..];
-            if let Some(end) = after.find(" chats)") {
-                format!("共 {} 个", &after[..end])
-            } else if let Some(end) = after.find(' ') {
-                format!("共 {} 个", &after[..end])
-            } else {
-                "?".to_string()
-            }
+            "还没设置自动回复的人"
         } else {
-            "?".to_string()
+            "新面孔"
         };
-        return format!("不在自动回复名单 ({})", count_zh);
+        return format!("{} — 点下方「让它自动回」就开始回；不想回点「不回复它」", count_zh);
     }
     if r.starts_with("dedup_SkipDuplicate") {
         return "60 秒内已回复相同内容".to_string();
@@ -6069,7 +6061,8 @@ mod tests {
     }
 
     // v5.33 (老板 9/1 10:34+ 拍 C): pipeline_reason_zh 单元测试
-    //   验证 v5.30.1 修复: 拿掉英文部分, 只保留中文 + 名单数量
+    //   v5.9.30 (小白化定稿): whitelist 分支断言从"共 N 个/名单为空"改为"新面孔+指路按钮"。
+    //   不变的底线: 绝不外漏英文 (whitelist / not in) — 内部细节只进 runtime.log。
     #[test]
     fn test_pipeline_reason_zh_whitelist_with_count() {
         // 老板截图里的真实场景: chat='日语圈(...)' not in auto-reply list (in 3 chats)
@@ -6077,7 +6070,8 @@ mod tests {
         let out = pipeline_reason_zh(reason);
         assert!(!out.contains("whitelist"), "不应残留英文 whitelist: {}", out);
         assert!(!out.contains("not in"), "不应残留英文 not in: {}", out);
-        assert!(out.contains("共 3 个"), "应含中文 共 3 个: {}", out);
+        assert!(out.contains("新面孔"), "应提示新面孔: {}", out);
+        assert!(out.contains("让它自动回"), "应指路到事件行按钮: {}", out);
     }
 
     #[test]
@@ -6086,7 +6080,7 @@ mod tests {
         let reason = "whitelist: chat='张三' not in auto-reply list (empty (most strict, v2.2.2 boss))";
         let out = pipeline_reason_zh(reason);
         assert!(!out.contains("whitelist"), "不应残留英文: {}", out);
-        assert!(out.contains("名单为空"), "应提示名单为空: {}", out);
+        assert!(out.contains("还没设置自动回复的人"), "应提示名单为空(人话): {}", out);
     }
 
     #[test]

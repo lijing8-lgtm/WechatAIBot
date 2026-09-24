@@ -152,7 +152,7 @@
   const licenseExpired = $derived(!!account && !licenseActive);
   const bannerText = $derived(
     licenseExpired ? "套餐已到期 — 自动回复已停止, 续费后自动恢复"
-    : !running ? "已停止 — 点「开始运行」让 AI 上岗"
+    : !running ? "已停止 — 点「开始接消息」让 AI 上岗"
     : !wechatOk ? "运行中 · 微信离线 — 请打开微信并登录"
     : bossNeededCount > 0 ? `运行中 · 有 ${bossNeededCount} 条消息需人工处理`
     : "运行中 · 微信在线, 等待新消息"
@@ -289,6 +289,8 @@
   let kbTab = $state("library");
   // v5.6.0 (老板 9/6 拍板): 名单页三 tab (白名单/黑名单/群聊@), tab 顺序老板定
   let listsTab = $state("white");
+  // v5.9.30: 首页事件流里点过「让它自动回/不回复它」的会话 → 该行原地变回执, 不再悬着报错
+  let fixedChats = $state({});
   // v5.6.0 (老板 9/6 拍板): 关于页读真实版本号 (getVersion)
   // v5.8.8 (9/13 审计 P2): 兜底值原为硬编码 "5.6.0" —— getVersion() 一旦失败, 关于页会
   //   显示 5.6.0 (与实际 5.8.x 不符), 与云端版本的"已是最新"比较也会拿错值。
@@ -3088,6 +3090,56 @@
     await persistWhitelist("名单已保存, 立即生效");
   }
 
+  // ── v5.9.30 (老板 9/24 拍板): 联系人「回复策略」统一模型 ──
+  //   每个人三态: 自动回 (在白名单) / 不回复 (在黑名单) / 没设置 (跟随全局开关)。
+  //   命中判定与后端 whitelist.rs::is_in_whitelist 严格同向 —— 标题 contains 名单条目 (小写),
+  //   绝不另起一套账 (页面上开着 = 引擎里真的会回)。
+  function personName(chatId) { return String(chatId || "").replace(/^wechat:/, ""); }
+  function isAutoReplyPerson(name) {
+    const t = personName(name).toLowerCase();
+    return whitelist.some((w) => { const k = String(w).trim().toLowerCase(); return k !== "" && t.includes(k); });
+  }
+  function isBlockedPerson(name) {
+    const t = personName(name).toLowerCase();
+    return blacklist.some((b) => { const k = String(b).trim().toLowerCase(); return k !== "" && t.includes(k); });
+  }
+  // 唯一写入口: wantAuto / wantBlock 互斥, 都 false = 回到"没设置"。两份名单一次落盘, 提示一次。
+  async function applyReplyPolicy(chatId, wantAuto, wantBlock) {
+    const name = personName(chatId);
+    if (!name) return;
+    let wl = whitelist.slice();
+    let bl = blacklist.slice();
+    if (wantAuto) {
+      if (!wl.includes(name)) wl.push(name);
+      bl = bl.filter((x) => x !== name);              // 互斥: 自动回的人不在黑名单
+    } else if (wantBlock) {
+      if (!bl.includes(name)) bl.push(name);
+      wl = wl.filter((x) => x !== name);              // 互斥: 不回复的人不在白名单
+    } else {
+      wl = wl.filter((x) => x !== name);
+      bl = bl.filter((x) => x !== name);
+    }
+    try {
+      await invoke("wl_save", { list: wl }); whitelist = wl;
+      await invoke("bl_save", { list: bl }); blacklist = bl;
+      if (wantAuto) listNote = `已让 AI 自动回复「${name}」，下一条消息起生效`;
+      else if (wantBlock) listNote = `已设为不回复「${name}」，AI 将永远不理他的消息`;
+      else listNote = `已取消对「${name}」的特殊设置` + (rules.strict_whitelist ? "（严格模式下将不再自动回复）" : "（仍会自动回复）");
+      fixedChats = { ...fixedChats, [name]: wantAuto ? "auto" : wantBlock ? "block" : "clear" };
+    } catch (e) { listNote = "保存失败: " + errText(e); }
+  }
+
+  // 事件流「就地修复」判据: 该组最后一条是不是"被名单拦下"的跳过 (白拦→可放行; 黑拦→可解除)
+  //   stage=Skipped 为主判据 (后端权威), 文案匹配只作兜底 (兼容旧流水与翻译分叉)。
+  function lastSkipKind(g) {
+    const last = g.items && g.items.length ? g.items[g.items.length - 1] : null;
+    if (!last || (last.stage && last.stage !== "Skipped")) return "";
+    const t = String(last.text || "");
+    if (t.indexOf("新面孔") >= 0 || t.indexOf("还没设置自动回复") >= 0 || t.indexOf("不在自动回复名单") >= 0) return "white";
+    if (t.indexOf("黑名单") >= 0) return "black";
+    return "";
+  }
+
   async function saveNickname() {
     try {
       await invoke("set_my_nickname", { nickname: myNickname.trim() });
@@ -3607,8 +3659,8 @@
       <!-- v5.8.11: 空名单 + 严格模式 = 一个都不回 (静默失效) —— 这条常驻, 不可忽略 -->
       {#if rules.strict_whitelist && (!whitelist || whitelist.length === 0)}
         <div class="onboard-warn">
-          <span><b>⚠ 现在不会有任何回复：</b>「严格白名单模式」开着, 但白名单还是空的，所有客户都会被跳过。</span>
-          <button class="onboard-link" onclick={() => (page = "whitelist")}>去加客户名单 →</button>
+          <span><b>⚠ 现在不会有任何回复：</b>AI 只回"自动回复"名单里的人，但名单还是空的，所有客户都会被跳过。</span>
+            <button class="onboard-link" onclick={() => (page = "whitelist")}>去加人 →</button>
         </div>
       {/if}
 
@@ -3641,12 +3693,12 @@
         </div>
       {/if}
 
-      <!-- 主操作 (开始/停止/立即回复) -->
+      <!-- 主操作 (开始/停止/立即回复) — v5.9.30 小白化定稿: 按钮说"会发生什么", 不说"运行"这种机器话 -->
       <div class="actions">
         {#if running}
-          <button class="btn btn-cta-danger" onclick={stopBot}>停止运行</button>
+          <button class="btn btn-cta-danger" onclick={stopBot} title="点一下, AI 立刻停止读消息和回复, 随时可以再开始">先歇会儿</button>
         {:else}
-          <button class="btn btn-cta-primary" onclick={startBot}>开始运行</button>
+          <button class="btn btn-cta-primary" onclick={startBot} title="点一下, AI 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
         {/if}
         <button class="btn btn-secondary" onclick={runNow} disabled={runNowCooldown > 0} title={runNowCooldown > 0 ? `${runNowCooldown}s 冷却中` : '立即回复 (强制触发一次 AI 回复)'}>
           {runNowCooldown > 0 ? `冷却 ${runNowCooldown}s` : '立即回复'}
@@ -3689,6 +3741,24 @@
                   <span class="flow-text">{ev.text}</span>
                 </div>
               {/each}
+              <!-- v5.9.30: 被名单拦下的现场 = 设置的现场。报错行尾直接给出口, 用户不用去找名单页 -->
+              {#if g.chat && lastSkipKind(g)}
+                {#if fixedChats[g.chat]}
+                  <div class="flow-fix"><span class="flow-fix-ok">✓ {fixedChats[g.chat] === "auto" ? "已设为自动回复，他下一条消息起 AI 就回" : fixedChats[g.chat] === "block" ? "已设为不回复他" : "已恢复默认设置"}</span></div>
+                {:else if lastSkipKind(g) === "white"}
+                  <div class="flow-fix">
+                    <span class="flow-fix-hint">想让 AI 以后自动回「{g.chat}」？</span>
+                    <button class="btn btn-sm btn-primary" onclick={() => applyReplyPolicy(g.chat, true, false)}>让它自动回</button>
+                    <button class="btn btn-sm" onclick={() => applyReplyPolicy(g.chat, false, true)}>不回复它</button>
+                  </div>
+                {:else}
+                  <div class="flow-fix">
+                    <span class="flow-fix-hint">「{g.chat}」被设为不回复</span>
+                    <button class="btn btn-sm" onclick={() => applyReplyPolicy(g.chat, true, false)}>恢复自动回</button>
+                    <button class="btn btn-sm" onclick={() => applyReplyPolicy(g.chat, false, false)}>解除设置</button>
+                  </div>
+                {/if}
+              {/if}
             </div>
           {/each}
         {/if}
@@ -3793,6 +3863,26 @@
                 </div>
               {/if}
               <div class="card-meta">{p.message_count || 0} 轮</div>
+              <!-- v5.9.30 (老板拍板): 回复策略双胶囊 — 按钮写结果不写机制, 点一下即定, 再点取消 -->
+              <div class="reply-strategy">
+                <button
+                  class="rs-pill {isAutoReplyPerson(p.chat_id) ? "rs-on" : ""}"
+                  title={isAutoReplyPerson(p.chat_id)
+                    ? "开着 — 他一发消息, AI 就替他回。再点一下取消"
+                    : "点一下: 让 AI 以后自动回复他 (下一条消息起生效)"}
+                  onclick={(e) => { e.stopPropagation(); applyReplyPolicy(p.chat_id, !isAutoReplyPerson(p.chat_id), false); }}
+                >自动回</button>
+                <button
+                  class="rs-pill {isBlockedPerson(p.chat_id) ? "rs-block" : ""}"
+                  title={isBlockedPerson(p.chat_id)
+                    ? "屏蔽中 — 他的消息 AI 永远不理。再点一下解除"
+                    : "点一下: 从此不回复他 (同行 / 骚扰号)"}
+                  onclick={(e) => { e.stopPropagation(); applyReplyPolicy(p.chat_id, false, !isBlockedPerson(p.chat_id)); }}
+                >不回复</button>
+                {#if !isAutoReplyPerson(p.chat_id) && !isBlockedPerson(p.chat_id)}
+                  <span class="rs-none">{rules.strict_whitelist ? "没设置 · AI 不回" : "没设置 · AI 会回"}</span>
+                {/if}
+              </div>
               <div style="display: flex; gap: 4px; margin-top: 6px;">
                 <button class="btn btn-secondary btn-sm" onclick={() => editContact(p)}>编辑</button>
                 <button class="btn btn-danger btn-sm" onclick={() => deleteContact(p.chat_id)}>删除</button>
@@ -4383,19 +4473,19 @@
       <div class="section-title">名单</div>
       <!-- v5.6.0 (老板 9/6 拍板): 名单 = 白名单/黑名单/群聊@ 三 tab, tab 顺序按业务流: 准许→屏蔽→细分 -->
       <div class="row" style="margin-bottom: 10px; gap: 6px;">
-        <button class="btn btn-sm" class:btn-primary={listsTab === "white"} onclick={() => (listsTab = "white")}>白名单</button>
-        <button class="btn btn-sm" class:btn-primary={listsTab === "black"} onclick={() => (listsTab = "black")}>黑名单</button>
-        <button class="btn btn-sm" class:btn-primary={listsTab === "group"} onclick={() => (listsTab = "group")}>群聊@</button>
+        <button class="btn btn-sm" class:btn-primary={listsTab === "white"} onclick={() => (listsTab = "white")}>自动回复</button>
+        <button class="btn btn-sm" class:btn-primary={listsTab === "black"} onclick={() => (listsTab = "black")}>不回复</button>
+        <button class="btn btn-sm" class:btn-primary={listsTab === "group"} onclick={() => (listsTab = "group")}>群内@才回</button>
       </div>
       {#if listNote}<div class="note" style="margin: 0 0 8px;">{listNote}</div>{/if}
 
       {#if listsTab === "white"}
-        <p class="hint">白名单 = 你想让 AI 自动回复的联系人。配合下方"回复范围"开关使用 — 严格模式下, 只有白名单内客户才会被自动回复, 其余一律跳过。输完名字点「添加」即保存生效, 无须再点保存、无须重启。</p>
-        <!-- v5.7.5 (9/11 老板拍板): 该开关现真正交闸。开=仅白名单; 关=全部回复。默认开 -->
+        <p class="hint">这里放<b>想让 AI 自动回复</b>的人。把名字加进来, 他一来消息 AI 就替他回; 没加进来的按下方"没设置的人"规则处理。<b>点「加上这个人」立即生效</b>, 不用保存、不用重启。</p>
+        <!-- v5.7.5 (9/11 老板拍板): 该开关真正交闸。开=仅名单; 关=全部回复。默认开 -->
         <div class="rule-card">
           <div class="rule-card-head">
             <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
-            <span class="rule-card-title">严格白名单模式</span>
+            <span class="rule-card-title">{rules.strict_whitelist ? "没设置的人：AI 不回" : "没设置的人：AI 也回"}</span>
             <label class="rule-switch">
               <input type="checkbox" bind:checked={rules.strict_whitelist} onchange={saveRules} />
               <span class="rule-switch-slider"></span>
@@ -4403,48 +4493,42 @@
           </div>
           <p class="rule-card-desc">
             {#if rules.strict_whitelist}
-              已开启: 仅对白名单联系人自动回复, 非白名单一律跳过 (推荐, 防止误回私人聊天)
+              开着 (推荐): AI 只回复你点进上面列表的人, <b>其他人一律不碰</b> — 防止误回私人聊天。
             {:else}
-              已关闭 (全部回复模式): AI 将对所有联系人自动回复, 包括未加入白名单的。请谨慎使用。
+              关着: AI 会回复<b>所有</b>来信的人, 包括没设置过的。省心, 但风险自负。
             {/if}
           </p>
           {#if rules.strict_whitelist}
-            <div class="rule-warn">当前白名单共 {whitelist.length} 人, 未在白名单的客户将被跳过</div>
+            <div class="rule-warn">名单里 {whitelist.length} 人 · 其余 {rules.strict_whitelist ? "不会自动回复" : ""}</div>
           {:else}
-            <div class="rule-warn">⚠ 全部回复模式: AI 会自动回复所有来信, 不区分是否在白名单</div>
+            <div class="rule-warn">全部回复模式: 所有人 (含名单外) 都会自动回复</div>
           {/if}
         </div>
         <div class="row">
           <input bind:value={whitelistInput} placeholder="输入联系人名称" />
-          <button class="btn btn-primary" onclick={addWhitelist}>添加</button>
+          <button class="btn btn-primary" onclick={addWhitelist}>加上这个人</button>
         </div>
         <div class="list">
           {#each whitelist as w}
             <div class="list-item">
               <span>{w}</span>
-              <button class="btn btn-danger btn-sm" onclick={() => removeWhitelist(w)}>删除</button>
+              <button class="btn btn-danger btn-sm" onclick={() => removeWhitelist(w)}>移出</button>
             </div>
           {/each}
         </div>
-        <div class="row">
-          <button class="btn btn-secondary" onclick={saveWhitelist}>保存</button>
-        </div>
       {:else if listsTab === "black"}
-        <p class="hint">黑名单 = 命中后直接跳过、不走 AI 回复的联系人 (例如同行、骚扰号)。黑名单优先级最高, 不管是否在白名单都一律跳过。</p>
+        <p class="hint">这里放<b>永远不想让 AI 回复</b>的人 (同行、骚扰号)。加进来后, 无论上面的规则怎么设, AI 都不理他。点「加上这个人」立即生效。</p>
         <div class="row">
           <input bind:value={blacklistInput} placeholder="输入联系人名称" />
-          <button class="btn btn-primary" onclick={addBlacklist}>添加</button>
+          <button class="btn btn-primary" onclick={addBlacklist}>加上这个人</button>
         </div>
         <div class="list">
           {#each blacklist as b}
             <div class="list-item">
               <span>{b}</span>
-              <button class="btn btn-danger btn-sm" onclick={() => removeBlacklist(b)}>删除</button>
+              <button class="btn btn-danger btn-sm" onclick={() => removeBlacklist(b)}>移出</button>
             </div>
           {/each}
-        </div>
-        <div class="row">
-          <button class="btn btn-secondary" onclick={saveBlacklist}>保存</button>
         </div>
       {:else if listsTab === "group"}
         <p class="hint">群聊@设置 = AI 在群聊里只在被 @ 到时才回复, 避免在长消息里抢话。设置你的"昵称", AI 通过昵称判断消息是不是 @ 你。</p>
@@ -6845,6 +6929,15 @@
 
   /* 行业套包卡片: 条目数/人设标注 (与 contacts-section 内同名 class 的样式保持一致) */
   .card-meta { font-size: 11px; color: var(--text-hint); margin-top: 6px; }
+  /* v5.9.30 联系人回复策略胶囊 + 事件流就地修复 (老板令: 白名单在卡片上一键设, 拦截提示带出口) */
+  .reply-strategy { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .rs-pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border, #d6d2cb); background: transparent; color: var(--text-2, #6b675f); cursor: pointer; }
+  .rs-pill:hover { border-color: var(--accent, #b98a4b); color: var(--text, #3d3a34); }
+  .rs-pill.rs-on { background: var(--ok-bg, #e8f6ec); border-color: var(--ok, #2e9e5b); color: var(--ok, #2e9e5b); font-weight: 600; }
+  .rs-pill.rs-block { background: var(--danger-bg, #fdecec); border-color: var(--danger, #c0392b); color: var(--danger, #c0392b); font-weight: 600; }
+  .rs-none { font-size: 11px; color: var(--text-hint, #9b968d); }
+  .flow-fix { display: flex; align-items: center; gap: 6px; margin: 4px 0 2px 18px; padding: 5px 8px; background: var(--hover, #faf8f5); border-radius: 6px; }
+  .flow-fix-hint { font-size: 12px; color: var(--text-2, #6b675f); }
 
   /* 名单 */
   .row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
