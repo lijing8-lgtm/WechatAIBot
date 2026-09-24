@@ -3054,7 +3054,7 @@
       if (!blacklist.includes(name)) blacklist = [...blacklist, name];
       blacklistInput = "";
     }
-    await persistBlacklist("黑名单已保存, 立即生效");
+    await persistBlacklist("「不回复」名单已保存, 立即生效");
   }
 
   async function addWhitelist() {
@@ -3674,7 +3674,7 @@
           <div class="onboard-steps">
             <button class="onboard-step" class:done={onboardState().wlOk} onclick={() => (page = "whitelist")}>
               <i>{onboardState().wlOk ? "✓" : "1"}</i>
-              <span><b>加客户名单</b><em>名单为空时一个都不回；加完确认「严格白名单模式」是开着的</em></span>
+              <span><b>加谁回谁不回</b><em>没设置的人不回；最省事的加法是到「联系人」页, 给要回复的人点亮「自动回」</em></span>
             </button>
             <button class="onboard-step" class:done={onboardState().personaOk} onclick={() => (page = "kb")}>
               <i>{onboardState().personaOk ? "✓" : "2"}</i>
@@ -3767,7 +3767,7 @@
       <!-- 跳过细分 (有数据时才显示) -->
       {#if (stats.today.blacklist_skips || 0) + (stats.today.group_skips || 0) + (stats.today.dead_loops || 0) + (stats.today.dedup_skips || 0) > 0}
         <div class="skip-stats">
-          跳过: 黑名单 {stats.today.blacklist_skips || 0} · 群聊未@ {stats.today.group_skips || 0} · 死循环 {stats.today.dead_loops || 0} · 防抖 {stats.today.dedup_skips || 0}
+          跳过: 不回复的 {stats.today.blacklist_skips || 0} · 群里没@ {stats.today.group_skips || 0} · 死循环 {stats.today.dead_loops || 0} · 防抖 {stats.today.dedup_skips || 0}
         </div>
       {/if}
 
@@ -4531,7 +4531,7 @@
           {/each}
         </div>
       {:else if listsTab === "group"}
-        <p class="hint">群聊@设置 = AI 在群聊里只在被 @ 到时才回复, 避免在长消息里抢话。设置你的"昵称", AI 通过昵称判断消息是不是 @ 你。</p>
+        <p class="hint">群内@才回 = AI 在群聊里只在被 @ 到时才回复, 避免在长消息里抢话。设置你的"昵称", AI 通过昵称判断消息是不是 @ 你。</p>
         <div class="rule-card">
           <div class="rule-card-head">
             <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
@@ -5104,7 +5104,7 @@
   {#if imeGateDlg}
     <div class="close-overlay" onclick={() => { if (!imeGateBusy) gatePasteStart(); }}>
       <div class="close-dialog" onclick={(e) => e.stopPropagation()}>
-        <div class="close-title">开始运行前，最后一步：启用拟人输入（一次搞定，以后不再弹）</div>
+        <div class="close-title">开始接消息前，最后一步：启用拟人输入（一次搞定，以后不再弹）</div>
         <div class="close-text" style="text-align:left;">
           检测到这台电脑<b>还没有完成系统授权</b> — 之前的安装是静默方式完成的，按 Windows 安全规定需要管理员确认的那一次被跳过了。<br /><br />
           点「授权并启动」后系统会弹一个确认框，请选<b>「允许」</b>：我们只向系统登记几项固定的输入法配置，
@@ -5478,9 +5478,9 @@
           <p>本软件<strong>必须在您主动授权之后才能使用</strong>:</p>
           <ul>
             <li>第一次打开软件时,需要您<strong>登录账号</strong>(用手机号和密码)</li>
-            <li>登录之后,<strong>您必须主动点击"开始运行"</strong>按钮,软件才会开始工作</li>
-            <li><strong>不点击"开始运行",软件不会读取微信内容,也不会操作鼠标和键盘</strong></li>
-            <li>您可以随时点击"停止运行"让软件立即停止工作</li>
+            <li>登录之后,<strong>您必须主动点击"开始接消息"</strong>按钮,软件才会开始工作</li>
+            <li><strong>不点击"开始接消息",软件不会读取微信内容,也不会操作鼠标和键盘</strong></li>
+            <li>您可以随时点击"先歇会儿"让软件立即停止工作</li>
           </ul>
           <p>整个过程<strong>完全由您掌控</strong>,没有您的同意,软件什么都不会做。</p>
 
@@ -5500,7 +5500,7 @@
             <li><strong>不破解任何协议</strong> —— 不破解微信协议、不读取您的微信账号密码</li>
             <li><strong>不干扰任何程序</strong> —— 不改动微信本体,也不干扰其他程序运行</li>
             <li><strong>和真人一样的键鼠操作</strong> —— 软件的所有操作都通过鼠标点击和键盘输入完成,就像您本人在操作</li>
-            <li><strong>您随时可以停止</strong> —— 任何时候点"停止运行"软件就立刻停止</li>
+            <li><strong>您随时可以停止</strong> —— 任何时候点"先歇会儿"软件就立刻停止</li>
           </ul>
           <p>本软件<strong>不涉及破解、协议模拟等操作</strong>,所有功能都基于<strong>系统标准的公开界面能力</strong>实现。</p>
 
@@ -5524,8 +5524,8 @@
             <li><strong>登录账号</strong>(用刚才注册的手机号和密码登录)</li>
             <li><strong>打开微信并登录</strong>(微信要保持登录状态)</li>
             <li><strong>选一个行业方案</strong>(在"资料"页选择您的行业, 话术和人设一键换好; 没有合适行业就用"通用基础方案")</li>
-            <li><strong>设置自动回复名单</strong>(在"名单"页的"白名单"标签添加客户名字, 必须和微信里完全一致; 页面顶部的"<strong>严格白名单模式</strong>"保持开启 —— 开了它, 名单外的人一律不回, 防止误回无关的人)</li>
-            <li><strong>点击"开始运行"</strong>(回到"主页", 点击"开始运行"按钮)</li>
+            <li><strong>设置"AI 回谁"</strong>(在"名单"页的「自动回复」标签添加要 AI 接待的客户名字, 要和微信里显示的一致; 保持顶部"<strong>只回名单里的人</strong>"开着 —— 没设置的人一律不回, 防止误回无关的人。也可以在"联系人"页直接给某个人点亮「自动回」)</li>
+            <li><strong>点击"开始接消息"</strong>(回到"主页", 点击"开始接消息"按钮)</li>
           </ol>
           <p>完成后,你就可以不管它了。软件会在后台安静运行,有人发消息过来就自动回复。</p>
 
@@ -5591,17 +5591,17 @@
           <p><strong>作用</strong>:控制软件的启动和停止,查看实时运行情况。</p>
           <p><strong>能看到什么</strong>:</p>
           <ul>
-            <li><strong>顶部状态横幅</strong>:当前软件状态(比如"运行中 · 微信在线, 等待新消息"、"已停止 · 点「开始运行」让 AI 上岗"、"套餐已到期"等)</li>
+            <li><strong>顶部状态横幅</strong>:当前软件状态(比如"运行中 · 微信在线, 等待新消息"、"已停止 — 点「开始接消息」让 AI 上岗"、"套餐已到期"等)</li>
             <li><strong>额度标记</strong>:顶部显示您现在的套餐和剩余条数(如"专业版 · 剩 8213 条")</li>
             <li><strong>微信在线/离线提示</strong>:微信没打开或退出登录时会提示离线</li>
           </ul>
           <p><strong>能做什么</strong>:</p>
           <ul>
-            <li><strong>开始运行</strong> 按钮:点一下,软件开始接收并回复消息</li>
-            <li><strong>停止运行</strong> 按钮(运行中才会出现):点一下,软件立即停止</li>
+            <li><strong>开始接消息</strong> 按钮:点一下,软件开始接收并回复消息</li>
+            <li><strong>先歇会儿</strong> 按钮(运行中才会出现):点一下,软件立即停止</li>
             <li><strong>立即回复</strong> 按钮:不等待,马上强制触发一次自动回复</li>
           </ul>
-          <p><strong>实时事件流</strong>:主页中部会滚动显示最近 8 条事件,比如"收到消息"、"已自动回复"、"跳过: 不在自动回复名单"等,谁回了什么一目了然。</p>
+          <p><strong>实时事件流</strong>:主页中部会滚动显示最近消息的处理记录,比如"收到消息"、"已回复"、"新面孔 — 点下方「让它自动回」就开始回"等,谁回了什么一目了然;被拦下的人,记录下方直接有按钮给您点。</p>
 
           <h4 class="help-h3">2. 规则</h4>
           <p><strong>作用</strong>:自定义哪些消息要自动回复、什么时间段才回复。</p>
@@ -5626,7 +5626,7 @@
           <ul>
             <li>打开后,客户发来运单号,软件自动查物流轨迹并回复最新状态,无需手动查询</li>
           </ul>
-          <p>说明:"严格白名单模式"这类名单开关不在本页,在<strong>"名单"页顶部</strong>(见下文第 4 节)。</p>
+          <p>说明:"只回名单里的人"这类回复范围开关不在本页,在<strong>"名单"页顶部</strong>(见下文第 4 节)。</p>
 
           <h4 class="help-h3">3. 资料(方案 + 知识库 + 素材)</h4>
           <p><strong>作用</strong>: 选择行业方案、管理知识库、上传学习资料——这是最重要的页面。页面顶部是<strong>方案卡</strong>,下面分三个标签:</p>
@@ -5637,12 +5637,12 @@
             <li><strong>标签「发送素材」</strong>: 存放您<strong>准备发给客户的文件</strong>(价目表、产品图、说明书)。登记后,AI 判断客户确实需要时会主动把这份文件发出去;也可以在确认弹窗里核实改名。此标签的文件<strong>不参与学习</strong>,不会被 AI 当成知识引用</li>
           </ul>
 
-          <h4 class="help-h3">4. 名单(自动回复名单 / 屏蔽名单 / 群聊@)</h4>
-          <p><strong>作用</strong>: 决定"谁的消息回、谁的不回"。页面顶部有<strong>"严格白名单模式"</strong>开关:开着 = 只有白名单里的联系人才会被自动回复(<strong>建议保持开启</strong>,避免误回无关的人);关掉 = 除黑名单外都回。下面分三个标签:</p>
+          <h4 class="help-h3">4. 名单(自动回复 / 不回复 / 群内@才回)</h4>
+          <p><strong>作用</strong>: 决定"谁的消息回、谁的不回"。每个人只有三种状态: 自动回 / 不回复 / 没设置。页面顶部的<strong>"只回名单里的人"</strong>决定"没设置的人"怎么处理: 开着 = 没设置的都不回(<strong>建议保持开启</strong>,避免误回无关的人);关掉 = 没设置的也回。下面分三个标签:</p>
           <ul>
-            <li><strong>标签「白名单」</strong>: 要自动回复的联系人。刚装好时是<strong>空的</strong>——请先把要接待的联系人加进来:输入名字(必须和微信里<strong>完全一致</strong>,空格符号都要一样,比如微信里是"张三"就不能只写"张")→ 点"添加"→ 点"保存";删除点旁边的"删除"</li>
-            <li><strong>标签「黑名单」</strong>: 名单里的联系人<strong>一律不回复</strong>(优先级最高,哪怕在白名单里也不回)。适合竞争对手、骚扰账号</li>
-            <li><strong>标签「群聊@」</strong>: 设置<strong>您的群昵称</strong>——在群里被 @ 到这个昵称时,AI 才会接话;不@ 就不插嘴</li>
+            <li><strong>标签「自动回复」</strong>: 要让 AI 接待的人。刚装好时是<strong>空的</strong>——把要接待的联系人加进来:输入名字(要和微信里显示的<strong>一致</strong>)→ 点"加上这个人"即生效, 不用再点保存;不想回了点"移出"。<b>更省事的办法</b>: 到"联系人"页直接给某个人点亮「自动回」</li>
+            <li><strong>标签「不回复」</strong>: 这里的人<strong>永远不回</strong>(优先级最高,哪怕同时也在自动回复里)。适合竞争对手、骚扰账号</li>
+            <li><strong>标签「群内@才回」</strong>: 设置<strong>您的群昵称</strong>——在群里被 @ 到这个昵称时,AI 才会接话;不@ 就不插嘴</li>
           </ul>
 
           <h4 class="help-h3">5. 联系人(客户画像)</h4>
@@ -5675,7 +5675,7 @@
             <li><strong>暗</strong>:黑底,适合晚上保护眼睛</li>
             <li><strong>跟随</strong>:跟随系统设置自动切换</li>
           </ul>
-          <p>提示:群聊昵称的设置不在本页,在<strong>"名单"页的「群聊@」标签</strong>里(见上文第 4 节)。</p>
+          <p>提示:群聊昵称的设置不在本页,在<strong>"名单"页的「群内@才回」标签</strong>里(见上文第 4 节)。</p>
           <p><strong>自动发送</strong>:</p>
           <ul>
             <li><strong>开</strong>:人工智能回复后<strong>自动发送</strong>(默认)</li>
@@ -5771,9 +5771,9 @@
 
           <h4 class="help-h3">3. 对方收不到回复?</h4>
           <ul>
-            <li>检查对方名字是否在"自动回复名单"里</li>
-            <li>检查对方是否在"黑名单"里</li>
-            <li>检查软件是否处于"开始运行"状态</li>
+            <li>看主页事件流里有没有那人的"跳过"记录 —— 有则直接点下方「让它自动回」即可</li>
+            <li>确认对方没被标成「不回复」(「联系人」页或"名单"页查)</li>
+            <li>检查软件是否处于"开始接消息"状态</li>
             <li>检查套餐是否到期</li>
           </ul>
 
@@ -5793,19 +5793,20 @@
           <p><strong>不会</strong>。软件不会修改微信本体、不会干扰微信运行、不会读取您的微信账号密码。所有操作都通过真实的鼠标和键盘完成,和您自己点击是一样的。</p>
 
           <h4 class="help-h3">7. 重新打开软件后,为什么不再自动回复了?</h4>
-          <p>为了安全,每次重新打开软件(包括重启电脑后)都需要您<strong>再点一次"开始运行"</strong>,软件才会开始读消息、自动回复。<strong>这是设计如此,不是故障</strong>。</p>
+          <p>为了安全,每次重新打开软件(包括重启电脑后)都需要您<strong>再点一次"开始接消息"</strong>,软件才会开始读消息、自动回复。<strong>这是设计如此,不是故障</strong>。</p>
 
           <h4 class="help-h3">8. 已经加了客户名字,为什么还是没自动回复?</h4>
           <ul>
-            <li>确认"名单"页顶部的"<strong>严格白名单模式</strong>"开关状态:打开时只有白名单里的联系人会被回复(名字要先进白名单)</li>
-            <li>确认名字和微信里<strong>完全一致</strong>(空格、符号、表情都要一致),比如微信昵称是"小王🌸",名单也要写"小王🌸"</li>
-            <li>确认软件处于"开始运行"状态(见上一条)</li>
+            <li>最常见: 名字加错了地方 —— 只有"<strong>名单</strong>"页的「自动回复」标签、或"<strong>联系人</strong>"页点亮「自动回」才算数; 在"联系人"页编辑画像/备注<strong>不会</strong>让 AI 开始回复</li>
+            <li>确认"名单"页顶部"<strong>只回名单里的人</strong>"开着时, 此人确实已点亮「自动回」(没点亮的人一律不回)</li>
+            <li>确认名字和微信里显示的一致(多一个字少一个字都可能对不上, 建议直接复制微信里的备注名)</li>
+            <li>确认软件处于"开始接消息"状态(见上一条)</li>
             <li>确认"工作时段"没有把当前时间排除在外</li>
             <li>确认套餐没有到期</li>
           </ul>
 
           <h4 class="help-h3">9. AI 回复为什么不带表情?</h4>
-          <p>表情由 AI 根据语境自动判断使用,没有单独开关 —— 只在轻松闲聊时偶尔带 1 个,报价、投诉、售后等正式内容不会带。如果对方消息本身很简短(比如只发"在吗"),AI 也可能选择不带。不想带表情的联系人,拉进黑名单或调整人设即可。</p>
+          <p>表情由 AI 根据语境自动判断使用,没有单独开关 —— 只在轻松闲聊时偶尔带 1 个,报价、投诉、售后等正式内容不会带。如果对方消息本身很简短(比如只发"在吗"),AI 也可能选择不带。不想带表情的联系人, 把他设为「不回复」或调整人设即可。</p>
 
           <h4 class="help-h3">10. 条数用完了会怎样?</h4>
           <p><strong>不会停止回复</strong>。软件会自动转成知识库直答 —— 客户提问照常能答上,7 天后额度自动刷新。着急补充可以买"加油包"(直接加额度,没用完不会清零,用不完一直留着)。</p>
@@ -5838,7 +5839,7 @@
             <li><strong>云端只管账号</strong>:注册、登录、有效期、支付信息存在云端(用于验证你买了套餐)</li>
             <li><strong>不干扰任何程序</strong>:不修改微信客户端,也不通过任何非官方通道操作它</li>
             <li><strong>真人的键鼠操作方式</strong>:所有自动化操作都是通过真实的鼠标和键盘完成</li>
-            <li><strong>你的控制权</strong>:点"停止运行"立即停止一切读取和操作;知识库和聊天记录随时可自行删除</li>
+            <li><strong>你的控制权</strong>:点"先歇会儿"立即停止一切读取和操作;知识库和聊天记录随时可自行删除</li>
           </ul>
 
           <hr class="help-hr" />
