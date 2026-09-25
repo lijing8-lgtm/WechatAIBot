@@ -83,6 +83,7 @@ const STYLE_RULES =
   "- 少标点不书面, 不列举不分点; 连发几条合并理解只回一条; 对方发图就按图里的内容回\n" +
   "- 价格/库存/功能/店里的情况只按资料和知识库讲, 没有的不编不猜; 拿不准就口头说“我确认下再回你”, 这句不用加 [NEED_BOSS]\n" +
   "- [NEED_BOSS] 只加两种情况: 客户明确要退钱赔偿, 或投诉/差评/曝光/老板当场拍板这类天大的事; 其他一律不加\n" +
+  "- 括号里的自我说明、理由、内心分析不要写进回复, 客户看到就是穿帮\n" +
   "- 别揪着一个点不放: 对方没接你上条的话就换话头或等他开口, 推不动就收住\n" +
   "- 对方用什么语言就用什么回; 最近回过的问题别照抄老答案, 认一句就往前推一步\n";
 
@@ -259,6 +260,22 @@ function stripClauseTailHa(t) {
   }
   return out.trim();
 }
+// v5.9.32 (老板 9/25 令"修"): 剥除**整行**的括号自述/内心分析/决策旁白。
+//   回归实锤: 收紧 NEED_BOSS 后 glm 偶发把决策依据写成独立成段的括号旁白
+//   (c02: "（店里没授权随意降价，不能替老板应承50的折扣）") → 会原样发给客户。
+//   只剥"整行以（或(开头且以）或)结尾"的行 (行内正常括号一个字不动, 如"好的（稍等）");
+//   与 STYLE_RULES 防自述行构成双保险 (客户端同判据: watcher.rs strip_meta_paren)。
+function stripMetaParen(t) {
+  const lines = String(t).split("\n");
+  const keep = [];
+  for (const ln of lines) {
+    const s = ln.trim();
+    if (s.length > 1 && (s.startsWith("（") || s.startsWith("(")) && (s.endsWith("）") || s.endsWith(")"))) continue;
+    keep.push(ln);
+  }
+  return keep.join("\n").trim();
+}
+
 function extractAndValidateMedia(raw, media) {
   const allow = new Set();
   for (const m of media) { allow.add(m.path); allow.add(m.filename); }
@@ -419,6 +436,7 @@ function makeBrainRouter(deps) {
           text = text.replace(/\n?\[(SEND_FILE|SEND_IMAGE):[^\]\n]+\]/g, "").trim();
           media_refs = [];
         }
+        text = stripMetaParen(text);
         text = stripClauseTailHa(stripMdStars(text));
         if (!text.trim()) { text = "嗯嗯 是呢"; } // 剥空兜底: 绝不给客户发空白
         console.log(`[BRAIN] uid=${userId} OK chars=${raw.length} media=${media_refs.length}/${media.length} hist=${history.length}`);

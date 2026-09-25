@@ -425,6 +425,23 @@ fn strip_clause_tail_ha(text: &str) -> String {
     out.trim().to_string()
 }
 
+/// v5.9.32 (老板 9/25 令"修"): 剥除**整行**的括号自述/内心分析/决策旁白。
+///   回归实锤: 收紧 NEED_BOSS 后 glm 偶发把决策依据写成独立成段的括号旁白
+///   (c02: "（店里没授权随意降价，不能替老板应承50的折扣）") → 会原样发给客户。
+///   只剥"整行以（或(开头且以）或)结尾"的行 (行内正常括号一个字不动, 如"好的（稍等）");
+///   与 STYLE_RULES 防自述行双保险 (云端同判据: brain.js stripMetaParen)。
+fn strip_meta_paren(text: &str) -> String {
+    text.lines()
+        .filter(|ln| {
+            let s = ln.trim();
+            !(s.len() > 1 && (s.starts_with('（') || s.starts_with('(')) && (s.ends_with('）') || s.ends_with(')')))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> String {
     // 1) 台账内部标记 — 绝不穿帮
     let (t, _) = crate::profile::extract_ledger_line(text);
@@ -443,6 +460,8 @@ fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> Strin
     // 4) v5.8.10: 自曝自动化用语 (自动回复/机器人客服/AI客服…) — 客户可见文案的最后一道闸
     let clean = sanitize_self_reveal(&clean0);
     // 4.5) v5.9.26: 成对星号 + 半句尾孤字哈 确定性剥离 (提示词是概率约束, 这类穿帮/口头禅必须有末闸)
+    // 4.6) v5.9.32 (老板 9/25 令"修"): 括号自述整行剥除 (与云端 brain.js stripMetaParen 同判据)
+    let clean = strip_meta_paren(&clean);
     let clean = strip_clause_tail_ha(&strip_md_stars(&clean));
     if clean.trim().is_empty() {
         // 全被剥空 → 绝不给客户发空白 (与"沉默比复读更糟"同一条铁律)
@@ -5861,6 +5880,23 @@ mod tests {
         assert_eq!(strip_md_stars("好嘞 这就发你"), "好嘞 这就发你");
         assert_eq!(strip_md_stars("3*4 等于 12"), "3*4 等于 12");
         assert_eq!(strip_md_stars("__重点__"), "重点");
+    }
+
+    #[test]
+    fn strip_meta_paren_whole_line_only() {
+        // v5.9.32 实锤 c02: 结尾整段括号自述必须剥
+        assert_eq!(
+            strip_meta_paren("50真砍不动了\n\n（店里没授权随意降价，不能替老板应承50的折扣）"),
+            "50真砍不动了"
+        );
+        // 半角同理
+        assert_eq!(strip_meta_paren("好的\n(此价格需老板确认)"), "好的");
+        // 行内正常括号一个字不动
+        assert_eq!(strip_meta_paren("好的（稍等）马上回你"), "好的（稍等）马上回你");
+        // 中间行整行括号也剥 (决策旁白不分位置)
+        assert_eq!(strip_meta_paren("收到\n（先记一下）\n这就办"), "收到\n这就办");
+        // 空壳防护: 剥空由调用方 rot_pick 兜底, 本函数只剥
+        assert_eq!(strip_meta_paren("（就一句自述）"), "");
     }
 
     /// v5.9.26 (all_voice 边界): 图片指纹账 — 同一张图 5 分钟内不再放行 (防同图复读),
