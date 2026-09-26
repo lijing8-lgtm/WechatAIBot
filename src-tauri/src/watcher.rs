@@ -4577,7 +4577,7 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         STATUS.publish(
             BotStage::InputEngineOff,
             "",
-            "拟人输入通道异常, 回复已先用「粘贴方式」发出 (不漏回)。请重启一次电脑即可自动恢复; 重启后仍未恢复请点主界面「一键启用」。",
+            "拟人输入通道异常, 回复已先用「粘贴方式」发出 (不漏回)。软件会自动尝试恢复逐字打字, 无需操作; 长时间未恢复可点主界面「一键启用」。",
         );
     }
 
@@ -4707,7 +4707,7 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
                     BotStage::InputEngineOff,
                     "",
                     format!(
-                        "输入通道已连续异常 {} 次, 本条已先用「粘贴方式」发出 (不漏回)。请重启一次电脑即可恢复拟人打字; 重启后仍未恢复请点主界面「一键启用」。",
+                        "输入通道已连续异常 {} 次, 本条已先用「粘贴方式」发出 (不漏回)。软件会自动尝试恢复逐字打字, 无需操作; 长时间未恢复可点主界面「一键启用」。",
                         fails
                     ),
                 );
@@ -4719,7 +4719,7 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
                 STATUS.publish(
                     BotStage::InputEngineOff,
                     "",
-                    "输入引擎异常, 这一条没能发出。若再次出现将自动改用「粘贴方式」保送达; 建议现在重启一次电脑。",
+                    "输入引擎异常, 这一条没能发出。若再次出现将自动改用「粘贴方式」保送达; 软件会自动尝试恢复。",
                 );
                 return Err("输入通道异常, 本条未发出".to_string());
             }

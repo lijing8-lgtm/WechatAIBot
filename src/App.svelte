@@ -916,17 +916,17 @@
     try { imeStatus = await invoke("ime_status"); } catch { imeStatus = null; }
     // v5.9.7 (老板 9/17 客户实报): 引擎没启用 → 主页提示一次 (7 天内点过"暂不"就不再打扰,
     //   但要保证每个新客户装完都能看见 —— 否则回复全走粘贴方式, 客户并不知道可以更好)
-    // v5.9.29 (李攀 9/24 事故): 新增第二形态 — 注册表说授权过、但本会话微信进程里
-    //   没有输入法管道 (Windows 没装载: 首启提示被用户关掉/没重启)。这种状态真会
-    //   持续撞红线漏回复, 不适用 7 天暂不打扰, 横幅常显催"重启电脑一次"。
+    // v5.9.36 (老板 9/26 拍板): "如果自己会修, 那么还要横幅文案干什么" — 删掉
+    //   "未装载→催重启"横幅。5.9.35 起三链自愈 (启动30s补条目/发送中自愈/输入法切换
+    //   自动装载), 客户什么都不用做; 常显横幅只会把客户吓去白重启一次。
+    //   只保留**需要客户动手**的提示: 从没授权 (一键启用的 UAC 必须人点);
+    //   真的走了粘贴通道时一次性提醒 (InputEngineOff 事件, 见 status 监听)。
     try {
       if (imeStatus && imeStatus.profile_ok === false) {
         const until = Number(localStorage.getItem("imeBannerSnoozeUntil") || 0);
         if (Date.now() > until) { imeBannerKind = "enable"; imeBannerOn = true; }
-      } else if (imeStatus && imeStatus.profile_ok === true && imeStatus.ime_loaded === false) {
-        imeBannerKind = "restart";
-        imeBannerOn = true;
       } else if (imeStatus && imeStatus.profile_ok === true) {
+        // 已授权: 无论装载与否都不弹横幅 (未装载由自愈链处理, 装载本身有过程)
         imeBannerOn = false;
       }
     } catch (_) { /* localStorage 不可用就算了, 不影响主流程 */ }
@@ -965,7 +965,8 @@
   // v5.9.7 (老板 9/17 客户实报): 引擎未启用 → 主页常驻横幅 + 一键启用 (不用去翻设置页找按钮)
   let imeBannerOn = $state(false);
   let imeBannerMsg = $state("");
-  // v5.9.29: 横幅两形态 — "enable"=从没授权(补那唯一一次 UAC), "restart"=授权过但本会话没装载(重启电脑)
+  // v5.9.36: 只剩一种形态 — "enable"=从没授权(补那唯一一次 UAC)。
+  //   "restart"形态 (授权过但没装载→催重启) 已随自愈链删除 (老板 9/26 拍板)。
   let imeBannerKind = $state("enable");
   async function quickEnableIme() {
     imeBusy = true;
@@ -974,11 +975,9 @@
       const r = await invoke("ime_enable");
       imeBannerMsg = r === "enabled" ? "已启用 ✓ 之后请勿在 Windows 设置里删除/停用「微客输入法」" : "此前已启用 ✓";
       await loadImeStatus();
-      // v5.9.29: 档案写好后 Windows 要到**下次登录**才装载 — 管道还没起来时
-      //   loadImeStatus 已把横幅切到"重启电脑"形态, 这里不能再无脑收掉
-      if (!(imeStatus?.profile_ok && imeStatus?.ime_loaded === false)) {
-        imeBannerOn = false;
-      }
+      // v5.9.36: 启用后不再看"装载与否" — 自愈链接管 (启动30s补条目, 装载随下次
+      //   输入法切换发生), 横幅使命 (求授权) 已完成, 收掉。
+      imeBannerOn = false;
     } catch (e) {
       // 取消 UAC / 提权被拒 = 用户选择, 说人话, 不吓人
       imeBannerMsg = "未完成授权。软件会继续用「粘贴方式」正常回复；想启用随时点「一键启用」。";
@@ -2263,7 +2262,7 @@
     imeGateBusy = true;
     try {
       const r = await invoke("ime_enable");
-      imeGateMsg = r === "enabled" ? "已启用 ✓ (重启电脑一次后, 打字恢复逐字拟人通道)" : "此前已启用 ✓";
+      imeGateMsg = r === "enabled" ? "已启用 ✓ 软件会自动把打字通道准备到位, 无需重启" : "此前已启用 ✓";
     } catch (_) {
       imeGateMsg = "未完成授权 — 先照常启动, 回复会用「粘贴方式」发出, 随时可再启用。";
     }
@@ -3546,18 +3545,15 @@
 
       <!-- v5.9.7 (老板 9/17 客户实报"用户安装了, TSF 输入法有问题"): 拟人输入未启用 → 常驻提示 + 一键启用。
            为什么必须常显: 引擎没启用时回复要么走"粘贴方式"(弱), 要么通道异常直接发不出去 ——
-           客户只会觉得"这软件不回消息", 却不知道点一下就能修好。 -->
+           客户只会觉得"这软件不回消息", 却不知道点一下就能修好。
+           v5.9.36 (老板 9/26 拍板"自己会修就不要横幅"): 只剩"未授权求启用"一种形态;
+           "已授权但未装载"的横幅整支删除 — 自愈链会修, 不用客户动手。 -->
       {#if imeBannerOn}
         <div class="todo-list">
           <div class="todo-banner">
-            {#if imeBannerKind === "restart"}
-              <span>⚠ <b>输入法未装载：</b>这台电脑已授权过，但 Windows 当前没有把「微客输入法」装载进微信（常见于装完/授权后没重启）。<b>重启一次电脑</b>即自动恢复逐字打字；没重启期间回复照常发出（走「粘贴方式」，不漏回）。{imeBannerMsg}</span>
-              <button class="btn btn-sm btn-primary" onclick={loadImeStatus}>重新检查</button>
-            {:else}
-              <span>⚙ <b>建议启用「拟人输入」引擎：</b>打字会像真人一样一个字一个字敲进微信，降低被判定为机器人操作的风险。{imeBannerMsg}</span>
-              <button class="btn btn-sm btn-primary" disabled={imeBusy} onclick={quickEnableIme}>{imeBusy ? "启用中…" : "一键启用"}</button>
-              <button class="btn btn-sm" onclick={snoozeImeBanner}>暂不</button>
-            {/if}
+            <span>⚙ <b>建议启用「拟人输入」引擎：</b>打字会像真人一样一个字一个字敲进微信，降低被判定为机器人操作的风险。{imeBannerMsg}</span>
+            <button class="btn btn-sm btn-primary" disabled={imeBusy} onclick={quickEnableIme}>{imeBusy ? "启用中…" : "一键启用"}</button>
+            <button class="btn btn-sm" onclick={snoozeImeBanner}>暂不</button>
           </div>
         </div>
       {/if}
@@ -5510,7 +5506,7 @@
             <li><strong>它是干什么的?</strong> 自动回复时,软件需要把回复文字"打"进微信聊天框。"微客 AI 输入"就是软件专用的<strong>自动打字通道</strong>,让文字输入效果更接近真人打字,又快又稳。</li>
             <li><strong>它安全吗?</strong> 它<strong>只在这台电脑内部工作</strong>:只接收微客AI助手的指令,把指定文字送进聊天框。<strong>不连接网络、不记录键盘按键、不收集任何信息</strong>。</li>
             <li><strong>平时会打扰我吗?</strong> 不会。它平时完全静默,只在软件发送自动回复的一瞬间短暂工作,不会弹窗、不会抢您的键盘。您平时打字<strong>继续用自己习惯的输入法</strong>就行。</li>
-            <li><strong>能删除它吗?</strong> 强烈建议<strong>不要删除、不要停用</strong>。删掉或被其他软件停用后, 自动回复会退回"复制粘贴"方式打字 — 微信对粘贴类自动化更敏感, 存在被判定为机器操作、进而限制功能的风险。万一删了也不慌: 回到软件主界面点「一键启用」, 再重启一次电脑, 就完整恢复。</li>
+            <li><strong>能删除它吗?</strong> 强烈建议<strong>不要删除、不要停用</strong>。删掉或被其他软件停用后, 自动回复会退回"复制粘贴"方式打字 — 微信对粘贴类自动化更敏感, 存在被判定为机器操作、进而限制功能的风险。万一删了也不慌: 回到软件主界面点「一键启用」, 软件会自动把打字通道恢复到位。</li>
           </ul>
 
           <hr class="help-hr" />
