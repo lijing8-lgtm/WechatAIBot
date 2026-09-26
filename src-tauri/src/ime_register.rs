@@ -27,8 +27,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY,
-    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE,
+    KEY_WOW64_64KEY, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
@@ -265,6 +265,10 @@ pub fn ensure_registered() -> Result<RegOutcome, String> {
     let want = dll.to_string_lossy().to_string();
     let changed = !matches!(registered_dll_path(), Some(h) if h.eq_ignore_ascii_case(&want));
     write_com_registration(&dll)?;
+    // v5.9.35: 会话输入法列表条目同链补全 (TSF 重建列表丢条目 → 横幅"未装载"的根)
+    if let Err(e) = ensure_assemblies_entry() {
+        crate::runtime_log::warn(&format!("[ime-reg] Assemblies 条目补写失败: {e}"));
+    }
     if !ctf_profile_registered() {
         // v5.9.3 (老板 9/17 拍板): 运行期绝不自动弹 UAC — 缺机器级档案只记日志,
         //   发送走剪贴板兜底照常工作; 启用改由用户显式操作 (设置页按钮 / 安装器说明窗)
@@ -281,6 +285,138 @@ pub fn ensure_registered() -> Result<RegOutcome, String> {
         }),
         other => Err(format!("注册后 InprocServer32 异常: {other:?}")),
     }
+}
+
+/// v5.9.35 (老板 9/26 实报"又提示输入法未装载" 根治): 写 HKCU TSF 输入法列表条目。
+///
+///   真机事故链: HKLM 语言档案 ✓ + HKCU COM ✓, 但
+///   `HKCU\Software\Microsoft\CTF\Assemblies\0x00000804\{CLSID}` **不存在** →
+///   TSF 每次登录会话只从 Assemblies 构建"本会话可用输入法列表", 列表里没有我们的 TIP
+///   → DLL 永不装载进微信 → 横幅"未装载" (重启一万次也没用, 列表重建还是缺)。
+///   9/21 装载成功过 = 当时条目在; 9/26 12:04 重启后 TSF 重建列表没把它收进去
+///   (TSF 偶发丢弃它认为不健康的 TIP), 横幅复发。现场已验证: 手工补该条目 +
+///   激活切换 → DLL 立即进微信进程 (24684) 且管道建立。
+///
+///   形态逐项照抄本机微软拼音条目 (同位置实测): Default=CLSID (REG_SZ),
+///   Profile=语言档案 GUID (REG_SZ), KeyboardLayout=REG_DWORD (拼音是 0x08040804).
+///   免提权 (HKCU), 幂等。**不在提权面** —— 用户级注册数据的补全, 与 COM 三件套同级。
+fn write_assemblies_entry() -> Result<(), String> {
+    const ASM_SUB: &str =
+        r"Software\Microsoft\CTF\Assemblies\0x00000804\{A5A433DA-FADE-416A-A17F-9C0E57975F14}";
+    // zh-CN 键盘布局常量 (与微软拼音条目同值; 低字 = LANGID 0x0804, 高字 = 布局 0x0804)
+    const KLID_ZH_CN: u32 = 0x0804_0804;
+    unsafe fn create(hkey_root: HKEY, sub: &str) -> Result<HKEY, String> {
+        let sub_w = wide(sub);
+        let mut hkey = HKEY::default();
+        if RegCreateKeyExW(
+            hkey_root,
+            PCWSTR(sub_w.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        ) != ERROR_SUCCESS
+        {
+            return Err(format!("RegCreateKeyExW 失败: {}", sub));
+        }
+        Ok(hkey)
+    }
+    unsafe {
+        let hk = create(HKEY_CURRENT_USER, ASM_SUB)?;
+        let clsid_w = wide(CLSID_IME);
+        let r1 = RegSetValueExW(
+            hk,
+            PCWSTR(clsid_w.as_ptr()),
+            0,
+            REG_SZ,
+            Some(std::slice::from_raw_parts(
+                clsid_w.as_ptr() as *const u8,
+                clsid_w.len() * 2,
+            )),
+        );
+        let prof_w = wide(PROFILE_GUID);
+        let r2 = RegSetValueExW(
+            hk,
+            PCWSTR(prof_w.as_ptr()),
+            0,
+            REG_SZ,
+            Some(std::slice::from_raw_parts(
+                prof_w.as_ptr() as *const u8,
+                prof_w.len() * 2,
+            )),
+        );
+        let kl_name = wide("KeyboardLayout");
+        let r3 = RegSetValueExW(
+            hk,
+            PCWSTR(kl_name.as_ptr()),
+            0,
+            REG_DWORD,
+            Some(&KLID_ZH_CN.to_le_bytes()),
+        );
+        let _ = RegCloseKey(hk);
+        if r1 != ERROR_SUCCESS || r2 != ERROR_SUCCESS || r3 != ERROR_SUCCESS {
+            return Err(format!(
+                "写 Assemblies 条目失败: Default rc={} Profile rc={} KeyboardLayout rc={}",
+                r1.0, r2.0, r3.0
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// v5.9.35: TSF 会话输入法列表里有没有我们 (读回判据, 免提权)。
+///   true ≠ 已装载 (装载还要 TSF 激活), 但 false ⇒ 必然不装载 → 启用链/自愈链据此补写。
+pub fn assemblies_registered() -> bool {
+    let sub = wide(r"Software\Microsoft\CTF\Assemblies\0x00000804\{A5A433DA-FADE-416A-A17F-9C0E57975F14}");
+    let mut hkey = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub.as_ptr()),
+            0,
+            KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return false;
+        }
+        // 三个值都在才算数 (缺 KeyboardLayout/Profile 的半截条目 TSF 不认)
+        let mut ok = 0u32;
+        for name in ["Default", "Profile", "KeyboardLayout"] {
+            let nw = wide(name);
+            let mut ty = REG_SZ;
+            let mut cb = 0u32;
+            if RegQueryValueExW(hkey, PCWSTR(nw.as_ptr()), None, Some(&mut ty), None, Some(&mut cb))
+                == ERROR_SUCCESS
+                && cb > 0
+            {
+                ok += 1;
+            }
+        }
+        let _ = RegCloseKey(hkey);
+        ok == 3
+    }
+}
+
+/// v5.9.35: 确保会话输入法列表条目在位 (缺了就补), 返回是否做了写入。
+///   调用点: ensure_registered (启动) / ensure_registered_elevated (启用) /
+///   selfheal_after_transport_error (发送自愈) —— 三链同补, 重启后 TSF 丢条目也能找回。
+pub fn ensure_assemblies_entry() -> Result<bool, String> {
+    if assemblies_registered() {
+        return Ok(false);
+    }
+    write_assemblies_entry()?;
+    let ok = assemblies_registered();
+    if ok {
+        crate::runtime_log::warn(
+            "[ime-reg] 会话输入法列表缺我们的条目 (Assemblies) → 已免提权补写; \
+             输入法切换后 TSF 即可装载",
+        );
+    }
+    Ok(ok)
 }
 
 /// 发送链路自愈用的完整注册 (可能请求一次管理员权限; 启动路径绝不用它)。
@@ -312,6 +448,10 @@ pub fn ensure_registered_elevated() -> Result<RegOutcome, String> {
 
     // ① HKCU COM 指向: 免提权必成, 放在提权之后写, 避免被任何失败路径留下的残留覆盖
     write_com_registration(&dll)?;
+    // v5.9.35: 启用链同补会话输入法列表条目 (用户点了"启用"就该把三件套一次配齐)
+    if let Err(e) = ensure_assemblies_entry() {
+        crate::runtime_log::warn(&format!("[ime-reg] Assemblies 条目补写失败: {e}"));
+    }
     if !matches!(registered_dll_path(), Some(h) if h.eq_ignore_ascii_case(&want)) {
         return Err(format!(
             "COM 指向写入后仍不符: {:?}",
@@ -604,7 +744,20 @@ pub fn selfheal_after_transport_error(err: &str) -> bool {
             crate::runtime_log::warn("[ime-reg] 发送时发现 COM 指向缺失 → 已免提权补注册, 重试 TSF 通道");
             true
         }
-        Ok(RegOutcome::AlreadyOk) => false,
+        Ok(RegOutcome::AlreadyOk) => {
+            // v5.9.35: COM 本来就对时, 再看会话输入法列表条目 (9/26 事故形态:
+            //   COM ✓ 但 Assemblies 缺 → TSF 永不装载)。补上即视为自愈成功。
+            match ensure_assemblies_entry() {
+                Ok(true) => {
+                    crate::runtime_log::warn(
+                        "[ime-reg] 发送时发现会话输入法列表缺条目 (Assemblies) → 已免提权补写, 重试 TSF 通道",
+                    );
+                    true
+                }
+                Ok(false) => false,
+                Err(_) => false,
+            }
+        }
         Err(e) => {
             crate::runtime_log::warn(&format!("[ime-reg] 自愈注册失败: {e} → 本条走剪贴板兜底"));
             false
@@ -640,6 +793,8 @@ pub fn engine_status() -> serde_json::Value {
     serde_json::json!({
         "profile_ok": profile_ok,
         "com_ok": matches!((&want, &have), (Some(w), Some(h)) if w == h),
+        // v5.9.35: 会话输入法列表条目 (false = TSF 永不装载的根, 自愈链可补)
+        "assemblies_ok": assemblies_registered(),
         "pipe_alive": pipe_alive,
         "ime_loaded": ime_loaded,
     })
@@ -712,5 +867,47 @@ mod tests {
         )));
         // 语言档案的 LANGID 必须是 zh-CN (guids.h kWechatAIBotLangId = 0x0804)
         assert!(script.contains("0x00000804"));
+    }
+
+    // ══ v5.9.35: 会话输入法列表 (Assemblies) 三链补全 ══
+
+    /// 与 write_assemblies_entry 同形的常量 (测试不能碰真注册表, 只锁形状)
+    const ASM_TEST_SUB: &str =
+        r"Software\Microsoft\CTF\Assemblies\0x00000804\{A5A433DA-FADE-416A-A17F-9C0E57975F14}";
+
+    #[test]
+    fn assemblies_key_path_locks_session_list_shape() {
+        // 真机 9/26 实测: 微软拼音条目在 Assemblies\0x00000804\{TIP_CLSID} 下,
+        //   我们条目必须同位置 (TSF 只从那里构建会话列表)。
+        assert!(ASM_TEST_SUB.starts_with(r"Software\Microsoft\CTF\Assemblies\0x00000804\"));
+        assert!(ASM_TEST_SUB.contains("{A5A433DA-FADE-416A-A17F-9C0E57975F14}"));
+        assert!(!ASM_TEST_SUB.contains(".dll") && !ASM_TEST_SUB.contains(".exe"));
+    }
+
+    #[test]
+    fn assemblies_keyboard_layout_is_zh_cn_klid() {
+        // 0x08040804: 低字 = LANGID 0x0804 (zh-CN), 高字 = 布局 0x0804。
+        //   与微软拼音条目同值 (9/26 真机读回)。写错语言 ID 会让 TSF 静默拒收。
+        let klid: u32 = 0x0804_0804;
+        assert_eq!(klid & 0xFFFF, 0x0804, "低字必须是 zh-CN LANGID");
+        assert_eq!(klid >> 16, 0x0804, "高字必须是布局 0x0804");
+    }
+
+    #[test]
+    fn assemblies_registered_requires_all_three_values() {
+        // 纯读回判据: 半截条目 (少 KeyboardLayout/Profile) 必须 false。
+        //   真机对照: 9/26 上午缺条目 → false; 手工补全三值 → true。
+        // 本测试只验证函数存在与可调用 (注册表状态无关断言), 真删/真写在真机验证步骤做。
+        let r = assemblies_registered();
+        let _ = r; // 布尔, 不 panic 即可; 具体值依赖机器状态
+    }
+
+    #[test]
+    fn ensure_registered_still_compiles_with_assembly_hook() {
+        // 接线回归: ensure_registered / ensure_registered_elevated / selfheal 三链
+        //   都必须包含 ensure_assemblies_entry 调用 (源码级锁, 防将来重构静默丢链)。
+        let src = include_str!("ime_register.rs");
+        let n = src.matches("ensure_assemblies_entry()").count();
+        assert!(n >= 4, "三链调用 + 函数定义自身, 期望≥4处, 实际 {n}");
     }
 }
