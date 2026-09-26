@@ -1,7 +1,7 @@
 {
-    "version": "5.9.32",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.32-setup.zip",
-    "sha256": "718f067539a3f2235ac52ab1b450edef2d540581e60efd301b3f5f5975ffb23f",
-    "sig": "mfv7O8CagJfKy35MMhHMj37qySQjH48X2nM6Bxp8rTwDlfUgq+3nNJFrr7Hkl2NP+enSXBHQYXA+AlED2HQ6DQ==",
-    "changelog": "v5.9.32：接待回复更像真人；不该露给客户的内部话不再发出；只有退钱赔偿、投诉差评这类大事才会提醒你亲自处理；常用问答话术全面清洗了一遍。"
+    "version": "5.9.34",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.34-setup.zip",
+    "sha256": "073b6c911ebb3484ea5e1657e29593ed6a198f721e866d1544ebcba2557c783f",
+    "sig": "5AkPbEzHXM+Y2cZnN1FEJOqoO6J9xfIJ0ryy2n7gKBFwivXbdMxGbA4/YOJMYseOEyKCZ6t6kSYhDKToA2xeDA==",
+    "changelog": "v5.9.34 更新：进一步提高对相似名字的识别准确率，聊天对象的名字不会再被认错，回复都能送到正确的人。"
 }
