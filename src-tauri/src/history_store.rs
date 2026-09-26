@@ -522,6 +522,48 @@ impl HistoryStore {
         .map_err(|e| format!("读 LLM reply 快照失败: {}", e))
     }
 
+    /// v5.9.33 (真机 09:17 实锤, 排障地基补洞): **撤销**一条"写了但其实没发出去"的记录。
+    ///
+    ///   背景 (09:17 三次"会话已切走"拦截的铁证): pipeline 步骤7 在**生成回复时**就写了
+    ///   `auto` 行 + `last_reply::<chat>` 快照, 而会话闸在**步骤9 发送前**才拦 ——
+    ///   拦截轮里库里躺着 4 条 auto + 1 条 last_reply, 记的是**从未发出**的回复:
+    ///     · `last_reply` 会被下一轮当"我方上次说过的话"参与死循环剔除 → 误剔客户真消息;
+    ///     · `recent_bot_replies` 把它当"已说过"注入 prompt (防重复说法) → 凭空认为说过;
+    ///     · "最近处理记录"/复盘对账时, 以为这条回复发出去了。
+    ///   (watcher.rs 原注释声称"拦截不会把内容写进 history"与实现不符 — 此函数是那个断言的兑现。)
+    ///
+    ///   只删本轮那条 (按 chat + 内容 + source 精确定位, 且只删最近一条 id), 不碰历史其他行。
+    pub fn rollback_unsent_reply(&self, chat_title: &str, reply: &str, user_msg: &str) -> Result<usize, String> {
+        if reply.trim().is_empty() {
+            return Ok(0);
+        }
+        let conn = self.connect()?;
+        let mut removed = 0usize;
+        // ① last_reply::<chat> 快照 (仅当内容确实是这条未发出的回复时才删 —— 防误删真发过的)
+        let key = format!("last_reply::{}", chat_title);
+        let n1 = conn
+            .execute(
+                "DELETE FROM history WHERE id = (
+                     SELECT id FROM history WHERE source = ?1 AND bot_reply = ?2 ORDER BY id DESC LIMIT 1
+                 )",
+                params![key, reply],
+            )
+            .map_err(|e| format!("撤销 last_reply 快照失败: {}", e))?;
+        removed += n1;
+        // ② auto 行 (本轮消息 ↔ 这条回复): 同样的精确匹配才算数
+        let n2 = conn
+            .execute(
+                "DELETE FROM history WHERE id = (
+                     SELECT id FROM history WHERE source = 'auto' AND bot_reply = ?1 AND user_msg = ?2 \
+                     ORDER BY id DESC LIMIT 1
+                 )",
+                params![reply, user_msg],
+            )
+            .map_err(|e| format!("撤销 auto 记录失败: {}", e))?;
+        removed += n2;
+        Ok(removed)
+    }
+
     /// A27 (老板拍板 D6 逐气泡回环加固): 登记每一条已发送气泡 (拆条后每条单独存)
     ///   v5.17 单值 last_reply 只能防"整条一致", 拆条后 OCR 可能只读到第 2/3 条气泡,
     ///   跟整条 reply 比对不上 → 每条气泡单独登记, watcher 逐条比对
@@ -1324,6 +1366,51 @@ mod tests {
         s.save_last_reply("张三", "  ").unwrap(); // 纯空白也不存
         let loaded = s.load_last_reply("张三").unwrap().unwrap();
         assert_eq!(loaded, "您好", "空/空白 reply 不应覆盖已有");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
+    /// v5.9.33 (真机 09:17 实锤): 会话闸拦下的回复**从未发出**, 库里那条记录必须能撤销 ——
+    ///   不撤销的话, last_reply 会让下一轮把客户真消息误判成"我方说过的话"剔掉 (永久漏回)。
+    #[test]
+    fn test_rollback_unsent_reply_removes_only_that_reply() {
+        let dir = std::env::temp_dir().join("waib_test_rollback");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_rollback.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+
+        // 真发过的一轮 (不该被撤)
+        s.save("李女士", "在吗", "在的哈", "auto").unwrap();
+        s.save_last_reply("李女士", "在的哈").unwrap();
+
+        // 被拦截的一轮 (pipeline 已落库, 发送前被会话闸拦下)
+        s.save("李文宇", "你这边大概需要多少资金", "啥资金 咱说的是软件那块不？", "auto").unwrap();
+        s.save_last_reply("李文宇", "啥资金 咱说的是软件那块不？").unwrap();
+
+        let n = s
+            .rollback_unsent_reply("李文宇", "啥资金 咱说的是软件那块不？", "你这边大概需要多少资金")
+            .unwrap();
+        assert_eq!(n, 2, "last_reply + auto 各一行都该撤掉");
+
+        // 本轮这条已消失
+        assert!(s.load_last_reply("李文宇").unwrap().is_none(), "未发出的 last_reply 必须清掉");
+        // 别人真发过的记录纹丝不动
+        assert_eq!(s.load_last_reply("李女士").unwrap().unwrap(), "在的哈", "不得误删已发出的记录");
+
+        // 幂等: 再撤一次不报错也不再删
+        let n2 = s
+            .rollback_unsent_reply("李文宇", "啥资金 咱说的是软件那块不？", "你这边大概需要多少资金")
+            .unwrap();
+        assert_eq!(n2, 0, "重复撤销应为 0 (不误伤历史行)");
+
+        // 内容对不上时不得删 (护栏: 只删确实是这条未发出回复的行)
+        s.save("李攀", "报价单发我", "行 这就发您", "auto").unwrap();
+        s.save_last_reply("李攀", "行 这就发您").unwrap();
+        let n3 = s.rollback_unsent_reply("李攀", "另一句完全不同的话", "报价单发我").unwrap();
+        assert_eq!(n3, 0, "内容不匹配时一行都不许删");
+        assert_eq!(s.load_last_reply("李攀").unwrap().unwrap(), "行 这就发您");
+
         std::fs::remove_file(path).ok();
         std::fs::remove_dir(dir).ok();
     }

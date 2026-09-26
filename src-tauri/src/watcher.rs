@@ -39,6 +39,28 @@ const WECHAT_PROCESS: &str = "Weixin";
 /// 依据: 同一个会话的标题不会变, 所以用上一次成功拿到的标题兜底是安全的。
 static LAST_CHAT_TITLE: Mutex<Option<String>> = Mutex::new(None);
 
+/// v5.9.33 (真机 09:17 msg_trace 三行空 chat 实锤): 本轮已识别出的会话名。
+///   背景: 轮次失败时 main_loop 调 trace_add("", "", ...) —— chat 拿不到是因为它只在
+///   handle_new_message 内部可见。09:17 三次"会话已切走"拦截在排障表里全成了空 chat/空 preview,
+///   看表的人根本不知道是谁被拦了 (排障地基在这条路径上有洞)。
+///   这里把"本轮锚定到的会话 + 对方最新消息"记进进程级快照, 失败路径取它落库。
+///   与 LAST_CHAT_TITLE (图片兜底用, 跨轮常驻) 刻意分开: 这是一个**轮次**的现场, 每轮开头清空。
+static ROUND_CONTEXT: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// 本轮锚定到的 (chat_title, peer_latest) 快照 — 供失败路径落 msg_trace 用
+pub fn round_context_snapshot() -> Option<(String, String)> {
+    ROUND_CONTEXT.lock().ok().and_then(|g| g.clone())
+}
+
+fn remember_round_context(chat_title: &str, peer_latest: &str) {
+    if chat_title.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut g) = ROUND_CONTEXT.lock() {
+        *g = Some((chat_title.to_string(), peer_latest.to_string()));
+    }
+}
+
 /// 全局 watcher 状态 (防抖 + 计数, 对标 alpha9 L50-59)
 /// 注意: HWND 不是 Send, 静态存 i64 (raw pointer), 用前转 HWND
 pub struct WatcherState {
@@ -3134,6 +3156,9 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   归一后再进 LAST_CHAT_TITLE 缓存 / 黑名单 / 群聊检测 / pipeline / 前端显示, 全链路统一
     let chat_title = crate::whitelist::canonical_chat_title(&chat_title);
 
+    // v5.9.33: 记本轮现场 (chat + 对方最新) 供失败路径落 msg_trace —— 见 ROUND_CONTEXT 注释
+    remember_round_context(&chat_title, &peer_latest);
+
     // P6: 记住本次成功拿到的标题, 供后续图片消息 (nav 区无文字) 兜底
     // 仅缓存真实标题, 不缓存 '?' 之类的占位符
     if !chat_title.is_empty() && chat_title != "?" {
@@ -3509,6 +3534,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 chat_title, now_title
             ));
             crate::stats::record_session_guard();
+            rollback_unsent_reply(&chat_title, &reply_text, peer_latest.trim()); // v5.9.33 同上: 草稿没进框, 库里那行也不算数
             STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 本轮草稿取消".to_string());
             return Err("会话已切走, 本轮草稿取消".to_string());
         }
@@ -3584,6 +3610,11 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 );
                 crate::runtime_log::warn(&msg);
                 crate::stats::record_session_guard();
+                // v5.9.33 (真机 09:17 实锤): 上面那句"不会把内容写进 history"在旧实现里是**假的** ——
+                //   pipeline 步骤7 生成时就已落 auto + last_reply, 拦截只是不发。不撤销的话:
+                //   last_reply 会让下一轮把客户真消息误判成"我方说过的话"剔掉 (永久漏回),
+                //   recent_bot_replies 还会把这条没发出去的话当"已说过"喂给 prompt。
+                rollback_unsent_reply(&chat_title, &reply_text, peer_latest.trim());
                 STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截发送 (防止回复错人)".to_string());
                 return Err("会话已切走, 已拦截发送".to_string());
             }
@@ -4192,6 +4223,25 @@ fn sanitize_reply_media_leak(
     (tidied, refs)
 }
 
+/// v5.9.33 (真机 09:17 实锤): 会话闸拦下发送时, 撤销 pipeline 在步骤7 就已经落库的
+///   "本轮回复"记录 —— 那条回复**从未发出**, 留在库里会成为下一轮的死循环剔除依据
+///   (把客户真消息误剔 = 永久漏回)。失败只 WARN, 排障设施不得反过来影响主链。
+fn rollback_unsent_reply(chat_title: &str, reply_text: &str, user_msg: &str) {
+    match crate::history_store::HISTORY.rollback_unsent_reply(chat_title, reply_text, user_msg) {
+        Ok(0) => {} // 没有匹配行 = 本来就没写 (如缓存路径已发过), 正常
+        Ok(n) => crate::runtime_log::warn(&format!(
+            "[watcher] 拦截后撤销未发出的回复记录 {} 行 (chat='{}' — 防 next轮 死循环误剔): '{}'",
+            n,
+            chat_title,
+            reply_text.chars().take(24).collect::<String>()
+        )),
+        Err(e) => crate::runtime_log::warn(&format!(
+            "[watcher] 撤销未发出回复记录失败 (不影响拦截本身): {}",
+            e
+        )),
+    }
+}
+
 /// v5.6.1 P0-1 (老板目标模式 9/7): 会话切换判定 (纯函数, 可单测)
 ///   锚点与当前标题都可识别 (非空非 '?') 且不相等 → 前端会话已被切走。
 ///   锚点不可识别 (''/ '?') → 无法证明切走, 放行 (每条必回优先级更高);
@@ -4199,6 +4249,24 @@ fn sanitize_reply_media_leak(
 /// P13-A (老板 8/30 拍板"发送前 OCR 二次校验取消") 不违背: 那条撤的是"校验消息新旧"
 ///   (人类客服也回上一条话题); 这里只校验"会话身份", 不碰消息内容, 是 9/6 合并窗口
 ///   会话锁定铁律 ("绝不跨会话串消息") 延伸到发送瞬间。
+///
+/// v5.9.33 (老板 9/26 实报"提示会话已切走, 没有切走啊"): 比较**身份**而非**字节**。
+///   真机事故: 同一会话被两次 OCR 读成 '李文宇' / '李文字' (宇/字 形近), 4/4 判切走,
+///   该联系人当天回复全被丢。旧判据是严格字符串相等 → 一个字的 OCR 抖动就吞掉整轮回复。
+///   现在: 两侧先过 canonical_chat_title (与白名单/画像同一口径) 再比 ——
+///     · 名单能唯一定位到同一个名字 (含形近字, 如 '李文字'→'李文宇') → 判同一会话;
+///     · 名单为空 / 两个不同客户 → 归一后仍不等 → 照常判切走 (防串聊核心场景不削弱);
+///     · '李女士' vs '王先生' 这类真切换 → 依旧拦。
+/// v5.9.33 (原会话判据, 比对逻辑**未改**): 为什么这里不自己做 OCR 抖动归一 ——
+///   三个调用点的两侧取值**都已经过 canonical_chat_title**:
+///     · 锚点: 步骤6 `let chat_title = canonical_chat_title(...)` (本函数上方);
+///     · 现值: reidentify_chat_title_band 末尾 `canonical_chat_title(&extract_chat_title(...))`。
+///   所以抖动归一的正确落点是 canonical_chat_title 本身 (v5.9.33 已在 whitelist.rs 加形近字规则),
+///   在这里再加一层会**引入新风险**: canonical 的"尾部杂质"规则会把 '李女士2' 归成 '李女士',
+///   于是"从李女士切到李女士2"这种真切换被判成同一会话 = 串聊 (watcher 里
+///   test_session_switched_different_title 正是钉这条的, 第一版实现把它跑红了才拆出来)。
+///   结论: 判据保持"两侧归一值严格相等", 容错全部下沉到 canonical 层 —— 那里有精确命中短路和
+///   形近字表白名单双重护栏, 不会把两个真实客户并成一个。
 fn session_switched(anchor: &str, current: &str) -> bool {
     let a = anchor.trim();
     let c = current.trim();
@@ -6154,6 +6222,55 @@ mod tests {
         assert!(!session_switched("", ""), "双侧空放行");
         // 带空白字符的 '?' 也要识别为占位符
         assert!(!session_switched("李女士", " ? "), "空白包裹的占位符放行");
+    }
+
+    /// v5.9.33 (老板 9/26 实报"提示会话已切走, 没有切走啊"): 真机那对文本原样钉住。
+    ///   事实 (2026-09-26 09:17 日志 4/4): 锚 = 开轮整图 OCR '李文宇', 现值 = 发送前窄带 OCR
+    ///   '李文字' —— 同一会话被读成两种形近写法, 旧版判 4/4 "切走" 拦下, 该联系人回复全丢。
+    ///
+    ///   ⚠ 修在 canonical 层 (两侧取值上游都已归一, 见 session_switched 头注释):
+    ///   这里直接验证"归一后相等", 即会话判据实际看到的输入已经一致。
+    #[test]
+    fn test_session_flow_confusable_jitter_normalized_before_guard() {
+        let names = ["李女士", "李文宇", "李攀"];
+        let anchor = crate::whitelist::canonical_chat_title_with("李文宇", &names);
+        let current = crate::whitelist::canonical_chat_title_with("李文字", &names);
+        assert_eq!(anchor, "李文宇");
+        assert_eq!(current, "李文宇", "窄带 OCR 误读必须归一到真名 (否则每轮都判切走)");
+        assert!(
+            !session_switched(&anchor, &current),
+            "归一后两侧相等 → 同一会话, 不得判切走"
+        );
+    }
+
+    /// 防串聊核心场景**不得**被抖动容忍削弱: 真正切走的会话必须照旧拦下。
+    ///   老板真机名单里同时有 李女士/李先生 (只差 1 个汉字) —— 绝不能当同一会话。
+    #[test]
+    fn test_session_switched_still_blocks_real_switches() {
+        let names = ["李女士", "李先生", "李文宇"];
+        // 归一不得把两个真实客户并成一个
+        assert_eq!(crate::whitelist::canonical_chat_title_with("李女士", &names), "李女士");
+        assert_eq!(crate::whitelist::canonical_chat_title_with("李先生", &names), "李先生");
+        // 会话判据对真切换仍要拦 (上游已归一, 这里给归一后的值)
+        assert!(session_switched("李女士", "王先生"), "换成别人必须拦 (防串聊)");
+        assert!(session_switched("李文宇", "李女士"), "换成名单里另一个人也要拦");
+        assert!(
+            session_switched("李女士", "李先生"),
+            "士/生 是两个真人, 必须判切走 (误判同一人 = 串聊灾难)"
+        );
+    }
+
+    /// 名单为空 (未配置白名单) 时不得凭空归一 —— 无佐证不猜, 与旧版行为一致。
+    #[test]
+    fn test_session_switched_empty_roster_is_strict() {
+        let empty: [&str; 0] = [];
+        assert_eq!(
+            crate::whitelist::canonical_chat_title_with("李文字", &empty),
+            "李文字",
+            "名单空 → 无从判断误读, 原样返回"
+        );
+        assert!(session_switched("李文宇", "李文字"), "没有名单佐证时不能猜, 照旧判切走");
+        assert!(!session_switched("李女士", "李女士"));
     }
 }
 

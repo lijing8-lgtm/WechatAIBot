@@ -149,6 +149,31 @@ pub fn wechat_main_pid() -> Option<u32> {
     }
 }
 
+/// v5.9.33 (老板 9/26 实报"输入法未装?本机已经装过的"): 判据纯函数 (可单测)。
+///
+///   ⚠ 被修掉的真事故 (v5.9.31→32 全量误报): 这里原本写死 `== "wechat-aibot-ime64.dll"`
+///   —— **磁盘上/进程里的真实文件名是 `WechatAIBotIme64.dll`** (无连字符, 见
+///   `ime_register::DLL_NAME` 与安装目录实物)。小写后是 `wechataibotime64.dll`,
+///   跟那串带连字符的字面量**永远不可能相等** ⇒ 只要微信主窗存在, `ime_loaded` 恒为
+///   `Some(false)` ⇒ 前端横幅恒亮「输入法未装载…重启一次电脑」(且该形态没有「暂不」,
+///   等于永久横幅, 把装好的客户全催去重启), 而设置页同一时刻显示"✓ 已启用" —— 自相矛盾。
+///   重启一万次也不会变, 因为这个判断跟重启无关 (纯字符串比错)。
+///
+///   修法: 归一化比较 —— 去 `-`/`_` + 小写。两种写法 (带连字符/不带) 都命中,
+///   且未来改名 (下划线风格) 也不会静默失效。只比这一件事, 不引入任何 IO。
+pub fn is_our_ime_module_name(raw: &str) -> bool {
+    /// 目标归一形: WechatAIBotIme64.dll → wechataibotime64.dll
+    const TARGET_NORM: &str = "wechataibotime64.dll";
+    let mut norm = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        match ch {
+            '-' | '_' => {}
+            _ => norm.push(ch.to_ascii_lowercase()),
+        }
+    }
+    norm == TARGET_NORM
+}
+
 /// v5.9.31 (老板 9/24 截图实锤 pipe_alive 误报): "输入法装载进微信了吗"的**正确判据**。
 ///   管道 (wechat_pipe_alive) 只在输入法被**激活**后存在 —— 引擎空闲、本会话还没回复过
 ///   任何一条时同样没管道, 拿它当"没装载"会把健康机器误催重启。
@@ -175,8 +200,8 @@ pub fn ime_loaded_in_wechat() -> Option<bool> {
                 let len = me.szModule.iter().position(|&c| c == 0).unwrap_or(me.szModule.len());
                 // windows 0.58 的 szModule 是 [i8; 260] (每元素一个 UTF-16 码元), 逐元素转 u16
                 let units: Vec<u16> = me.szModule[..len].iter().map(|&c| c as u16).collect();
-                let name = String::from_utf16_lossy(&units).to_lowercase();
-                if name == "wechat-aibot-ime64.dll" {
+                let name = String::from_utf16_lossy(&units);
+                if is_our_ime_module_name(&name) {
                     found = true;
                     break;
                 }
@@ -675,5 +700,35 @@ mod tests {
         let plan = plan_typing_rhythm("好", &wl());
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].0, "好");
+    }
+
+    // ===== v5.9.33 (老板 9/26 实报"输入法未装?本机已经装过的"): 模块名判据 =====
+    // 真机铁证: 微信主进程 (Weixin PID 4292) 模块表里的实际名字 = "WechatAIBotIme64.dll",
+    //   而 v5.9.31/32 的判据写死 "wechat-aibot-ime64.dll" (带连字符) ⇒ 恒不相等 ⇒
+    //   ime_loaded 恒 false ⇒ 横幅把装好的客户全催去重启 (重启无用, 纯字符串比错)。
+    #[test]
+    fn ime_module_name_matches_real_machine_filename() {
+        // 真机模块表读数 (大小写混排, 与 Toolhelp 原样一致)
+        assert!(is_our_ime_module_name("WechatAIBotIme64.dll"));
+        // 旧字面量形态 (带连字符): 修前只认这个, 所以真机全挂; 现在两种都认
+        assert!(is_our_ime_module_name("wechat-aibot-ime64.dll"));
+        // 全小写 / 全大写 / 下划线风格 (未来改名) 都不能静默失效
+        assert!(is_our_ime_module_name("wechataibotime64.dll"));
+        assert!(is_our_ime_module_name("WECHATAIBOTIME64.DLL"));
+        assert!(is_our_ime_module_name("wechat_aibot_ime_64.dll"));
+        // 首尾空白 (Toolhelp 读数偶带) 不影响
+        assert!(is_our_ime_module_name("  WechatAIBotIme64.dll "));
+    }
+
+    #[test]
+    fn ime_module_name_rejects_others() {
+        // 系统/第三方输入法模块不得误命中 —— 误命中 = "装载了"假绿 (比误报更危险)
+        assert!(!is_our_ime_module_name("msctf.dll"));
+        assert!(!is_our_ime_module_name("ChsPinyinDS.dll"));
+        assert!(!is_our_ime_module_name("WechatAIBot.exe"));
+        // 差一个字符不得命中 (防归一扫得太宽)
+        assert!(!is_our_ime_module_name("WechatAIBotIme32.dll"));
+        assert!(!is_our_ime_module_name("WechatAIBotIme64"));
+        assert!(!is_our_ime_module_name(""));
     }
 }

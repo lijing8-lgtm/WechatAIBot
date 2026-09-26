@@ -228,7 +228,12 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
             } else {
                 "failed"
             };
-            let _ = crate::history_store::HISTORY.trace_add("", "", outcome, &humanize_skip_err(&e), 0);
+            // v5.9.33 (真机 09:17 三行空 chat 实锤): 失败轮也要能查出"是谁被拦了"。
+            //   旧写法无条件传 ("", "") —— 09:17 那三次"会话已切走"在排障表里 chat/preview 全空,
+            //   「最近处理记录」看不出对象 (排障地基在这条路径上有洞)。
+            //   现在从 watcher 记下的本轮现场取; 本轮没识别出会话时仍为空 (如实, 不编)。
+            let (t_chat, t_prev) = crate::watcher::round_context_snapshot().unwrap_or_default();
+            let _ = crate::history_store::HISTORY.trace_add(&t_chat, &t_prev, outcome, &humanize_skip_err(&e), 0);
         }
     }
     crate::runtime_log::info("[loop] 释放 PROCESS_LOCK");
