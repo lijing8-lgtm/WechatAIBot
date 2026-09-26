@@ -1,7 +1,7 @@
 {
-    "version": "5.9.34",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.34-setup.zip",
-    "sha256": "073b6c911ebb3484ea5e1657e29593ed6a198f721e866d1544ebcba2557c783f",
-    "sig": "5AkPbEzHXM+Y2cZnN1FEJOqoO6J9xfIJ0ryy2n7gKBFwivXbdMxGbA4/YOJMYseOEyKCZ6t6kSYhDKToA2xeDA==",
-    "changelog": "v5.9.34 更新：进一步提高对相似名字的识别准确率，聊天对象的名字不会再被认错，回复都能送到正确的人。"
+    "version": "5.9.35",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.35-setup.zip",
+    "sha256": "adf9ac7dfdc5c49b6a1295aed2ce29a5b81f55758a9c95b53c63d6d419776d27",
+    "sig": "tMHPcK2DJHJh8d0/60LlFrYZ9gg0Phj4hTd1JIl1I+47V0v1bmwAnGzvMVbms9a1I8dPpW/c1Ba7LBGfB08yAw==",
+    "changelog": "v5.9.35 更新：修复重启电脑后提示「输入法未装载」的问题——软件现在会自动找回被系统丢掉的输入法注册，不用再重启，打字拟人功能自己恢复。"
 }
