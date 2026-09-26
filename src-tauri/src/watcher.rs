@@ -4305,7 +4305,30 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
         }
         band.extend_from_slice(&cap.bgr[row_start..row_end]);
     }
-    let blocks = match crate::ocr::ocr_run(&band, band_w, band_bot.min(cap.height as i32) - band_top) {
+    // v5.9.34 (老板 9/26 拍板 方案A): 标题墨芯只有 12px, 「宇/字」这类宝盖头形近字在
+    //   亚像素渲染相位差下会被 rec 崩向错字 (9/26 实测: 真机 李文字 4/4 全错, 合成矩阵
+    //   原生档 7/9)。2× 放大后 rec 拿到更多边缘像素, 矩阵 9/9 全对, 耗时无差 (det 恒压
+    //   max_side_len=540, 放大不加推理量)。失败 → 降级原生档, 绝不因提准步骤吞回复。
+    let (band_ocr, ocr_w, ocr_h_up) = match crate::ocr::upscale_band_2x(
+        &band,
+        band_w,
+        band_bot.min(cap.height as i32) - band_top,
+    ) {
+        Ok((buf, nw, nh)) => (buf, nw, nh),
+        Err(e) => {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 窄带 2× 放大失败 (降级原生档): {}",
+                e
+            ));
+            (
+                band,
+                band_w,
+                band_bot.min(cap.height as i32) - band_top,
+            )
+        }
+    };
+    let upscaled = ocr_w != band_w; // 放大成功 = 输出坐标需要除回 2
+    let blocks = match crate::ocr::ocr_run(&band_ocr, ocr_w, ocr_h_up) {
         Ok(b) => b,
         Err(_) => return String::new(),
     };
@@ -4313,13 +4336,21 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
     let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
     let nav: Vec<OcrLine> = blocks
         .iter()
-        .map(|b| OcrLine {
-            text: b.text.clone(),
-            confidence: b.confidence,
-            x: b.x + roi_left,
-            y: b.y + band_top,
-            w: b.w,
-            h: b.h,
+        .map(|b| {
+            // 放大档: OCR 坐标在 2× 图上, 除回 2 再平移回窗口坐标
+            let (bx, by, bw2, bh2) = if upscaled {
+                (b.x / 2, b.y / 2, b.w / 2, b.h / 2)
+            } else {
+                (b.x, b.y, b.w, b.h)
+            };
+            OcrLine {
+                text: b.text.clone(),
+                confidence: b.confidence,
+                x: bx + roi_left,
+                y: by + band_top,
+                w: bw2,
+                h: bh2,
+            }
         })
         .filter(|b| {
             b.y >= crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP)

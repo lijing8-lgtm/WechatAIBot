@@ -84,6 +84,55 @@ pub fn ocr_ready() -> bool {
     OCR.lock().unwrap().is_some()
 }
 
+/// v5.9.34 (老板 9/26 拍板 方案A): 小字标题带 2× 放大后再喂 OCR。
+///   真机根因 (9/26 专项实测): 微信标题墨芯只有 12px, 「宇/字」宝盖头下仅几行像素之差,
+///   亚像素渲染相位差就能让 rec 把「宇」崩向「字」(合成 36 样本矩阵: 原生档 7/9 对,
+///   2× 放大后 9/9 全对, 耗时统计无差 —— 引擎 det 反正压到 max_side_len=540 跑,
+///   放大不加推理量, rec 拿到的边缘信息却变多; rec 裁剪图恒取原始分辨率原图,
+///   paddle-ocr-rs ocr_lite.rs:273)。
+///   返回 (放大后 bgr, 新宽, 新高); scale=2 恒定, 调用方把 OCR 输出坐标除回 2。
+///   输入非法 (宽高非正 / 缓冲长度不符) 返回 Err —— 调用方按"放大失败"处理, 不吞。
+pub fn upscale_band_2x(bgr: &[u8], w: i32, h: i32) -> Result<(Vec<u8>, i32, i32), String> {
+    const SCALE: u32 = 2;
+    if w <= 0 || h <= 0 {
+        return Err(format!("upscale_band_2x: 非法尺寸 {}x{}", w, h));
+    }
+    let expect = (w as usize) * (h as usize) * 3;
+    if bgr.len() != expect {
+        return Err(format!(
+            "upscale_band_2x: 缓冲 {} bytes 与 {}x{}x3={} 不符",
+            bgr.len(),
+            w,
+            h,
+            expect
+        ));
+    }
+    // bgr → rgb (与 ocr_run 同款转换, image crate 期望 rgb)
+    let mut rgb = Vec::with_capacity(bgr.len());
+    for chunk in bgr.chunks(3) {
+        if chunk.len() >= 3 {
+            rgb.push(chunk[2]);
+            rgb.push(chunk[1]);
+            rgb.push(chunk[0]);
+        }
+    }
+    let img = image::RgbImage::from_raw(w as u32, h as u32, rgb).ok_or("rgb image build failed")?;
+    let nw = w as u32 * SCALE;
+    let nh = h as u32 * SCALE;
+    // Triangle (双线性) 与引擎 rec 内部缩放同款插值, 矩阵实验 2x_tri 档 9/9 全对
+    let up = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+    // rgb → bgr 还原, 保持与 capture 产出一致的通道序
+    let mut out = Vec::with_capacity(bgr.len() * 4);
+    for chunk in up.chunks(3) {
+        if chunk.len() >= 3 {
+            out.push(chunk[2]);
+            out.push(chunk[1]);
+            out.push(chunk[0]);
+        }
+    }
+    Ok((out, nw as i32, nh as i32))
+}
+
 /// OCR 识别 (paddle-ocr-rs 0.6.1 detect)
 /// 输入: bgr bytes + 宽高
 /// 输出: Vec<OcrLine> 包含 text, confidence, x/y/w/h
@@ -232,5 +281,45 @@ mod tests {
         let img = vec![0u8; 300];
         let r = super::ocr_run(&img, 10, 10);
         assert!(r.is_err(), "未初始化时 ocr_run 必须 Err, 不应 panic");
+    }
+
+    // v5.9.34 方案A: 2× 放大助手 —— 纯函数, 不依赖引擎初始化
+    #[test]
+    fn upscale_band_2x_doubles_dimensions_and_preserves_channels() {
+        // 2x2 纯红 bgr 图 (b=0,g=0,r=255 每像素)
+        let src = vec![0u8, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255];
+        let (out, nw, nh) = super::upscale_band_2x(&src, 2, 2).expect("upscale ok");
+        assert_eq!((nw, nh), (4, 4), "尺寸应各翻倍");
+        assert_eq!(out.len(), 4 * 4 * 3, "缓冲应翻 4 倍");
+        // 纯红放大后仍是纯红: 每 3 字节一组 (b,g,r) = (0,0,255)
+        for px in out.chunks(3) {
+            assert_eq!(px, &[0, 0, 255], "纯红像素放大后应保持 (bgr)");
+        }
+    }
+
+    #[test]
+    fn upscale_band_2x_rejects_bad_input() {
+        assert!(super::upscale_band_2x(&[], 0, 10).is_err(), "宽 0 应拒");
+        assert!(super::upscale_band_2x(&[], 10, -1).is_err(), "高负应拒");
+        let short = vec![0u8; 10 * 10 * 3 - 1];
+        assert!(
+            super::upscale_band_2x(&short, 10, 10).is_err(),
+            "缓冲短一字节应拒 (防坐标错位)"
+        );
+        let long = vec![0u8; 10 * 10 * 3 + 3];
+        assert!(
+            super::upscale_band_2x(&long, 10, 10).is_err(),
+            "缓冲长一字节应拒"
+        );
+    }
+
+    #[test]
+    fn upscale_band_2x_black_band_never_panics() {
+        // 生产窄带典型尺寸 625x60, 纯黑底
+        let src = vec![0u8; 625 * 60 * 3];
+        let (out, nw, nh) = super::upscale_band_2x(&src, 625, 60).expect("upscale ok");
+        assert_eq!((nw, nh), (1250, 120));
+        assert_eq!(out.len(), 1250 * 120 * 3);
+        assert!(out.iter().all(|&b| b == 0), "纯黑放大后应保持纯黑");
     }
 }
