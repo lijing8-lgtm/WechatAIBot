@@ -114,17 +114,20 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     }
     let win_left = rect.left;
     let win_top = rect.top;
+    // v5.9.41 (老板 9/28 拍板): row1 点击 x 跟随动态列表宽度 — 新版微信会话列可拖宽/拖窄,
+    //   固定 165 在拖窄后会落到头像上 (点开资料卡而不是切换会话); 边界-60 恒在文字区。
+    let row1_dx = crate::roi_detector::chat_list_left_cur() - 60;
     crate::runtime_log::info(&format!(
-        "[jumper] 窗口 rect=({},{})-({},{}), 硬编码 绿圆=({},{}) row1=({},{})",
+        "[jumper] 窗口 rect=({},{})-({},{}), 绿圆=({},{}) row1=dx({},{} y)",
         rect.left, rect.top, rect.right, rect.bottom,
         GREEN_CIRCLE_DX, GREEN_CIRCLE_DY,
-        ROW1_DX, ROW1_DY
+        row1_dx, ROW1_DY
     ));
 
     // 2) 双击绿圆 (硬编码坐标, 无需模板匹配)
     let tab_x = win_left + GREEN_CIRCLE_DX;
     let tab_y = win_top + GREEN_CIRCLE_DY;
-    let row_x = win_left + ROW1_DX;
+    let row_x = win_left + row1_dx;
     let row_y = win_top + ROW1_DY;
     crate::runtime_log::info(&format!("[jumper] 硬编码双击绿圆 屏幕 ({},{})", tab_x, tab_y));
     crate::input::double_click_at(tab_x, tab_y)?;

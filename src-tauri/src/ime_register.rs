@@ -797,6 +797,10 @@ pub fn engine_status() -> serde_json::Value {
         "assemblies_ok": assemblies_registered(),
         "pipe_alive": pipe_alive,
         "ime_loaded": ime_loaded,
+        // v5.9.41: 动态左边界 (拖过会话列分隔线的机器一眼可见; "default" = 还没探到过)
+        "roi_boundary": crate::roi_detector::current_list_boundary_opt()
+            .map(|x| x.to_string())
+            .unwrap_or_else(|| "default".to_string()),
     })
 }
 

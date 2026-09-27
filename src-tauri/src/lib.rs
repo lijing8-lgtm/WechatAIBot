@@ -2362,7 +2362,8 @@ fn debug_force_row1_click() -> Result<String, String> {
     })?;
     let win_left = rect.left;
     let win_top = rect.top;
-    let row_x = win_left + crate::unread_jumper::ROW1_DX_FOR_DEBUG;
+    // v5.9.41: 与 switch_to_unread 同源 — row1 x 跟随动态列表宽度, debug 命中点才和真链一致
+    let row_x = win_left + crate::roi_detector::chat_list_left_cur() - 60;
     let row_y = win_top + crate::unread_jumper::ROW1_DY_FOR_DEBUG;
     let tab_x = win_left + crate::unread_jumper::GREEN_CIRCLE_DX_FOR_DEBUG;
     let tab_y = win_top + crate::unread_jumper::GREEN_CIRCLE_DY_FOR_DEBUG;

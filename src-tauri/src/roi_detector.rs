@@ -29,6 +29,9 @@
 ///     * RIGHT_BORDER_WIDTH = 4 (旧 2 漏算 2px chrome 拖影)
 ///     * BOTTOM_BORDER_HEIGHT = 5 (保持)
 pub const INPUT_BOX_HEIGHT: i32 = 138;       // 老板 8/15 01:19+ 实测 + 8/27 22:35+ 拍板确认
+/// v5.9.41 起降级为**兜底值**: 新版微信 (实测 4.1.15.13) 放开会话列表宽度拖动,
+/// 8/27 拍板"列表宽 280 永远不变"的前提被打破 —— 左边界改为每帧逐列台阶扫描
+/// (detect_chat_list_boundary), 探不到时才回落本常量 (与旧行为逐像素一致)。
 pub const CHAT_LIST_WIDTH: i32 = 280;        // 老板 8/27 22:33+ 三图实测 279-280
 pub const NAV_BAR_HEIGHT: i32 = 32;          // 老板 8/27 22:33+ 三图实测 30-33
 pub const RIGHT_BORDER_WIDTH: i32 = 4;       // 老板 8/27 22:33+ 三图实测 3-4
@@ -128,6 +131,110 @@ pub fn scaled_cur(v: i32) -> i32 {
     scaled(v, current_dpi_scale())
 }
 
+// ===== v5.9.41 (老板 9/28 拍板"开干"): 会话列表/聊天区左边界动态探测 =====
+// 客户实报 (9/28): 新版微信拖宽会话列后, ROI 截图混进联系人列, OCR 出一堆别家聊天
+// 杂讯, AI 答非所问 (李攀机器整晚实录: 裸发"李攀："/"城市天气→城币大气"/英文乱串)。
+// 真帧实测 (927x739, 机器人 9/27 23:43 自存): 列表灰底 224-244 → 聊天区底色 250 的
+// 逐列"底色占比"台阶在 x=279 **满格跳变 (0.000→1.000)**, 是全图最强的稳定信号;
+// 图标栏右沿 (x≈58) 在搜索区间外天然排除。每轮对当帧重扫, 亚毫秒、零 OCR
+// (9/20 老板铁律"回复快优先"不受影响), 微信怎么拖、以后默认宽度怎么改都按真实像素重新量。
+
+/// 搜索范围下限: 图标栏 (~58) + 会话列表最窄拖动余量 (180@100% DPI)
+pub const BOUNDARY_SEARCH_MIN: i32 = 180;
+/// 搜索范围上限给聊天区保留的最小宽度 (380@100% DPI)
+pub const BOUNDARY_MIN_CONTENT: i32 = 380;
+/// 台阶置信度门槛: 真帧满格 1.0; 低于它视为没探到 (图片铺满/渲染中/主题异常) → 走降级链
+pub const BOUNDARY_MIN_CONF: f64 = 0.5;
+
+/// 当帧动态左边界 (物理像素)。0 = 还没探到过。
+/// 为什么用进程级原子: 本进程只监控一个微信窗口, 全局只有一个左边界成立 (同 CURRENT_DPI_SCALE);
+/// 消费方 (气泡左右判定/标题 X 锚/row1 点击) 零改签名地拿到它。
+static CURRENT_LIST_BOUNDARY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// 只在扫描置信度达标时写入; 失败保留上一帧值 (列表宽度在窗口缩放间不变, 上帧值仍是对的)。
+pub fn set_current_list_boundary(x: i32) {
+    CURRENT_LIST_BOUNDARY.store(x, std::sync::atomic::Ordering::Release);
+}
+
+/// 探到过的左边界; 没探到过 → None。engine_status/测试用。
+pub fn current_list_boundary_opt() -> Option<i32> {
+    match CURRENT_LIST_BOUNDARY.load(std::sync::atomic::Ordering::Acquire) {
+        0 => None,
+        x => Some(x),
+    }
+}
+
+/// 消费方统一入口: 当帧动态边界; 没探到过 → CHAT_LIST_WIDTH 按 DPI 缩放 (与旧行为逐像素一致)。
+pub fn chat_list_left_cur() -> i32 {
+    current_list_boundary_opt().unwrap_or_else(|| scaled_cur(CHAT_LIST_WIDTH))
+}
+
+/// 逐列"底色占比"台阶扫描 → Some((边界 x 物理像素, 置信度 0..1))。
+/// 算法 (9/28 以真帧钉过, 常数即真帧实测值):
+///   1. 行带 = 标题带之下、输入框之上 (避开窗口 chrome 与输入框杂区)
+///   2. 聊天区底色 = 行带右半亮度的众数 (主题自适应: 亮色 250, 暗色主题同理)
+///   3. 逐列统计 |亮度-底色| ≤ 4 的像素占比 (列表灰底/头像/文字全偏离底色)
+///   4. 边界 = 相邻 ±3 列占比台阶最大处; 置信度 = 台阶值 (真帧 1.0)
+pub fn detect_chat_list_boundary(gray: &image::GrayImage, dpi_scale: f64) -> Option<(i32, f64)> {
+    let (w, h) = (gray.width() as i32, gray.height() as i32);
+    let min_x = scaled(BOUNDARY_SEARCH_MIN, dpi_scale);
+    let max_x = w - scaled(BOUNDARY_MIN_CONTENT, dpi_scale);
+    if max_x - min_x < 40 {
+        return None; // 窗口太窄, 搜索区间不存在 (调用方另有最小窗口闸)
+    }
+    let y_top = scaled(NAV_BAR_TEXT_BOTTOM, dpi_scale) + scaled(20, dpi_scale);
+    let y_bot = h - scaled(INPUT_BOX_HEIGHT + BOTTOM_BORDER_HEIGHT, dpi_scale) - scaled(20, dpi_scale);
+    if y_bot - y_top < 60 {
+        return None;
+    }
+    let raw = gray.as_raw();
+    let w_usz = w as usize;
+
+    // 2) 聊天区底色众数 (右半行带, 256 桶直方图)
+    let mut hist = [0u32; 256];
+    for y in (y_top..y_bot).step_by(2) {
+        let row = (y as usize) * w_usz;
+        for x in (w / 2..w - 4).step_by(2) {
+            hist[raw[row + x as usize] as usize] += 1;
+        }
+    }
+    let chat_bg = hist
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, &c)| c)
+        .map(|(i, _)| i as i32)?;
+
+    // 3) 搜索区间内逐列占比
+    let nrows = ((y_bot - y_top + 1) / 2) as f32;
+    let mut frac = vec![0f32; (max_x + 1) as usize];
+    for x in min_x..=max_x {
+        let mut hits = 0u32;
+        for y in (y_top..y_bot).step_by(2) {
+            let v = raw[(y as usize) * w_usz + x as usize] as i32;
+            if (v - chat_bg).abs() <= 4 {
+                hits += 1;
+            }
+        }
+        frac[x as usize] = hits as f32 / nrows;
+    }
+
+    // 4) 台阶: 右 3 列均值 - 左 3 列均值, 取最大
+    let mut best_x = -1;
+    let mut best_step = 0f32;
+    for x in (min_x + 3)..=(max_x - 3) {
+        let l = (frac[(x - 3) as usize] + frac[(x - 2) as usize] + frac[(x - 1) as usize]) / 3.0;
+        let r = (frac[(x + 1) as usize] + frac[(x + 2) as usize] + frac[(x + 3) as usize]) / 3.0;
+        if r - l > best_step {
+            best_step = r - l;
+            best_x = x;
+        }
+    }
+    if best_x < 0 || (best_step as f64) < BOUNDARY_MIN_CONF {
+        return None;
+    }
+    Some((best_x, best_step as f64))
+}
+
 /// 老板 8/27 01:57+ 拍板: 纯算术 ROI detect (v5.3.9)
 /// 老板 8/27 02:07+ 拍板: **不要 fallback**, 小窗口直接报错, 提示用户把窗口拉大
 ///
@@ -153,17 +260,28 @@ pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>, dpi_scale: 
     let min_w = scaled(MIN_WINDOW_WIDTH, dpi_scale);
     let min_h = scaled(MIN_WINDOW_HEIGHT, dpi_scale);
 
-    // 大窗口: 纯算术 (老板 8/27 01:57+ 拍板)
+    // 大窗口: 垂直度量纯算术 (老板 8/27 01:57+ 拍板) + 左边界当帧动态扫描 (v5.9.41 老板 9/28 拍板)
     if w >= min_w && h >= min_h {
-        let left = scaled(CHAT_LIST_WIDTH, dpi_scale);
+        // v5.9.41: 左边界逐列台阶扫描; 没探到 → 上一帧成功值 → 再不行 CHAT_LIST_WIDTH。
+        //   降级链 fail-open 不挡回复链; method/confidence 落日志与 engine_status 供远程排障。
+        let (left, method, confidence) = match detect_chat_list_boundary(gray, dpi_scale) {
+            Some((bx, conf)) => {
+                set_current_list_boundary(bx);
+                (bx, "v41_dynamic", conf)
+            }
+            None => match current_list_boundary_opt() {
+                Some(prev) => (prev, "v41_fallback_last", 0.0),
+                None => (scaled(CHAT_LIST_WIDTH, dpi_scale), "v41_fallback_default", 0.0),
+            },
+        };
         let top = scaled(NAV_BAR_HEIGHT, dpi_scale);
         let right = w - scaled(RIGHT_BORDER_WIDTH, dpi_scale);
         let input_box_bottom_y = h - scaled(BOTTOM_BORDER_HEIGHT, dpi_scale);
         let bottom = input_box_bottom_y - scaled(INPUT_BOX_HEIGHT, dpi_scale);
 
         crate::runtime_log::info(&format!(
-            "[roi] ✅ 纯算术 ROI (大窗口): window={}x{}, dpi_scale={:.3}, left={}, top={}, right={}, ibb={}, bottom={}",
-            w, h, dpi_scale, left, top, right, input_box_bottom_y, bottom
+            "[roi] ✅ ROI: window={}x{}, dpi_scale={:.3}, left={} (conf={:.2} {}), top={}, right={}, ibb={}, bottom={}",
+            w, h, dpi_scale, left, confidence, method, top, right, input_box_bottom_y, bottom
         ));
 
         return Some(RoiInfo {
@@ -176,8 +294,8 @@ pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>, dpi_scale: 
             contacts_radius: 0.0,
             window_w: w,
             window_h: h,
-            confidence: 1.0,
-            method: "v11_hardcoded".to_string(),
+            confidence,
+            method: method.to_string(),
             dpi_scale,
         });
     }
@@ -208,26 +326,134 @@ mod tests {
         assert_eq!(NAV_BAR_HEIGHT, 32);
         assert_eq!(RIGHT_BORDER_WIDTH, 4);
         assert_eq!(BOTTOM_BORDER_HEIGHT, 5);
-        // v5.9.40 (老板 9/27 拍板): 700x500 (半屏贴靠窗也可用; 原 800x600 过严见常量注释)
+        // v5.9.41 (老板 9/27 拍板): 700x500 (半屏贴靠窗也可用; 原 800x600 过严见常量注释)
         assert_eq!(MIN_WINDOW_WIDTH, 700);
         assert_eq!(MIN_WINDOW_HEIGHT, 500);
+        // v5.9.41: 动态边界扫描参数 (真帧 927x739 钉过: 台阶在 x=279 满格 1.0)
+        assert_eq!(BOUNDARY_SEARCH_MIN, 180);
+        assert_eq!(BOUNDARY_MIN_CONTENT, 380);
+        assert_eq!(BOUNDARY_MIN_CONF, 0.5);
     }
 
     #[test]
     fn detects_hardcoded_roi() {
         // 老板机器 1236x916 窗口 (100% DPI → dpi_scale = 1.0)
-        // 公式: left=CHAT_LIST_WIDTH(280), top=NAV_BAR_HEIGHT(32), right=w-4,
-        //       ibb=h-5, bottom=ibb-138
+        // 公式: top=NAV_BAR_HEIGHT(32), right=w-4, ibb=h-5, bottom=ibb-138
+        // v5.9.41: 全黑合成图上台阶扫描探不到 (无底色差) → 回落 CHAT_LIST_WIDTH(280),
+        //   与旧行为逐像素一致; method/confidence 如实标记降级来源
+        set_current_list_boundary(0); // 显式清零, 不依赖测试执行顺序 (跑批是全局单例)
         let gray = image::GrayImage::new(1236, 916);
-        let roi = detect(&gray, None, 1.0).expect("1236x916 >= 800x600");
+        let roi = detect(&gray, None, 1.0).expect("1236x916 >= 700x500");
         assert_eq!(roi.left, 280);
         assert_eq!(roi.top, 32);
         assert_eq!(roi.right, 1232); // 1236 - 4 (RIGHT_BORDER_WIDTH)
         assert_eq!(roi.input_box_bottom_y, 911); // 916 - 5
         assert_eq!(roi.bottom, 773); // 911 - 138
-        assert_eq!(roi.method, "v11_hardcoded");
-        assert_eq!(roi.confidence, 1.0);
+        assert_eq!(roi.method, "v41_fallback_default");
+        assert_eq!(roi.confidence, 0.0);
         assert_eq!(roi.dpi_scale, 1.0);
+    }
+
+    // ===== v5.9.41: 动态左边界扫描 =====
+
+    /// 造一帧合成微信窗口: 左侧 [0,bx) 列表灰底 238 + 深色"文字"条, 右侧聊天区底色 250
+    /// (颜色常数 = 9/28 真帧 927x739 实测: 列表 224-244, 聊天区 250, 台阶满格)
+    fn synthetic_wechat_frame(w: i32, h: i32, boundary_x: i32, dpi: f64) -> image::GrayImage {
+        let mut img = image::GrayImage::new(w as u32, h as u32);
+        let y_top = scaled(NAV_BAR_TEXT_BOTTOM, dpi) + scaled(20, dpi);
+        let y_bot = h - scaled(INPUT_BOX_HEIGHT + BOTTOM_BORDER_HEIGHT, dpi) - scaled(20, dpi);
+        for y in 0..h {
+            for x in 0..w {
+                let v: u8 = if x < boundary_x {
+                    if y >= y_top && y < y_bot && (y / 40) % 2 == 0 {
+                        60 // 会话行"文字"条
+                    } else {
+                        238 // 列表灰底 (真帧实测)
+                    }
+                } else {
+                    250 // 聊天区底色 (真帧实测)
+                };
+                img.put_pixel(x as u32, y as u32, image::Luma([v]));
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn boundary_scan_finds_real_frame_geometry_279() {
+        // 9/28 真帧 (927x739) 的几何复刻: 边界 279, 台阶应满格命中 ±2px
+        let img = synthetic_wechat_frame(927, 739, 279, 1.0);
+        let (bx, conf) = detect_chat_list_boundary(&img, 1.0).expect("真帧几何必须探到");
+        assert!((bx - 279).abs() <= 2, "边界应≈279, 实际 {}", bx);
+        assert!(conf >= 0.9, "真帧台阶应满格, 实际 {}", conf);
+    }
+
+    #[test]
+    fn boundary_scan_tracks_dragged_wider_and_narrower() {
+        // 用户拖宽: 默认 280 → 320; 拖窄 → 240 (微信允许的拖动范围内都应跟随)
+        let wide = synthetic_wechat_frame(1000, 700, 320, 1.0);
+        let (bx, conf) = detect_chat_list_boundary(&wide, 1.0).expect("拖宽帧必须探到");
+        assert!((bx - 320).abs() <= 2, "拖宽边界应≈320, 实际 {}", bx);
+        assert!(conf >= 0.9);
+        let narrow = synthetic_wechat_frame(1000, 700, 240, 1.0);
+        let (bx, conf) = detect_chat_list_boundary(&narrow, 1.0).expect("拖窄帧必须探到");
+        assert!((bx - 240).abs() <= 2, "拖窄边界应≈240, 实际 {}", bx);
+        assert!(conf >= 0.9);
+    }
+
+    #[test]
+    fn boundary_scan_scales_search_range_with_dpi() {
+        // 125% DPI: 物理 1250px 宽, 用户拖到物理 400 (=320@100%) — 搜索区间也按 DPI 缩放
+        let img = synthetic_wechat_frame(1250, 875, 400, 1.25);
+        let (bx, conf) = detect_chat_list_boundary(&img, 1.25).expect("125% 帧必须探到");
+        assert!((bx - 400).abs() <= 3, "125% 边界应≈400, 实际 {}", bx);
+        assert!(conf >= 0.9);
+    }
+
+    #[test]
+    fn boundary_scan_rejects_uniform_frame() {
+        // 整帧同色 (启动瞬间/被遮挡): 无台阶 → None → 调用方走降级链
+        let img = image::GrayImage::from_pixel(1000, 700, image::Luma([250]));
+        assert!(detect_chat_list_boundary(&img, 1.0).is_none(), "无底色差必须返回 None");
+    }
+
+    #[test]
+    fn fallback_chain_last_good_then_default() {
+        // 降级链: 上帧成功值 (320) 优先于默认 280; 清零后回到默认 280
+        let uniform = image::GrayImage::from_pixel(1000, 700, image::Luma([250]));
+        set_current_list_boundary(320);
+        let roi = detect(&uniform, None, 1.0).expect("uniform 1000x700 过最小闸");
+        assert_eq!(roi.left, 320, "应回落上一帧成功值");
+        assert_eq!(roi.method, "v41_fallback_last");
+        set_current_list_boundary(0);
+        let roi = detect(&uniform, None, 1.0).expect("uniform 1000x700 过最小闸");
+        assert_eq!(roi.left, 280, "无历史值回落默认 280");
+        assert_eq!(roi.method, "v41_fallback_default");
+    }
+
+    #[test]
+    fn detect_wires_dynamic_boundary_into_roi_and_global() {
+        // 拖宽到 320: detect() 应把扫描结果写进 RoiInfo.left + 进程级全局 (消费方读同一值)
+        //   ⚠ 台阶窗口是 ±3 列, 扫描天然命中边界本身或边界前 1-2 列 (并列最大取最先),
+        //   断言用 ±2 容差, 不能 assert_eq (9/28 首跑就因 319≠320 红过一次)
+        let img = synthetic_wechat_frame(1000, 700, 320, 1.0);
+        let roi = detect(&img, None, 1.0).expect("合成帧过最小闸");
+        assert!((roi.left - 320).abs() <= 2, "left 应≈320, 实际 {}", roi.left);
+        assert_eq!(roi.method, "v41_dynamic");
+        assert!(roi.confidence >= 0.9);
+        assert_eq!(chat_list_left_cur(), roi.left, "消费方入口应读到动态值");
+        // 9/28 三处标题 X 锚的新口径: 动态边界 + 5 (旧 CHAT_TITLE_X_LEFT=285 = 280+5 的动态化)
+        assert_eq!(chat_list_left_cur() + scaled(5, 1.0), roi.left + 5);
+        set_current_list_boundary(0); // 收尾恢复, 防全局泄漏给后续测试
+    }
+
+    #[test]
+    fn chat_list_left_cur_defaults_to_legacy_constant() {
+        // 未探到过 → 与旧代码 scaled_cur(CHAT_LIST_WIDTH) 逐像素一致 (零回归保证)
+        assert_eq!(chat_list_left_cur(), scaled_cur(CHAT_LIST_WIDTH));
+        set_current_dpi_scale(1.25);
+        assert_eq!(chat_list_left_cur(), 350, "125% 下 = 280*1.25");
+        set_current_dpi_scale(1.0);
     }
 
     #[test]
@@ -235,6 +461,7 @@ mod tests {
         // v5.8.9 根治回归: 125% 缩放时, 100% DPI 实测常量必须等比放大 ——
         //   修复前它们恒定不变, 于是 ROI 每条边界都错位 (A36 "坐标越界" 的真根)。
         // 模拟 125% 下的物理像素窗口: 1236x916 的 1.25 倍
+        set_current_list_boundary(0); // 黑图走默认降级, 显式清零不依赖执行顺序
         let gray = image::GrayImage::new(1545, 1145);
         let roi = detect(&gray, None, 1.25).expect("125% 下应能算出 ROI");
         assert_eq!(roi.left, 350, "280 * 1.25 = 350");
@@ -283,6 +510,7 @@ mod tests {
     #[test]
     fn accepts_min_window_size() {
         // 700x500 边界应该 OK (>= MIN_WINDOW_WIDTH/HEIGHT)
+        set_current_list_boundary(0); // 黑图走默认降级, 显式清零不依赖执行顺序
         let gray = image::GrayImage::new(700, 500);
         let roi = detect(&gray, None, 1.0).expect("700x500 >= MIN");
         assert_eq!(roi.left, 280);
@@ -296,6 +524,7 @@ mod tests {
         // v5.9.40 回归 (客户实报 9/27): 1920x1080@125% 屏, 微信贴靠半屏 = 976x1028 物理.
         //   旧阈值 800x1.25=1000 把它拒了 (客户看到"全屏仍报窗口太小");
         //   新阈值 700x1.25=875 → 放行。
+        set_current_list_boundary(0); // 黑图走默认降级, 显式清零不依赖执行顺序
         let gray = image::GrayImage::new(976, 1028);
         let roi = detect(&gray, None, 1.25).expect("976x1028@125% 必须放行 (客户实报形态)");
         assert_eq!(roi.left, 350); // 280 * 1.25
@@ -313,6 +542,7 @@ mod tests {
     #[test]
     fn dpi_150_and_200_scale_constants_proportionally() {
         // 模拟 150%: 1236x916 的 1.5 倍物理像素
+        set_current_list_boundary(0); // 黑图走默认降级, 显式清零不依赖执行顺序
         let gray = image::GrayImage::new(1854, 1374);
         let roi = detect(&gray, None, 1.5).expect("150% 下应能算出 ROI");
         assert_eq!(roi.left, 420, "280 * 1.5 = 420");

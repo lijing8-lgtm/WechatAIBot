@@ -646,7 +646,7 @@ pub fn bubble_is_own(b: &OcrLine, bgr: &[u8], w: i32, h: i32, chat_left: i32) ->
 /// v5.8.12: 只看单条块的调用点 (语音转写链) 用这个 —— 内部取 chat_left, 统一走同一套判据。
 ///   旧版这些点各自直接调 sample_bubble_color 用绝对量颜色判据 → 深色主题下整条语音链失明。
 pub fn block_is_own(b: &OcrLine, bgr: &[u8], w: i32, h: i32) -> bool {
-    let chat_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
+    let chat_left = crate::roi_detector::chat_list_left_cur(); // v5.9.41: 动态左边界
     bubble_is_own(b, bgr, w, h, chat_left)
 }
 
@@ -810,7 +810,7 @@ pub struct PeerMsg {
 ///   顶部 chrome + nav bar (y < NAV_BAR_TEXT_BOTTOM) / 输入框区 (y >= roi_bottom)。
 ///   返回 (块下标, 块 y), 按 y **升序** (老 → 新)。
 fn collect_peer_blocks(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi_bottom: i32) -> Vec<(usize, i32)> {
-    let chat_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
+    let chat_left = crate::roi_detector::chat_list_left_cur(); // v5.9.41: 动态左边界
     let nav_text_top = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_HEIGHT);
     let nav_text_bot = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_TEXT_BOTTOM);
     let mut out: Vec<(usize, i32)> = Vec::new();
@@ -2162,7 +2162,9 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   之前 w*0.30/w*0.70 比例裁剪, 窗口变大后 x_left 也变大 (971→291, 1064→319),
     //   老板实测 1064 窗口 OCR 识别到 '超盒算NB-...' 在 x=291 但被 x_left=319 过滤
     //   → 标题块被错误排除, chat_title='' → pipeline 步骤 0 白名单查不到 → 显示跳过
-    let x_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_LEFT);
+    // v5.9.41: 标题 X 左锚 = 动态边界 + 5 (旧 CHAT_TITLE_X_LEFT=285 = 280+5 的动态化;
+    //   新版微信会话列可拖动, 固定 285 在拖宽后会落进列表区读出杂讯)
+    let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
     let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
     let nav_blocks: Vec<OcrLine> = blocks
         .iter()
@@ -2733,7 +2735,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         }
     }
 
-    let chat_left_for_side = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_LIST_WIDTH);
+    let chat_left_for_side = crate::roi_detector::chat_list_left_cur(); // v5.9.41: 动态左边界
     if newest_bubble_is_own(
         &blocks, &cap.bgr, w, h, chat_left_for_side, roi.bottom,
         // v5.9.26: 图片气泡参与"最新一条是谁发的"判定; 刚回过的那张图不再参与 (防 all_voice 下同图复读)
@@ -3965,7 +3967,9 @@ fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
     //   CHAT_TITLE_X_RIGHT_OFFSET=110 是这个窗口宽度的容差, 跟 roi_detector 的 nav 区一致
     let top = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP);
     let bot = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_BOTTOM);
-    let x_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_LEFT);
+    // v5.9.41: 标题 X 左锚 = 动态边界 + 5 (旧 CHAT_TITLE_X_LEFT=285 = 280+5 的动态化;
+    //   新版微信会话列可拖动, 固定 285 在拖宽后会落进列表区读出杂讯)
+    let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
     let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
     let mut title_blocks: Vec<&OcrLine> = nav_blocks
         .iter()
@@ -4332,7 +4336,9 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
         Ok(b) => b,
         Err(_) => return String::new(),
     };
-    let x_left = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_LEFT);
+    // v5.9.41: 标题 X 左锚 = 动态边界 + 5 (旧 CHAT_TITLE_X_LEFT=285 = 280+5 的动态化;
+    //   新版微信会话列可拖动, 固定 285 在拖宽后会落进列表区读出杂讯)
+    let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
     let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
     let nav: Vec<OcrLine> = blocks
         .iter()

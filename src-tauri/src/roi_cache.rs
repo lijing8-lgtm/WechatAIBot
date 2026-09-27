@@ -52,7 +52,24 @@ impl RoiCache {
 
         if let Some(entry) = guard.as_ref() {
             if self.is_valid(entry, gray.width() as i32, gray.height() as i32, hwnd, now) {
-                return Ok(entry.info.clone());
+                // v5.9.41 (老板 9/28 拍板): 拖动会话列表分隔线不改变 hwnd/宽高 → 三个旧失效
+                //   条件都感知不到。垂直度量照用缓存; 左边界每帧重扫 (亚毫秒) 并回写缓存,
+                //   置信度不足则保留上一次的 left (与 detect() 的降级链一致)。
+                let dpi_scale = entry.info.dpi_scale;
+                if let Some((bx, conf)) =
+                    crate::roi_detector::detect_chat_list_boundary(gray, dpi_scale)
+                {
+                    if conf >= crate::roi_detector::BOUNDARY_MIN_CONF {
+                        crate::roi_detector::set_current_list_boundary(bx);
+                        let e = guard.as_mut().unwrap();
+                        e.info.left = bx;
+                        e.info.rect.0 = bx;
+                        e.info.rect.2 = e.info.right - bx;
+                        e.info.confidence = conf;
+                        e.info.method = "v41_dynamic_hit".to_string();
+                    }
+                }
+                return Ok(guard.as_ref().unwrap().info.clone());
             }
         }
 
