@@ -3670,12 +3670,12 @@ mod path_guard_audit_tests {
         let r = guard_media_upload_path("data/../../../../Windows/System32/drivers/etc/hosts", false);
         assert!(r.is_err(), ".. 穿越必须拒: {:?}", r);
         // 程序目录外绝对路径 (webview 失陷指到系统文件 → 任意文件外传原语)
-        let r = guard_media_upload_path(r"C:\Windows\System32\drivers\etc\hosts");
+        let r = guard_media_upload_path(r"C:\Windows\System32\drivers\etc\hosts", false);
         assert!(r.is_err(), "程序目录外绝对路径必须拒: {:?}", r);
         // 空
         assert!(guard_media_upload_path("   ", false).is_err(), "空路径必须拒");
         // 错误文案是友好版 (不透出内部目录语义)
-        let e = guard_media_upload_path(r"C:\Windows\win.ini").unwrap_err();
+        let e = guard_media_upload_path(r"C:\Windows\win.ini", false).unwrap_err();
         assert!(e.contains("出于安全考虑"), "错误应为友好提示: {}", e);
     }
 
