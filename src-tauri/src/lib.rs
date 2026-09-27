@@ -1937,15 +1937,13 @@ fn kb_embed_count() -> i64 {
 }
 
 /// 重建向量索引 (老板可手工触发; 后台线程慢慢算, 不阻塞 UI)
+/// v5.9.37: 同改批量 (32 条/批), 与启动 backfill 同一速度级
 #[tauri::command]
 fn kb_embed_rebuild() -> Result<(), String> {
     std::thread::spawn(|| {
         crate::kb_embedding::clear_all();
-        let entries = crate::kb::kb_entries_snapshot();
-        for e in &entries {
-            crate::kb_embedding::upsert(&e.kb_source_ref, &e.question, &e.answer);
-        }
-        crate::runtime_log::info(&format!("[kb_embed] 重建索引完成, 共 {} 条", entries.len()));
+        let _ = crate::kb_embedding::backfill_batch(None);
+        crate::runtime_log::info("[kb_embed] 重建索引完成 (batch)");
     });
     Ok(())
 }
@@ -3400,18 +3398,29 @@ pub fn run() {
                 //   embedding 走云端 DashScope text-embedding-v3 (客户端零 key)
                 //   降级: 远程失败/超时静默返空, 上层走纯关键词
                 crate::kb_embedding::ensure_table();
-                // 后台线程 backfill: 扫所有 KB (手动+自动+套包+AI建议), 缺向量补全
+                // 后台线程 backfill (v5.9.37 老板拍板 1+3): 改**批量**嵌入 (32 条/批,
+                //   云端本就支持), 108 次请求撞限流的 11 分钟 → 4 次请求秒级完成;
+                //   每批 emit 进度事件, 前端显示"词库同步中 (不影响使用)"。
                 std::thread::spawn(|| {
-                    let mut total = 0usize;
-                    // KB 手动 + 自动 (kb_entries_snapshot 已合并两个)
-                    let entries = crate::kb::kb_entries_snapshot();
-                    for e in &entries {
-                        crate::kb_embedding::upsert(&e.kb_source_ref, &e.question, &e.answer);
-                        total += 1;
+                    let app = APP_HANDLE.lock().unwrap().clone();
+                    let app2 = app.clone(); // 闭包一份, 完成事件用另一份
+                    let progress: crate::kb_embedding::BackfillProgress = Box::new(move |done, total| {
+                        if let Some(h) = &app {
+                            let _ = h.emit("kb_backfill_progress", serde_json::json!({
+                                "done": done, "total": total,
+                            }));
+                        }
+                    });
+                    let (total, done) = crate::kb_embedding::backfill_batch(Some(&progress));
+                    if let Some(h) = &app2 {
+                        let _ = h.emit("kb_backfill_progress", serde_json::json!({
+                            "done": done, "total": total, "finished": true,
+                        }));
                     }
-                    // KB 套包 (kb_pack) — 每条 entries 算一个
-                    // KB AI 建议 (kb_suggest) — 每条算一个
-                    crate::runtime_log::info(&format!("[init] A40 embedding backfill done, total={}", total));
+                    crate::runtime_log::info(&format!(
+                        "[init] A40 embedding backfill done: {}/{} (batch)",
+                        done, total
+                    ));
                 });
 
                 // A13(老板 9/2 19:38 拍板): few-shot 加载整体删除 (模块已删)

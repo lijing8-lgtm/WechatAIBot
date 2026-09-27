@@ -190,6 +190,203 @@ pub fn embed_remote(text: &str) -> Option<Vec<f32>> {
     Some(v)
 }
 
+// ── v5.9.37 (老板 9/27 拍板 1+3): 批量嵌入 — 治"登录后等很久" ──
+//   真机取证 (ECS nginx 日志 9/27): 客户登录本身 3 秒, 但登录后词库向量回填
+//   每次只嵌 1 条, 108 次请求 × 2s 节流 + 多轮 429 冷却 (60s→120s→…) = 用户
+//   感知"登录等了 11 分钟"。云端 /api/embed **本来就支持 32 条/批**
+//   (MAX_EMBED_BATCH=32), 客户端一直没用。批量后 108 次 → 4 次, 分钟级→秒级。
+
+/// 单批最大条数 (与服务端 MAX_EMBED_BATCH=32 对齐)
+const BATCH_SIZE: usize = 32;
+
+/// 批量远程嵌入: 一次 POST 多条, 返回与输入等长的向量数组 (失败位为 None)。
+///   复用单条的鉴权/节流/429 冷却; 批内任一文本非法由服务端整批拒绝,
+///   所以发送前先本地过滤 (空/超长), 保证送出去的都是合法的。
+fn embed_remote_batch(texts: &[String]) -> Vec<Option<Vec<f32>>> {
+    let n = texts.len();
+    if n == 0 {
+        return vec![];
+    }
+    let mut out: Vec<Option<Vec<f32>>> = vec![None; n];
+    // 本地过滤非法文本 (防整批 400)
+    let mut idxs: Vec<usize> = Vec::with_capacity(n);
+    for (i, t) in texts.iter().enumerate() {
+        if !t.is_empty() && t.len() <= 2048 {
+            idxs.push(i);
+        }
+    }
+    if idxs.is_empty() {
+        return out;
+    }
+    // 缓存命中位直接填 (批内可能混着已嵌过的)
+    let mut pending: Vec<usize> = Vec::with_capacity(idxs.len());
+    for &i in &idxs {
+        let key = format!("{}|{}", texts[i], EMBED_DIM);
+        if let Some(v) = embed_cache().read().get(&key) {
+            out[i] = Some(v.clone());
+        } else {
+            pending.push(i);
+        }
+    }
+    if pending.is_empty() {
+        return out;
+    }
+    // 429 冷却期内: 全批降级 (与单条同语义)
+    if let Some(until) = *backoff_until().read() {
+        if Instant::now() < until {
+            return out;
+        }
+    }
+    // 全局节流
+    {
+        let mut last = last_req().write();
+        if let Some(t) = *last {
+            let elapsed = t.elapsed().as_millis() as u64;
+            if elapsed < MIN_REQ_INTERVAL_MS {
+                std::thread::sleep(Duration::from_millis(MIN_REQ_INTERVAL_MS - elapsed));
+            }
+        }
+        *last = Some(Instant::now());
+    }
+    let token = match crate::auth::AUTH_CLIENT.ensure_token() {
+        Ok(t) => t,
+        Err(_) => return out,
+    };
+    let url = embed_url();
+    let payload_texts: Vec<&str> = pending.iter().map(|&i| texts[i].as_str()).collect();
+    let body = serde_json::json!({
+        "texts": payload_texts,
+        "dimension": EMBED_DIM,
+    });
+    let resp = match http() {
+        Some(c) => match c.post(&url).bearer_auth(&token).json(&body).send() {
+            Ok(r) => r,
+            Err(_) => return out,
+        },
+        None => return out,
+    };
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        if status == 429 {
+            let level = backoff_level().fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let secs = BACKOFF_START_SECS
+                .saturating_mul(1u64 << (level - 1).min(20))
+                .min(BACKOFF_MAX_SECS);
+            let secs = if secs < BACKOFF_START_SECS { BACKOFF_START_SECS } else { secs };
+            *backoff_until().write() = Some(Instant::now() + Duration::from_secs(secs));
+            if level == 1 || level.is_power_of_two() {
+                crate::runtime_log::warn(&format!(
+                    "[kb_embed] 批量 429 限流, 冷却 {}s (第{}级)", secs, level
+                ));
+            }
+        } else {
+            crate::runtime_log::warn(&format!("[kb_embed] 批量 embed HTTP {}", status));
+        }
+        return out;
+    }
+    backoff_level().store(0, std::sync::atomic::Ordering::SeqCst);
+    *backoff_until().write() = None;
+    let parsed: serde_json::Value = match resp.json() {
+        Ok(p) => p,
+        Err(_) => return out,
+    };
+    let vectors = match parsed.get("vectors").and_then(|v| v.as_array()) {
+        Some(a) => a,
+        None => return out,
+    };
+    if vectors.len() != pending.len() {
+        crate::runtime_log::warn(&format!(
+            "[kb_embed] 批量返回数不符: 发 {} 得 {}",
+            pending.len(), vectors.len()
+        ));
+        return out;
+    }
+    for (k, jv) in vectors.iter().enumerate() {
+        let i = pending[k];
+        let arr = match jv.as_array() {
+            Some(a) => a,
+            None => continue,
+        };
+        if arr.len() != EMBED_DIM {
+            continue;
+        }
+        let v: Vec<f32> = arr.iter()
+            .filter_map(|x| x.as_f64().map(|f| f as f32))
+            .collect();
+        if v.len() != EMBED_DIM {
+            continue;
+        }
+        let key = format!("{}|{}", texts[i], EMBED_DIM);
+        embed_cache().write().insert(key, v.clone());
+        out[i] = Some(v);
+    }
+    out
+}
+
+/// 进度回调签名: (done, total) — backfill 每批后调用一次, 前端显示同步进度
+pub type BackfillProgress = Box<dyn Fn(usize, usize) + Send + Sync>;
+
+/// v5.9.37 批量回填: 扫全部 KB 条目, 缺向量/文本变更的批量嵌好后一次落库。
+///   返回 (需嵌条数, 实际新嵌成功数)。进度回调可选 (None = 静默)。
+pub fn backfill_batch(progress: Option<&BackfillProgress>) -> (usize, usize) {
+    let entries = crate::kb::kb_entries_snapshot();
+    // 先筛出需要嵌入的 (文本没变的跳过 — 沿用 v5.6.1 判据, 但一次查询批量比对)
+    let mut todo: Vec<(String, String, String)> = Vec::new(); // (source_ref, q, a→text)
+    {
+        let conn = match open_conn() {
+            Some(c) => c,
+            None => return (0, 0),
+        };
+        for e in &entries {
+            let text = if e.answer.is_empty() { e.question.clone() } else { format!("{}\n{}", e.question, e.answer) };
+            let unchanged: Result<bool, _> = conn.query_row(
+                &format!("SELECT text FROM {EMBED_TABLE} WHERE source_ref = ?"),
+                params![e.kb_source_ref],
+                |r| { let t: String = r.get(0)?; Ok(t == text) },
+            );
+            if !matches!(unchanged, Ok(true)) {
+                todo.push((e.kb_source_ref.clone(), e.question.clone(), text));
+            }
+        }
+    }
+    let total = todo.len();
+    if total == 0 {
+        if let Some(cb) = progress { cb(0, 0); }
+        return (0, 0);
+    }
+    let conn = match open_conn() {
+        Some(c) => c,
+        None => return (total, 0),
+    };
+    let mut done = 0usize;
+    for chunk in todo.chunks(BATCH_SIZE) {
+        let texts: Vec<String> = chunk.iter().map(|(_, _, t)| t.clone()).collect();
+        let vecs = embed_remote_batch(&texts);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        for (k, (source_ref, q, text)) in chunk.iter().enumerate() {
+            if let Some(v) = &vecs[k] {
+                let blob: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
+                let _ = conn.execute(
+                    &format!(
+                        "INSERT OR REPLACE INTO {EMBED_TABLE} (source_ref, text, q, a, vec, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+                    ),
+                    params![source_ref, text, q, "", blob, now],
+                );
+                done += 1;
+            }
+        }
+        if let Some(cb) = progress {
+            cb(done.min(total), total);
+        }
+    }
+    crate::runtime_log::info(&format!(
+        "[kb_embed] 批量回填完成: {}/{} (批大小 {})",
+        done, total, BATCH_SIZE
+    ));
+    (total, done)
+}
+
 /// cosine 相似度
 fn cosine_sim(a: &[f32], b: &[f32]) -> f64 {
     if a.len() != b.len() || a.is_empty() {

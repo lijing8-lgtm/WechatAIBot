@@ -357,6 +357,10 @@
   }
   // A40: 词库坐标检索 (embedding) — 资料页状态显示 + 测试问题面板
   let embedIndexedCount = $state(null);  // null=加载中
+  // v5.9.37 (老板拍板 3): 词库同步进度 — 登录后后台批量回填, 显示"同步中 (不影响使用)"
+  //   把"像卡死的等待"变成"看得到的进度"。同步在后台线程, 回复全程不受影响。
+  let kbSync = $state(null);  // null=没在同步 | {done,total,finished}
+  let kbSyncJustDone = $state(false); // 完成后短暂显示"已就绪"再收掉
   // 9/9 老板拍板: 规则页"测试输入演练"卡删除, dryRun* 状态与 runDryRun 一并清理
   let embedTestQuery = $state("");
   let embedTestResults = $state([]);
@@ -1501,6 +1505,17 @@
       refreshKb().catch((e) => console.warn("[kb_ready] refreshKb 失败:", e));
       // A40: KB 加载完触发后, 也刷新 embedding 索引数显示
       loadEmbedCount();
+    });
+    // v5.9.37: 词库批量同步进度 (后端 backfill 每批 emit)。total=0 直接不显示。
+    await listenTracked("kb_backfill_progress", (e) => {
+      const p = e?.payload || {};
+      if (!p.total) { kbSync = null; return; }
+      kbSync = { done: p.done ?? 0, total: p.total, finished: !!p.finished };
+      if (p.finished) {
+        kbSyncJustDone = true;
+        loadEmbedCount();
+        setTimeout(() => { kbSyncJustDone = false; kbSync = null; }, 4000);
+      }
     });
     // 9/20 手动挡: 画像草稿回填 (后端线程生成完 emit)。只认当前弹窗的 chat_id,
     //   成功 → 草稿填编辑框等老板保存; 失败 → 人话提示 (根除旧"已触发却永远不来"的假成功)。
@@ -3567,6 +3582,22 @@
               {/each}
             </div>
           {/each}
+        </div>
+      {/if}
+
+      <!-- v5.9.37 (老板拍板 3): 词库同步进度 — 轻量一行, 同步中显示进度, 完成后 4s 收掉。
+           同步在后台线程, 回复不受影响; 文案强调"不影响使用", 把等待从"像卡死"变"看得见"。 -->
+      {#if kbSync && !kbSyncJustDone}
+        <div class="todo-list">
+          <div class="todo-banner">
+            <span>⏳ <b>词库智能同步中…</b> {kbSync.done}/{kbSync.total} 条（自动进行, 不影响自动回复，可正常使用软件）</span>
+          </div>
+        </div>
+      {:else if kbSyncJustDone}
+        <div class="todo-list">
+          <div class="todo-banner">
+            <span>✓ <b>词库已就绪</b>（{kbSync ? kbSync.done : 0}/{kbSync ? kbSync.total : 0} 条）</span>
+          </div>
         </div>
       {/if}
 
