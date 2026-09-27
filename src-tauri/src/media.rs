@@ -929,21 +929,121 @@ fn extract_xlsx_text(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read xlsx: {}", e))?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes))
         .map_err(|e| format!("open xlsx zip: {}", e))?;
-    let mut out = String::new();
     use std::io::Read;
-    // 简单遍历 sheet*.xml
-    for i in 0..zip.len() {
-        let mut f = zip.by_index(i).map_err(|e| format!("xlsx file: {}", e))?;
-        if f.name().starts_with("xl/worksheets/sheet") {
-            let mut xml = String::new();
-            f.read_to_string(&mut xml).map_err(|e| format!("read sheet: {}", e))?;
-            for line in xml.lines() {
-                if line.contains("<t") {
-                    let s: String = line.chars().filter(|c| !c.is_whitespace() && *c != '<').collect();
-                    out.push_str(&s);
-                    out.push('\n');
-                }
+
+    // v5.9.39 (客户实报 9/27 "Excel 识别不出文字" 根修): 旧实现只在 sheet*.xml 里
+    //   行级 grep "<t", 但现代 Excel/WPS 把**所有文本**存 xl/sharedStrings.xml,
+    //   单元格只放索引 <c t="s"><v>3</v></c> — 真机那份 WPS 表 sheet1.xml 零文本,
+    //   提取恒为空 → fact_card 报"文档无可用文本"。现在按 OOXML 结构正经解析:
+    //   ① 先读 sharedStrings.xml 建 <si> 字符串表 (富文本多段 <r><t> 合并);
+    //   ② 逐 sheet 按 <row>/<c> 单元格解析: t="s" 查表 / t="inlineStr" 读 <is><t> /
+    //      其他读 <v> (数字), 同行单元格空格分隔, 行末换行 — 保留问答对齐。
+    fn xml_unescape(s: &str) -> String {
+        s.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+    }
+    /// 取下一个 `<open>...</open>` 的内部文本, 返回 (文本, 闭合标签之后的游标)
+    fn tag_text(xml: &str, from: usize, open: &str, close: &str) -> Option<(String, usize)> {
+        let start = xml[from..].find(open)? + from;
+        let body_at = start + open.len();
+        let end_rel = xml[body_at..].find(close)? + body_at;
+        Some((xml_unescape(&xml[body_at..end_rel]), end_rel + close.len()))
+    }
+
+    // ① sharedStrings 表
+    let mut sst: Vec<String> = Vec::new();
+    if let Ok(mut f) = zip.by_name("xl/sharedStrings.xml") {
+        let mut xml = String::new();
+        let _ = f.read_to_string(&mut xml);
+        let mut cur = 0usize;
+        while let Some(si_open) = xml[cur..].find("<si>") {
+            let si_start = cur + si_open + 4;
+            let si_end_rel = match xml[si_start..].find("</si>") {
+                Some(e) => si_start + e,
+                None => break,
+            };
+            let si_body = &xml[si_start..si_end_rel];
+            // <si><t>纯文本</t></si> 或富文本 <si><r><t>a</t></r><r><t>b</t></r></si>: 合并全部 <t>
+            let mut merged = String::new();
+            let mut p = 0usize;
+            while let Some((t, next)) = tag_text(si_body, p, "<t>", "</t>") {
+                merged.push_str(&t);
+                p = next;
             }
+            sst.push(merged);
+            cur = si_end_rel + 5;
+        }
+    }
+
+    // ② 逐 sheet 解析单元格 (排序保证 sheet1 → sheet2 顺序稳定)
+    let mut sheet_names: Vec<String> = Vec::new();
+    for i in 0..zip.len() {
+        let name = zip.by_index(i).map_err(|e| format!("xlsx file: {}", e))?.name().to_string();
+        if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+            sheet_names.push(name);
+        }
+    }
+    sheet_names.sort();
+    let mut out = String::new();
+    for sname in &sheet_names {
+        let mut f = zip.by_name(sname).map_err(|e| format!("read sheet: {}", e))?;
+        let mut xml = String::new();
+        f.read_to_string(&mut xml).map_err(|e| format!("read xml: {}", e))?;
+        let mut rp = 0usize;
+        while let Some(row_open_rel) = xml[rp..].find("<row ") {
+            let row_body_at = rp + row_open_rel;
+            let row_end_rel = match xml[row_body_at..].find("</row>") {
+                Some(e) => row_body_at + e,
+                None => break,
+            };
+            let row_body = &xml[row_body_at..row_end_rel];
+            let mut line = String::new();
+            let mut cp = 0usize;
+            while let Some(c_open_rel) = row_body[cp..].find("<c ") {
+                let c_at = cp + c_open_rel;
+                let c_end_rel = match row_body[c_at..].find("</c>") {
+                    Some(e) => c_at + e,
+                    None => break,
+                };
+                let c_body = &row_body[c_at..c_end_rel];
+                let is_shared = c_body.contains(r#"t="s""#);
+                let is_inline = c_body.contains(r#"t="inlineStr""#);
+                let cell_text = if is_inline {
+                    let mut merged = String::new();
+                    let mut p = 0usize;
+                    while let Some((t, next)) = tag_text(c_body, p, "<t>", "</t>") {
+                        merged.push_str(&t);
+                        p = next;
+                    }
+                    Some(merged)
+                } else if let Some((v, _)) = tag_text(c_body, 0, "<v>", "</v>") {
+                    if is_shared {
+                        v.trim().parse::<usize>().ok().and_then(|ix| sst.get(ix).cloned())
+                    } else {
+                        Some(v) // 数字/公式缓存值
+                    }
+                } else {
+                    None
+                };
+                if let Some(t) = cell_text {
+                    let t = t.trim().to_string();
+                    if !t.is_empty() {
+                        if !line.is_empty() {
+                            line.push(' ');
+                        }
+                        line.push_str(&t);
+                    }
+                }
+                cp = c_end_rel + 4;
+            }
+            if !line.is_empty() {
+                out.push_str(&line);
+                out.push('\n');
+            }
+            rp = row_end_rel + 6;
         }
     }
     Ok(out.trim().chars().take(3000).collect())
@@ -990,6 +1090,32 @@ fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extract_xlsx_reads_sharedstrings_real_customer_file() {
+        // v5.9.39 回归 (客户实报 9/27 "Excel 识别不出文字"): 旧实现只 grep sheet*.xml 的
+        //   "<t", 而真实 Excel/WPS 文本全在 xl/sharedStrings.xml (单元格 t="s" 存索引)。
+        //   用客户真实上传的 WPS 问答表 (fixture) 钉死: 必须提取出问答文本。
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample_wps_qa.xlsx");
+        let text = extract_xlsx_text(&p).expect("提取不应失败");
+        assert!(!text.trim().is_empty(), "共享字符串形态的表不能提取为空 (旧 bug)");
+        assert!(text.contains("问："), "应含 sharedStrings 里的 '问：': {text}");
+        assert!(text.contains("S180"), "应含 'S180' (型号): {text}");
+        assert!(text.contains("指纹"), "应含开锁方式内容: {text}");
+        // 行结构保留: 问答两列同行
+        let has_qa_line = text.lines().any(|l| l.contains("问：") && l.contains("型号"));
+        assert!(has_qa_line, "问/答应同行保留 (单元格空格分隔): {text}");
+    }
+
+    #[test]
+    fn extract_xlsx_handles_inline_str_and_numbers() {
+        // 合成样本: inlineStr + 数字单元格 + 富文本 si, 三形态都要读出
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample_mixed.xlsx");
+        let text = extract_xlsx_text(&p).expect("提取不应失败");
+        assert!(text.contains("内联"), "inlineStr 单元格必须读出: {text}");
+        assert!(text.contains("128"), "数字单元格必须读出: {text}");
+        assert!(text.contains("富文本A富文本B"), "富文本 <r><t> 多段必须合并: {text}");
+    }
 
     #[test]
     fn safe_media_abs_rejects_traversal_and_absolute() {
