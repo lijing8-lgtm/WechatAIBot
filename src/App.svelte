@@ -2925,7 +2925,7 @@
         const items = [];
         for (const f of files) {
           try {
-            const it = await invoke("media_upload", { srcPath: f, purpose: "send", desc: null });
+            const it = await invoke("media_upload", { srcPath: f, purpose: "send", desc: null, fromDialog: true });
             if (it) items.push(it);
             ok++;
           } catch (e) { errs.push(e); }
@@ -2953,7 +2953,7 @@
             if (learnProgress) { learnProgress.tick += 1; learnTick = learnTick + 1; }
           }, 1000);
           uploadNote = `正在解析第 ${idx}/${learnFiles.length} 份资料并提取事实卡 (每份约 10~30 秒)...`;
-          try { await invoke("media_upload", { srcPath: f, purpose: "learn", desc: null }); ok++; }
+          try { await invoke("media_upload", { srcPath: f, purpose: "learn", desc: null, fromDialog: true }); ok++; }
           catch (e) { errs.push(e); }
           learnProgress = { ...learnProgress, done: idx };
         }

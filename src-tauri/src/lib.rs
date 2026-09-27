@@ -1093,11 +1093,31 @@ fn guard_voice_import_path(path: &str) -> Result<std::path::PathBuf, String> {
 ///      父目录 canonicalize 参与比对 → 目录级符号链接逃逸同样被拦);
 ///   ② 扩展名白名单 = media.rs 双库支持面并集 (图片/文档/视频);
 ///   ③ 显式拒绝符号链接 (文件本体是链接、目标在目录外时 ① 看不出来)。
-/// 注: 客户从文件选择框挑的程序目录外文件会被拒 —— 需先放进软件 data\ 目录。
-fn guard_media_upload_path(src_path: &str) -> Result<std::path::PathBuf, String> {
-    let abs = guard_local_path(src_path).map_err(|_| {
-        "出于安全考虑, 只能上传软件安装目录内 (data 文件夹) 的文件, 请先把文件放进来再上传".to_string()
-    })?;
+/// v5.9.38 (客户实报 9/27 "Excel 无法上传"): 9/22 收口把"webview 乱指路径"和"用户从
+///   系统文件选择框亲手挑的文件"一刀切了 —— 对话框返回的天然是桌面/下载等任意路径,
+///   全被 ① 拒掉 (xlsx 明明在白名单里, 客户报"无法上传")。拆开威胁模型:
+///   **from_dialog=true** (前端 tauri dialog open() 的返回值, 用户亲手挑 = 用户已授权)
+///   → 保留 ②扩展名白名单 + ③拒符号链接 + 仍拒 `..`, 但允许程序目录外的绝对路径;
+///   **from_dialog=false** (字符串拼接路径, 失陷 webview 可伪造) → 三重闸原样, 一字不松。
+///   两种来源都**不**自动复制文件, 后续仍走 media.rs 的落库/限额闸。
+fn guard_media_upload_path(src_path: &str, from_dialog: bool) -> Result<std::path::PathBuf, String> {
+    if !from_dialog {
+        let abs = guard_local_path(src_path).map_err(|_| {
+            "出于安全考虑, 只能上传软件安装目录内 (data 文件夹) 的文件, 请先把文件放进来再上传".to_string()
+        })?;
+        return guard_media_upload_ext_and_link(&abs);
+    }
+    // 对话框来源: 用户在系统选择框亲手挑的文件。
+    //   仍拒 `..` (防前端把对话框结果和拼接路径混着传) 与符号链接; 目录不再限制。
+    if src_path.contains("..") {
+        return Err("路径不允许包含 '..'".into());
+    }
+    let abs = std::path::PathBuf::from(src_path);
+    guard_media_upload_ext_and_link(&abs)
+}
+
+/// ②+③: 扩展名白名单 + 拒符号链接 (两种来源共用)
+fn guard_media_upload_ext_and_link(abs: &std::path::Path) -> Result<std::path::PathBuf, String> {
     // 与 media.rs media_upload / media_upload_send 的支持面保持一致
     // (视频只走发送库, 学习库侧由 media.rs 再拒一次, 这里按外发面收口不细分 purpose)。
     const OK_EXTS: [&str; 16] = [
@@ -1112,12 +1132,12 @@ fn guard_media_upload_path(src_path: &str) -> Result<std::path::PathBuf, String>
         let shown = if ext.is_empty() { "(无扩展名)".to_string() } else { format!(".{}", ext) };
         return Err(format!("不支持的文件类型: {}", shown));
     }
-    if let Ok(md) = std::fs::symlink_metadata(&abs) {
+    if let Ok(md) = std::fs::symlink_metadata(abs) {
         if md.file_type().is_symlink() {
             return Err("这个文件是快捷方式/链接, 请直接选择原文件".into());
         }
     }
-    Ok(abs)
+    Ok(abs.to_path_buf())
 }
 
 /// 9/22 安全审计【中】更新器防降级闸补"下载前重拉"复检。
@@ -2090,9 +2110,12 @@ fn media_upload(
     src_path: String,
     purpose: String,
     desc: Option<String>,
+    from_dialog: Option<bool>,
 ) -> Result<crate::media::MediaItem, String> {
-    // 9/22 审计【高】: src_path 此前零校验, 套 guard_media_upload_path (目录前缀 + 扩展名白名单)
-    let safe = guard_media_upload_path(&src_path)?;
+    // 9/22 审计【高】+ v5.9.38 拆来源: 系统对话框挑的文件 = 用户已授权 (from_dialog=true
+    //   放行程序目录外但仍过扩展名/symlink 闸); 字符串路径维持原三重闸。
+    //   Option 兼容老前端 (None = false = 原闸)。
+    let safe = guard_media_upload_path(&src_path, from_dialog.unwrap_or(false))?;
     let src = safe.to_string_lossy().to_string();
     match purpose.as_str() {
         "send" => crate::media::media_upload_send(&src, desc.as_deref().unwrap_or("")),
@@ -3632,11 +3655,11 @@ mod path_guard_audit_tests {
     fn media_upload_guard_allows_in_dir_allowed_ext() {
         // 程序目录内 + 白名单扩展名 → 放行 (前端真实走 data/ 相对路径, 不能改坏功能)
         assert!(
-            guard_media_upload_path("data/kb_general_upload_probe_922.pdf").is_ok(),
+            guard_media_upload_path("data/kb_general_upload_probe_922.pdf", false).is_ok(),
             "data/ 相对路径 + .pdf 必须放行"
         );
         assert!(
-            guard_media_upload_path("data/media_upload_probe_922.png").is_ok(),
+            guard_media_upload_path("data/media_upload_probe_922.png", false).is_ok(),
             "图片扩展名必须放行"
         );
     }
@@ -3644,13 +3667,13 @@ mod path_guard_audit_tests {
     #[test]
     fn media_upload_guard_rejects_traversal_and_outside_dir() {
         // 穿越
-        let r = guard_media_upload_path("data/../../../../Windows/System32/drivers/etc/hosts");
+        let r = guard_media_upload_path("data/../../../../Windows/System32/drivers/etc/hosts", false);
         assert!(r.is_err(), ".. 穿越必须拒: {:?}", r);
         // 程序目录外绝对路径 (webview 失陷指到系统文件 → 任意文件外传原语)
         let r = guard_media_upload_path(r"C:\Windows\System32\drivers\etc\hosts");
         assert!(r.is_err(), "程序目录外绝对路径必须拒: {:?}", r);
         // 空
-        assert!(guard_media_upload_path("   ").is_err(), "空路径必须拒");
+        assert!(guard_media_upload_path("   ", false).is_err(), "空路径必须拒");
         // 错误文案是友好版 (不透出内部目录语义)
         let e = guard_media_upload_path(r"C:\Windows\win.ini").unwrap_err();
         assert!(e.contains("出于安全考虑"), "错误应为友好提示: {}", e);
@@ -3659,16 +3682,51 @@ mod path_guard_audit_tests {
     #[test]
     fn media_upload_guard_rejects_non_whitelisted_extension() {
         // 目录内但扩展名不在 media.rs 支持面并集 → 拒 (双库都不认的类型没有正当上传理由)
-        let r = guard_media_upload_path("data/evil_not_allowed_922.json");
+        let r = guard_media_upload_path("data/evil_not_allowed_922.json", false);
         assert!(r.is_err(), ".json 必须拒: {:?}", r);
-        let e = guard_media_upload_path("data/evil_not_allowed_922.json").unwrap_err();
+        let e = guard_media_upload_path("data/evil_not_allowed_922.json", false).unwrap_err();
         assert!(e.contains("不支持的文件类型"), "错误应指明类型问题: {}", e);
         // 无扩展名同样拒
-        let r = guard_media_upload_path("data/no_extension_probe_922");
+        let r = guard_media_upload_path("data/no_extension_probe_922", false);
         assert!(r.is_err(), "无扩展名必须拒: {:?}", r);
         // exe 本体即便在程序目录内也拒 (白名单外)
-        let r = guard_media_upload_path("WechatAIBot.exe");
+        let r = guard_media_upload_path("WechatAIBot.exe", false);
         assert!(r.is_err(), ".exe 必须拒 (白名单外): {:?}", r);
+    }
+
+    // ---------- v5.9.38 来源拆分: 系统对话框挑的文件 = 用户已授权 ----------
+    #[test]
+    fn media_upload_dialog_source_allows_outside_dir_whitelisted_ext() {
+        // 客户实报 9/27: 从桌面/下载挑 xlsx 被旧闸拒。对话框来源必须放行程序目录外
+        // 白名单扩展名 (扩展名闸仍然生效)。
+        assert!(
+            guard_media_upload_path(r"C:\Users\someone\Desktop\价格表.xlsx", true).is_ok(),
+            "对话框来源的桌面 xlsx 必须放行"
+        );
+        assert!(
+            guard_media_upload_path(r"C:\Users\someone\Downloads\说明.pdf", true).is_ok(),
+            "对话框来源的下载目录 pdf 必须放行"
+        );
+    }
+
+    #[test]
+    fn media_upload_dialog_source_still_rejects_traversal_and_bad_ext() {
+        // 对话框来源不是免检: .. 穿越与白名单外扩展名照样拒
+        let r = guard_media_upload_path(r"C:\data\..\..\Windows\win.ini", true);
+        assert!(r.is_err(), "对话框来源 .. 穿越必须拒: {:?}", r);
+        let r = guard_media_upload_path(r"C:\Users\someone\Desktop\evil.exe", true);
+        assert!(r.is_err(), "对话框来源 .exe 必须拒: {:?}", r);
+        let e = r.unwrap_err();
+        assert!(e.contains("不支持的文件类型"), "错误应指明类型: {}", e);
+    }
+
+    #[test]
+    fn media_upload_non_dialog_source_outside_dir_still_rejected() {
+        // 字符串拼接路径 (非对话框) 维持 9/22 原闸: 程序目录外一律拒 (防失陷 webview 乱指)
+        let r = guard_media_upload_path(r"C:\Users\someone\Desktop\价格表.xlsx", false);
+        assert!(r.is_err(), "非对话框来源程序目录外必须拒: {:?}", r);
+        let e = r.unwrap_err();
+        assert!(e.contains("出于安全考虑"), "错误应为友好提示: {}", e);
     }
 
     #[test]
@@ -3685,7 +3743,7 @@ mod path_guard_audit_tests {
             return;
         }
         let rel = "data/symlink_probe_922.txt";
-        let r = guard_media_upload_path(rel);
+        let r = guard_media_upload_path(rel, false);
         let e = r.as_ref().err().cloned();
         let _ = std::fs::remove_file(&link);
         assert!(r.is_err(), "符号链接文件必须拒: {:?}", r);
