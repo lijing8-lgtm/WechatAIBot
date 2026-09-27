@@ -55,15 +55,17 @@ pub const CHAT_TITLE_X_RIGHT_OFFSET: i32 = 190; // v5.40+ (老板 9/3 17:42+): �
                                                 //   → OCR 读成「目」「、」拼在标题尾 (log 实锤 '李女士目、…'), 会话校验据此误判"会话切走"拦截发送
                                                 // 190 覆盖当前全部右侧图标; 与 extract_chat_title 的 60px 块间距合并双保险 (DPI/微信改版仍稳)
 
-/// ROI 检测最小窗口尺寸 (老板 8/27 02:11+ 拍板 P2: 800x600)
-/// 微信窗口小于这个尺寸 → 直接报错, 提示用户把窗口拉大到 ≥800x600
-/// 设计依据:
-///   - 左侧 chat list 区宽度 311 (固定)
-///   - 右侧 chat content 区宽度至少 ~480 (够显示聊天内容)
-///   - 右边距 8 + 左边距 0 = 8 → 最小宽度 311 + 480 + 8 = 799 ≈ 800
-///   - 顶部 nav bar 30 + 输入框 138 + chat content ≥ 420 + 底部边框 5 ≈ 593 ≈ 600
-pub const MIN_WINDOW_WIDTH: i32 = 800;
-pub const MIN_WINDOW_HEIGHT: i32 = 600;
+/// ROI 检测最小窗口尺寸
+/// v5.9.40 (老板 9/27 拍板): 800x600 → **700x500** — 客户实报"已全屏仍报窗口太小":
+///   真机账 = 1920x1080@125% 屏上微信被贴靠成半屏 (976x1028 物理), ROI 扣掉侧栏
+///   389 (=311×1.25) 还有 587px 聊天区, 完全可干活却被 800×1.25=1000 的线拒掉。
+///   检测算术本身无错 (物理像素 vs 物理阈值, 两侧同为 PMv2), 错在阈值过严。
+/// 设计依据 (700x500):
+///   - 左侧 chat list 区 311@100% + 右侧 content ≥ 380 → 宽 700
+///   - nav 30 + chat content ≥ 320 + 输入框 138 + 边框 ≈ 500
+///   ⚠ 老板 8/27 拍板"小窗口不 fallback"原则不变 — 只是"太小"的线放低。
+pub const MIN_WINDOW_WIDTH: i32 = 700;
+pub const MIN_WINDOW_HEIGHT: i32 = 500;
 
 /// 兼容性保留 (老代码引用, 现在没用, 但删了会破坏其他模块编译)
 pub const CONTACTS_TEMPLATE_PATH: &str = "data/templates/wechat_contacts_icon.png";
@@ -206,9 +208,9 @@ mod tests {
         assert_eq!(NAV_BAR_HEIGHT, 32);
         assert_eq!(RIGHT_BORDER_WIDTH, 4);
         assert_eq!(BOTTOM_BORDER_HEIGHT, 5);
-        // 老板 8/27 02:11+ 拍板 P2: 800x600 (保证联系人列可见 + chat content 够用)
-        assert_eq!(MIN_WINDOW_WIDTH, 800);
-        assert_eq!(MIN_WINDOW_HEIGHT, 600);
+        // v5.9.40 (老板 9/27 拍板): 700x500 (半屏贴靠窗也可用; 原 800x600 过严见常量注释)
+        assert_eq!(MIN_WINDOW_WIDTH, 700);
+        assert_eq!(MIN_WINDOW_HEIGHT, 500);
     }
 
     #[test]
@@ -265,9 +267,9 @@ mod tests {
 
     #[test]
     fn rejects_window_too_small() {
-        // 老板 8/27 02:11+ P2: 800x600. 窗口太小应该 return None (不 fallback)
-        // 测试临界值: 799/600 (差 1) 和 800/599 (差 1)
-        for (w, h) in [(400, 400), (799, 600), (800, 599), (100, 100)] {
+        // v5.9.40: 700x500. 窗口太小应该 return None (不 fallback)
+        // 测试临界值: 699/500 (差 1) 和 700/499 (差 1)
+        for (w, h) in [(400, 400), (699, 500), (700, 499), (100, 100)] {
             let gray = image::GrayImage::new(w, h);
             assert!(
                 detect(&gray, None, 1.0).is_none(),
@@ -280,13 +282,24 @@ mod tests {
 
     #[test]
     fn accepts_min_window_size() {
-        // 800x600 边界应该 OK (>= MIN_WINDOW_WIDTH/HEIGHT)
-        let gray = image::GrayImage::new(800, 600);
-        let roi = detect(&gray, None, 1.0).expect("800x600 >= MIN");
+        // 700x500 边界应该 OK (>= MIN_WINDOW_WIDTH/HEIGHT)
+        let gray = image::GrayImage::new(700, 500);
+        let roi = detect(&gray, None, 1.0).expect("700x500 >= MIN");
         assert_eq!(roi.left, 280);
-        assert_eq!(roi.right, 796); // 800 - 4
-        assert_eq!(roi.input_box_bottom_y, 595); // 600 - 5
-        assert_eq!(roi.bottom, 457); // 595 - 138
+        assert_eq!(roi.right, 696); // 700 - 4
+        assert_eq!(roi.input_box_bottom_y, 495); // 500 - 5
+        assert_eq!(roi.bottom, 357); // 495 - 138
+    }
+
+    #[test]
+    fn accepts_half_snap_window_at_125_dpi() {
+        // v5.9.40 回归 (客户实报 9/27): 1920x1080@125% 屏, 微信贴靠半屏 = 976x1028 物理.
+        //   旧阈值 800x1.25=1000 把它拒了 (客户看到"全屏仍报窗口太小");
+        //   新阈值 700x1.25=875 → 放行。
+        let gray = image::GrayImage::new(976, 1028);
+        let roi = detect(&gray, None, 1.25).expect("976x1028@125% 必须放行 (客户实报形态)");
+        assert_eq!(roi.left, 350); // 280 * 1.25
+        assert_eq!(roi.right, 971); // 976 - 5 (4 * 1.25 = 5)
     }
 
     // ===== v5.8.13 收尾: 非 100% DPI 离线验证补全 (125%/150%/200% = 120/144/192 DPI) =====
@@ -349,12 +362,12 @@ mod tests {
 
     #[test]
     fn min_window_gate_scales_with_dpi_150() {
-        // 150% 下最小门槛 = 1200x900 (800*1.5 / 600*1.5)。
-        //   1199 差 1px 必须拒绝 —— 不能沿用 100% 的 800 门槛 (否则小物理窗被误判够大)
-        let gray = image::GrayImage::new(1199, 900);
-        assert!(detect(&gray, None, 1.5).is_none(), "1199 宽 < 150% 门槛 1200, 应拒绝");
-        let gray = image::GrayImage::new(1200, 900);
-        assert!(detect(&gray, None, 1.5).is_some(), "1200x900 恰好达到 150% 门槛, 应通过");
+        // v5.9.40: 150% 下最小门槛 = 1050x750 (700*1.5 / 500*1.5)。
+        //   1049 差 1px 必须拒绝 —— 不能沿用 100% 的 700 门槛 (否则小物理窗被误判够大)
+        let gray = image::GrayImage::new(1049, 750);
+        assert!(detect(&gray, None, 1.5).is_none(), "1049 宽 < 150% 门槛 1050, 应拒绝");
+        let gray = image::GrayImage::new(1050, 750);
+        assert!(detect(&gray, None, 1.5).is_some(), "1050x750 恰好达到 150% 门槛, 应通过");
         set_current_dpi_scale(1.0); // 收尾恢复, 防全局 DPI 泄漏给后续测试
     }
 }
