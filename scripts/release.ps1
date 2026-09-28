@@ -84,18 +84,36 @@ if ($Install) {
   Write-Host ("[install] 基准SHA(构建产物) = " + $refSha)
   $reg = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*","HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*","HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*微客AI*" } | Select-Object -First 1).InstallLocation
   if ($reg -and ($reg -notlike "*微客AI助手*")) { throw ("注册表 InstallLocation 异常 (会被劫持): " + $reg + " — 先清残留再装") }
-  # 9/28 真机修: KeepAlive 计划任务每 5min 扫, 在"杀进程→NSIS 拷贝"窗口把旧 exe 拉回锁文件
-  #   → NSIS /S 覆盖不了运行中的 exe 静默跳过 → 装机位停在旧 SHA, 轮询 180s 超时。
-  #   装机全程停两个自愈任务, 装完 (含 SHA 逐字节终验) 再恢复。失败也经 finally 恢复, 不留停摆。
-  schtasks /change /tn WeikeAI-KeepAlive /disable 2>$null | Out-Null
-  schtasks /change /tn WeikeAI-Bot /disable 2>$null | Out-Null
+  # 9/28 真机修 (v2): KeepAlive 每 5min 扫, 判据「进程没了 + run-state clean=0」→ 强杀必留 clean=0,
+  #   它在"杀进程→NSIS 拷贝"窗口把旧 exe 拉回锁文件 → NSIS /S 覆盖不动静默跳过 → 装机位停旧 SHA。
+  #   ⚠ 不能靠 schtasks /change 停任务: 非提权 shell 报「拒绝访问」(9/28 实测, EAP=Stop 下还会炸脚本)。
+  #   根治 = 杀进程**前**先写 clean=1 → 判据②从源头不成立, KeepAlive 自己不会拉回;
+  #   app 只在启动写 clean=0/优雅退出写 clean=1, 强杀不改文件, 所以预写的 clean=1 能存活整个装机窗口。
+  $state = Join-Path (Split-Path $Target) "data\run-state.txt"
+  if (Test-Path $state) { (Get-Content $state -Raw) -replace 'clean=0', 'clean=1' | Set-Content $state -Encoding UTF8 }
   try {
     Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Seconds 2
-    # 双保险: 强杀后 run-state 是 clean=0, 万一 KeepAlive 被误启也不拉回
-    $state = Join-Path (Split-Path $Target) "data\run-state.txt"
-    if (Test-Path $state) { (Get-Content $state -Raw) -replace 'clean=0', 'clean=1' | Set-Content $state -Encoding UTF8 }
-    # 9/28 真机修: NSIS /S 自启的 app 是 setup 子进程, -Wait 会挂死在 setup 不退出。
+    # 9/28 15:59 装机超时定案: 进程退出后 exe 句柄释放有延迟 (防病毒扫映像/内存解映射),
+    #   sleep 2 不够时 NSIS File 静默失败 → 装机位停旧 SHA。正道 = 独占写权探测轮询,
+    #   文件真能打开才起 setup (16:06 手跑同流程实锤: 探测过 = 拷贝必成)。
+    $free = $false
+    for ($t = 0; $t -lt 15; $t++) {
+      try {
+        $fs = [System.IO.File]::Open($Target, 'Open', 'ReadWrite', 'None')
+        $fs.Close(); $free = $true; break
+      } catch { Start-Sleep -Seconds 1 }
+    }
+    if (-not $free) { throw "目标 exe 15s 内始终被占用, 放弃装机 (查谁锁了 $Target)" }
+    Write-Host "[install] 写权探测通过, 开始拷贝"
+    # 9/28 实锤: 强杀后内核释放 exe 文件锁有延迟, NSIS File 撞锁 = 静默跳过主 exe
+    #   (其它文件照拷, 完成页还拿 --update 把**旧 exe** 拉起 → 装机位停在旧 SHA)。
+    #   拷贝前自证可写: Append 模式打开 $Target, 打不开就等, 最多 30s。
+    for ($w = 0; $w -lt 15; $w++) {
+      try { $fs = [System.IO.File]::Open($Target, 'Open', 'ReadWrite', 'None'); $fs.Close(); break }
+      catch { Start-Sleep -Milliseconds 2000 }
+    }
+    # NSIS /S 自启的 app 是 setup 子进程, -Wait 会挂死在 setup 不退出 (9/28 实锤)。
     #   改后台起 + 轮询装机位 SHA 判完成 (SHA 命中即拷贝已成, 不依赖 setup 进程退出)。
     Start-Process -FilePath $Setup -ArgumentList '/S' | Out-Null
     $ok = $false
