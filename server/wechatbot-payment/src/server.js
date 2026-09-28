@@ -9,6 +9,8 @@
 //   POST /api/payment/notify             → 虎皮椒回调, 验签 + 激活套餐
 //   GET  /api/payment/orders             → (JWT) 当前用户订单列表
 //   GET  /api/payment/license            → (JWT) 当前用户 LicenseKey (给 wechat-ai-jwt 用)
+//   GET  /agent                          → 渠道采购页 (老板 9/28; 数据走 /api/payment/agent/*)
+//   GET|POST /api/payment/agent/*        → (JWT+白名单) 渠道价目/下单/查单; 回调 AGENT- 前缀自动发码
 //   GET  /health                         → 健康检查
 // 虎皮椒凭证: **只从环境变量读**, 不再在源码里留明文 (v5.8.11 老板 9/13 拍板"改")。
 //   为什么必须删: 回调验签只用 AppKey —— 只要 AppKey 泄露, 攻击者就能给**自己那笔未付款订单**
@@ -25,6 +27,10 @@ const jwt = require("jsonwebtoken");
 const { v4: uuidv4 } = require("uuid");
 // 推荐返佣共享逻辑 (老板 9/18 拍板): 佣金入账 + 下单抵扣; 口径与 auth 服务 referralBalances 一致
 const { accrueReferralCommission, referralAvailableBalance, round2 } = require("./referral-common");
+// 渠道激活码 (老板 9/28: 只对白名单手机号开放, 付款回调自动发码; 纯逻辑在 agent.js 可单测)
+const path = require("path");
+const AGENT = require("./agent");
+const AGENT_ALLOWLIST = process.env.AGENT_ALLOWLIST || ""; // "手机号:代号,..." 只存 ECS .env, 严禁进仓库
 
 const PORT = parseInt(process.env.PORT || "4470");
 const JWT_SECRET = process.env.JWT_SECRET; if (!JWT_SECRET) throw new Error("JWT_SECRET env required (发布安全: 不再提供默认值)");
@@ -57,6 +63,9 @@ const PLANS = {
   unl_yearly:    { id: "unl_yearly",    tier: "无限版", price: 2980, days: 365, quota: "不限量",       label: "无限版 · ¥2,980/年 (只付半年钱)" },
   pack700:       { id: "pack700",       tier: "加油包", price: 19.8, days: 30,  quota: "+700 条",      label: "加油包 · ¥19.8/700条 (当月有效, 标准版一周用量)" },
 };
+
+// 渠道拿货价与 PLANS 的一致性闸 (PLANS 改名/删档时启动即炸, 不然回调会发不存在的套餐)
+AGENT.assertPricesConsistent(PLANS);
 
 // ========================================================================
 // M3 升级换购 (老板 9/9 拍板"完善所有升级逻辑"): 档位序/剩余价值抵扣/顺延/拒绝 — 纯逻辑在 upgrade.js (可单测)
@@ -566,6 +575,12 @@ app.post("/api/payment/notify", async (req, res) => {
       return res.send("success");
     }
 
+    // 2.2) 渠道采购单分流 (AGENT- 前缀: 验签已在上面做, 发码链见 agentOrderFulfill)
+    if (String(tradeNo).startsWith("AGENT-")) {
+      const reply = await agentOrderFulfill(tradeNo, data);
+      return res.send(reply);
+    }
+
     // 2.5) 金额核对 (纵深防御): hash 已经证明回调来自虎皮椒, 这里再核一次"回调金额 == 下单金额"。
     //   注意: 只有回调里**确实带了金额字段**且与订单不一致时才拒 ——
     //   有的渠道回调不带 total_fee, 不能因为字段缺失就误杀真实付款。
@@ -701,6 +716,199 @@ app.get("/api/payment/license", authMiddleware, async (req, res) => {
 });
 
 // ===========================================================================
+// 渠道代理激活码 (老板 9/28: 只对白名单手机号开放)
+//   采购页: GET  /agent                          (静态页, 数据全部走下面带 JWT 的接口)
+//   价目:   GET  /api/payment/agent/info         (白名单外 is_agent=false, 不泄露渠道价)
+//   下单:   POST /api/payment/agent/order        {plan, qty} → 虎皮椒扫码
+//   查单:   GET  /api/payment/agent/order/:tradeNo  (轮询支付结果 + 出码展示)
+//   记录:   GET  /api/payment/agent/orders       (历史 + 每单的码/核销状态)
+//   发码时机 = 回调确认到账后现生成 (AgentOrders 单事务内: 锁单→插码→标PAID, 原子无中间态)
+// ===========================================================================
+function agentTagOf(req) {
+  return AGENT.resolveAgent(req.user.phone, AGENT_ALLOWLIST);
+}
+
+app.get("/agent", (req, res) => {
+  res.sendFile(path.join(__dirname, "agent.html"));
+});
+
+app.get("/api/payment/agent/info", authMiddleware, async (req, res) => {
+  const tag = agentTagOf(req);
+  if (!tag) return res.json(ok({ is_agent: false }));
+  res.json(ok({ is_agent: true, tag, skus: AGENT.listSkus(PLANS), qty_min: AGENT.QTY_MIN, qty_max: AGENT.QTY_MAX }));
+});
+
+app.post("/api/payment/agent/order", authMiddleware, async (req, res) => {
+  try {
+    const tag = agentTagOf(req);
+    if (!tag) return res.status(403).json(err(403, "本入口仅对渠道合作商开放"));
+    const userId = req.user.user_id;
+    const plan = String((req.body && req.body.plan) || "");
+    const calc = AGENT.calcAmount(plan, req.body && req.body.qty);
+    if (!calc) {
+      return res.status(400).json(err(400, `套餐或数量不合法 (数量须为 ${AGENT.QTY_MIN}~${AGENT.QTY_MAX} 的整数)`));
+    }
+    const tradeNo = AGENT.newAgentTradeNo();
+    await pool.query(
+      "INSERT INTO AgentOrders (TradeNo, UserId, AgentTag, Plan, Qty, UnitPrice, Amount, Status, CreatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', NOW(6))",
+      [tradeNo, userId, tag, plan, calc.qty, calc.unit, calc.amount]
+    );
+    let result;
+    try {
+      result = await hupijiaoCreateOrder({ id: plan, tier: "渠道采购", price: calc.amount }, tradeNo);
+    } catch (e) {
+      console.error("[AGENT-ORDER] 虎皮椒请求失败", e.message);
+      await pool.query("UPDATE AgentOrders SET Status = 'FAILED' WHERE TradeNo = ?", [tradeNo]);
+      return res.status(502).json(err(502, "支付网关暂不可用: " + e.message));
+    }
+    if (result.errcode !== 0) {
+      console.error(`[AGENT-ORDER] 虎皮椒返回失败: ${result.errcode} ${result.errmsg} tradeNo=${tradeNo}`);
+      await pool.query("UPDATE AgentOrders SET Status = 'FAILED' WHERE TradeNo = ?", [tradeNo]);
+      return res.status(400).json(err(400, `下单失败: ${result.errmsg} (${result.errcode})`));
+    }
+    console.log(`[AGENT-ORDER] userId=${userId} agent=${tag} plan=${plan} qty=${calc.qty} amount=¥${calc.amount} tradeNo=${tradeNo}`);
+    res.json(ok({
+      trade_no: tradeNo,
+      plan,
+      qty: calc.qty,
+      unit_price: calc.unit,
+      amount: calc.amount,
+      url_qrcode: await inlineQrDataUrl(result.url_qrcode),
+      url: result.url,
+      oderid: result.oderid,
+    }));
+  } catch (e) {
+    console.error("[AGENT-ORDER] ERROR", e);
+    res.status(500).json(err(500, "创建采购单失败: " + e.message));
+  }
+});
+
+// 单笔采购单 + 名下激活码 (码只在 PAID 后存在; 顺带带出核销状态供渠道对账)
+async function agentOrderCodes(tradeNo) {
+  const [cs] = await pool.query(
+    "SELECT Code, Status, UsedByUserId, UsedAt FROM ActivationCodes WHERE SourceOrderNo = ? ORDER BY Id",
+    [tradeNo]
+  );
+  return cs.map((c) => ({ code: AGENT.fmtCode(c.Code), status: c.Status, used: !!c.UsedByUserId, used_at: c.UsedAt }));
+}
+
+app.get("/api/payment/agent/order/:tradeNo", authMiddleware, async (req, res) => {
+  try {
+    if (!agentTagOf(req)) return res.status(403).json(err(403, "本入口仅对渠道合作商开放"));
+    const [rows] = await pool.query(
+      "SELECT TradeNo, Plan, Qty, UnitPrice, Amount, Status, CreatedAt, PaidAt FROM AgentOrders WHERE TradeNo = ? AND UserId = ? LIMIT 1",
+      [String(req.params.tradeNo || ""), req.user.user_id]
+    );
+    if (!rows.length) return res.status(404).json(err(404, "采购单不存在"));
+    res.json(ok({ order: { ...rows[0], codes: rows[0].Status === "PAID" ? await agentOrderCodes(rows[0].TradeNo) : [] } }));
+  } catch (e) {
+    console.error("[AGENT-ORDER-GET] ERROR", e);
+    res.status(500).json(err(500, "查询失败: " + e.message));
+  }
+});
+
+app.get("/api/payment/agent/orders", authMiddleware, async (req, res) => {
+  try {
+    if (!agentTagOf(req)) return res.status(403).json(err(403, "本入口仅对渠道合作商开放"));
+    const [rows] = await pool.query(
+      "SELECT TradeNo, Plan, Qty, UnitPrice, Amount, Status, CreatedAt, PaidAt FROM AgentOrders WHERE UserId = ? ORDER BY Id DESC LIMIT 100",
+      [req.user.user_id]
+    );
+    const out = [];
+    for (const o of rows) {
+      out.push({ ...o, codes: o.Status === "PAID" ? await agentOrderCodes(o.TradeNo) : [] });
+    }
+    res.json(ok({ orders: out }));
+  } catch (e) {
+    console.error("[AGENT-ORDERS] ERROR", e);
+    res.status(500).json(err(500, "查询失败: " + e.message));
+  }
+});
+
+// 回调 AGENT- 分支: 与零售同一套验签/金额核对/网关二次核验, 差别只在"激活"换成"发码"。
+// 幂等闸 = AgentOrders PENDING→PAID 条件更新与发码同一事务 (FOR UPDATE 锁单行),
+//   虎皮椒重试只会看到 PAID → 跳过; 崩溃则整体回滚重试, 不存在"收了钱没码/码多发"的中间态。
+async function agentOrderFulfill(tradeNo, data) {
+  try {
+    const [ordRows] = await pool.query(
+      "SELECT Id, Amount, Status, Plan, Qty, AgentTag FROM AgentOrders WHERE TradeNo = ? LIMIT 1",
+      [tradeNo]
+    );
+    if (!ordRows.length) {
+      console.warn(`[NOTIFY-AGENT] 采购单不存在 tradeNo=${tradeNo}`);
+      return "fail";
+    }
+    // 金额核对 (回调带金额才核, 与零售同口径)
+    const paidRaw = data.total_fee !== undefined ? data.total_fee : data.money;
+    if (paidRaw !== undefined && paidRaw !== null && paidRaw !== "") {
+      const paid = parseFloat(paidRaw);
+      const expect = parseFloat(ordRows[0].Amount);
+      if (Number.isFinite(paid) && Number.isFinite(expect) && Math.abs(paid - expect) > 0.01) {
+        console.error(`[NOTIFY-AGENT] 金额不一致 tradeNo=${tradeNo} 回调=${paid} 采购单=${expect} → 拒, 待人工核对`);
+        return "fail";
+      }
+    }
+    // 网关二次核验 (同零售: 宁可放过不可误杀真付款)
+    const verdict = await gatewayConfirmsPaid(tradeNo);
+    if (verdict.verdict === "unpaid") {
+      console.error(`[NOTIFY-AGENT] 网关核验=未支付, 拒单 tradeNo=${tradeNo} status=${verdict.status} (伪造/未付款回调已拦下)`);
+      return "fail";
+    }
+    if (verdict.verdict === "unknown") {
+      console.error(`[NOTIFY-AGENT] 网关核验无法判定, 按验签结果放行 tradeNo=${tradeNo} raw=${JSON.stringify(verdict.raw).slice(0, 200)} (若异常请查这行)`);
+    } else {
+      const gwAmt = parseFloat(verdict.data && verdict.data.total_amount);
+      const expect = parseFloat(ordRows[0].Amount);
+      if (Number.isFinite(gwAmt) && Number.isFinite(expect) && Math.abs(gwAmt - expect) > 0.01) {
+        console.error(`[NOTIFY-AGENT] 网关金额与采购单不一致 tradeNo=${tradeNo} 网关=${gwAmt} 采购单=${expect} → 拒单`);
+        return "fail";
+      }
+      console.log(`[NOTIFY-AGENT] 网关核验通过 tradeNo=${tradeNo} status=${verdict.status} amount=${verdict.data && verdict.data.total_amount}`);
+    }
+    // 事务: 锁单 → 幂等 → 发码 → 标 PAID (原子)
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [locked] = await conn.query(
+        "SELECT Id, Plan, Qty, Status, AgentTag FROM AgentOrders WHERE TradeNo = ? LIMIT 1 FOR UPDATE",
+        [tradeNo]
+      );
+      if (!locked.length) {
+        await conn.rollback();
+        return "fail";
+      }
+      const o = locked[0];
+      if (o.Status !== "PENDING") {
+        await conn.commit();
+        console.log(`[NOTIFY-AGENT] 幂等跳过 (采购单非 PENDING) tradeNo=${tradeNo}`);
+        return "success";
+      }
+      const codes = AGENT.mintCodes(o.Qty);
+      await conn.query(
+        "INSERT INTO ActivationCodes (Code, Plan, Status, BatchNote, SourceOrderNo, CreatedAt) VALUES ?",
+        [codes.map((c) => [c, o.Plan, "UNUSED", `agent:${o.AgentTag}`, tradeNo, new Date()])]
+      );
+      const [upd] = await conn.query(
+        "UPDATE AgentOrders SET Status = 'PAID', PaidAt = NOW(6) WHERE Id = ? AND Status = 'PENDING'",
+        [o.Id]
+      );
+      if (upd.affectedRows === 0) throw new Error("采购单状态竞态 (FOR UPDATE 后仍非 PENDING)");
+      await conn.commit();
+      console.log(`[NOTIFY-AGENT] 采购单已支付并发码 tradeNo=${tradeNo} plan=${o.Plan} qty=${o.Qty} agent=${o.AgentTag} 码数=${codes.length}`);
+      return "success";
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+  } catch (e) {
+    console.error("[NOTIFY-AGENT] ERROR", e);
+    return "fail";
+  }
+}
+
+// ===========================================================================
 // 激活码兑换 (需要 JWT): POST /api/payment/redeem { code }
 //   渠道卡/补偿卡: 老板用 referral-admin.js gen-codes 生成 → 用户在软件「账号」页兑换。
 //   走与购买完全相同的激活链 (activateLicense: 续费顺延/升级补差/降级拒绝 同一套规则),
@@ -708,10 +916,34 @@ app.get("/api/payment/license", authMiddleware, async (req, res) => {
 //   时序: 事务A 锁码+验码+占码(affectedRows 并发闸)+落订单 → activateLicense(自带事务)
 //         → 激活异常/被拒则退码+订单标 FAILED (激活码未消耗, 用户可重试)。
 // ===========================================================================
+// 兑换防爆破 (16 位码空间 31^16 很大, 但仍限频: 每用户 10 分钟 10 次尝试, 成功失败都计)
+const REDEEM_WINDOW_MS = 10 * 60 * 1000;
+const REDEEM_MAX_TRIES = 10;
+const redeemHits = new Map();
+function redeemRateLimited(userId) {
+  const now = Date.now();
+  const arr = (redeemHits.get(userId) || []).filter((ts) => now - ts < REDEEM_WINDOW_MS);
+  if (arr.length >= REDEEM_MAX_TRIES) {
+    redeemHits.set(userId, arr);
+    return true;
+  }
+  arr.push(now);
+  redeemHits.set(userId, arr);
+  if (redeemHits.size > 5000) {
+    for (const [k, v] of redeemHits) {
+      if (v.length === 0 || now - v[v.length - 1] >= REDEEM_WINDOW_MS) redeemHits.delete(k);
+    }
+  }
+  return false;
+}
+
 app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
   const reject400 = (m) => { const e = new Error(m); e.userMessage = m; e.httpStatus = 400; return e; };
   try {
     const userId = req.user.user_id;
+    if (redeemRateLimited(userId)) {
+      return res.status(429).json(err(429, "操作太频繁, 请 10 分钟后再试"));
+    }
     const code = String((req.body && req.body.code) || "").trim().toUpperCase().replace(/[\s-]/g, "");
     if (!code || code.length < 8 || code.length > 32 || !/^[A-Z0-9]+$/.test(code)) {
       return res.status(400).json(err(400, "请输入正确的激活码"));
