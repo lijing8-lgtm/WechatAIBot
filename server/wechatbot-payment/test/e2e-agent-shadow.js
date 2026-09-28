@@ -146,6 +146,17 @@ function postNotify(tradeNo, totalFee) {
   [rows] = await conn.query("SELECT COUNT(*) n FROM Orders WHERE Hwid = ? AND Amount = 0 AND Status = 'PAID'", ["uid:" + uid]);
   t("2 张 0 元兑换单落库", rows[0].n === 2, "n=" + rows[0].n);
 
+  console.log("== 7b. R2-P1-C1 回归: 降级被拒退码后同码重兑必须走通 (修复前=LocalTradeNo 唯一键撞死, 砖码) ==");
+  // 时序: 第 7 步用户已升 std_yearly → 兑 cds[1] (std_monthly 码) 必走"降级被拒退码"路径
+  const r3 = await req("POST", PAY + "/api/payment/redeem", { code: cds[1].Code }, token);
+  t("降级被拒 400 (年卡用户兑月卡码)", r3.status === 400 && /低于你当前套餐/.test(r3.body), r3.status + " " + r3.body.slice(0, 120));
+  const r3b = await req("POST", PAY + "/api/payment/redeem", { code: cds[1].Code }, token);
+  t("同码重兑仍是 400 降级拒 (修复前此处=500 ER_DUP_ENTRY 码永久变砖)", r3b.status === 400 && /低于你当前套餐/.test(r3b.body), r3b.status + " " + r3b.body.slice(0, 120));
+  const [cd1b] = await conn.query("SELECT Status FROM ActivationCodes WHERE Code = ?", [cds[1].Code]);
+  t("两次退码后码仍 UNUSED (未消耗)", cd1b[0] && cd1b[0].Status === "UNUSED", JSON.stringify(cd1b));
+  const [voidRows] = await conn.query("SELECT COUNT(*) n FROM Orders WHERE Hwid = ? AND LocalTradeNo LIKE '%-VOID-%'", ["uid:" + uid]);
+  t("退码行带 VOID 后缀落库(审计可查)", voidRows[0].n === 2, "n=" + voidRows[0].n);
+
   console.log("== 8. 兑换限流 ==");
   let got429 = false;
   for (let i = 0; i < 8; i++) {

@@ -331,7 +331,9 @@ pub type BackfillProgress = Box<dyn Fn(usize, usize) + Send + Sync>;
 pub fn backfill_batch(progress: Option<&BackfillProgress>) -> (usize, usize) {
     let entries = crate::kb::kb_entries_snapshot();
     // 先筛出需要嵌入的 (文本没变的跳过 — 沿用 v5.6.1 判据, 但一次查询批量比对)
-    let mut todo: Vec<(String, String, String)> = Vec::new(); // (source_ref, q, a→text)
+    // R2-P1-K2 (二轮审计 9/29): 元组带上 a (纯答案) — 旧版落库 a 列恒写 "" ,
+    //   下游 kb_matcher 直接用 emb.a 渲染"参考回答"/额度撞墙 KB 直出, 全部拿到空答案。
+    let mut todo: Vec<(String, String, String, String)> = Vec::new(); // (source_ref, q, a→text, a)
     {
         let conn = match open_conn() {
             Some(c) => c,
@@ -345,7 +347,7 @@ pub fn backfill_batch(progress: Option<&BackfillProgress>) -> (usize, usize) {
                 |r| { let t: String = r.get(0)?; Ok(t == text) },
             );
             if !matches!(unchanged, Ok(true)) {
-                todo.push((e.kb_source_ref.clone(), e.question.clone(), text));
+                todo.push((e.kb_source_ref.clone(), e.question.clone(), text, e.answer.clone()));
             }
         }
     }
@@ -360,18 +362,18 @@ pub fn backfill_batch(progress: Option<&BackfillProgress>) -> (usize, usize) {
     };
     let mut done = 0usize;
     for chunk in todo.chunks(BATCH_SIZE) {
-        let texts: Vec<String> = chunk.iter().map(|(_, _, t)| t.clone()).collect();
+        let texts: Vec<String> = chunk.iter().map(|(_, _, t, _)| t.clone()).collect();
         let vecs = embed_remote_batch(&texts);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        for (k, (source_ref, q, text)) in chunk.iter().enumerate() {
+        for (k, (source_ref, q, text, a)) in chunk.iter().enumerate() {
             if let Some(v) = &vecs[k] {
                 let blob: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
                 let _ = conn.execute(
                     &format!(
                         "INSERT OR REPLACE INTO {EMBED_TABLE} (source_ref, text, q, a, vec, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
                     ),
-                    params![source_ref, text, q, "", blob, now],
+                    params![source_ref, text, q, a, blob, now],
                 );
                 done += 1;
             }

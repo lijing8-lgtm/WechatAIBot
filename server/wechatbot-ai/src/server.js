@@ -826,6 +826,12 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
     // getUserPlanActive 带 60s 内存缓存, 常态零额外开销; auth 不可达时它兜底 'std' → 拒绝(安全侧)。
     const _tk = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
     const _pa = await getUserPlanActive(req.user.user_id, _tk);
+    // R2-P1-C2 (二轮审计 9/29): 过期的 pro/unl 用户 plan 字符串不变, 只判档位拦不住 →
+    //   到期硬停与 chat/tts 同口径 (402 + license_expired, 客户端契约见 license_gate.js 头注释)。
+    if (licenseGate.shouldHardBlock(_pa)) {
+      const r = licenseGate.hardBlockReason(_pa);
+      return res.status(402).json({ success: false, error: "license_expired", license_expired: true, reason: r.reason, message: r.message });
+    }
     const _plan = String(_pa.plan || "std").toLowerCase();
     if (!_plan.includes("unl") && !_plan.includes("pro")) {
       console.warn(`[EXPRESS] plan_gated user=${req.user.user_id} plan=${_plan} num=${maskedNum}`);
@@ -1398,6 +1404,11 @@ app.post("/api/weather/query", authMiddleware, rateLimit, async (req, res) => {
     // 纵深防御: 专业版门禁 (老板 9/17 拍板, 与语音/快递同档)
     const _tk = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
     const _pa = await getUserPlanActive(req.user.user_id, _tk);
+    // R2-P1-C2 (二轮审计 9/29): 到期硬停与 chat/tts/express 同口径 (402 + license_expired)。
+    if (licenseGate.shouldHardBlock(_pa)) {
+      const r = licenseGate.hardBlockReason(_pa);
+      return res.status(402).json({ success: false, error: "license_expired", license_expired: true, reason: r.reason, message: r.message });
+    }
     const _plan = String(_pa.plan || "std").toLowerCase();
     if (!_plan.includes("unl") && !_plan.includes("pro")) {
       console.warn(`[WEATHER] plan_gated user=${req.user.user_id} plan=${_plan} city=${city}`);

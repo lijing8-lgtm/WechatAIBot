@@ -955,8 +955,13 @@ app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
       await pool.query(
         "UPDATE ActivationCodes SET Status='UNUSED', UsedByUserId=NULL, UsedAt=NULL WHERE Code=? AND UsedByUserId=?",
         [code, userId]);
+      // R2-P1-C1 (二轮审计 9/29): 只标 FAILED 会留下 LocalTradeNo='REDEEM-<code>' 的行,
+      //   撞 IX_Orders_LocalTradeNo 唯一键 → 该码此后任何一次兑换 INSERT 必 ER_DUP_ENTRY 500
+      //   = 付费码永久变砖 (最典型触发: 降级被拒, 报错文案还引导客户"到期后再兑换")。
+      //   改为: 行保留审计 + LocalTradeNo 加作废后缀腾出唯一键。后缀用主键 Id (绝对唯一) —
+      //   影子 E2E 实锤 RIGHT(UUID(),12) 两次退码会撞同值, Id 永不可能。
       await pool.query(
-        "UPDATE Orders SET Status='FAILED' WHERE HupijiaoTradeNo=? AND Status IN ('PENDING','PAID')",
+        "UPDATE Orders SET Status='FAILED', LocalTradeNo=CONCAT(LocalTradeNo,'-VOID-',Id) WHERE HupijiaoTradeNo=? AND Status IN ('PENDING','PAID')",
         [`REDEEM-${code}`]);
     };
 

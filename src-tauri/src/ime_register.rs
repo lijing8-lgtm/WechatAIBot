@@ -70,6 +70,12 @@ const CLSID_IME: &str = "{A5A433DA-FADE-416A-A17F-9C0E57975F14}";
 const CLSID_KEY: &str = r"Software\Classes\CLSID\{A5A433DA-FADE-416A-A17F-9C0E57975F14}";
 const IME_DISPLAY_NAME: &str = "微客 AI 输入";
 const PROFILE_GUID: &str = "{E7CBEB67-C058-48CA-B5D9-F13037B8E194}";
+/// R2-P1-K1 (二轮审计 9/29): Assemblies 条目的三个值名 — 写入 (write_assemblies_entry)
+///   与读回判据 (assemblies_registered) 共用同一组常量。v5.9.35 曾把 CLSID/GUID 字符串
+///   当值名写、读回却查这三个名字 → 写完恒读不回, 自愈链静默失效整版。错位只能两处一起改。
+const ASM_VALUE_DEFAULT: &str = "Default";
+const ASM_VALUE_PROFILE: &str = "Profile";
+const ASM_VALUE_KBD_LAYOUT: &str = "KeyboardLayout";
 /// GUID_TFCAT_TIP_KEYBOARD / GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT / GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT
 const CTF_CATEGORIES: [&str; 3] = [
     "{34745C63-B2F0-4784-8B67-5E12C8701A31}",
@@ -326,10 +332,15 @@ fn write_assemblies_entry() -> Result<(), String> {
     }
     unsafe {
         let hk = create(HKEY_CURRENT_USER, ASM_SUB)?;
+        // R2-P1-K1 (二轮审计 9/29 翻案): v5.9.35 原实现把 CLSID/GUID 字符串本身当值名写,
+        //   而正确形态 (commit message 自述+真机验证过的微软拼音条目) 是
+        //   值名=Default/Profile、数据=CLSID/GUID —— 值名写串导致 assemblies_registered()
+        //   读回恒 false, 自愈链从未生效。值名三常量与读回判据共用 (见下), 防再次错位。
         let clsid_w = wide(CLSID_IME);
+        let def_name = wide(ASM_VALUE_DEFAULT);
         let r1 = RegSetValueExW(
             hk,
-            PCWSTR(clsid_w.as_ptr()),
+            PCWSTR(def_name.as_ptr()),
             0,
             REG_SZ,
             Some(std::slice::from_raw_parts(
@@ -338,9 +349,10 @@ fn write_assemblies_entry() -> Result<(), String> {
             )),
         );
         let prof_w = wide(PROFILE_GUID);
+        let prof_name = wide(ASM_VALUE_PROFILE);
         let r2 = RegSetValueExW(
             hk,
-            PCWSTR(prof_w.as_ptr()),
+            PCWSTR(prof_name.as_ptr()),
             0,
             REG_SZ,
             Some(std::slice::from_raw_parts(
@@ -348,7 +360,7 @@ fn write_assemblies_entry() -> Result<(), String> {
                 prof_w.len() * 2,
             )),
         );
-        let kl_name = wide("KeyboardLayout");
+        let kl_name = wide(ASM_VALUE_KBD_LAYOUT);
         let r3 = RegSetValueExW(
             hk,
             PCWSTR(kl_name.as_ptr()),
@@ -385,7 +397,7 @@ pub fn assemblies_registered() -> bool {
         }
         // 三个值都在才算数 (缺 KeyboardLayout/Profile 的半截条目 TSF 不认)
         let mut ok = 0u32;
-        for name in ["Default", "Profile", "KeyboardLayout"] {
+        for name in [ASM_VALUE_DEFAULT, ASM_VALUE_PROFILE, ASM_VALUE_KBD_LAYOUT] {
             let nw = wide(name);
             let mut ty = REG_SZ;
             let mut cb = 0u32;

@@ -4692,6 +4692,42 @@ pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
                 crate::reply_pace::bubble_gap_ms(),
             ));
         }
+        // R2-P0-1 (二轮审计 9/29): open_chat_by_name 的标题红线通过后还要睡 first_delay
+        //   (按字数可达 10s+), 这几秒里用户在微信点开另一个客户 → 微信仍前台、全部闸照过
+        //   → 定时文案打进错误会话, 回车不可撤回。被动链同窗口期有这道闸 (v5.6.1 步骤9
+        //   P0-1), 5.9.42 新写定时链时漏接 —— 首个气泡前重识别一次; 不符/读不出一律中止
+        //   (主动外发不可撤回, 比被动链文字 fail-open 更严, 与素材链 fail-closed 同口径)。
+        if i == 0 {
+            let verified = match current_chat_title(hwnd) {
+                Some(t) if title_matches_target(&t, target) => true,
+                Some(t) => {
+                    crate::runtime_log::warn(&format!(
+                        "[sched] 会话复核拦截: 目标='{}' 当前会话='{}' (首条延迟期间被切走) → 中止, 本次未发送",
+                        target, t
+                    ));
+                    false
+                }
+                None => {
+                    crate::runtime_log::warn(&format!(
+                        "[sched] 会话复核拦截: 目标='{}' 标题读不出 (画面已变) → 中止, 本次未发送",
+                        target
+                    ));
+                    false
+                }
+            };
+            if !verified {
+                crate::stats::record_session_guard();
+                STATUS.publish(
+                    BotStage::Skipped,
+                    target.to_string(),
+                    "会话已切走, 定时消息已拦截 (防止发错人)".to_string(),
+                );
+                return Err(format!(
+                    "会话已切走, 定时消息已拦截 (防串聊), 目标「{}」本次未发送",
+                    target
+                ));
+            }
+        }
         // in_voice=false → 语音闸直接跳过, 走文字 (send_reply_to_wechat 唯一文字出口:
         // IME 切换/前台硬闸/真人键鼠闸/发送成功判据全在内)
         send_bubble_strict(hwnd, bubble, target, false)?;
