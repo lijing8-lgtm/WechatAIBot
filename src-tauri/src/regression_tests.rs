@@ -34,8 +34,8 @@ mod regression_mock {
     fn e2e_whitelist_message_produces_reply() {
         // 核心铁律「每条必回」管道级验证: 名单内消息必须产出回复
         // (测试环境无 JWT/无网络 → LLM 走 mock 兜底, action 仍必须是 reply)
-        let mut p = make_pipeline("李女士");
-        let r = p.process("李女士", "你好,发货到上海要几天?", None);
+        let mut p = make_pipeline("张女士");
+        let r = p.process("张女士", "你好,发货到上海要几天?", None);
         assert_eq!(
             r.action, "reply",
             "白名单内消息必须回复 (每条必回铁律), reason={}",
@@ -48,7 +48,7 @@ mod regression_mock {
     #[test]
     fn e2e_off_whitelist_message_is_skipped() {
         // 名单外不回复 (白名单闸)
-        let mut p = make_pipeline("李女士");
+        let mut p = make_pipeline("张女士");
         let r = p.process("路人甲", "你好", None);
         assert_eq!(r.action, "skip", "名单外消息必须 skip, reason={}", r.reason);
     }
@@ -56,17 +56,17 @@ mod regression_mock {
     #[test]
     fn e2e_empty_text_is_skipped_no_reply_loop() {
         // A4 守卫 (老板 9/2): 空文本 (OCR 只剩时间戳) 不回防连发
-        let mut p = make_pipeline("李女士");
-        let r = p.process("李女士", "   ", None);
+        let mut p = make_pipeline("张女士");
+        let r = p.process("张女士", "   ", None);
         assert_eq!(r.action, "skip", "空文本必须 skip 防连发, reason={}", r.reason);
     }
 
     #[test]
     fn e2e_pipeline_always_decides_never_hangs() {
         // 任意输入必须给出确定 action (reply/skip/block), 不允许 panic / 空动作
-        let mut p = make_pipeline("李女士");
+        let mut p = make_pipeline("张女士");
         for msg in ["在吗", "价格多少", "  ", "！！！？？？？"] {
-            let r = p.process("李女士", msg, None);
+            let r = p.process("张女士", msg, None);
             assert!(
                 ["reply", "skip", "block"].contains(&r.action.as_str()),
                 "消息 '{}' 必须产出确定 action, 实际 '{}' reason={}",

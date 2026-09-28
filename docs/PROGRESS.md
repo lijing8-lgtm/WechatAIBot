@@ -720,7 +720,7 @@ verifier 指出「出错有温度」4 条异常路径未全覆盖, 实测 humani
 **2. 登录**: config.json 持久化 JWT (auth_jwt_at=1788881230, remember_until=1791473230);老板本机已登录
 - Hwid: BOSS-HWID-NEW-001
 - License: d89d2c1a-98b3-11f1-a641-00163e556df1
-- Phone: 15921036065
+- Phone: 159****6065
 
 **3. 白名单**: history.db 65+ 条真机对话全部来自"李女士"(白名单联系人);config.json 无显式 whitelist 字段但 bot 接受了李女士的所有消息并真机回复
 
@@ -1392,7 +1392,7 @@ Win11 默认把新托盘图标折进 "^" 溢出区(该注册表项无 `IsPromote
 - 新增 reply_mode (voice_for_voice 默认 / all_voice): watcher in_voice 旗标 (声波图标/时长角标/占位) + 语音闸时机判定 + 设置页二选一 UI。
 - ×3 额度告知: 卡片常驻提示 + 开启确认弹窗 + 官网文案。
 - 注册表 InstallDir 被 C:\WechatAI-LocalTest 自检残留劫持 → 静默装错位; 已修回生产位并重装, voice 素材迁移。
-- 账号: 15921036065 / 18620802069 → unl_yearly 2125-09-17 (备份 /opt/backups/lic-id{4,5}-before-unl-20260917.txt)。
+- 账号: 159****6065 / 186****2069 → unl_yearly 2125-09-17 (备份 /opt/backups/lic-id{4,5}-before-unl-20260917.txt)。
 - 测试 390/0; staging 5.9.1 验证后打包; zip SHA 98363e6d… 云端一致; version.json/官网/固定入口同步; 老板机生产位 5.9.1 运行中。
 
 ## v5.9.7 (2026-09-17 深夜) — 老板夜报 5 条 (2 P0 客户实报) 全根治 + 发布 + 装机

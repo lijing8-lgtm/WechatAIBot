@@ -471,7 +471,15 @@ pub fn paste_text_only(text: &str, hwnd: HWND) -> Result<(), String> {
         text.chars().count()
     ));
     std::thread::sleep(std::time::Duration::from_millis(50));
-    send_paste()?;
+    // R2-P1-K7 (二轮审计 9/29): send_paste 返回注入数, Ok(0)=一个事件都没进去 (前台闸/UIPI/
+    //   安全桌面闪现)。素材链 9/19 实报后加了同款硬闸, 文本通道漏补 — 不补的话 Ctrl+V 被吞
+    //   而 300ms 后回车放行 = 空框回车微信不发消息, 链却记"已回复" = 假成功丢单。
+    let sent = send_paste()?;
+    if sent == 0 {
+        return Err(format!(
+            "粘贴通道 Ctrl+V 未被系统接受 (注入 0 个事件) → 中止, 未回车 (回车由发送链执行, 空框回车=静默丢单)"
+        ));
+    }
     crate::runtime_log::warn(&format!(
         "[input] 粘贴通道: Ctrl+V 完成 {}ms (回车由发送链步骤6 带护栏执行)",
         t0.elapsed().as_millis()
@@ -483,14 +491,20 @@ pub fn paste_text_only(text: &str, hwnd: HWND) -> Result<(), String> {
 ///   与发送链同一套严格前台闸: click 定位输入框 → (上一轮草稿还压着 → 清框, 清框键与登记同
 ///   scope —— 前台切走绝不把"全选+删除"打进别人的窗口) → 剪贴板 → Ctrl+V。到此为止, 回车留给店主。
 pub fn stage_text_in_box(hwnd: HWND, x: i32, y: i32, text: &str, clear_first: bool) -> Result<(), String> {
-    click_at(x, y)?;
+    // R2-P1-K8 (二轮审计 9/29): arm 必须在 click 之前 — 旧序 click_at 在前台闸未登记时
+    //   就点下去, LLM 生成的几秒里微信被切走时这一下点击打在覆盖该坐标的任何程序上
+    //   (自动发送链同款坐标是"先核前台再 arm 再 click", 草稿链漏了这层)。
     let _fg = ForegroundScope::arm(hwnd);
+    click_at(x, y)?;
     if clear_first {
         clear_input_box()?;
         std::thread::sleep(std::time::Duration::from_millis(120));
     }
     set_clipboard_text(text, hwnd)?;
     send_paste()?;
+    // R2-P1-K8b: AI 回复全文滞留剪贴板 = 第 5 个发送口漏清 (a3e8aa3 补了 4 处, 草稿链无回车
+    //   不在原判据里) — 粘贴已完成, 清理无副作用。
+    clear_clipboard_quietly(hwnd);
     Ok(())
 }
 

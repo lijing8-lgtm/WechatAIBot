@@ -381,7 +381,7 @@ impl ReplyPipeline {
         //   真机实锤 (data/history.db):
         //     ① #1807 [老婆] 买家="对方已取消" → AI 回"咋取消了？ 挺好的事咋说取消就取消…"
         //        ⇒ 对方收到的是"老公在追问一件从没发生过的事", 下一句直接回"你傻吧"。
-        //     ② #676 [李攀] 买家="通话时长10:48" → AI 回"收到 这绿色V图标就是微客AI助手"
+        //     ② #676 [王某] 买家="通话时长10:48" → AI 回"收到 这绿色V图标就是微客AI助手"
         //        (把通话时长条读成对方发的消息)。
         //   为什么以前没拦住: textbook_junk_hit 里**已经有**"对方已取消"/"撤回了"这些字面,
         //   但那道闸只用在 ①喂 LLM 的 RAG 教材 ②学习库准入 —— **回复主链从来没查过它**。
@@ -1710,13 +1710,13 @@ mod tests {
         // ——— 必须拦: 真机复现的两条 + 同类系统条 ———
         // #1807 [老婆] 实测: 回了"咋取消了？…" → 对方回"你傻吧"
         assert!(is_wechat_system_notice("对方已取消"));
-        // #676 [李攀] 实测: 回了"收到 这绿色V图标就是微客AI助手"
+        // #676 [王某] 实测: 回了"收到 这绿色V图标就是微客AI助手"
         assert!(is_wechat_system_notice("通话时长10:48"));
         assert!(is_wechat_system_notice("通话时长 1:23"));
         assert!(is_wechat_system_notice("对方已挂断"));
         assert!(is_wechat_system_notice("对方忙"));
         assert!(is_wechat_system_notice("拒接"));
-        assert!(is_wechat_system_notice("\"李攀\"撤回了一条消息"));
+        assert!(is_wechat_system_notice("\"王某\"撤回了一条消息"));
         assert!(is_wechat_system_notice("\"小王\"拍了拍我的头像"));
         assert!(is_wechat_system_notice("我开启了朋友验证"));
         assert!(is_wechat_system_notice("请收款"));

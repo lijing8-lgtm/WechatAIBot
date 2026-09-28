@@ -302,7 +302,13 @@ async function activateLicense(userId, planId, tradeNo, orderId) {
     if (q.rejected) {
       // 理论上 create-order 已拦截; 走到这 = 报价后又买了别的 → 退回, 旧 License 原样不动 (钱已收未换档, 日志留痕)
       await conn.commit();
-      console.warn(`[ACTIVATE] 降级/缩周期兜底退回 userId=${userId} plan=${planId} tradeNo=${tradeNo} (已收款, 未换档)`);
+      // R2-P2-C8 (二轮审计 9/29): 钱收了档没换 = 客户全款买空气, 只靠 warn 日志人工翻发现不了。
+      //   订单标 REFUND_PENDING (对账可查) + [ALERT] 前缀 error 留痕。
+      //   ⚠ 必须排除 REDEEM 0 元单 (R2b 部署后影子 E2E 实锤: REDEEM 单被标 REFUND_PENDING
+      //   后, redeem 链 releaseCode 的 Status IN('PENDING','PAID') 匹配不到 → LocalTradeNo
+      //   残留 → 同码重兑撞唯一键, C1 修复被打回归)。0 元单无钱可退, 不进退款流程。
+      await pool.query("UPDATE Orders SET Status='REFUND_PENDING' WHERE Id=? AND HupijiaoTradeNo NOT LIKE 'REDEEM-%'", [orderId]).catch(() => {});
+      console.error(`[ALERT][ACTIVATE] 降级/缩周期兜底退回 — 已收款未换档, 需人工退款/换档: userId=${userId} plan=${planId} tradeNo=${tradeNo} orderId=${orderId}`);
       return { rejected: true, days: 0 };
     }
 
@@ -961,7 +967,8 @@ app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
       //   改为: 行保留审计 + LocalTradeNo 加作废后缀腾出唯一键。后缀用主键 Id (绝对唯一) —
       //   影子 E2E 实锤 RIGHT(UUID(),12) 两次退码会撞同值, Id 永不可能。
       await pool.query(
-        "UPDATE Orders SET Status='FAILED', LocalTradeNo=CONCAT(LocalTradeNo,'-VOID-',Id) WHERE HupijiaoTradeNo=? AND Status IN ('PENDING','PAID')",
+        // REFUND_PENDING 兜底收录 (R2b 复盘): 万一该状态沾上 REDEEM 单也要能清
+        "UPDATE Orders SET Status='FAILED', LocalTradeNo=CONCAT(LocalTradeNo,'-VOID-',Id) WHERE HupijiaoTradeNo=? AND Status IN ('PENDING','PAID','REFUND_PENDING')",
         [`REDEEM-${code}`]);
     };
 

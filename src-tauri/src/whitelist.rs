@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// 自动回复条目 (v2.5.18 老板真跑通的数据结构: name + persona 一一对应)
 /// 老板 v2.5.18 config.json 样例:
 /// "autoReplyList": [
-///   { "name": "李沐恬", "persona": "家人, 温柔语气" },
+///   { "name": "张沐恬", "persona": "家人, 温柔语气" },
 ///   { "name": "李泊成", "persona": "工作同事, 简洁专业" }
 /// ]
 #[derive(Clone, Debug, Deserialize, Serialize)]

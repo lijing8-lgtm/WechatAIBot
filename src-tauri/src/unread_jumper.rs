@@ -116,19 +116,24 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     let win_top = rect.top;
     // v5.9.41 (老板 9/28 拍板): row1 点击 x 跟随动态列表宽度 — 新版微信会话列可拖宽/拖窄,
     //   固定 165 在拖窄后会落到头像上 (点开资料卡而不是切换会话); 边界-60 恒在文字区。
-    let row1_dx = crate::roi_detector::chat_list_left_cur() - 60;
+    // R2-P1-K5 (二轮审计 9/29): 60 的内缩与绿圆/row1 的 y 全部过 scaled_cur — 旧裸物理常量
+    //   在 125%/150% 屏落到头像/搜索框边缘 = 未读切换整链失真 (与 watcher.rs:4606 同类漏网)。
+    let row1_dx = crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
+    let green_dx = crate::roi_detector::scaled_cur(GREEN_CIRCLE_DX);
+    let green_dy = crate::roi_detector::scaled_cur(GREEN_CIRCLE_DY);
+    let row1_dy = crate::roi_detector::scaled_cur(ROW1_DY);
     crate::runtime_log::info(&format!(
         "[jumper] 窗口 rect=({},{})-({},{}), 绿圆=({},{}) row1=dx({},{} y)",
         rect.left, rect.top, rect.right, rect.bottom,
-        GREEN_CIRCLE_DX, GREEN_CIRCLE_DY,
-        row1_dx, ROW1_DY
+        green_dx, green_dy,
+        row1_dx, row1_dy
     ));
 
     // 2) 双击绿圆 (硬编码坐标, 无需模板匹配)
-    let tab_x = win_left + GREEN_CIRCLE_DX;
-    let tab_y = win_top + GREEN_CIRCLE_DY;
+    let tab_x = win_left + green_dx;
+    let tab_y = win_top + green_dy;
     let row_x = win_left + row1_dx;
-    let row_y = win_top + ROW1_DY;
+    let row_y = win_top + row1_dy;
     crate::runtime_log::info(&format!("[jumper] 硬编码双击绿圆 屏幕 ({},{})", tab_x, tab_y));
     crate::input::double_click_at(tab_x, tab_y)?;
 
@@ -187,6 +192,16 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
 /// 阈值 0.9 (老板 8/27 23:49+ 拍板)
 /// 旧 ROI (15,95,30,30) 错位 (落在紫色 sidebar, 老板 8/27 23:54+ 截图实测证伪)
 fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
+    // R2-P1-K5 观测留痕: BADGE_ROI 与 24x24 模板都是 100% DPI 实拍几何, 高 DPI 下 ROI 与
+    //   绿圆物理位置错位 → 匹配分不可信。本机无高 DPI 屏无法标定 (v5.39.2 教训: 敏感度判据
+    //   必须真机像素), 先把风险显性化, 判定行为不变 — 拿到高 DPI 真机采帧后一并标定。
+    let scale = crate::roi_detector::current_dpi_scale();
+    if scale > 1.05 {
+        crate::runtime_log::warn(&format!(
+            "[jumper] DPI={:.2}: 角标 ROI/模板为 100% 实拍几何, 本次判定不可信 (待高 DPI 真机标定)",
+            scale
+        ));
+    }
     let (rx, ry, rw, rh) = BADGE_ROI;
     let w = cap.width as i32;
     let h = cap.height as i32;

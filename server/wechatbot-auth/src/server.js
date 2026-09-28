@@ -10,7 +10,8 @@
 //   GET  /api/auth/me                → 当前用户 + 套餐状态
 //   GET  /api/auth/verify            → 校验 JWT + 套餐状态 (前端轮询)
 //   GET  /health                     → 健康检查
-// 鉴权: JWT HS256, 24h 过期 (跟 aicheck-auth 用同一 secret)
+// 鉴权: JWT HS256, 24h 过期 (微客三服务共用同一 secret = 同产品线单点登录设计;
+//   与 aicheck-auth 的 secret **相互独立** — 9/29 ECS 取证实锤, 两产品 token 互不可用)
 require("dotenv").config();
 
 const express = require("express");
@@ -708,11 +709,14 @@ app.post("/api/auth/reset-password", async (req, res) => {
       return res.status(400).json(err(400, "密码必须包含字母和数字"));
     }
     // 先验号存在再消费验证码: 号不存在时不烧码, 用户换个已注册的号还能用同一条码? 不 ——
-    // 码按 phone 存, 换号本来就要重发; 这里先查只是给出更准确的报错。
+    // 码按 phone 存, 换号本来就要重发; 这里先查只是省一次无效消费。
     const [rows] = await pool.query("SELECT Id FROM Users WHERE PhoneOrEmail = ? LIMIT 1", [phone]);
     if (rows.length === 0) {
-      console.log(`[RESET-PWD] phone=${maskPhone(phone)} 未注册 → 防枚举回 404`);
-      return res.status(404).json(err(404, "该手机号尚未注册"));
+      // R2-P2-C4 (二轮审计 9/29): 旧响应 404"该手机号尚未注册" = 批量探测微客客户名单的口子
+      //   (与 send-sms 的防枚举口径自相矛盾)。改统一 400 话术 — 号不存在时码必然校验失败,
+      //   用户看到的错误与"码错了"一致, 无法区分号是否存在; 不烧码语义保持。
+      console.log(`[RESET-PWD] phone=${maskPhone(phone)} 未注册 → 防枚举统一话术`);
+      return res.status(400).json(err(400, "验证码错误或已过期, 请重新获取"));
     }
     const v = consumeCode(phone, smsCode, "forgot");
     if (!v.ok) return res.status(400).json(err(400, v.message));
@@ -747,7 +751,7 @@ app.get("/api/auth/me", authMiddleware, async (req, res) => {
 });
 
 // ===========================================================================
-// 6. JWT 校验 + 套餐状态 (前端轮询, 跟 aicheck-auth 兼容)
+// 6. JWT 校验 + 套餐状态 (前端轮询; 接口形态与 aicheck-auth 兼容, secret 相互独立)
 // ===========================================================================
 app.get("/api/auth/verify", authMiddleware, async (req, res) => {
   try {

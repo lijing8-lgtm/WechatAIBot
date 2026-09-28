@@ -2,7 +2,7 @@
 // 竞品 WePulse 有"AI 生成画像 + 用户补充画像"双栏, 我们补上
 // 数据: data/profiles/{sanitized_chat_id}.json
 //   {
-//     "chat_id": "wechat:李沐恬",
+//     "chat_id": "wechat:张沐恬",
 //     "ai_profile": "AI 自动生成的画像 (服务端统一模型总结, 9/13 实锤 qwen3.7-flash)",
 //     "user_profile": "老板手动补充的画像",
 //     "ledger": [ {"topic":"架子安装","status":"已办结","note":"客户原话","updated_at":0,"cooldown_until":0} ],
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn profile_path_sanitizes_chinese() {
-        let p = profile_path("wechat:李沐恬");
+        let p = profile_path("wechat:张沐恬");
         let name = p.file_name().unwrap().to_string_lossy().to_string();
         assert!(name.starts_with("wechat_") || name.contains('_'), "sanitized: {}", name);
         assert!(name.ends_with(".json"));

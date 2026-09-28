@@ -655,7 +655,7 @@ kb_auto/kb_pending/stats/rules, 无 `.bak_upgrade` 残留 = 还原链干净); �
 - **新需求① 语音回复时机可选** (老板 9/17): VoiceProfile 新增 `reply_mode`: `voice_for_voice`(默认, 对方发语音才语音回) / `all_voice`(全部语音回); watcher 步骤4.5 声波图标命中/步骤5 时长角标或占位 → 本轮 `in_voice=true`, 语音闸按时机判定; 设置页语音卡新增二选一按钮。
 - **新需求② ×3 额度提前告知** (老板 9/17): 语音卡常驻提示「1 条扣 3 条额度」+ **开启语音时弹确认框** (先告知再开) + 官网语音板块写明计费口径。
 - **⚠本机双坑 (已修, 别再踩)**: ① 发布夜自检残留注册表 `HKCU\Software\微客AI助手\InstallDir = C:\WechatAI-LocalTest` — **NSIS 静默装机会被它劫走到测试目录** (老板 9/17 晨的 5.9.0 实际跑在 LocalTest!)。已改回生产位 `AppData\Local\微客AI助手` 并重装 5.9.1, 语音素材 (my_voice.wav/profile.json) 已从 LocalTest 迁回。`C:\WechatAI-LocalTest` 目录本体还在 (未删, 等老板发话)。② version.json/日志类中文在 Git Bash 终端显示乱码是 **GBK 显示问题**, 用 od/python json.load 验字节才算数。
-- **账号批** (老板 9/17 令, 微客AI weikeai_license 库, TCP 3306 + weikeai_license_user, 密码在 /opt/wechatbot-auth/.env): 15921036065(UserId=9) 与 18620802069(UserId=10) 均已 `unl_yearly` 至 **2125-09-17**; 旧行备份 /opt/backups/lic-id4/id5-before-unl-20260917.txt。13543430454 / 18022169958 全服务器查无此号 (未注册)。
+- **账号批** (老板 9/17 令, 微客AI weikeai_license 库, TCP 3306 + weikeai_license_user, 密码在 /opt/wechatbot-auth/.env): 159****6065(UserId=9) 与 186****2069(UserId=10) 均已 `unl_yearly` 至 **2125-09-17**; 旧行备份 /opt/backups/lic-id4/id5-before-unl-20260917.txt。135****0454 / 180****9958 全服务器查无此号 (未注册)。
 - **发布链**: 测试 390/0; staging FileVersion 5.9.1 出包前验证; zip SHA `98363e6dd38e4040b9405f7ef007ee34aeee0cfc491f1210a7fe9d8e36e27bf4` 云端逐字节一致; version.json/官网 (语音板块+计费告知) 已传; 固定入口已覆盖 5.9.1。老板生产位已装 5.9.1 并在运行。
 
 ### 历史快照甲（v5.7.2 hotfix, 内容在下方, 标题误挂 v5.9.0 字样）

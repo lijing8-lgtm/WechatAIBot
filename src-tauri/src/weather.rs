@@ -113,7 +113,10 @@ pub fn set_configured_city(city: &str) -> Result<(), String> {
     if !city.is_empty() && (city.chars().count() < 2 || city.chars().count() > 20) {
         return Err("城市名长度需在 2-20 个字".into());
     }
-    let mut v = read_config_json().unwrap_or(serde_json::json!({}));
+    // R2-P1-K9 (二轮审计 9/29): 读失败绝不能从空对象起步写回 — config.json 缺失/损坏/被占
+    //   的瞬间保存城市 = 整份配置被清成只剩 weather_city (9/8 登录闪退同款形态)。
+    //   与 set_my_nickname 等五处既有"读失败即拒写"口径拉齐 (当时漏掉的第 6 个写方)。
+    let mut v = read_config_json().ok_or("config.json 不可读, 拒绝写入防止丢配置")?;
     if let Some(obj) = v.as_object_mut() {
         obj.insert("weather_city".to_string(), serde_json::json!(city));
     }

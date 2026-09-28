@@ -14,6 +14,7 @@
 - `brain/corpus.json` — 语料 (版本比对: 客户端 `?v=N`, 未变只回 `{unchanged:true}`)
 - `brain/selftest.sh <uid>` — 自检 (401/200/unchanged/LLM 回路)
 - 部署: `cp server.js server.js.bak-<日期>` → 改 → `node --check` → `systemctl restart wechatbot-ai`
+- ⚠ brain.js 已收仓 (9/29): 真源 = `server/wechatbot-ai/src/brain.js`, cloud-brain/brain.js 只是生成物副本 — 改 brain 必须改仓库 src 版并随 server.js 一起 scp, 否则按仓库重建 AI 服务会 MODULE_NOT_FOUND (二轮审计 R2-P2-C3)
 - 语料重打包: 仓库 `node cloud-brain/build-brain.cjs` → scp `config.json corpus.json` → `/opt/wechatbot-ai/brain/` (改版本号 bump `corpus.meta.json`)
 
 客户端: `src-tauri/src/cloud_brain.rs`

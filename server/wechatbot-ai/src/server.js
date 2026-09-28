@@ -1102,6 +1102,13 @@ app.post("/api/voice-relay/create", authMiddleware, rateLimit, async (req, res) 
   try {
     voiceRelaySweep();
     if (_voiceRelay.size > 2000) { _voiceRelay.clear(); } // 兜底防内存膨胀 (正常远达不到)
+    // R2-P2-C2 (二轮审计 9/29): upload 匿名 + 会话驻留内存 15min — 无 owner 上限时单账号
+    //   30 create/min × 15min ≈ 450 会话 × 4MB ≈ 1.8GB, 两三个免费号即可把 3.4G 小机打到
+    //   OOM 全员断服。每账号未取会话 ≤5 切断该量 (正常单录 ≤2 条)。
+    const mine = [..._voiceRelay.values()].filter((v) => v.owner === req.user.user_id && !v.taken).length;
+    if (mine >= 5) {
+      return res.status(429).json({ success: false, error: "too_many_sessions", message: "未完成的录音会话过多, 请稍后再试" });
+    }
     const sid = require("crypto").randomBytes(16).toString("hex");
     _voiceRelay.set(sid, { owner: req.user.user_id, audio: null, mime: "", created: Date.now(), taken: false });
     res.json({ success: true, sid, expires_in: 900 });
@@ -1479,7 +1486,7 @@ process.on("uncaughtException", (e) => {
   process.exit(1);
 });
 
-app.listen(PORT, "0.0.0.0", () => {
+app.listen(PORT, "127.0.0.1", () => {
   console.log(
     `[WECHATBOT-AI] listening on 0.0.0.0:${PORT} (qwen3.7-flash pool: ${keyPool.keys.length} keys)`
   );

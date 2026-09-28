@@ -55,7 +55,7 @@ pub const CHAT_TITLE_Y_BOTTOM: i32 = 60;
 pub const CHAT_TITLE_X_LEFT: i32 = 285;       // CHAT_LIST_WIDTH (280) + 5 padding, 跟窗口宽度无关
 pub const CHAT_TITLE_X_RIGHT_OFFSET: i32 = 190; // v5.40+ (老板 9/3 17:42+): 旧=2 → 110 避右侧 [×][□][─]; v5.41 (老板 9/9 实测): 110 仍不够 → 190
                                                 // 9/9 截图量像素 (微信 1073x849): 免打扰铃铛 w-167 / 通话气泡图标 w-137 / 最小化 w-125 / 下拉箭头 w-115 全在 110 容差内
-                                                //   → OCR 读成「目」「、」拼在标题尾 (log 实锤 '李女士目、…'), 会话校验据此误判"会话切走"拦截发送
+                                                //   → OCR 读成「目」「、」拼在标题尾 (log 实锤 '张女士目、…'), 会话校验据此误判"会话切走"拦截发送
                                                 // 190 覆盖当前全部右侧图标; 与 extract_chat_title 的 60px 块间距合并双保险 (DPI/微信改版仍稳)
 
 /// ROI 检测最小窗口尺寸
@@ -133,7 +133,7 @@ pub fn scaled_cur(v: i32) -> i32 {
 
 // ===== v5.9.41 (老板 9/28 拍板"开干"): 会话列表/聊天区左边界动态探测 =====
 // 客户实报 (9/28): 新版微信拖宽会话列后, ROI 截图混进联系人列, OCR 出一堆别家聊天
-// 杂讯, AI 答非所问 (李攀机器整晚实录: 裸发"李攀："/"城市天气→城币大气"/英文乱串)。
+// 杂讯, AI 答非所问 (王某机器整晚实录: 裸发"王某："/"城市天气→城币大气"/英文乱串)。
 // 真帧实测 (927x739, 机器人 9/27 23:43 自存): 列表灰底 224-244 → 聊天区底色 250 的
 // 逐列"底色占比"台阶在 x=279 **满格跳变 (0.000→1.000)**, 是全图最强的稳定信号;
 // 图标栏右沿 (x≈58) 在搜索区间外天然排除。每轮对当帧重扫, 亚毫秒、零 OCR
@@ -269,10 +269,28 @@ pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>, dpi_scale: 
                 set_current_list_boundary(bx);
                 (bx, "v41_dynamic", conf)
             }
-            None => match current_list_boundary_opt() {
-                Some(prev) => (prev, "v41_fallback_last", 0.0),
-                None => (scaled(CHAT_LIST_WIDTH, dpi_scale), "v41_fallback_default", 0.0),
-            },
+            None => {
+                // R2 观测项 (二轮审计 9/29): 降级在 release 下 info no-op, 客户机长期跑兜底值
+                //   远程零证据 (engine_status 只有数值没有原因)。60s 节流 warn 留痕。
+                let (left, method, how) = match current_list_boundary_opt() {
+                    Some(prev) => (prev, "v41_fallback_last", "沿用上一帧值"),
+                    None => (scaled(CHAT_LIST_WIDTH, dpi_scale), "v41_fallback_default", "默认宽度"),
+                };
+                static LAST_DEGRADE_WARN: std::sync::atomic::AtomicI64 =
+                    std::sync::atomic::AtomicI64::new(0);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                if now - LAST_DEGRADE_WARN.load(std::sync::atomic::Ordering::Relaxed) >= 60 {
+                    LAST_DEGRADE_WARN.store(now, std::sync::atomic::Ordering::Relaxed);
+                    crate::runtime_log::warn(&format!(
+                        "[roi] ⚠ 边界扫描未命中 → 降级: {} — 长期出现 = 换肤/壁纸/遮挡在干扰扫描, OCR 左界可能混入联系人列",
+                        how
+                    ));
+                }
+                (left, method, 0.0)
+            }
         };
         let top = scaled(NAV_BAR_HEIGHT, dpi_scale);
         let right = w - scaled(RIGHT_BORDER_WIDTH, dpi_scale);

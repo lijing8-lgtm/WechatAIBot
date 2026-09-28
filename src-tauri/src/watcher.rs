@@ -4431,8 +4431,15 @@ fn typing_stream_inject(content: &str, wechat_pid: u32) -> Option<Result<usize, 
     match crate::tsf_client::submit_text_via_tsf(&plan[0].0, wechat_pid) {
         crate::tsf_client::TsfResult::Committed => {}
         other => {
+            // R2 观测项 (二轮审计 9/29): 3s 硬超时是"弃线程"语义 — DLL 内部 submit 线程被遗弃
+            //   但仍可能晚些时候 commit 进输入框, "框内零字符"的假设对 TransportError 不成立;
+            //   回退整段提交后框内变 "探针内容+整段内容", 步骤6 回车把重复拼接文本发给客户。
+            //   回退前清一次框兜底 (幂等 ~50ms); 老板正接管键鼠时跳过 — 绝不删老板正在打的字。
+            if !is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms()) {
+                let _ = crate::input::clear_input_box();
+            }
             crate::runtime_log::warn(&format!(
-                "[send] 流式打字探针拍未成 ({:?}) → 回退整段一次提交 (框内零字符, 无残留)",
+                "[send] 流式打字探针拍未成 ({:?}) → 清框后回退整段一次提交 (弃线程晚到 commit 风险已兜)",
                 other
             ));
             return None;
@@ -4663,6 +4670,16 @@ pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
     if text.is_empty() {
         return Err("发送内容为空".to_string());
     }
+    // R2-P1-K3 (二轮审计 9/29): 到期/未登录不得动作 — 被动链有 license_blocked
+    //   (reply_pipeline.rs:462), 定时链 5.9.42 新写时漏接: 套餐到期/登出后界面横幅说
+    //   "已停止", 定时任务却照常到点抢屏外发 (新链路没套旧闸, 与第一轮 P0-1 同事故形态)。
+    //   与云端 express/weather 到期闸 (R2-P1-C2) 互为纵深。
+    if let Some(reason) = crate::limits::license_blocked() {
+        return Err(format!("套餐已到期/未激活 ({}), 定时任务暂停外发", reason));
+    }
+    if !crate::auth::is_logged_in() {
+        return Err("未登录, 定时任务暂停外发".to_string());
+    }
     // 停止闸豁免标记: 监控停着时定时任务照发 (用户显式建了任务); RAII 覆盖整轮
     let _pro = crate::main_loop::ProactiveRoundGuard::enter();
     // 登录态 (与 process_once 同判据; 微信没开/未登录 = 瞬时失败, 由调度器择机重试)
@@ -4858,6 +4875,11 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     //   每 5 轮回探管道, 活了自动回 TSF 并清零 (channel_bypass_paste 内部完成)。
     if !injected && channel_bypass_paste(wechat_pid) {
         crate::runtime_log::warn("[send] 输入通道已降级 (连续硬失败) → 本条直接走粘贴通道 (100%必回优先)");
+        // R2 观测项: 粘贴是光标处**追加**写入 — 若此前的弃 TSF 线程晚到 commit 过, 框内残留
+        //   会与整条拼接成 "内容内容" 发出。粘贴前清框兜底; 老板活跃时跳过 (不抢人输入)。
+        if !is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms()) {
+            let _ = crate::input::clear_input_box();
+        }
         crate::input::paste_text_only(content, hwnd)?;
         injected = true;
         STATUS.publish(
