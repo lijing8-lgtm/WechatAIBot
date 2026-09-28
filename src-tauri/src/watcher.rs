@@ -1599,7 +1599,10 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
         // v5.9.7 (老板 9/17 停止按钮无作用): 监控已停 (且本轮不是手动「立即回复」) → 不再开新一轮。
         //   队列里可能还压着停止前的触发, 这条把它们全部作废 —— 省掉无用的读屏/点击/LLM, 也保证
         //   "点了停止, 鼠标就真的不再动微信"。
-        if !crate::core_trigger::is_running() && !crate::main_loop::manual_round_active() {
+        if !crate::core_trigger::is_running()
+            && !crate::main_loop::manual_round_active()
+            && !crate::main_loop::proactive_round_active()
+        {
             crate::runtime_log::warn("[watcher] 停止闸: 用户已停止运行 → 中止后续轮次 (不再读屏/点击微信)");
             break;
         }
@@ -4472,6 +4475,171 @@ fn finish_stream(rest: &str, wechat_pid: u32, beats_done: usize) -> Result<usize
     Err("流式打字中途断链 (TSF 管道不可达), 本条未发送 (消息保留, 下轮自动重试)".to_string())
 }
 
+// ==================== v5.9.42 定时主动发送 (老板 9/28 拍板) ====================
+// 与被动回复链完全分开的精简外发入口: **不复用 process_one_round** (被动链 90% 步骤
+// 与全部护栏建立在"有一条来自对方的消息"前提上)。串行性: 与被动回复轮共用 PROCESS_LOCK。
+// 切会话六步生产化自 live_send_image_to_filehelper (真机验证过的原型):
+//   点顶部搜索框 → 粘贴名字 → 等 2500ms (下拉渲染慢, Enter 会被吞) → ↓ → Enter → 标题核对。
+
+/// 读当前会话标题 (截图 → ROI → 标题带 OCR)。读不出 = None (调用方 fail-closed)。
+fn current_chat_title(hwnd: HWND) -> Option<String> {
+    let cap = crate::capture::capture_window(hwnd).ok()?;
+    let gray = image::GrayImage::from_raw(cap.width, cap.height, cap.gray.clone())?;
+    let roi = crate::roi_cache::ROI_CACHE
+        .get_or_detect(&gray, hwnd.0 as i64)
+        .ok()?;
+    let t = reidentify_chat_title_band(hwnd, roi.left, roi.right);
+    if t.trim().is_empty() {
+        None
+    } else {
+        Some(t)
+    }
+}
+
+/// OCR 标题是否就是目标联系人 (归一比对, **不用 contains** — 弱匹配 = 给错人发消息的事故源)。
+/// 归一走白名单同一套护栏 (精确命中短路 + ≤2 尾部杂质 + 形近字唯一候选)。
+fn title_matches_target(title: &str, name: &str) -> bool {
+    let t = title.trim();
+    let n = name.trim();
+    if t.is_empty() || n.is_empty() {
+        return false;
+    }
+    if t.to_lowercase() == n.to_lowercase() {
+        return true;
+    }
+    let names = crate::whitelist::get_whitelist();
+    let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    let ct = crate::whitelist::canonical_chat_title_with(t, &refs);
+    let cn = crate::whitelist::canonical_chat_title_with(n, &refs);
+    ct.to_lowercase() == cn.to_lowercase()
+}
+
+/// 按名字把微信切到指定联系人的会话。
+/// 红线: 3 次尝试后标题仍不是目标 → Err, 调用方绝不发送 (防错发)。
+pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("目标联系人为空".to_string());
+    }
+    let t0 = std::time::Instant::now();
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.map_err(|e| format!("取微信窗口位置失败: {}", e))?;
+    if rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0 {
+        return Err("微信窗口尺寸异常".to_string());
+    }
+    // v5.38.9 红线: 粘贴/↓/Enter 都是全局注入, 必须 arm 作用域 (中途切走即拒, 绝不灌别的程序)
+    let _fg = crate::input::ForegroundScope::arm(hwnd);
+
+    let mut last_err = String::new();
+    for attempt in 1..=3u32 {
+        if attempt > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+        }
+        // 1) 点顶部搜索框 (窗口相对 157,55 — 微信4.0 实测位; Ctrl+F 在焦点位于会话时
+        //    是"聊天记录搜索", 全局搜索必须点搜索框本体)
+        crate::input::click_at(rect.left + 157, rect.top + 55)?;
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        if attempt > 1 {
+            // 上次尝试可能在搜索框留了字: 全选删除再粘贴
+            let _ = crate::input::clear_input_box();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        crate::input::set_clipboard_text(name, hwnd)?;
+        crate::input::send_paste().map_err(|e| format!("搜索词粘贴被拒: {}", e))?;
+        // 2) 粘贴后下拉不即时渲染 (真机 1.1s 时还没有, Enter 会被吞) → 等 2500ms
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        // 3) ↓ 选中下拉第一项 → Enter 打开会话
+        crate::input::send_down().map_err(|e| format!("选择搜索下拉被拒: {}", e))?;
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        crate::input::send_enter().map_err(|e| format!("确认搜索结果被拒: {}", e))?;
+        std::thread::sleep(std::time::Duration::from_millis(1400));
+
+        // 4) 红线校验: OCR 标题带 == 目标名
+        match current_chat_title(hwnd) {
+            Some(t) if title_matches_target(&t, name) => {
+                crate::runtime_log::warn(&format!(
+                    "[sched] 切会话成功: '{}' (第{}次尝试, {}ms)",
+                    name,
+                    attempt,
+                    t0.elapsed().as_millis()
+                ));
+                return Ok(());
+            }
+            Some(t) => {
+                last_err = format!("当前会话是「{}」, 不是「{}」", t, name);
+            }
+            None => {
+                last_err = "无法识别当前会话标题".to_string();
+            }
+        }
+        crate::runtime_log::warn(&format!(
+            "[sched] 切会话未命中 (第{}次): {}",
+            attempt, last_err
+        ));
+        // Esc 收起搜索下拉/误开的会话干扰, 准备重试
+        let _ = crate::input::send_esc();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    Err(format!("没找到联系人「{}」, 本次未发送 ({})", name, last_err))
+}
+
+/// 定时任务外发单目标: 登录态 → PROCESS_LOCK (与被动回复轮串行) → 额度自查 → 门卫置前
+/// → 切会话 → 拟人节奏逐气泡发送 (仅文字)。调用方: scheduled::tick / sched_test_send。
+pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("发送内容为空".to_string());
+    }
+    // 停止闸豁免标记: 监控停着时定时任务照发 (用户显式建了任务); RAII 覆盖整轮
+    let _pro = crate::main_loop::ProactiveRoundGuard::enter();
+    // 登录态 (与 process_once 同判据; 微信没开/未登录 = 瞬时失败, 由调度器择机重试)
+    let hwnd = match wechat_login_state() {
+        WechatLoginState::LoggedIn(h) => h,
+        WechatLoginState::ScanQr => return Err("微信未登录".to_string()),
+        WechatLoginState::NotFound => return Err("微信未运行".to_string()),
+    };
+    // 与被动回复轮串行 (两把鼠标抢输入框 = 双开输入框事故源)
+    let _lock = crate::main_loop::PROCESS_LOCK
+        .try_lock_for(std::time::Duration::from_secs(180))
+        .ok_or_else(|| "上一条消息处理未结束, 本次稍后重试".to_string())?;
+    // 额度闸 (绕过 pipeline 的外发必须自查: 否则白烧商家额度且不撞墙)
+    if let Some(reason) = crate::limits::reply_blocked_cached() {
+        return Err(format!("额度已用尽 ({})", reason));
+    }
+    let t0 = std::time::Instant::now();
+    crate::taskbar_actuator::prepare_wechat_foreground(hwnd)?;
+    open_chat_by_name(hwnd, target)?;
+    // 拟人节奏 (与被动链同款): 拆条 + 首条延迟 + 气泡间隔 — 主动外发更要像真人
+    let bubbles = crate::reply_pace::split_bubbles(text);
+    let first_delay = crate::reply_pace::compute_send_delay_ms(text);
+    std::thread::sleep(std::time::Duration::from_millis(first_delay));
+    for (i, bubble) in bubbles.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(
+                crate::reply_pace::bubble_gap_ms(),
+            ));
+        }
+        // in_voice=false → 语音闸直接跳过, 走文字 (send_reply_to_wechat 唯一文字出口:
+        // IME 切换/前台硬闸/真人键鼠闸/发送成功判据全在内)
+        send_bubble_strict(hwnd, bubble, target, false)?;
+        let _ = crate::history_store::HISTORY.save_sent_bubble(target, bubble);
+    }
+    // 额度自记 (1 文字 = 1)
+    crate::limits::note_llm_reply_weighted(1);
+    crate::runtime_log::warn(&format!(
+        "[sched] 定时消息已发送: 目标='{}' 气泡={} 耗时={}ms",
+        target,
+        bubbles.len(),
+        t0.elapsed().as_millis()
+    ));
+    STATUS.publish(
+        BotStage::Replied,
+        target.to_string(),
+        "定时消息已发送".to_string(),
+    );
+    Ok(())
+}
+
 pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
     crate::runtime_log::info(&format!("[send] send_reply_to_wechat 内容长度={}", content.len()));
 
@@ -4479,7 +4647,10 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     //   点停止那一刻, 本轮往往已经跑到"AI 想好了, 正要打字" —— 用户看到的还是"它接着回"。
     //   这条闸门放在**唯一的文字发送出口**上: 监控已停 且 本轮不是用户主动点的「立即回复」
     //   → 直接丢弃, 一个字都不发 (宁可少回一条, 也不能让用户觉得"停了还在回")。
-    if !crate::core_trigger::is_running() && !crate::main_loop::manual_round_active() {
+    if !crate::core_trigger::is_running()
+        && !crate::main_loop::manual_round_active()
+        && !crate::main_loop::proactive_round_active()
+    {
         crate::runtime_log::warn(
             "[send] 停止闸: 用户已停止运行 → 丢弃本条已生成的回复 (不发送)",
         );

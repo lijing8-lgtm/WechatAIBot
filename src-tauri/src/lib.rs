@@ -50,6 +50,7 @@ mod semantic_cache; // A30-D12(老板 9/3 拍板): 语义缓存 — 只缓存商
 mod stats;       // v5.3 (老板 8/25 17:45+ 拍板: 统计驾驶舱)
 mod status;
 mod settings;     // v5.9.25 (老板 9/22 深夜拍板): 真·行为开关 (自动发送等), 进程态+config.json+启动恢复三件套
+mod scheduled;    // v5.9.42 (老板 9/28 拍板): 定时主动发送 — 任务持久化 + 30s 扫描调度 + 错过标记
 mod trigger;          // v5.2 Phase 1 (A1 占位)
 mod unread_jumper;    // v5.2.3 老板 8/25 14:07+ 拍 A: 双击绿圆+row1 切未读 (对标 SwitchToUnreadChat)
 mod updater;
@@ -1519,6 +1520,56 @@ fn rules_save(rules_cfg: rules::RulesConfig) -> Result<String, String> {
     rules::rules_save(&p, rules_cfg)?;
     crate::runtime_log::info(&format!("[rules_save] 已保存到 {} 并热重载到内存", p));
     Ok(p)
+}
+
+// = v5.9.42 (老板 9/28 拍板): 定时主动发送 commands =
+// 全部 async: 保存类要写盘, 试发要走完整发送链 (十几秒) — 一律不得占界面线程 (9/12 卡死教训)
+#[tauri::command(async)]
+fn sched_list() -> Vec<scheduled::SchedTask> {
+    scheduled::list()
+}
+
+#[tauri::command(async)]
+fn sched_save(task: scheduled::SchedTask) -> Result<scheduled::SchedTask, String> {
+    scheduled::save(task)
+}
+
+#[tauri::command(async)]
+fn sched_delete(id: String) -> Result<bool, String> {
+    scheduled::delete(&id).map(|_| true)
+}
+
+#[tauri::command(async)]
+fn sched_toggle(id: String, enabled: bool) -> Result<scheduled::SchedTask, String> {
+    scheduled::toggle(&id, enabled)
+}
+
+#[tauri::command(async)]
+fn sched_names_get() -> Vec<String> {
+    scheduled::names_list()
+}
+
+#[tauri::command(async)]
+fn sched_names_save(names: Vec<String>) -> Result<bool, String> {
+    scheduled::names_save(names).map(|_| true)
+}
+
+/// 可选目标候选 = 白名单 ∪ 定时发送名单 ∪ 联系人画像 (去重排序)
+#[tauri::command(async)]
+fn sched_contacts() -> Vec<String> {
+    scheduled::contacts_candidates()
+}
+
+/// 试发到「文件传输助手」(老板拍板 ④): 走完整发送链, 可能十几秒, 前端防连点
+#[tauri::command(async)]
+fn sched_test_send(texts: Vec<String>) -> Result<String, String> {
+    scheduled::test_send(texts)
+}
+
+/// 定时发送执行流水 (msg_trace 里 outcome 以 scheduled_ 开头的行)
+#[tauri::command(async)]
+fn sched_runs(limit: usize) -> Vec<history_store::MsgTrace> {
+    scheduled::recent_runs(limit)
 }
 
 // = v5.3 (老板 8/25 17:45+ 拍板): 黑名单 tauri commands =
@@ -3000,6 +3051,15 @@ pub fn run() {
             cache_stats,
             cache_clear,
             trace_recent,
+            sched_list,
+            sched_save,
+            sched_delete,
+            sched_toggle,
+            sched_names_get,
+            sched_names_save,
+            sched_contacts,
+            sched_test_send,
+            sched_runs,
             ai_call,
             ai_login,
             ai_login_status,
@@ -3381,6 +3441,8 @@ pub fn run() {
                 // v5.5.4: 额度结算降级为 30 分钟后台 tick (回复链路零锁, 老板令: 多发几十条无所谓)
                 crate::limits::quota_tick_once();
                 crate::limits::start_quota_tick();
+                // v5.9.42 定时主动发送: 任务装载 + 错过标记 (老板拍板: 不补发) + 30s 扫描线程
+                crate::scheduled::boot();
                 // v5.5.5: 客户机首启自注册「微客 AI 输入」(幂等, 后台线程不阻塞)
                 crate::ime_register::boot_register();
 

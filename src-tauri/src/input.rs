@@ -9,7 +9,7 @@
 //   走 mouse_event 真实鼠标 (老板 8/14 16:41+ 拍"必须真实键盘动作", 鼠标也算真实动作)
 use windows::Win32::Foundation::{GlobalFree, HWND, HGLOBAL, HANDLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_RETURN, VK_V, VIRTUAL_KEY,
+    SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_V, VIRTUAL_KEY,
 };
 // v5.38.5 (老板 9/9 拍板 P1-3 键鼠闸门): GetLastInputInfo = 系统距最后一次真实键鼠输入的毫秒数
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -1081,6 +1081,32 @@ pub fn send_down() -> Result<u32, String> {
             //   语音转文字轮 (right_click→send_down→send_enter) 一旦 send_enter 被前台闸拒绝,
             //   这次 Down 就成了"查无此人"的真人工输入 → 下一轮轮首键鼠闸把自己当老板,
             //   白挂闸口消息留在列表 → 再下轮重生成重发 = 9/14 客户"重复回复"投诉放大链。
+        }
+        Ok(sent)
+    }
+}
+
+/// v5.9.42 定时主动发送链: 真实键盘 Esc (收起搜索下拉/取消误选)。
+/// 与 send_enter 同款 SendInput 模式 + 同款严格前台闸 (全局注入必须登记作用域)。
+pub fn send_esc() -> Result<u32, String> {
+    guard_expected_foreground_strict()?;
+    unsafe {
+        let mut inputs: [INPUT; 2] = std::mem::zeroed();
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_ESCAPE.0),
+            dwFlags: Default::default(),
+            ..Default::default()
+        };
+        inputs[1].r#type = INPUT_KEYBOARD;
+        inputs[1].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_ESCAPE.0),
+            dwFlags: KEYEVENTF_KEYUP,
+            ..Default::default()
+        };
+        let sent = SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
+        if sent > 0 {
+            mark_bot_input_activity();
         }
         Ok(sent)
     }

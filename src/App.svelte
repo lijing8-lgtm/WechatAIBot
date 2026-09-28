@@ -3263,6 +3263,258 @@
       }
     };
   });
+
+  // ===== 定时发送 (sched_*): 到点自动把固定文案发给指定联系人 =====
+  // 数据以后端为权威: 进页面重拉 sched_list/sched_contacts/sched_names_get (防页面切换丢状态,
+  // replyPace/autoSend 同款教训 — 页面 state 只当渲染缓存, 不当事实源)。
+  let schedTasks = $state([]);        // SchedTask[] (sched_list)
+  let schedContacts = $state([]);     // 可选目标候选 = 白名单∪定时发送名单∪联系人画像
+  let schedNames = $state([]);        // 「定时发送名单」
+  let schedNameInput = $state("");
+  let schedLoading = $state(false);
+  let schedNote = $state("");         // 页面级反馈 (成功/失败都要可见)
+  let schedEditorOpen = $state(false);
+  let schedForm = $state(null);       // 编辑表单草稿 (见 openSchedNew 的形状)
+  let schedFormErr = $state("");      // 表单内联报错 (前端校验 + 后端 reject 的中文串)
+  let schedSaving = $state(false);
+  let schedTestBusyId = $state("");   // 正在试发的任务 id (试发异步且可能十几秒, 防连点)
+  let schedRuns = $state([]);         // 运行记录 (sched_runs)
+  let schedRunsLoading = $state(false);
+  const SCHED_WD = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"]; // 1..7, 1=周一
+
+  $effect(() => {
+    if (page !== "schedule") return;
+    loadSchedule();
+    loadSchedRuns();
+  });
+
+  async function loadSchedule() {
+    schedLoading = true;
+    try {
+      const [tasks, contacts, names] = await Promise.all([
+        invoke("sched_list"),
+        invoke("sched_contacts"),
+        invoke("sched_names_get"),
+      ]);
+      schedTasks = tasks || [];
+      schedContacts = contacts || [];
+      schedNames = names || [];
+    } catch (e) {
+      schedNote = "定时任务加载失败: " + errText(e);
+    } finally {
+      schedLoading = false;
+    }
+  }
+
+  async function loadSchedRuns() {
+    schedRunsLoading = true;
+    try {
+      schedRuns = (await invoke("sched_runs", { limit: 50 })) || [];
+    } catch (e) {
+      console.error("[sched_runs]", e);
+    } finally {
+      schedRunsLoading = false;
+    }
+  }
+
+  // epoch 秒 → 本地 "YYYY-MM-DD HH:MM"; 0 = 未排程/从未发过 → "—"
+  function fmtSchedTime(sec) {
+    if (!sec) return "—";
+    const d = new Date(sec * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  // 运行记录时间: 后端可能给 epoch 秒或 ISO 串, 两种都能显示
+  function fmtSchedRunTime(v) {
+    if (v == null || v === "") return "—";
+    if (typeof v === "number") return fmtSchedTime(v);
+    return String(v).replace("T", " ").slice(0, 19);
+  }
+  // 重复 → 人类可读: "2026-10-01 09:00" / "每天 09:00" / "每周一、周四 09:00"
+  function fmtSchedRepeat(t) {
+    if (t.kind === "once") return t.at || "—";
+    if (t.kind === "daily") return `每天 ${t.hhmm}`;
+    if (t.kind === "weekly") {
+      const ds = (t.weekdays || []).slice().sort((a, b) => a - b).map((d) => SCHED_WD[d] || d).join("、");
+      return `每${ds} ${t.hhmm}`;
+    }
+    return "—";
+  }
+
+  function openSchedNew() {
+    schedForm = {
+      id: "", name: "", targets: [], targetInput: "",
+      textsArr: [""], kind: "once", atLocal: "", hhmm: "09:00", weekdays: [],
+      enabled: true,
+    };
+    schedFormErr = "";
+    schedEditorOpen = true;
+  }
+  function openSchedEdit(t) {
+    schedForm = {
+      id: t.id, name: t.name, targets: [...(t.targets || [])], targetInput: "",
+      textsArr: (t.texts && t.texts.length) ? [...t.texts] : [""],
+      kind: t.kind,
+      atLocal: t.kind === "once" ? String(t.at || "").replace(" ", "T") : "",
+      hhmm: t.kind !== "once" ? (t.hhmm || "09:00") : "",
+      weekdays: t.kind === "weekly" ? [...(t.weekdays || [])] : [],
+      enabled: !!t.enabled,
+    };
+    schedFormErr = "";
+    schedEditorOpen = true;
+  }
+  function closeSchedEditor() {
+    schedEditorOpen = false;
+    schedForm = null;
+    schedFormErr = "";
+  }
+
+  function toggleSchedTarget(name) {
+    const f = schedForm;
+    if (!f) return;
+    f.targets = f.targets.includes(name) ? f.targets.filter((x) => x !== name) : [...f.targets, name];
+  }
+  function addSchedTarget() {
+    const f = schedForm;
+    if (!f) return;
+    const name = f.targetInput.trim();
+    if (!name) return;
+    if (!f.targets.includes(name)) f.targets = [...f.targets, name];
+    f.targetInput = "";
+  }
+  function addSchedText() {
+    const f = schedForm;
+    if (!f) return;
+    f.textsArr = [...f.textsArr, ""];
+  }
+  function removeSchedText(i) {
+    const f = schedForm;
+    if (!f) return;
+    // 至少保留 1 条
+    f.textsArr = f.textsArr.length <= 1 ? [""] : f.textsArr.filter((_, idx) => idx !== i);
+  }
+  function toggleSchedWeekday(d) {
+    const f = schedForm;
+    if (!f) return;
+    f.weekdays = f.weekdays.includes(d) ? f.weekdays.filter((x) => x !== d) : [...f.weekdays, d];
+  }
+
+  async function saveSched() {
+    const f = schedForm;
+    if (!f || schedSaving) return;
+    const name = f.name.trim();
+    if (!name) { schedFormErr = "请填写任务名称"; return; }
+    const targets = f.targets.map((s) => String(s).trim()).filter(Boolean);
+    if (targets.length === 0) { schedFormErr = "请至少选择或输入一个发送目标"; return; }
+    const texts = f.textsArr.map((s) => String(s).trim()).filter(Boolean);
+    if (texts.length === 0) { schedFormErr = "请至少填写一条发送内容"; return; }
+    let at = "", hhmm = "", weekdays = [];
+    if (f.kind === "once") {
+      if (!f.atLocal) { schedFormErr = "请选择发送时间"; return; }
+      at = String(f.atLocal).replace("T", " "); // datetime-local "YYYY-MM-DDTHH:MM" → "YYYY-MM-DD HH:MM"
+      if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(at)) { schedFormErr = "发送时间格式不正确，请重新选择"; return; }
+    } else {
+      if (!f.hhmm) { schedFormErr = "请选择发送时间"; return; }
+      hhmm = f.hhmm;
+      if (f.kind === "weekly") {
+        weekdays = [...f.weekdays].sort((a, b) => a - b);
+        if (weekdays.length === 0) { schedFormErr = "请至少勾选一个星期"; return; }
+      }
+    }
+    schedSaving = true;
+    schedFormErr = "";
+    // 手输的新名字先并入「定时发送名单」再保存任务 — 后端校验目标须在候选名单内
+    // (候选 = 白名单∪定时发送名单∪联系人画像), 名单先落库才不会被当"不在候选"打回
+    const newNames = targets.filter((n) => !schedNames.includes(n));
+    if (newNames.length > 0) {
+      const next = [...schedNames, ...newNames];
+      try {
+        await invoke("sched_names_save", { names: next });
+        schedNames = next;
+      } catch (e) {
+        console.error("[sched_names_save]", e); // 名单写失败不拦任务保存, 后端校验兜底报人话
+      }
+    }
+    try {
+      const saved = await invoke("sched_save", {
+        task: {
+          id: f.id, name, targets, texts, kind: f.kind, at, hhmm, weekdays,
+          enabled: f.enabled !== false,
+          next_fire_at: 0, last_fired_at: 0, last_ok: false, last_reason: "", missed: false, created_at: 0,
+        },
+      });
+      // 保存后用返回值刷新列表 (后端回填了 next_fire_at)
+      const idx = schedTasks.findIndex((t) => t.id === saved.id);
+      if (idx >= 0) schedTasks[idx] = saved;
+      else schedTasks = [saved, ...schedTasks];
+      closeSchedEditor();
+      schedNote = f.id ? "任务已保存" : "任务已创建";
+    } catch (e) {
+      schedFormErr = errText(e); // 后端校验失败 reject 的中文串, 原样给用户
+    } finally {
+      schedSaving = false;
+    }
+  }
+
+  async function deleteSched(t) {
+    if (!confirm(`确定删除定时任务「${t.name}」吗？\n\n删除后不可恢复。`)) return;
+    try {
+      await invoke("sched_delete", { id: t.id });
+      schedTasks = schedTasks.filter((x) => x.id !== t.id);
+      schedNote = "已删除";
+    } catch (e) {
+      schedNote = "删除失败: " + errText(e);
+    }
+  }
+
+  async function toggleSched(t) {
+    try {
+      const updated = await invoke("sched_toggle", { id: t.id, enabled: !t.enabled });
+      const idx = schedTasks.findIndex((x) => x.id === t.id);
+      if (idx >= 0) schedTasks[idx] = updated;
+      schedNote = updated.enabled ? `已启用「${t.name}」` : `已停用「${t.name}」`;
+    } catch (e) {
+      schedNote = "操作失败: " + errText(e);
+    }
+  }
+
+  // 试发 = 把该任务的文案试发到「文件传输助手」, 异步可能十几秒 → 按钮 loading 态防连点
+  async function testSched(t) {
+    if (schedTestBusyId) return;
+    schedTestBusyId = t.id;
+    schedNote = "";
+    try {
+      const msg = await invoke("sched_test_send", { texts: t.texts });
+      schedNote = String(msg || "") || "试发完成（已发到「文件传输助手」，请查收）";
+    } catch (e) {
+      schedNote = "试发失败: " + errText(e);
+    } finally {
+      schedTestBusyId = "";
+    }
+  }
+
+  // 「定时发送名单」chip 增删, 改完立即落盘 (与白名单同款交互)
+  async function addSchedName() {
+    const name = schedNameInput.trim();
+    if (!name || schedNames.includes(name)) { schedNameInput = ""; return; }
+    const next = [...schedNames, name];
+    try {
+      await invoke("sched_names_save", { names: next });
+      schedNames = next;
+      schedNameInput = "";
+    } catch (e) {
+      schedNote = "名单保存失败: " + errText(e);
+    }
+  }
+  async function removeSchedName(idx) {
+    const next = schedNames.filter((_, i) => i !== idx);
+    try {
+      await invoke("sched_names_save", { names: next });
+      schedNames = next;
+    } catch (e) {
+      schedNote = "名单保存失败: " + errText(e);
+    }
+  }
 </script>
 
 <main class="manager-root">
@@ -3521,6 +3773,8 @@
       <button class:active={page === "settings"} onclick={() => { page = "settings"; loadVoiceMaterial().catch(() => {}); }}><Icon name="gear" size={17} />设置</button>
       <!-- v5.18 (老板 8/31 18:35+ 拍板): 联系人菜单项 (后台手动维护联系人画像) -->
       <button class:active={page === "contacts"} onclick={() => page = "contacts"}><Icon name="persona" size={17} />联系人</button>
+      <!-- 定时发送: 到点自动把固定文案发给指定联系人 (单次/每天/每周), 复用 send 图标 -->
+      <button class:active={page === "schedule"} onclick={() => page = "schedule"}><Icon name="send" size={17} />定时发送</button>
       <div class="side-nav-sep"></div>
       <button class="side-nav-minor" class:active={page === "whitelist"} onclick={() => page = "whitelist"}><Icon name="shield" size={15} />名单</button>
       <button class="side-nav-minor" class:active={page === "account"} onclick={() => { page = "account"; loadReferral(); }}><Icon name="persona" size={15} />账号</button>
@@ -4994,6 +5248,184 @@
         </div>
       </div>
     </section>
+
+  {:else if page === "schedule"}
+  <!-- 定时发送: 任务列表 + 新建/编辑 + 定时发送名单 + 运行记录 (后端 sched_* 命令) -->
+    <section>
+      <div class="section-title">定时发送</div>
+      <p class="hint">到点自动把固定文案发给指定联系人：可选<b>单次 / 每天 / 每周</b>重复；内容填多条时按顺序<b>轮换发送</b>。发送前建议先点「试发」验证一遍（试发会发到「文件传输助手」，不打扰客户）。</p>
+      {#if schedNote}<div class="note">{schedNote}</div>{/if}
+      <div class="row">
+        <button class="btn btn-primary" onclick={openSchedNew}>新建定时任务</button>
+        <button class="btn btn-secondary" onclick={loadSchedule} disabled={schedLoading}>{schedLoading ? "刷新中…" : "刷新"}</button>
+      </div>
+
+      <!-- 1. 任务列表 -->
+      {#if schedTasks.length === 0}
+        <div class="empty">{schedLoading ? "定时任务加载中…" : "还没有定时任务，点上方「新建定时任务」创建一个"}</div>
+      {:else}
+        <div class="sched-task-list">
+          {#each schedTasks as t (t.id)}
+            <div class="rule-card">
+              <div class="sched-task-head">
+                <span class="sched-task-name">{t.name}</span>
+                {#if t.missed}<span class="sched-badge missed">已错过·不补发</span>{/if}
+                <span class="sched-badge" class:on={t.enabled}>{t.enabled ? "启用中" : "已停用"}</span>
+              </div>
+              <div class="sched-task-grid">
+                <span class="sched-k">目标</span><span class="sched-v">{t.targets.join("、") || "—"}</span>
+                <span class="sched-k">内容</span>
+                <span class="sched-v">共{t.texts.length}条：{(t.texts[0] || "").slice(0, 40)}{(t.texts[0] || "").length > 40 ? "…" : ""}</span>
+                <span class="sched-k">重复</span><span class="sched-v">{fmtSchedRepeat(t)}</span>
+                <span class="sched-k">下次发送</span><span class="sched-v">{fmtSchedTime(t.next_fire_at)}</span>
+                <span class="sched-k">状态</span>
+                <span class="sched-v">{t.enabled ? "启用中" : "已停用"}{t.last_reason ? ` · ${t.last_reason}` : ""}</span>
+              </div>
+              <div class="sched-task-ops">
+                <button class="btn btn-sm" disabled={schedTestBusyId === t.id} onclick={() => testSched(t)}>{schedTestBusyId === t.id ? "试发中…" : "试发"}</button>
+                <button class="btn btn-sm" onclick={() => openSchedEdit(t)}>编辑</button>
+                <button class="btn btn-sm btn-danger" onclick={() => deleteSched(t)}>删除</button>
+                <button class="btn btn-sm" onclick={() => toggleSched(t)}>{t.enabled ? "停用" : "启用"}</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- 2. 定时发送名单 (chip 增删, 改完立即落盘) -->
+      <div class="rule-card" style="margin-bottom: 14px;">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="persona" size={18} /></span>
+          <span class="rule-card-title">定时发送名单</span>
+          <span class="sched-count">{schedNames.length} 人</span>
+        </div>
+        <p class="rule-card-desc">定时任务的目标推荐从这里维护；新建任务时手动输入的新名字也会自动加进来。</p>
+        <div class="sched-chips">
+          {#each schedNames as n, i (n + "#" + i)}
+            <span class="sched-chip">{n}<button class="sched-chip-del" title="移出名单" onclick={() => removeSchedName(i)}>×</button></span>
+          {/each}
+          {#if schedNames.length === 0}<span class="hint" style="margin: 0;">名单为空</span>{/if}
+        </div>
+        <div class="rule-add">
+          <input class="rule-input" placeholder="输入联系人名称" bind:value={schedNameInput}
+            onkeydown={(e) => e.key === "Enter" && addSchedName()} />
+          <button class="btn btn-secondary rule-add-btn" onclick={addSchedName} disabled={!schedNameInput.trim()}>加入名单</button>
+        </div>
+      </div>
+
+      <!-- 3. 运行记录 -->
+      <div class="rule-card">
+        <div class="rule-card-head">
+          <span class="rule-card-icon"><Icon name="folder" size={18} /></span>
+          <span class="rule-card-title">运行记录</span>
+          <button class="btn btn-sm" onclick={loadSchedRuns} disabled={schedRunsLoading}>{schedRunsLoading ? "读取中…" : "刷新记录"}</button>
+        </div>
+        {#if schedRuns.length > 0}
+          <div class="sched-runs-wrap">
+            <table class="sched-runs">
+              <thead>
+                <tr><th>时间</th><th>目标</th><th>内容</th><th>结果</th><th>原因</th></tr>
+              </thead>
+              <tbody>
+                {#each schedRuns as r, i (i)}
+                  <tr>
+                    <td class="sched-runs-time">{fmtSchedRunTime(r.created_at)}</td>
+                    <td>{r.chat_title || "—"}</td>
+                    <td class="sched-runs-preview">{r.preview || "—"}</td>
+                    <td><span class="sched-outcome" class:ok={r.outcome === "scheduled_ok"} class:fail={r.outcome !== "scheduled_ok"}>{r.outcome === "scheduled_ok" ? "✅已发送" : "❌失败"}</span></td>
+                    <td>{r.reason || "—"}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+          <p class="hint" style="margin: 8px 0 0;">仅显示最近 50 条。某条没发出去时，把这里的时间和原因拍给技术支持。</p>
+        {:else}
+          <p class="hint" style="margin: 0;">还没有运行记录。任务到点发送后会出现在这里。</p>
+        {/if}
+      </div>
+    </section>
+
+    <!-- 新建/编辑任务弹层 -->
+    {#if schedEditorOpen && schedForm}
+      <div class="sched-mask" onclick={closeSchedEditor}>
+        <div class="sched-modal" onclick={(e) => e.stopPropagation()}>
+          <div class="sched-modal-title">
+            <span>{schedForm.id ? "编辑定时任务" : "新建定时任务"}</span>
+            <button class="rule-del" title="关闭" onclick={closeSchedEditor}>×</button>
+          </div>
+
+          <div class="sched-form-row">
+            <label class="sched-form-label" for="sched-f-name">任务名称</label>
+            <input id="sched-f-name" class="sched-form-input" placeholder="如: 每天早上发早安" bind:value={schedForm.name} />
+          </div>
+
+          <div class="sched-form-row">
+            <span class="sched-form-label">发送目标（可多选）</span>
+            <div class="sched-target-pick">
+              {#each schedContacts as c, i (String(c) + "#" + i)}
+                <button type="button" class="sched-pick-chip" class:selected={schedForm.targets.includes(c)}
+                  onclick={() => toggleSchedTarget(c)}>{c}</button>
+              {/each}
+              {#if schedContacts.length === 0}<span class="hint" style="margin: 0;">暂无候选联系人</span>{/if}
+            </div>
+            <div class="rule-add">
+              <input class="rule-input" list="sched-contact-dl" placeholder="手动输入联系人名称"
+                bind:value={schedForm.targetInput} onkeydown={(e) => e.key === "Enter" && addSchedTarget()} />
+              <datalist id="sched-contact-dl">
+                {#each schedContacts as c}<option value={c}></option>{/each}
+              </datalist>
+              <button type="button" class="btn btn-secondary rule-add-btn" onclick={addSchedTarget} disabled={!schedForm.targetInput.trim()}>添加</button>
+            </div>
+            <p class="hint" style="margin: 6px 0 0;">已选 {schedForm.targets.length} 人{schedForm.targets.length ? "：" + schedForm.targets.join("、") : ""}。手动输入的新名字将自动加入定时发送名单。</p>
+          </div>
+
+          <div class="sched-form-row">
+            <span class="sched-form-label">发送内容（可多条，多条 = 按顺序轮换发送）</span>
+            {#each schedForm.textsArr as txt, i}
+              <div class="sched-text-item">
+                <textarea placeholder={schedForm.textsArr.length > 1 ? `第 ${i + 1} 条（轮换）` : "要发送的内容"} bind:value={schedForm.textsArr[i]}></textarea>
+                <button type="button" class="rule-del" title="删除本条" onclick={() => removeSchedText(i)}>×</button>
+              </div>
+            {/each}
+            <button type="button" class="btn btn-sm" onclick={addSchedText}>+ 加一条</button>
+          </div>
+
+          <div class="sched-form-row">
+            <span class="sched-form-label">重复</span>
+            <div class="sched-kind-row">
+              <label><input type="radio" name="sched-kind" value="once" bind:group={schedForm.kind} />单次</label>
+              <label><input type="radio" name="sched-kind" value="daily" bind:group={schedForm.kind} />每天</label>
+              <label><input type="radio" name="sched-kind" value="weekly" bind:group={schedForm.kind} />每周</label>
+            </div>
+            {#if schedForm.kind === "once"}
+              <input class="sched-form-input" type="datetime-local" bind:value={schedForm.atLocal} style="max-width: 240px;" />
+            {:else}
+              <div class="rule-time-row" style="margin-bottom: 8px;">
+                <span class="rule-time-label">时间</span>
+                <input class="rule-input rule-input-time" type="time" bind:value={schedForm.hhmm} />
+              </div>
+              {#if schedForm.kind === "weekly"}
+                <div class="sched-week-row">
+                  {#each [1, 2, 3, 4, 5, 6, 7] as d (d)}
+                    <button type="button" class="sched-week-btn" class:selected={schedForm.weekdays.includes(d)}
+                      onclick={() => toggleSchedWeekday(d)}>{SCHED_WD[d]}</button>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
+          </div>
+
+          {#if schedFormErr}<div class="sched-err">⚠ {schedFormErr}</div>{/if}
+
+          <div class="sched-modal-ops">
+            <button class="btn btn-secondary" onclick={closeSchedEditor}>取消</button>
+            <button class="btn btn-primary" disabled={schedSaving} onclick={saveSched}>{schedSaving ? "保存中…" : "保存"}</button>
+          </div>
+        </div>
+      </div>
+    {/if}
+
   {/if}
 
   </div><!-- /mgr-content -->
@@ -6636,6 +7068,108 @@
     font-size: 12px; color: var(--warn); background: var(--warn-dim);
     padding: 8px 10px; border-radius: var(--radius-sm, 6px);
   }
+  /* ===== 定时发送页 (sched_*) ===== */
+  .sched-task-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+  .sched-task-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .sched-task-name { font-size: 15px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sched-badge {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px; flex-shrink: 0;
+    background: var(--bg-page, #f1f5f9); color: var(--text-3);
+    border: 1px solid var(--border-color, #e5e7eb);
+  }
+  .sched-badge.on { color: var(--wx-green); border-color: var(--wx-green); background: transparent; }
+  .sched-badge.missed {
+    color: var(--danger); border-color: var(--danger);
+    background: var(--danger-dim); font-weight: 600;
+  }
+  .sched-task-grid {
+    display: grid; grid-template-columns: 64px 1fr; gap: 4px 8px;
+    font-size: 13px; margin-bottom: 10px;
+  }
+  .sched-k { color: var(--text-3); }
+  .sched-v { color: var(--text-1); word-break: break-all; min-width: 0; }
+  .sched-task-ops { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sched-count { font-size: 12px; color: var(--text-3); }
+  .sched-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .sched-chip {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px;
+    padding: 3px 10px; border-radius: 999px;
+    background: var(--bg-page, #f1f5f9); border: 1px solid var(--border-color, #e5e7eb);
+  }
+  .sched-chip-del {
+    border: none; background: transparent; color: var(--text-3); cursor: pointer;
+    font-size: 14px; line-height: 1; padding: 0 2px;
+  }
+  .sched-chip-del:hover { color: var(--danger); }
+  .sched-runs-wrap { overflow-x: auto; }
+  .sched-runs { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .sched-runs th, .sched-runs td {
+    text-align: left; padding: 6px 8px; vertical-align: top;
+    border-bottom: 1px solid var(--border-color, #e5e7eb);
+  }
+  .sched-runs th { color: var(--text-3); font-weight: 500; white-space: nowrap; }
+  .sched-runs-time { white-space: nowrap; color: var(--text-2); }
+  .sched-runs-preview { max-width: 260px; word-break: break-all; }
+  .sched-outcome { white-space: nowrap; }
+  .sched-outcome.ok { color: var(--wx-green); }
+  .sched-outcome.fail { color: var(--danger); }
+  /* 新建/编辑任务弹层 */
+  .sched-mask {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 60; padding: 16px;
+  }
+  .sched-modal {
+    background: var(--card, #fff); border-radius: var(--radius, 10px);
+    border: 1px solid var(--border-color, #e5e7eb);
+    width: 560px; max-width: 100%; max-height: 86vh; overflow-y: auto;
+    padding: 16px 18px;
+  }
+  .sched-modal-title { display: flex; align-items: center; font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+  .sched-modal-title .rule-del { margin-left: auto; }
+  .sched-form-row { margin-bottom: 12px; }
+  .sched-form-label { display: block; font-size: 12.5px; color: var(--text-2); margin-bottom: 5px; }
+  .sched-form-input {
+    width: 100%; box-sizing: border-box; padding: 7px 10px;
+    border: 1px solid var(--border-color, #e5e7eb); border-radius: var(--radius-sm, 6px);
+    font-size: 13px; outline: none;
+    background: var(--bg-page, #f8fafc); color: var(--text-1);
+  }
+  .sched-form-input:focus { border-color: var(--brand-500, var(--accent)); }
+  .sched-target-pick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .sched-pick-chip {
+    font-size: 12.5px; padding: 3px 10px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--border-color, #e5e7eb);
+    background: var(--bg-page, #f8fafc); color: var(--text-2);
+  }
+  .sched-pick-chip.selected {
+    border-color: var(--brand-500, var(--accent));
+    background: var(--brand-50, var(--accent-dim, #eef2ff));
+    color: var(--brand-600, var(--accent)); font-weight: 600;
+  }
+  .sched-text-item { display: flex; gap: 6px; align-items: flex-start; margin-bottom: 6px; }
+  .sched-text-item textarea {
+    flex: 1; min-height: 56px; resize: vertical; font-family: inherit;
+    padding: 7px 10px; border: 1px solid var(--border-color, #e5e7eb);
+    border-radius: var(--radius-sm, 6px); font-size: 13px; outline: none;
+    background: var(--bg-page, #f8fafc); color: var(--text-1);
+  }
+  .sched-text-item textarea:focus { border-color: var(--brand-500, var(--accent)); }
+  .sched-kind-row { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; margin-bottom: 8px; }
+  .sched-kind-row label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .sched-week-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sched-week-btn {
+    font-size: 12.5px; padding: 3px 10px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--border-color, #e5e7eb);
+    background: var(--bg-page, #f8fafc); color: var(--text-2);
+  }
+  .sched-week-btn.selected {
+    border-color: var(--brand-500, var(--accent));
+    background: var(--brand-50, var(--accent-dim, #eef2ff));
+    color: var(--brand-600, var(--accent)); font-weight: 600;
+  }
+  .sched-err { font-size: 13px; color: var(--danger); margin: 6px 0; }
+  .sched-modal-ops { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
   /* F2: KB 时效提醒条 (黄点警示样式, 复用 --warn 变量) */
   .kb-stale-bar {
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;

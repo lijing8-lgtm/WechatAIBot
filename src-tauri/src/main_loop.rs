@@ -125,6 +125,28 @@ impl Drop for ManualRoundGuard {
     }
 }
 
+/// v5.9.42 定时主动发送轮标记: 让发送链的停止闸放行定时轮。
+///   老板 9/28 拍板: 用户显式建了定时任务, 监控停着也照发; 被动回复照旧被停止闸丢弃。
+///   ⚠ 语义与 MANUAL_ROUND 一致 = "这一轮是用户意志", 所以停止闸的三个条件是并列豁免。
+static PROACTIVE_ROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn proactive_round_active() -> bool {
+    PROACTIVE_ROUND.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub struct ProactiveRoundGuard;
+impl ProactiveRoundGuard {
+    pub fn enter() -> Self {
+        PROACTIVE_ROUND.store(true, std::sync::atomic::Ordering::SeqCst);
+        ProactiveRoundGuard
+    }
+}
+impl Drop for ProactiveRoundGuard {
+    fn drop(&mut self) {
+        PROACTIVE_ROUND.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub fn process_once(manual: bool) -> Result<(String, String), String> {
     crate::runtime_log::info(&format!(
         "[loop] process_once START (manual={}, v5.2.4 排队串行)",
