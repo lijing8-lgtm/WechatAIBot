@@ -41,7 +41,10 @@ if (!HUPIJIAO_APP_ID || !HUPIJIAO_APP_KEY) {
 }
 const HUPIJIAO_GATEWAY = "https://api.xunhupay.com/payment/do.html";
 const HUPIJIAO_QUERY = "https://api.xunhupay.com/payment/query.html";
-const NOTIFY_URL = process.env.NOTIFY_URL || "https://dingdang.asia/wechatbot/payment/notify";
+// ⚠ 9/28 实锤: 回调 URL 必须带 /api/payment 前缀 — 旧默认 …/wechatbot/payment/notify 经 nginx
+//   剥前缀后到后端是 /notify, 与路由 /api/payment/notify 不匹配 → 虎皮椒回调恒 404 (上线起就这样,
+//   9/23 审计"真实回调一次没进来过"即此因; 此前靠客户端轮询兜底, 9/28 老板 ¥15 采购单踩实后修)。
+const NOTIFY_URL = process.env.NOTIFY_URL || "https://dingdang.asia/wechatbot/payment/api/payment/notify";
 // 加油包计入云端账本 (ai 服务的内网端点, 与 dingdang 侧同一套 INTERNAL_TOKEN)
 const AI_INTERNAL_URL = process.env.AI_INTERNAL_URL || "http://127.0.0.1:6000";
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || "";
