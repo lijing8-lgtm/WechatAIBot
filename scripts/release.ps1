@@ -84,36 +84,52 @@ if ($Install) {
   Write-Host ("[install] 基准SHA(构建产物) = " + $refSha)
   $reg = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*","HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*","HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*微客AI*" } | Select-Object -First 1).InstallLocation
   if ($reg -and ($reg -notlike "*微客AI助手*")) { throw ("注册表 InstallLocation 异常 (会被劫持): " + $reg + " — 先清残留再装") }
-  Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep -Seconds 2
-  Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru | Out-Null
-  $ok = $false
-  for ($i = 0; $i -lt 90; $i++) {
+  # 9/28 真机修: KeepAlive 计划任务每 5min 扫, 在"杀进程→NSIS 拷贝"窗口把旧 exe 拉回锁文件
+  #   → NSIS /S 覆盖不了运行中的 exe 静默跳过 → 装机位停在旧 SHA, 轮询 180s 超时。
+  #   装机全程停两个自愈任务, 装完 (含 SHA 逐字节终验) 再恢复。失败也经 finally 恢复, 不留停摆。
+  schtasks /change /tn WeikeAI-KeepAlive /disable 2>$null | Out-Null
+  schtasks /change /tn WeikeAI-Bot /disable 2>$null | Out-Null
+  try {
+    Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Seconds 2
-    if (Test-Path $Target) {
-      $fv = (Get-Item $Target).VersionInfo.FileVersion
-      if ($fv -like ($Ver + "*")) {
-        $sha = (Get-FileHash $Target -Algorithm SHA256).Hash.ToLower()
-        if ($sha -eq $refSha) { Write-Host ("  [" + (2*$i+2) + "s] FileVersion=" + $fv + " SHA 匹配"); $ok = $true; break }
-        Write-Host ("  [" + (2*$i+2) + "s] 版本已翻, SHA 未就位, 继续等")
+    # 双保险: 强杀后 run-state 是 clean=0, 万一 KeepAlive 被误启也不拉回
+    $state = Join-Path (Split-Path $Target) "data\run-state.txt"
+    if (Test-Path $state) { (Get-Content $state -Raw) -replace 'clean=0', 'clean=1' | Set-Content $state -Encoding UTF8 }
+    # 9/28 真机修: NSIS /S 自启的 app 是 setup 子进程, -Wait 会挂死在 setup 不退出。
+    #   改后台起 + 轮询装机位 SHA 判完成 (SHA 命中即拷贝已成, 不依赖 setup 进程退出)。
+    Start-Process -FilePath $Setup -ArgumentList '/S' | Out-Null
+    $ok = $false
+    for ($i = 0; $i -lt 90; $i++) {
+      Start-Sleep -Seconds 2
+      if (Test-Path $Target) {
+        $fv = (Get-Item $Target).VersionInfo.FileVersion
+        if ($fv -like ($Ver + "*")) {
+          $sha = (Get-FileHash $Target -Algorithm SHA256).Hash.ToLower()
+          if ($sha -eq $refSha) { Write-Host ("  [" + (2*$i+2) + "s] FileVersion=" + $fv + " SHA 匹配"); $ok = $true; break }
+          Write-Host ("  [" + (2*$i+2) + "s] 版本已翻, SHA 未就位, 继续等")
+        }
       }
     }
+    if (-not $ok) { throw ("装机超时: 180s 未达成 版本=" + $Ver + "+SHA匹配") }
+    # 装机后必查进程 FileVersion (铁律) + 强制重启 (9/22 事故修):
+    #   NSIS 静默路径 ExecShell 自启的实例 **webview 输入可能是死的** — 界面渲染正常但
+    #   所有点击无效 (老板 "点开始运行没反应", 复现实锤: 侧栏导航都不动、后端零日志)。
+    #   杀掉 NSIS 拉起的实例, 直接重新拉起一次, 输入即恢复正常。
+    Start-Sleep -Seconds 3
+    Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 2
+    $appDir = Split-Path $Target
+    Start-Process -FilePath $Target -WorkingDirectory $appDir | Out-Null
+    Start-Sleep -Seconds 6
+    $p = Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($p) { Write-Host ("[install] 已重启, 进程 FileVersion=" + $p.MainModule.FileVersionInfo.FileVersion + " (PID=" + $p.Id + ")") }
+    else { Write-Host "[install] 警告: 重启后进程未在跑, 请手动启动" }
+    Write-Host "[install] OK"
+  } finally {
+    schtasks /change /tn WeikeAI-KeepAlive /enable 2>$null | Out-Null
+    schtasks /change /tn WeikeAI-Bot /enable 2>$null | Out-Null
+    Write-Host "[install] 自愈任务已恢复"
   }
-  if (-not $ok) { throw ("装机超时: 180s 未达成 版本=" + $Ver + "+SHA匹配") }
-  # 装机后必查进程 FileVersion (铁律) + 强制重启 (9/22 事故修):
-  #   NSIS 静默路径 ExecShell 自启的实例 **webview 输入可能是死的** — 界面渲染正常但
-  #   所有点击无效 (老板 "点开始运行没反应", 复现实锤: 侧栏导航都不动、后端零日志)。
-  #   杀掉 NSIS 拉起的实例, 直接重新拉起一次, 输入即恢复正常。
-  Start-Sleep -Seconds 3
-  Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep -Seconds 2
-  $appDir = Split-Path $Target
-  Start-Process -FilePath $Target -WorkingDirectory $appDir | Out-Null
-  Start-Sleep -Seconds 6
-  $p = Get-Process wechat-ai-bot -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($p) { Write-Host ("[install] 已重启, 进程 FileVersion=" + $p.MainModule.FileVersionInfo.FileVersion + " (PID=" + $p.Id + ")") }
-  else { Write-Host "[install] 警告: 重启后进程未在跑, 请手动启动" }
-  Write-Host "[install] OK"
 }
 
 if ($Deploy) {
