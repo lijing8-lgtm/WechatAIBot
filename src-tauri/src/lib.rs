@@ -1364,20 +1364,10 @@ fn report_pack_impl() -> Result<std::collections::HashMap<String, String>, Strin
         std::fs::copy(&log, dir.join("runtime.log")).map_err(|e| format!("复制日志失败: {}", e))?;
         files += 1;
     }
-    // 最新 10 张调试截图 (匹配失败存盘等)
-    let data_dir = crate::screenshot::data_path(".");
-    let mut pngs: Vec<std::fs::DirEntry> = std::fs::read_dir(&data_dir)
-        .map(|rd| rd.flatten().collect())
-        .unwrap_or_default();
-    pngs.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
-    for e in pngs.iter().take(10) {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with("debug") && name.ends_with(".png") {
-            if std::fs::copy(e.path(), dir.join(&name)).is_ok() {
-                files += 1;
-            }
-        }
-    }
+    // 9/28 审计 P1-3: 反馈包**不再收集调试截图**。旧版拷最新 10 张 debug*.png
+    //   (unread_jumper 全屏/角标裁剪、taskbar_actuator 整条任务栏 4 倍放大) —— 那些是
+    //   客户微信窗口的完整像素, 含其他会话与联系人列表, 客户主动外发即把第三方会话
+    //   连带泄露 (个保法意义的对外提供)。日志已足够排障 (含失败原因/时间线), 截图留本机。
     let info = format!(
         "微客AI助手 问题反馈包\n时间: {}\n版本: {}\n收集文件数: {}\n说明: 由用户在设置页主动触发收集",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
@@ -1735,7 +1725,7 @@ fn get_app_version() -> String {
 
 #[tauri::command(async)]
 fn updater_check_default() -> Result<serde_json::Value, String> {
-    let info = updater::check_update(crate::updater::DEFAULT_VERSION_URL)?;
+    let info = updater::check_update(&updater::default_version_url())?;
     // 9/21 降级事故: 云源版本 ≤ 本地时也原样返回 (前端只把它当"已是最新"处理,
     //   不再展示「立即更新」; 这里不加 Err 以免设置页显示"检查失败"吓人)
     Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
@@ -1780,6 +1770,23 @@ async fn updater_download_and_install_guarded(
     updater_download_and_install_inner(app, version_info)
 }
 
+/// 9/28 审计 P1-1: 更新"重拉失败"回退分支的唯一入口。
+///   面板缓存 / data/pending_update.json 都是**本地可写文件** —— 旧实现直接
+///   serde_json::from_value 就用, 等于在"拉不到 version.json + 用户点更新"这条双故障
+///   路径上悄悄绕过 5.9.24 拍板的 Ed25519 fail-closed 闸 (本机恶意程序可伪造一份
+///   sha/url 自洽的清单, 静默升级线程照收)。现在: 解析后**必须重跑 verify_manifest_sig**;
+///   无签名/签名错 = 拒绝安装 (宁可不更新也不装未验签清单)。5.9.24 前的无 sig 存量缓存
+///   同样被拒 —— 下次联网自检会经 check_update 重新写入带 sig 的缓存, 不构成存量失联。
+fn fallback_manifest(version_info: serde_json::Value) -> Result<crate::updater::VersionInfo, String> {
+    let info: crate::updater::VersionInfo =
+        serde_json::from_value(version_info).map_err(|e| format!("invalid version_info: {}", e))?;
+    crate::updater::verify_manifest_sig(&info).map_err(|e| {
+        crate::runtime_log::warn(&format!("[updater] 缓存清单验签拒绝: {}", e));
+        format!("缓存更新清单验签失败, 拒绝安装 (宁可不更新): {}", e)
+    })?;
+    Ok(info)
+}
+
 // 终审 9/22: 不再是 command (已撤出注册表) — 只供 guarded 版内部调用。
 //   曾是可被 invoke 直调的无方向闸下载入口, 是 9/21 降级闸唯一后门。
 fn updater_download_and_install_inner(
@@ -1788,7 +1795,7 @@ fn updater_download_and_install_inner(
 ) -> Result<String, String> {
     // v5.7.2 hardening: 前端传入的可能是面板上的陈旧缓存 (云端已换包时 SHA 对不上),
     //   下载前强制重新拉一次 version.json, 拉取失败才退回前端传入的信息
-    let info: crate::updater::VersionInfo = match updater::check_update(updater::DEFAULT_VERSION_URL) {
+    let info: crate::updater::VersionInfo = match updater::check_update(&updater::default_version_url()) {
         Ok(fresh) => {
             if fresh.sha256 != serde_json::from_value::<serde_json::Value>(version_info.clone())
                 .ok()
@@ -1801,7 +1808,7 @@ fn updater_download_and_install_inner(
         }
         Err(e) => {
             crate::runtime_log::warn(&format!("[updater] 重拉 version.json 失败 ({}), 用面板缓存", e));
-            serde_json::from_value(version_info).map_err(|e| format!("invalid version_info: {}", e))?
+            fallback_manifest(version_info)?
         }
     };
     // 9/22 审计【中】: 重拉到的 fresh 版本不许绕过方向闸 —— 与 guarded 同口径复检,
@@ -1855,7 +1862,7 @@ fn spawn_startup_update_check() {
             "[updater] 启动自检 (本地 v{}, 后台)",
             local_version
         ));
-        let result = updater::check_update(updater::DEFAULT_VERSION_URL);
+        let result = updater::check_update(&updater::default_version_url());
         match result {
             Ok(info) => {
                 if updater::is_newer(&info.version, local_version) {
@@ -1907,7 +1914,7 @@ fn spawn_auto_upgrade() {
         for tick in 0..720u32 {
             // 每 30min 刷一次云源: 长挂机不能只靠开机那一次自检
             if tick % 30 == 0 {
-                if let Ok(i) = updater::check_update(updater::DEFAULT_VERSION_URL) {
+                if let Ok(i) = updater::check_update(&updater::default_version_url()) {
                     if updater::is_newer(&i.version, env!("CARGO_PKG_VERSION")) {
                         let _ = updater::write_cached_update(&i);
                     } else {
@@ -3859,7 +3866,30 @@ mod path_guard_audit_tests {
         assert!(guard_voice_import_path("   ").is_err(), "空路径必须拒");
     }
 
-    // ---------- ④ 更新器防降级复检 (中) ----------
+    // ---------- ③.5 缓存清单回退必须重验签 (9/28 审计 P1-1) ----------
+    #[test]
+    fn fallback_manifest_requires_valid_sig() {
+        use serde_json::json;
+        let live = json!({
+            "version": "5.9.23",
+            "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.23-setup.zip",
+            "changelog": "",
+            "sha256": "35f7fcee4f8b79ae94a97cb42d1cbfe4b5bcf8a805d7c0da845ad064eacbbca6",
+            "mandatory": false,
+            "sig": "c5bq1A44Xlrozn3XfqXvVdyNYpb1qqVaVo7Wfq6yUYb45rKC57XRkVBUjtSRr/M7IVv/Ju/5Eck0fJK9GcgqBw=="
+        });
+        assert!(fallback_manifest(live.clone()).is_ok(), "线上真清单对必须放行 (公钥配对回归)");
+        // 无 sig (攻击者手写 / 5.9.24 前存量) = 拒
+        let mut nosig = live.clone(); nosig["sig"] = json!("");
+        assert!(fallback_manifest(nosig).is_err(), "无签名缓存必须拒");
+        // sha 被换而 sig 照抄 = 拒
+        let mut forged = live.clone(); forged["sha256"] = json!("0000000000000000000000000000000000000000000000000000000000000000");
+        assert!(fallback_manifest(forged).is_err(), "伪造 sha+真 sig 错配必须拒");
+        // 结构不合 (缺字段) = from_value 拒
+        assert!(fallback_manifest(json!({"url":"x"})).is_err(), "非法结构必须拒");
+    }
+
+        // ---------- ④ 更新器防降级复检 (中) ----------
     #[test]
     fn fresh_version_check_blocks_downgrade_and_equal() {
         let local = env!("CARGO_PKG_VERSION");

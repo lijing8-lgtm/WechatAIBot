@@ -16,6 +16,15 @@
   // → 砍掉手机屏面板 (微泡标志性形态) + manager 双窗口, 恢复单窗口侧栏管理界面直出
 
 
+  // ── 审计 9/28 P1: 全局轻提示 notify — 取代原生 alert (fixed 横幅, ~4s 自动消失, 新提示顶掉旧提示) ──
+  let appToast = $state(null); // null | { msg, kind: "ok" | "err" }
+  let appToastTimer = null;
+  function notify(msg, kind = "ok") {
+    appToast = { msg, kind };
+    if (appToastTimer) clearTimeout(appToastTimer);
+    appToastTimer = setTimeout(() => { appToast = null; appToastTimer = null; }, 4000);
+  }
+
   // ── 核心状态 ──
   let running = $state(false);          // 消息识别是否运行
   let alwaysOnTop = $state(false);     // v5.6: 顶置开关 (手动, 老板 8/31 11:23 拍板: 默认不顶置)
@@ -362,40 +371,12 @@
   let kbSync = $state(null);  // null=没在同步 | {done,total,finished}
   let kbSyncJustDone = $state(false); // 完成后短暂显示"已就绪"再收掉
   // 9/9 老板拍板: 规则页"测试输入演练"卡删除, dryRun* 状态与 runDryRun 一并清理
-  let embedTestQuery = $state("");
-  let embedTestResults = $state([]);
-  let embedTestNote = $state("");
-  let embedTesting = $state(false);
-  let embedRebuilding = $state(false);
+  // 9/28 审计P2: 词库调试面板 (v5.6.1 已拆卡) 的两个死函数及配套检索测试/重建状态一并删除
+  //   loadEmbedCount/embedIndexedCount 保留 (后台自动同步仍展示)
   async function loadEmbedCount() {
     try {
       embedIndexedCount = await invoke("kb_embed_count");
     } catch (e) { embedIndexedCount = 0; }
-  }
-  async function rebuildEmbedIndex() {
-    if (embedRebuilding) return;
-    embedRebuilding = true;
-    try {
-      await invoke("kb_embed_rebuild");
-      embedTestNote = "重建任务已启动, 后台慢慢算 (不阻塞 UI), 几分钟后重新查询";
-      setTimeout(loadEmbedCount, 3000);
-    } catch (e) { embedTestNote = "重建失败: " + errText(e); }
-    setTimeout(() => embedRebuilding = false, 1000);
-  }
-  async function testEmbedSearch() {
-    if (!embedTestQuery.trim() || embedTesting) return;
-    embedTesting = true;
-    embedTestNote = "";
-    embedTestResults = [];
-    try {
-      embedTestResults = await invoke("kb_embed_search", { query: embedTestQuery });
-      if (embedTestResults.length === 0) {
-        embedTestNote = "无候选 (相似度 < 0.70 或 KB 未索引)";
-      }
-    } catch (e) {
-      embedTestNote = "查询失败: " + errText(e);
-    }
-    embedTesting = false;
   }
   // 资料页打开时加载索引数 (kb_ready 事件后)
   // A41: KB 命中热力图 (后端返回 [[q, count],...] 按 count 降序, 随 5s stats 轮询自动更新)
@@ -556,7 +537,7 @@
     try {
       await invoke("persona_delete_custom", { id });
       await loadPersonas();
-    } catch (e) { alert("删除失败: " + errText(e)); }
+    } catch (e) { notify("删除失败: " + errText(e), "err"); }
   }
 
   // A22(老板 9/3): A18 的前端尺寸恢复已删除 — 它和后端 apply_saved_geom (config.json.window_geom)
@@ -614,18 +595,12 @@
 
   // M2: 额度轮询 (60s) — 横幅/仪表盘/套餐页共用
   let quota = $state(null);
-  let quotaBannerClosed = $state(false);
   async function refreshQuota() {
     try {
       const q = await invoke("limits_status");
       quota = q;
-      if (q?.state === "ok") quotaBannerClosed = false;
       if (q?.state === "blocked" && !q.block_ack) invoke("limits_ack", { kind: "block" });
     } catch (e) { console.log("[limits] fail:", e); }
-  }
-  function closeQuotaBanner() {
-    quotaBannerClosed = true;
-    invoke("limits_ack", { kind: quota?.state === "blocked" ? "block" : "warn" });
   }
 
   // 老板 9/6 需求: 额度改专门按钮, 点开看详情 — 云端实时账本 (权威) + 本机周/学习计数
@@ -2501,7 +2476,7 @@
     if (!packPersonaDlg) return;
     const pid = planPersonaId(packPersonaDlg);
     const obj = personas.find(x => x.id === pid);
-    if (!obj) { alert("当前方案没有可编辑的人设"); return; }
+    if (!obj) { notify("当前方案没有可编辑的人设", "err"); return; }
     const ap = packPersonaDlg.kind === "generic" ? "generic" : packPersonaDlg.industry;
     if (obj.id.startsWith("user_")) openPersonaEditor(obj, ap);
     else copyPersona(obj, ap);   // 内置/包内置 → 复制为自定义再改, 保存后自动应用
@@ -2520,7 +2495,7 @@
       await loadKbPacks();
       await loadPersonas();
       kbPackNote = "已切换方案人设";
-    } catch (e) { alert("设置失败: " + errText(e)); }
+    } catch (e) { notify("设置失败: " + errText(e), "err"); }
   }
 
   async function resetDlgPersona() {
@@ -2531,7 +2506,7 @@
       await loadKbPacks();
       await loadPersonas();
       kbPackNote = "已恢复包默认人设";
-    } catch (e) { alert("恢复失败: " + errText(e)); }
+    } catch (e) { notify("恢复失败: " + errText(e), "err"); }
   }
 
   async function removeDlgCustom(pid) {
@@ -2539,7 +2514,7 @@
     try {
       await invoke("persona_delete_custom", { id: pid });
       await loadPersonas();
-    } catch (e) { alert("删除失败: " + errText(e)); }
+    } catch (e) { notify("删除失败: " + errText(e), "err"); }
   }
 
   function newDlgCustom() {
@@ -2657,10 +2632,6 @@
     } catch (e) {
       kbPackNote = "读取条目失败: " + errText(e);
     }
-  }
-
-  function closePackEditor() {
-    packEditor = null;
   }
 
   async function reloadPackEditor() {
@@ -3092,16 +3063,6 @@
       await invoke("wl_save", { list: whitelist });
       listNote = msg;
     } catch (e) { listNote = "保存失败: " + errText(e); }
-  }
-
-  async function saveWhitelist() {
-    // 同 saveBlacklist: 输入框还有字就先当作添加再存, 两种操作习惯都落盘
-    const name = whitelistInput.trim();
-    if (name) {
-      if (!whitelist.includes(name)) whitelist = [...whitelist, name];
-      whitelistInput = "";
-    }
-    await persistWhitelist("名单已保存, 立即生效");
   }
 
   // ── v5.9.30 (老板 9/24 拍板): 联系人「回复策略」统一模型 ──
@@ -6300,7 +6261,7 @@
           <p>"账号"按钮上的小徽章显示当前套餐:</p>
           <ul>
             <li><strong>"已激活"</strong>或<strong>"已激活 · X 天后到期"</strong>:正常</li>
-            <li><strong>"未激活"</strong>:没开通或已到期,<strong>自动回复会停止</strong>(不再回复客户;续费后立即自动恢复,无需重装或重启软件)</li>
+            <li><strong>"未激活"</strong>:没开通或已到期,<strong>自动回复会停止</strong>(不再回复客户;续费后立即自动恢复，无需重装)</li>
           </ul>
 
           <hr class="help-hr" />
@@ -6424,6 +6385,10 @@
         </div>
       </div>
     </div>
+  {/if}
+  <!-- 9/28 审计P1: 全局轻提示 (notify) — 挂在页面级, 不受 page if 链与弹窗影响 -->
+  {#if appToast}
+    <div class="app-toast app-toast-{appToast.kind}" role="status">{appToast.msg}</div>
   {/if}
 </main>
 
@@ -7425,19 +7390,6 @@
   .kb-group-title { font-weight: 600; font-size: 13px; }
   .kb-group-hint { font-size: 11px; color: var(--text-3); flex: 1; }
 
-  /* A40: embedding 检索结果 */
-  .embed-results { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
-  .embed-result {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 8px 12px;
-    font-size: 12px;
-  }
-  .embed-meta { font-weight: 600; color: var(--text-2); margin-bottom: 4px; font-size: 11px; }
-  .embed-q { color: var(--text); }
-  .embed-a { color: var(--text-3); margin-top: 2px; }
-
   /* A41: 首页今日累计数字卡片 */
   .today-cards { display: flex; gap: 10px; margin: 0 0 14px; }
   /* v5.8.11 首启引导 + 空名单告警 */
@@ -7561,38 +7513,6 @@
   .heat-q { position: relative; line-height: 20px; padding-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; color: var(--text); }
   .heat-count { flex-shrink: 0; color: var(--text-2); font-weight: 600; font-size: 11px; }
 
-  /* A41: 规则页演练 */
-  .dry-run-card { margin-bottom: 14px; }
-  .dry-run-result { margin-top: 10px; }
-  .dry-run-hit { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .dry-run-badge {
-    background: color-mix(in srgb, #22c55e 18%, transparent);
-    color: #16a34a;
-    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
-  }
-  .dry-run-score { font-size: 12px; font-weight: 700; color: var(--text); }
-  .dry-run-mode { font-size: 11px; color: var(--text-3); }
-  .dry-run-miss {
-    background: var(--hover-bg);
-    border-radius: var(--radius-sm);
-    padding: 8px 12px; font-size: 12px; color: var(--text-3);
-  }
-  .dry-run-qa {
-    margin-top: 8px;
-    background: var(--bg-secondary); border: none; box-shadow: var(--neu-in);
-    border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;
-  }
-  .dry-run-q { color: var(--text); }
-  .dry-run-a { color: var(--text-2); margin-top: 4px; }
-  .dry-run-a2 { color: var(--text-3); margin-top: 2px; }
-  .dry-run-cands { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
-  .dry-run-cands-title { font-size: 11px; color: var(--text-3); }
-  .dry-run-cand {
-    display: flex; justify-content: space-between; gap: 8px;
-    font-size: 11px; color: var(--text-2);
-    padding: 4px 10px; background: var(--hover-bg); border-radius: 4px;
-  }
-  .dry-run-cand-score { flex-shrink: 0; color: var(--text-3); }
   .kb-toggle {
     display: inline-flex; align-items: center; gap: 4px;
     font-size: 11px; color: var(--text-2); cursor: pointer; user-select: none;
@@ -8171,5 +8091,16 @@
   .plan-badge { position: absolute; top: -9px; right: 8px; background: #2f6fed; color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 9px; }
   .plan-faq { margin-top: 12px; font-size: 12px; }
   .plan-faq summary { cursor: pointer; }
-
+  /* 9/28 审计P1: 全局轻提示横幅 (取代原生 alert) */
+  .app-toast {
+    position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
+    z-index: 10000; max-width: 80vw;
+    padding: 10px 18px; border-radius: 10px;
+    font-size: 13px; font-weight: 600; line-height: 1.5;
+    border: 1px solid transparent;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .28);
+    pointer-events: none;
+  }
+  .app-toast-ok { background: rgba(34, 197, 94, .96); color: #fff; border-color: rgba(22, 163, 74, .6); }
+  .app-toast-err { background: rgba(239, 68, 68, .96); color: #fff; border-color: rgba(220, 38, 38, .6); }
 </style>

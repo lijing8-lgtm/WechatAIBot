@@ -858,7 +858,7 @@ mod tests {
         SchedTask {
             id: String::new(),
             name: "早报".to_string(),
-            targets: vec!["李女士".to_string()],
+            targets: vec!["张女士".to_string()],
             texts: vec!["早安".to_string()],
             kind: "daily".to_string(),
             at: String::new(),
@@ -879,14 +879,14 @@ mod tests {
     fn validate_rejects_target_outside_union() {
         let mut t = base_task();
         t.targets = vec!["王先生".to_string()]; // 不在任何名单里
-        let wl = vec!["李女士".to_string()];
+        let wl = vec!["张女士".to_string()];
         let names: Vec<String> = vec![];
         let err = validate_task(&mut t, &wl, &names, now_secs()).unwrap_err();
         assert!(err.contains("不在白名单"), "老板拍板③: 目标必须来自名单, 实际: {}", err);
         // 名单命中 → 通过
         let mut t2 = base_task();
         let ok = validate_task(&mut t2, &wl, &names, now_secs()).expect("白名单内目标必须通过");
-        assert_eq!(ok, vec!["李女士".to_string()]);
+        assert_eq!(ok, vec!["张女士".to_string()]);
         // 定时发送名单也算合法来源 (老板拍板③: 白名单 ∪ 定时发送名单)
         let mut t3 = base_task();
         t3.targets = vec!["赵老板".to_string()];
@@ -899,18 +899,18 @@ mod tests {
     fn validate_resolves_confusable_target_to_canonical() {
         // OCR 抖动名 (宇/字 真机对) 在保存口就归一到正名
         let mut t = base_task();
-        t.targets = vec!["李文字".to_string()];
-        let wl = vec!["李文宇".to_string()];
+        t.targets = vec!["张文字".to_string()];
+        let wl = vec!["张文宇".to_string()];
         let resolved = validate_task(&mut t, &wl, &[], now_secs()).expect("形近字唯一候选应归一");
-        assert_eq!(resolved, vec!["李文宇".to_string()]);
+        assert_eq!(resolved, vec!["张文宇".to_string()]);
     }
 
     #[test]
     fn validate_never_resolves_ambiguous_or_unconfusable_pairs() {
         let mut t = base_task();
-        // 李女士/李先生 真实两客户 (士/生 不形近) → 绝不放行
-        t.targets = vec!["李先生".to_string()];
-        let wl = vec!["李女士".to_string()];
+        // 张女士/张先生 真实两客户 (士/生 不形近) → 绝不放行
+        t.targets = vec!["张先生".to_string()];
+        let wl = vec!["张女士".to_string()];
         assert!(validate_task(&mut t, &wl, &[], now_secs()).is_err());
     }
 
@@ -918,7 +918,7 @@ mod tests {
     fn validate_rejects_empty_texts_and_bad_schedule() {
         let mut t = base_task();
         t.texts = vec!["  ".to_string()];
-        let wl = vec!["李女士".to_string()];
+        let wl = vec!["张女士".to_string()];
         assert!(validate_task(&mut t, &wl, &[], now_secs()).is_err());
         let mut t2 = base_task();
         t2.kind = "weekly".to_string();

@@ -7,7 +7,7 @@
 // v5.7.0 (老板 9/7 拍板): 完整实现
 //   - download_and_install: 下载到 %TEMP% + SHA256 校验 + 静默 NSIS 装
 //   - cached_update / write_cached_update: 启动自检缓存到 data/pending_update.json
-//   - DEFAULT_VERSION_URL: 内置白名单 URL, 前端不用传 url
+//   - default_version_url(): 内置白名单 URL (base64 存), 前端不用传 url
 //   - should_self_update: 启动时检测 --update 命令行, 若有 pending_update.json 走"装完即升"
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -134,8 +134,18 @@ fn clear_progress() {
 }
 
 /// v5.7.0 (老板 9/7 拍板): 默认版本 URL (前端不用传, 直接走白名单)
-///   dingdang.asia/microai/version.json + setup zip 同路径
-pub const DEFAULT_VERSION_URL: &str = "https://dingdang.asia/microai/version.json";
+///   setup zip 同路径。9/28 审计: base64 存常量 (与 ai/auth/payment 端点同口径,
+///   strings 直读不再见品牌端点)。validate_version_url 照旧按解码结果判白名单, 行为不变。
+const DEFAULT_VERSION_URL_B64: &str = "aHR0cHM6Ly9kaW5nZGFuZy5hc2lhL21pY3JvYWkvdmVyc2lvbi5qc29u";
+pub fn default_version_url() -> String {
+    use base64::Engine as _;
+    let s = String::from_utf8_lossy(
+        &base64::engine::general_purpose::STANDARD.decode(DEFAULT_VERSION_URL_B64).unwrap_or_default(),
+    )
+    .into_owned();
+    debug_assert_eq!(s, "https://dingdang.asia/microai/version.json");
+    s
+}
 
 /// v5.7.0: 启动自检缓存文件路径
 const PENDING_UPDATE_FILE: &str = "pending_update.json";
@@ -594,6 +604,11 @@ pub fn silent_install(zip_path: &PathBuf, inst_dir: &PathBuf) -> Result<(), Stri
             crate::runtime_log::warn(&format!("[updater] 装机进程状态读取失败 ({e}), 继续按已启动处理"));
         }
     }
+    // 9/28 审计: 升级落地件清理 — %TEMP% 的 WeikeAI-update-*.zip 与解出的 setup 目录
+    //   旧实现只有下次重装前才删自己, 升级成功后残留 (含完整安装包 38MB, 客户机磁盘垃圾+痕迹)。
+    //   此刻 setup.exe 在运行: Windows 允许删除"运行中"的映像文件 (delete-pending, 进程退出后回收)。
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    let _ = std::fs::remove_file(zip_path);
     Ok(())
 }
 
@@ -637,23 +652,19 @@ pub fn should_self_update() -> bool {
     std::env::args().any(|a| a == "--update")
 }
 
-/// v5.7.0: 旧 API 保留 (向后兼容, 但已不再被任何调用方使用 — 老板 9/7 拍板 v5.4.5 P1-1)
-#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
-pub fn start_new_version(exe_path: &str) -> Result<(), String> {
-    // P1-1 备注: 调用方必须先完成 sha256 校验, 不得直接运行未校验的落地文件
-    Command::new(exe_path)
-        .spawn()
-        .map_err(|e| format!("spawn: {}", e))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     // v5.9.24: Ed25519 验签三态。真值对 = 线上 5.9.23 清单的 sha256+sig (openssl 独立复验过),
     //   等于把"内置公钥 ↔ 发布私钥"的配对钉死进测试: 常量抄错/换钥不换对, 测试必红。
-    fn live_manifest() -> VersionInfo {
+    #[test]
+    fn default_version_url_decode_pin() {
+        // 9/28 审计: base64 常量抄错 = 静默失联 (客户端找错更新源还验不过)。钉死解码结果。
+        assert_eq!(default_version_url(), "https://dingdang.asia/microai/version.json");
+    }
+
+        fn live_manifest() -> VersionInfo {
         VersionInfo {
             version: "5.9.23".into(),
             url: "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.23-setup.zip".into(),

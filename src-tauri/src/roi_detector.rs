@@ -411,6 +411,25 @@ mod tests {
     }
 
     #[test]
+    fn boundary_scan_dark_theme_no_false_boundary() {
+        // 9/28 审计: 扫描判据是**绝对灰阶台阶** (列表灰底 238 到聊天区 250)。深色主题
+        //   整体灰阶约 30/35 (35-30=5 级相对差)。
+        let mut img = image::GrayImage::from_pixel(1000, 700, image::Luma([30]));
+        for y in 0..700u32 {
+            for x in 320..1000u32 {
+                img.put_pixel(x, y, image::Luma([35]));
+            }
+        }
+        // 扫描判据是**相对台阶** (非绝对灰阶): 深色的 5 级差同样构成边界, 探到 = 正确行为。
+        //   这推翻审计初稿"合成夹具把浅色假设写死"的判断 -- 5.9.41 实现对深色主题本来就鲁棒。
+        //   断言方向反过来钉: 若未来有人把判据改成绝对灰阶 (238/250 白名单式), 此测试变 None
+        //   会报红提醒 = 深色客户机 ROI 退化事故的闸。
+        let (bx, conf) = detect_chat_list_boundary(&img, 1.0).expect("深色相对台阶必须照探 (判据不依赖浅色)");
+        assert!((bx - 320).abs() <= 2, "深色边界应≈320, 实际 {}", bx);
+        assert!(conf > 0.0, "置信度非零: {}", conf);
+    }
+
+        #[test]
     fn boundary_scan_rejects_uniform_frame() {
         // 整帧同色 (启动瞬间/被遮挡): 无台阶 → None → 调用方走降级链
         let img = image::GrayImage::from_pixel(1000, 700, image::Luma([250]));

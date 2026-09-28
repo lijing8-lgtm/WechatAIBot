@@ -58,9 +58,12 @@ function Assert-Binding([string]$ver, [string]$exe) {
 
 if ($Tests) {
   Run-Step ("powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-tests.ps1")
+  & $Node scripts\check-log-levels.cjs
 }
 
 if ($Build) {
+  # 9/28 审计 P0-2 硬闸: 版本号四处一致 (含 build_installer 没查的 Cargo.lock), 不一致禁打包
+  Run-Step ("$Node scripts\verify-version-sync.cjs")
   Run-Step ("powershell -NoProfile -ExecutionPolicy Bypass -File build-msvc.ps1")
   Run-Step ("powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri\tools\build_installer.ps1")
   if (-not (Test-Path $Setup)) { throw ("安装包没落位: " + $Setup) }
@@ -106,13 +109,8 @@ if ($Install) {
     }
     if (-not $free) { throw "目标 exe 15s 内始终被占用, 放弃装机 (查谁锁了 $Target)" }
     Write-Host "[install] 写权探测通过, 开始拷贝"
-    # 9/28 实锤: 强杀后内核释放 exe 文件锁有延迟, NSIS File 撞锁 = 静默跳过主 exe
-    #   (其它文件照拷, 完成页还拿 --update 把**旧 exe** 拉起 → 装机位停在旧 SHA)。
-    #   拷贝前自证可写: Append 模式打开 $Target, 打不开就等, 最多 30s。
-    for ($w = 0; $w -lt 15; $w++) {
-      try { $fs = [System.IO.File]::Open($Target, 'Open', 'ReadWrite', 'None'); $fs.Close(); break }
-      catch { Start-Sleep -Milliseconds 2000 }
-    }
+    # 9/28 审计收编: 此处原有第二轮写权轮询 (15x2s) — 与上面的 $free 探测同判据, 第一段过了
+    #   第二段第 0 轮恒 break, 纯冗余 (9/28 两次修装机超时层层叠进留下的修丁), 已删。
     # NSIS /S 自启的 app 是 setup 子进程, -Wait 会挂死在 setup 不退出 (9/28 实锤)。
     #   改后台起 + 轮询装机位 SHA 判完成 (SHA 命中即拷贝已成, 不依赖 setup 进程退出)。
     Start-Process -FilePath $Setup -ArgumentList '/S' | Out-Null
@@ -144,9 +142,9 @@ if ($Install) {
     else { Write-Host "[install] 警告: 重启后进程未在跑, 请手动启动" }
     Write-Host "[install] OK"
   } finally {
-    schtasks /change /tn WeikeAI-KeepAlive /enable 2>$null | Out-Null
-    schtasks /change /tn WeikeAI-Bot /enable 2>$null | Out-Null
-    Write-Host "[install] 自愈任务已恢复"
+    # 9/28 审计 P1-5 回收: 旧 finally 的 schtasks /change /enable 是空转 —— v2 起从不
+    #   disable 任务 (非提权报拒绝访问), 防复活全靠上面的 clean=1 预写, 无状态可恢复。
+    Write-Host "[install] 装机块收工 (KeepAlive 从未被停, clean=1 预写已防复活)"
   }
 }
 

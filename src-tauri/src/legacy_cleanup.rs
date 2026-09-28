@@ -68,6 +68,10 @@ pub fn run_once() {
 }
 
 fn build_script(exe_path: &str) -> String {
+    // 9/28 审计: exe 路径进 PowerShell 单引号字面量前转义 (PS 规范: 单引号写两遍)。
+    //   安装目录若被换到含单引号的路径 (需本机权限, 非远程面), 不转义可注入 PS 语句。
+    let exe_path = exe_path.replace("'", "''");
+
     let names = OUR_LNK_NAMES
         .iter()
         .map(|n| format!("'{}'", n))

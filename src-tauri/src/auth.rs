@@ -678,7 +678,9 @@ fn read_auth_url() -> String {
             }
         }
     }
-    "https://dingdang.asia/wechatbot/auth".to_string()
+    // 9/28 审计: base64 兜底 URL (与 read_config_endpoint/支付/授权端点同口径)
+    use base64::Engine as _;
+    String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode("aHR0cHM6Ly9kaW5nZGFuZy5hc2lhL3dlY2hhdGJvdC9hdXRo").unwrap_or_default()).into_owned()
 }
 
 fn call_wechatbot_auth(method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value, String> {

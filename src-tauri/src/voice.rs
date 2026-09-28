@@ -813,7 +813,12 @@ pub fn material_info() -> serde_json::Value {
 //   PC 创建会话 → 渲染二维码 → 手机浏览器(HTTPS)录音并转 16k WAV → 传回 → PC 走同一处理链。
 //   浏览器 MediaRecorder 只在 HTTPS 下可用, 所以中转走 ECS (dingdang.asia 有证书),
 //   不做局域网自建 HTTPS (自签证书会让客户手机弹红色警告, 售后灾难)。
-pub const VOICE_REC_PAGE: &str = "https://dingdang.asia/microai/voice-rec/";
+/// 9/28 审计: base64 存常量, 与其余端点同口径 (strings 直读不再见品牌路径)。
+const VOICE_REC_PAGE_B64: &str = "aHR0cHM6Ly9kaW5nZGFuZy5hc2lhL21pY3JvYWkvdm9pY2UtcmVjLw==";
+pub fn voice_rec_page() -> String {
+    use base64::Engine as _;
+    String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(VOICE_REC_PAGE_B64).unwrap_or_default()).into_owned()
+}
 
 /// 创建手机录制会话, 返回二维码 PNG (base64 data URI) + 会话 id
 pub fn qr_create() -> Result<serde_json::Value, String> {
@@ -837,7 +842,7 @@ pub fn qr_create() -> Result<serde_json::Value, String> {
         return Err(format!("创建手机录制会话失败({}): {}", status.as_u16(), v["message"].as_str().or(v["error"].as_str()).unwrap_or("未知")));
     }
     let sid = v["sid"].as_str().ok_or_else(|| format!("云端返回缺少 sid: {}", body.chars().take(120).collect::<String>()))?.to_string();
-    let page = format!("{VOICE_REC_PAGE}?sid={sid}");
+    let page = format!("{}?sid={sid}", voice_rec_page());
     let png = qr_png_base64(&page)?;
     Ok(serde_json::json!({ "sid": sid, "url": page, "qr_data_uri": png, "expires_in": 900 }))
 }

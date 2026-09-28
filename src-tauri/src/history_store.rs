@@ -763,7 +763,7 @@ impl HistoryStore {
     /// 两个必须同时成立的隔离(本函数把两件事一次做掉):
     ///
     /// ① **按会话隔离** (真机实锤): 原 `search_similar` 不认会话, 全库 LIKE。实测
-    ///    query="报价单" 时 5/5 条全部来自「李女士」会话, 而调用方是「文件传输助手」——
+    ///    query="报价单" 时 5/5 条全部来自「张女士」会话, 而调用方是「文件传输助手」——
     ///    AI 照着**别的客户**的往来记录当范文, 把 A 客户的商品名/价格/语气学给 B 客户。
     ///
     /// ② **排除哨兵行** (老板 9/24 问"它从哪里知道对方要听课？"的**真正答案**):
@@ -1011,9 +1011,38 @@ impl HistoryStore {
             ));
         }
         std::fs::write(&path, out).map_err(|e| format!("写 CSV 失败: {}", e))?;
+        // 9/28 审计: 导出即清理超期旧 CSV -- 导出件是**全量会话明文**, 旧版落盘后永久堆积无上限
+        prune_old_exports(&dir);
         let abs = path.to_string_lossy().to_string();
         crate::runtime_log::info(&format!("[history_store] 导出会话 CSV: {}", abs));
         Ok(abs)
+    }
+}
+
+/// 9/28 审计: 导出 CSV 保留期 90 天 (判据纯函数, 单测钉死)。
+const EXPORT_RETENTION_SECS: u64 = 90 * 24 * 3600;
+fn export_age_is_stale(age_secs: u64) -> bool {
+    age_secs > EXPORT_RETENTION_SECS
+}
+/// 扫 exports/ 删 history_*.csv 超期件。best-effort: 任何失败静默, 绝不阻断导出本身。
+fn prune_old_exports(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.starts_with("history_") || !name.ends_with(".csv") {
+            continue;
+        }
+        let age = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+            .map(|d| d.as_secs());
+        if let Some(age) = age {
+            if export_age_is_stale(age) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
     }
 }
 
@@ -1062,6 +1091,15 @@ fn extract_keywords(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn export_retention_verdict_pinned() {
+        // 9/28 审计: CSV 保留期判据钉死 -- 90 天整不删, 超一天才删
+        assert!(!export_age_is_stale(EXPORT_RETENTION_SECS));
+        assert!(!export_age_is_stale(EXPORT_RETENTION_SECS - 1));
+        assert!(export_age_is_stale(EXPORT_RETENTION_SECS + 1));
+        assert!(export_age_is_stale(86400 * 400));
+    }
+
     use super::*;
 
     fn temp_db() -> PathBuf {
@@ -1074,7 +1112,7 @@ mod tests {
     fn test_create_and_save() {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("李女士", "你好", "您好!", "manual").unwrap();
+        s.save("张女士", "你好", "您好!", "manual").unwrap();
         let count = s.count().unwrap();
         assert_eq!(count, 1);
         std::fs::remove_file(path).ok();
@@ -1085,17 +1123,17 @@ mod tests {
     fn test_recent_bot_replies_scoped_and_ordered() {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("李女士", "问1", "答1", "auto").unwrap();
-        s.save("李女士", "问2", "答2", "auto").unwrap();
-        s.save("李女士", "问3", "", "auto").unwrap(); // 空回复必须被过滤
-        s.save("李女士", "问4", "答4", "auto").unwrap();
+        s.save("张女士", "问1", "答1", "auto").unwrap();
+        s.save("张女士", "问2", "答2", "auto").unwrap();
+        s.save("张女士", "问3", "", "auto").unwrap(); // 空回复必须被过滤
+        s.save("张女士", "问4", "答4", "auto").unwrap();
         s.save("王先生", "问X", "答X", "auto").unwrap(); // 别人的会话不能串进来
-        let got: Vec<String> = s.recent_bot_replies("李女士", 3).unwrap().into_iter().map(|(t, _)| t).collect();
+        let got: Vec<String> = s.recent_bot_replies("张女士", 3).unwrap().into_iter().map(|(t, _)| t).collect();
         assert_eq!(got, vec!["答4".to_string(), "答2".to_string(), "答1".to_string()]);
-        let one: Vec<String> = s.recent_bot_replies("李女士", 1).unwrap().into_iter().map(|(t, _)| t).collect();
+        let one: Vec<String> = s.recent_bot_replies("张女士", 1).unwrap().into_iter().map(|(t, _)| t).collect();
         assert_eq!(one, vec!["答4".to_string()]);
         // v5.9.24b: created_at 必须随行带回 (调用方据此拼时间标记)
-        let with_ts = s.recent_bot_replies("李女士", 1).unwrap();
+        let with_ts = s.recent_bot_replies("张女士", 1).unwrap();
         assert!(!with_ts[0].1.is_empty(), "created_at 不得为空");
         assert!(s.recent_bot_replies("没人", 3).unwrap().is_empty());
         // 空 chat_title 守卫: 迁移前旧行 chat_title='' 不得串会话
@@ -1110,7 +1148,7 @@ mod tests {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
         for i in 0..50 {
-            s.save("李女士", &format!("问{}", i), &format!("答{}", i), "auto")
+            s.save("张女士", &format!("问{}", i), &format!("答{}", i), "auto")
                 .unwrap();
         }
         assert_eq!(s.count().unwrap(), 50);
@@ -1147,14 +1185,14 @@ mod tests {
     }
 
     // v5.9.28 (老板 9/24 P1): 会话隔离检索 —— 教材不许跨会话串味。
-    //   复刻真机事故: query="报价单" 在「文件传输助手」里检索到 5/5 条全是「李女士」的往来。
+    //   复刻真机事故: query="报价单" 在「文件传输助手」里检索到 5/5 条全是「张女士」的往来。
     #[test]
     fn test_search_similar_in_chat_isolates_sessions() {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
-        // 李女士会话: 大量报价单往来
+        // 张女士会话: 大量报价单往来
         for i in 0..5 {
-            s.save("李女士", &format!("把报价单发我{}", i), &format!("行 这就发您{}", i), "auto")
+            s.save("张女士", &format!("把报价单发我{}", i), &format!("行 这就发您{}", i), "auto")
                 .unwrap();
         }
         // 文件传输助手: 完全没提过报价单
@@ -1176,11 +1214,11 @@ mod tests {
         );
 
         // 本会话真提过 → 只回本会话的
-        let own = s.search_similar_in_chat("李女士", "报价单", 5).unwrap();
+        let own = s.search_similar_in_chat("张女士", "报价单", 5).unwrap();
         assert_eq!(own.len(), 5, "本会话有 5 条, 应全部拿到");
         assert!(
             own.iter().all(|r| r.user_msg.contains("把报价单发我")),
-            "隔离后必须全部来自李女士会话 (她的问句带编号)"
+            "隔离后必须全部来自张女士会话 (她的问句带编号)"
         );
 
         // 无关键词分支同样要隔离: 空会话 vs 有内容的会话
@@ -1303,7 +1341,7 @@ mod tests {
     fn test_trace_add_and_recent() {
         let path = temp_db();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.trace_add("李女士", "在吗", "ok", "已回复", 0).unwrap();
+        s.trace_add("张女士", "在吗", "ok", "已回复", 0).unwrap();
         s.trace_add("", "", "skipped", "在黑名单, 跳过", 0).unwrap();
         s.trace_add("", "", "failed", "微信未运行", 0).unwrap();
         let rows = s.trace_recent(10).unwrap();
@@ -1311,7 +1349,7 @@ mod tests {
         // 新→旧
         assert_eq!(rows[0].outcome, "failed");
         assert_eq!(rows[2].outcome, "ok");
-        assert_eq!(rows[2].chat_title, "李女士");
+        assert_eq!(rows[2].chat_title, "张女士");
         assert_eq!(rows[1].reason, "在黑名单, 跳过");
         std::fs::remove_file(path).ok();
     }
@@ -1346,9 +1384,9 @@ mod tests {
         let path = dir.join("history_ocr.db");
         std::fs::remove_file(&path).ok();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save_last_ocr("李女士", "在吗？").unwrap();
-        s.save_last_ocr("李女士", "在吗? 几点?").unwrap();
-        let loaded = s.load_last_ocr("李女士").unwrap().unwrap();
+        s.save_last_ocr("张女士", "在吗？").unwrap();
+        s.save_last_ocr("张女士", "在吗? 几点?").unwrap();
+        let loaded = s.load_last_ocr("张女士").unwrap().unwrap();
         assert_eq!(loaded, "在吗? 几点?", "应覆盖为最新 OCR");
         std::fs::remove_file(path).ok();
         std::fs::remove_dir(dir).ok();
@@ -1381,35 +1419,35 @@ mod tests {
         let s = HistoryStore::new(path.clone()).unwrap();
 
         // 真发过的一轮 (不该被撤)
-        s.save("李女士", "在吗", "在的哈", "auto").unwrap();
-        s.save_last_reply("李女士", "在的哈").unwrap();
+        s.save("张女士", "在吗", "在的哈", "auto").unwrap();
+        s.save_last_reply("张女士", "在的哈").unwrap();
 
         // 被拦截的一轮 (pipeline 已落库, 发送前被会话闸拦下)
-        s.save("李文宇", "你这边大概需要多少资金", "啥资金 咱说的是软件那块不？", "auto").unwrap();
-        s.save_last_reply("李文宇", "啥资金 咱说的是软件那块不？").unwrap();
+        s.save("张文宇", "你这边大概需要多少资金", "啥资金 咱说的是软件那块不？", "auto").unwrap();
+        s.save_last_reply("张文宇", "啥资金 咱说的是软件那块不？").unwrap();
 
         let n = s
-            .rollback_unsent_reply("李文宇", "啥资金 咱说的是软件那块不？", "你这边大概需要多少资金")
+            .rollback_unsent_reply("张文宇", "啥资金 咱说的是软件那块不？", "你这边大概需要多少资金")
             .unwrap();
         assert_eq!(n, 2, "last_reply + auto 各一行都该撤掉");
 
         // 本轮这条已消失
-        assert!(s.load_last_reply("李文宇").unwrap().is_none(), "未发出的 last_reply 必须清掉");
+        assert!(s.load_last_reply("张文宇").unwrap().is_none(), "未发出的 last_reply 必须清掉");
         // 别人真发过的记录纹丝不动
-        assert_eq!(s.load_last_reply("李女士").unwrap().unwrap(), "在的哈", "不得误删已发出的记录");
+        assert_eq!(s.load_last_reply("张女士").unwrap().unwrap(), "在的哈", "不得误删已发出的记录");
 
         // 幂等: 再撤一次不报错也不再删
         let n2 = s
-            .rollback_unsent_reply("李文宇", "啥资金 咱说的是软件那块不？", "你这边大概需要多少资金")
+            .rollback_unsent_reply("张文宇", "啥资金 咱说的是软件那块不？", "你这边大概需要多少资金")
             .unwrap();
         assert_eq!(n2, 0, "重复撤销应为 0 (不误伤历史行)");
 
         // 内容对不上时不得删 (护栏: 只删确实是这条未发出回复的行)
-        s.save("李攀", "报价单发我", "行 这就发您", "auto").unwrap();
-        s.save_last_reply("李攀", "行 这就发您").unwrap();
-        let n3 = s.rollback_unsent_reply("李攀", "另一句完全不同的话", "报价单发我").unwrap();
+        s.save("王某", "报价单发我", "行 这就发您", "auto").unwrap();
+        s.save_last_reply("王某", "行 这就发您").unwrap();
+        let n3 = s.rollback_unsent_reply("王某", "另一句完全不同的话", "报价单发我").unwrap();
         assert_eq!(n3, 0, "内容不匹配时一行都不许删");
-        assert_eq!(s.load_last_reply("李攀").unwrap().unwrap(), "行 这就发您");
+        assert_eq!(s.load_last_reply("王某").unwrap().unwrap(), "行 这就发您");
 
         std::fs::remove_file(path).ok();
         std::fs::remove_dir(dir).ok();
@@ -1423,13 +1461,13 @@ mod tests {
         let path = dir.join("history_echo.db");
         std::fs::remove_file(&path).ok();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save_sent_bubble("李女士", "在的 有啥事说哈").unwrap();
+        s.save_sent_bubble("张女士", "在的 有啥事说哈").unwrap();
         // 5 分钟窗内: 刚发的命中 → 是复读
-        let recent = s.load_recent_sent_bubbles_since("李女士", 300).unwrap();
+        let recent = s.load_recent_sent_bubbles_since("张女士", 300).unwrap();
         assert!(HistoryStore::is_echo(&recent, "在的 有啥事说哈"), "窗内应命中复读");
         // 1 秒窗: 等条目龄 >1s 后再查 → 时间过滤把它排除 (真实验证 created_at 过滤生效)
         std::thread::sleep(std::time::Duration::from_millis(1200));
-        let recent_1s = s.load_recent_sent_bubbles_since("李女士", 1).unwrap();
+        let recent_1s = s.load_recent_sent_bubbles_since("张女士", 1).unwrap();
         assert!(!HistoryStore::is_echo(&recent_1s, "在的 有啥事说哈"), "条目龄超 1s 窗不应命中");
         // 别的 chat 隔离
         let other = s.load_recent_sent_bubbles_since("王先生", 300).unwrap();
@@ -1447,16 +1485,16 @@ mod tests {
         let path = dir.join("history_bubble.db");
         std::fs::remove_file(&path).ok();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save_sent_bubble("李女士", "这个我给您确认一下").unwrap();
-        s.save_sent_bubble("李女士", "稍后马上回您哈").unwrap();
-        let bubbles = s.load_recent_sent_bubbles("李女士").unwrap();
+        s.save_sent_bubble("张女士", "这个我给您确认一下").unwrap();
+        s.save_sent_bubble("张女士", "稍后马上回您哈").unwrap();
+        let bubbles = s.load_recent_sent_bubbles("张女士").unwrap();
         assert_eq!(bubbles.len(), 2, "bubbles={:?}", bubbles);
         // 新→旧排序
         assert_eq!(bubbles[0], "稍后马上回您哈");
         assert_eq!(bubbles[1], "这个我给您确认一下");
         // 空/空白气泡不存
-        s.save_sent_bubble("李女士", "  ").unwrap();
-        assert_eq!(s.load_recent_sent_bubbles("李女士").unwrap().len(), 2);
+        s.save_sent_bubble("张女士", "  ").unwrap();
+        assert_eq!(s.load_recent_sent_bubbles("张女士").unwrap().len(), 2);
         // 会话隔离
         assert!(s.load_recent_sent_bubbles("王先生").unwrap().is_empty());
         std::fs::remove_file(path).ok();
@@ -1490,10 +1528,10 @@ mod tests {
         let path = dir.join("history_meta.db");
         std::fs::remove_file(&path).ok();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("李女士", "你好", "您好", "manual").unwrap();          // 真实交互 1 条
-        s.save_last_reply("李女士", "内部防线数据").unwrap();
-        s.save_sent_bubble("李女士", "内部气泡").unwrap();
-        let meta = s.get_metadata("李女士");
+        s.save("张女士", "你好", "您好", "manual").unwrap();          // 真实交互 1 条
+        s.save_last_reply("张女士", "内部防线数据").unwrap();
+        s.save_sent_bubble("张女士", "内部气泡").unwrap();
+        let meta = s.get_metadata("张女士");
         assert_eq!(meta.total_count, 1, "内部防线数据不应计入 total_count");
         std::fs::remove_file(path).ok();
         std::fs::remove_dir(dir).ok();
@@ -1553,8 +1591,8 @@ mod tests {
         let path = dir.join("history_export.db");
         std::fs::remove_file(&path).ok();
         let s = HistoryStore::new(path.clone()).unwrap();
-        s.save("李女士", "在吗", "在的", "auto").unwrap();
-        s.save_last_reply("李女士", "在的").unwrap(); // 哨兵, 不导出
+        s.save("张女士", "在吗", "在的", "auto").unwrap();
+        s.save_last_reply("张女士", "在的").unwrap(); // 哨兵, 不导出
         let csv = s.export_csv().unwrap();
         let content = std::fs::read_to_string(&csv).unwrap();
         let data_rows = content.lines().count() - 1; // 减表头

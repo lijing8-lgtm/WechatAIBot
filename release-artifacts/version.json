@@ -1,7 +1,7 @@
 {
-    "version": "5.9.41",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.41-setup.zip",
-    "sha256": "0109b06d5336718b702cd6f3b0cae4b835ee802a6075d9fe032d8c5909e531d2",
-    "sig": "WiM5Z+BIQVqGaWdq+oXjqFXV8mpI76FpRXx8J/1n4GCrga66mWGUPH0Fmh/+wjZ++7wEli5Yphzghdi6bTqhDA==",
-    "changelog": "动态左边界: 新版微信会话列宽可变, ROI 每帧逐列扫描分隔线, 根治联系人列混入截图致AI乱答"
+    "version": "5.9.43",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.43-setup.zip",
+    "sha256": "6d36a8ff4e3a45b1a9e9d3947d92f5bf5eeae8dca25c784e0ea8489bb2db53c5",
+    "sig": "MDtFC9Xkfz+SXn4DxZc6QDq0Piyy+b9WjGHEYZhkOCt8NvNDZk05HerevioHJ1uQgLJoi1fA+pE9vrKS9kQ9DQ==",
+    "changelog": "帮助文档更新：新增定时发送功能的使用说明（软件内帮助与官网同步）。"
 }

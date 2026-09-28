@@ -1972,7 +1972,7 @@ mod tests {
         // 空名单 → 最严模式 (v2.2.2 老板拍板), 全 skip
         let h = temp_history();
         let mut p = ReplyPipeline::new(h, vec![]);
-        let r = p.process("李女士", "你好", None);
+        let r = p.process("张女士", "你好", None);
         assert_eq!(r.action, "skip");
         assert!(r.reason.contains("empty"));
     }
@@ -1980,7 +1980,7 @@ mod tests {
     #[test]
     fn test_not_in_whitelist_skip() {
         let h = temp_history();
-        let list = vec![AutoReplyEntry { name: "李女士".into(), persona: "温柔".into() }];
+        let list = vec![AutoReplyEntry { name: "张女士".into(), persona: "温柔".into() }];
         let mut p = ReplyPipeline::new(h, list);
         let r = p.process("张三", "你好", None);
         assert_eq!(r.action, "skip");
@@ -1996,7 +1996,7 @@ mod tests {
         let h = temp_history();
         let mut p = ReplyPipeline::new(h, vec![]);
         p.sync_whitelist_if_stale();
-        let r = p.process("李女士", "你好", None);
+        let r = p.process("张女士", "你好", None);
         assert_eq!(r.action, "skip");
         assert!(
             r.reason.contains("empty"),
@@ -2008,12 +2008,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wl-gen-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("whitelist.json");
-        std::fs::write(&f, r#"{"auto_reply":[{"name":"李女士","persona":""}]}"#).unwrap();
+        std::fs::write(&f, r#"{"auto_reply":[{"name":"张女士","persona":""}]}"#).unwrap();
         crate::whitelist::wl_load(f.to_string_lossy().as_ref()).expect("wl_load");
 
         // ③ 下一轮惰性同步 → 读到 1 条 → 李女士放行 (不再因白名单 skip)
         p.sync_whitelist_if_stale();
-        let r2 = p.process("李女士", "你好", None);
+        let r2 = p.process("张女士", "你好", None);
         assert_ne!(r2.action, "skip", "代际变化后应读到新名单, 实际 reason={}", r2.reason);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2033,10 +2033,10 @@ mod tests {
     #[test]
     fn test_in_whitelist_passes() {
         let h = temp_history();
-        let list = vec![AutoReplyEntry { name: "李女士".into(), persona: "温柔".into() }];
+        let list = vec![AutoReplyEntry { name: "张女士".into(), persona: "温柔".into() }];
         let mut p = ReplyPipeline::new(h, list);
         // 在名单 → 不 skip; 走 KB (无匹配) → RAG (空) → LLM (mock fallback)
-        let r = p.process("李女士", "你好呀", None);
+        let r = p.process("张女士", "你好呀", None);
         assert_ne!(r.action, "skip");
         // LLM 失败 → mock reply
         assert!(r.reply.is_some());
@@ -2046,7 +2046,7 @@ mod tests {
     fn test_kb_direct_hit() {
         // 关键词命中 (score>=0.85) → 直接用 KB 答案
         let h = temp_history();
-        let list = vec![AutoReplyEntry { name: "李女士".into(), persona: "".into() }];
+        let list = vec![AutoReplyEntry { name: "张女士".into(), persona: "".into() }];
         let _p = ReplyPipeline::new(h, list);
         // 直接调内部 KB 匹配逻辑验证 (不依赖真实数据)
         let entries = vec![KbEntry {
@@ -2079,7 +2079,7 @@ mod tests {
     #[test]
     fn test_dead_loop_detection() {
         let h = temp_history();
-        let list = vec![AutoReplyEntry { name: "李女士".into(), persona: "".into() }];
+        let list = vec![AutoReplyEntry { name: "张女士".into(), persona: "".into() }];
         let mut p = ReplyPipeline::new(h, list);
         // 模拟 10 条相同回复
         for _ in 0..DEAD_LOOP_WINDOW {

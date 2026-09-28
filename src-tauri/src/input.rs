@@ -80,9 +80,20 @@ fn ensure_on_screen(x: i32, y: i32) -> (i32, i32) {
     (cx, cy)
 }
 
+/// 9/28 审计: 粘贴发送完成后清空剪贴板 — 客户对话全文 (CF_UNICODETEXT) / 素材图与文件
+///   (CF_BITMAP/CF_HDROP) 用后即清, 不给任意程序留读面。抢不到剪贴板 (常态) = 静默跳过,
+///   绝不报错拖发送链。Win+V 历史是系统级记录, 清不到, 但"当前内容"必须清。
+pub fn clear_clipboard_quietly(hwnd: HWND) {
+    unsafe {
+        if OpenClipboard(hwnd).is_ok() {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
+    }
+}
+
 // 1) 文本 → 剪贴板 (CF_UNICODETEXT)
 // v5.38.3 (老板 9/9 拍板): 加 hwnd 参数, OpenClipboard 用真实微信 hwnd, 防止其他 app 抢剪贴板
-#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub fn set_clipboard_text(text: &str, hwnd: HWND) -> Result<(), String> {
     crate::runtime_log::info(&format!("[input] set_clipboard_text 长度={}", text.len()));
     unsafe {

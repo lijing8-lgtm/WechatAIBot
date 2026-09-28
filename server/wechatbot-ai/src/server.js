@@ -969,6 +969,18 @@ async function ttsLicenseGate(req, res) {
     res.status(402).json({ success: false, error: "license_expired", license_expired: true, reason: r.reason, message: r.message });
     return false;
   }
+  // 专业版门禁 (P0 修复 9/28: 语音合成/复刻是 pro/unl 专属, 旧闸只判到期不判档位,
+  //   std/trial 客户拿自己 JWT 直接 curl 即可白烧 DashScope 额度; 档位闸此前只在客户端
+  //   limits.rs voice_feature_enabled 一处, 改包/旧包即绕过 —— 这里是纵深防御)。
+  // 判档口径与同文件 express (:830) / weather (:1383) 完全一致: plan 含 unl 或 pro 放行,
+  //   其余一律 403 拒绝; auth 不可达时 getUserPlanActive 兜底 plan 非 pro/unl → 拒绝(安全侧)。
+  // 响应形态照 express/weather 同款 (status 403 + error "*_plan_required" + message), 客户端可识别。
+  const _plan = String(pa.plan || "std").toLowerCase();
+  if (!_plan.includes("unl") && !_plan.includes("pro")) {
+    console.warn(`[TTS] plan_gated user=${uid} plan=${_plan}`);
+    res.status(403).json({ success: false, error: "tts_plan_required", message: "语音合成/复刻为专业版功能" });
+    return false;
+  }
   return true;
 }
 async function ttsDashPost(path, body) {
@@ -1117,6 +1129,13 @@ app.get("/api/voice-relay/status", authMiddleware, async (req, res) => {
     const sid = String((req.query && req.query.sid) || "");
     const rec = _voiceRelay.get(sid);
     if (!rec) return res.json({ success: true, ready: false, expired: true });
+    // 归属校验 (P0 修复 9/28: 旧码拿到 sid 即返音频 —— sid 虽随机, 但一旦被截获/分享,
+    //   任意登录账号可凭他人 sid 取走录音内容; create 时 owner 记的是 req.user.user_id (:1088),
+    //   这里对照当前令牌身份, 非归属者 403 拒绝)。
+    if (rec.owner !== req.user.user_id) {
+      console.warn(`[VOICE-RELAY] status not_owner sid=${sid.slice(0, 8)}.. requester=${req.user.user_id}`);
+      return res.status(403).json({ success: false, error: "session_not_owner", message: "无权读取该录制会话" });
+    }
     if (!rec.audio) return res.json({ success: true, ready: false, expired: false });
     const audio = rec.audio;
     _voiceRelay.delete(sid); // 取走即删 (一票一用)

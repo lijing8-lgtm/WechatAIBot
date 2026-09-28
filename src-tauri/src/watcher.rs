@@ -737,7 +737,7 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
     //    runtime.log 实测 peer_latest='①曰发送曰~φ' 完全乱码 (input box 内容渗入)
     //    v5.4.2 老板 8/27 22:33+ R9: 排除 nav bar 文字区 (cy < roi.top+NAV_BAR_TEXT_HEIGHT)
     //    三图实测 nav bar 文字延伸到 y=70, ROI.top=32 但 OCR 拿到 nav_blocks 里 '先生' y=41
-    //    extract_peer_latest_line 不再误把 nav bar '李先生' 当聊天消息
+    //    extract_peer_latest_line 不再误把 nav bar '张先生' 当聊天消息
     // v5.9.11 (老板 9/18 拍板 "连续多条逐条回复"): 过滤抽到 collect_peer_blocks —
     //   "最下面一条" 与 "屏上全部对方消息" 必须用同一套判据, 否则两边会各自漂移。
     let peer_sorted: Vec<usize> = collect_peer_blocks(blocks, bgr, w, h, roi_bottom)
@@ -779,7 +779,7 @@ pub fn extract_peer_latest_line(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, 
         }
     }
     let out = sb.trim().to_string();
-    // v5.6.1 (老板 9/6 晚 李女士会话实测): 未转写语音的气泡 OCR 只剩时长标记 (5" / 9" / 误读 "刃2\"")。
+    // v5.6.1 (老板 9/6 晚 张女士会话实测): 未转写语音的气泡 OCR 只剩时长标记 (5" / 9" / 误读 "刃2\"")。
     //   直接喂 LLM 会被硬解成 "价格5块"/"9号链接" — 表现就是"回复上一句而不是最新一句"。
     //   识别特征: ≤5 字符 + 结尾引号状字符 + 含数字 (客户真实消息几乎不可能长这样)。
     //   替换为语义占位, LLM 自然回应 "语音没听清, 您打字说一下" 而不是瞎猜。
@@ -963,11 +963,11 @@ pub const PEER_DRAIN_MAX: usize = 4;
 ///   每轮开头清零、回复记账处写入 —— 只有"确实回了一条且还有剩"才会被置 true。
 pub static PENDING_AFTER_REPLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-// ── v5.9.29 (李攀 9/24 事故): 输入通道活性降级状态机 ──
+// ── v5.9.29 (王某 9/24 事故): 输入通道活性降级状态机 ──
 // 根因: ctf_profile_registered (注册表) 只证明"曾经授权过", 不证明输入法此刻
 //   装载在微信进程里 — TIP 只在登录时装载, 且 Windows 首次装载提示可能被用户
 //   "不小心关闭"。这种状态下注册表在、管道死, 每条回复都撞 9/12 红线漏发,
-//   客户观感 = "软件不回消息" (李攀机实拍: 关掉弹窗后一句都发不出)。
+//   客户观感 = "软件不回消息" (王某机实拍: 关掉弹窗后一句都发不出)。
 // 策略 (老板 9/24 拍板"全部修复", 覆盖 9/12 老口径): 首轮仍守红线漏一条 (防瞬时
 //   误判), 连续 2 轮硬失败 → 降级粘贴保"100%必回", 后续轮直接旁路 (不再让
 //   客户白等 ~10s 死通道重试), 每 5 轮回探管道, 活了自动回 TSF 并清零计数。
@@ -1063,7 +1063,7 @@ fn is_voice_duration_marker(t: &str) -> bool {
 ///   `5"` → 5, `12"` → 12, OCR 误读壳 (`刃3"` / `”12"`) 也照抠数字 (角标里的引号可能是撇号/双引号)。
 ///   解析不到数字 → 0 (调用方只拿它做"帧间角标是否变长"的比较, 0 只会保守地不触发延长)。
 ///   9/21 事故补: 非 is_voice_duration_marker 的块一律 0 — 旧实现对着**任意文本**抽数字,
-///   李女士会话把聊天时间戳 "12:42" 抠成 1242 秒 → 转写等待预算被顶到 24s 上限,
+///   张女士会话把聊天时间戳 "12:42" 抠成 1242 秒 → 转写等待预算被顶到 24s 上限,
 ///   每条语音白等半分钟 (runtime.log 12:42:29/12:43:15 铁证 "角标=1242s")。
 fn parse_duration_secs(t: &str) -> u32 {
     if !is_voice_duration_marker(t) {
@@ -1089,7 +1089,7 @@ pub const VOICE_UNCONVERTED_PLACEHOLDER: &str = "[客户发了一条语音消息
 /// v5.7.9: 阈值 ≥6→≥4 (5 字转写 "看到了吗?" 曾被漏); 加 own 颜色过滤
 ///   (自己的绿色气泡块永不参与匹配 — 防记录污染后被自己气泡误命中)。
 /// 9/21: 窗口 56→110 (下方) — 56 漏掉渲染在 ~57-61px 的转写 → 防折叠闸失效 →
-///   再右键一次 = 菜单第一项已是"收起文字" → 折叠 (李女士 12:42 轮铁证);
+///   再右键一次 = 菜单第一项已是"收起文字" → 折叠 (张女士 12:42 轮铁证);
 ///   配套"盲取最下面一组"改"锚同段" — 窗口放宽后独立更晚消息不再被误当转写 (merges 测试锁)。
 fn find_expanded_transcription(
     blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, vy: i32, already_done: &[String],
@@ -1097,7 +1097,7 @@ fn find_expanded_transcription(
     let mut hits: Vec<(i32, String)> = Vec::new();
     for b in blocks {
         let bt = b.text.trim();
-        // 9/21 事故: 56px 下界太窄 — 李女士 12:42 轮转写渲染在图标下方 ~57-61px,
+        // 9/21 事故: 56px 下界太窄 — 张女士 12:42 轮转写渲染在图标下方 ~57-61px,
         //   防折叠闸漏判 → 主链再右键一次 = 菜单第一项已是"收起文字" → 折叠 (老板实拍)。
         //   下方窗口放宽到 110 (与 find_transcription_near_voice 同窗): 气泡高度本就 ~60-70px,
         //   老转写都在 vy 上方 (上界不动); 误命中风险由 own 颜色 + 文本内容匹配兜住。
@@ -1394,7 +1394,7 @@ fn transcribe_voice_at(
         "[watcher] 逐条回复: 定向转写第 y={} 条语音 (图标窗口 ({},{}) → 屏幕 ({},{}))",
         target_y, vx, vy, screen_x, screen_y
     ));
-    // 9/21 折叠事故第二道闸 (李女士 12:43 两轮铁证): peer_msg_identity 读不到转写时,
+    // 9/21 折叠事故第二道闸 (张女士 12:43 两轮铁证): peer_msg_identity 读不到转写时,
     //   在右键**之前**再查一次 voice_done 已记录转写 — 上轮刚转过/刚折叠的语音, 转写文本
     //   可能仍以 OCR 抖动形态挂在 vy±110 内 (identity 的窗口/颜色判据比这里严)。
     //   命中 → 直接采用, 绝不右键: 已转文字的气泡再右键, 菜单第一项是"收起文字" = 折叠。
@@ -2047,7 +2047,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //    整图 1006x845=850k 像素 → ROI (311..1004) x (30..702) = 693x672=465k 像素
     //    runtime.log 实测整图 OCR 2.4-2.9 秒/次, 老板反复点 run_now 时占微信 CPU → 卡死
     //    v5.4.4 (老板 8/29 11:44+ 拍板 D): OCR 裁图上移, y 从 CHAT_TITLE_Y_TOP=15 起
-    //    旧 roi.top=32 裁掉标题上半截 (标题 y∈[15,60]) → rec 只见半截字 → '李女士'→'李女十'
+    //    旧 roi.top=32 裁掉标题上半截 (标题 y∈[15,60]) → rec 只见半截字 → '张女士'→'李女十'
     //    ROI 面积 +3% (602→619 行), 推理时间几乎不变; 标题 det/rec 获得完整字形全上下文
     // P8 (老板 8/30 14:50 拍板): 只识别【标题带 + 聊天区下半部分】, 跳过中间历史消息段
     //
@@ -2154,8 +2154,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
 
     // 4.7) v5.4.4 (老板 8/29 11:44+ 拍板 D): 删子图二次 OCR, 直接从步骤4 blocks 区域过滤
     //   旧 v5.4.3: 裁标题子图 (x∈[w*0.30,w*0.70], y∈[15,60]) 再单独 OCR 一次
-    //     → det 在 382x45 小图上框选质量差 + rec 对 20px 小字 resize 模糊 → '李女士'→'李女十'
-    //     (8/29 11:27 实测: 同一帧整图 OCR '李女士' conf=1.00, 子图 OCR '李女十')
+    //     → det 在 382x45 小图上框选质量差 + rec 对 20px 小字 resize 模糊 → '张女士'→'李女十'
+    //     (8/29 11:27 实测: 同一帧整图 OCR '张女士' conf=1.00, 子图 OCR '李女十')
     //   新 v5.4.4: 步骤4 ROI 已上移含完整标题字形 (v5.4.4 D), det/rec 全上下文质量最高
     //     → 直接 filter y∈[15,60) && x∈[w*0.30,w*0.70), 零成本且用最高质量的识别结果
     //   X/Y 裁剪思想完全保留 (v3.1.4 老板拍板 B), 只是从"裁图再OCR"改为"OCR后按区域过滤"
@@ -2290,7 +2290,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 let already_done: Vec<String> = WATCHER.voice_done.lock().unwrap()
                     .get(&(hwnd.0 as i64)).cloned().unwrap_or_default();
                 // v5.6.1 (老板 9/6 晚反馈 "有语音没有转换文字"): 旧判定全屏任意块命中已转写文本就算"已展开" —
-                //   但老语音的转写一直挂在聊天记录里 (李女士会话 23:29-23:31 四轮全部误判跳过右键, runtime.log 铁证),
+                //   但老语音的转写一直挂在聊天记录里 (张女士会话 23:29-23:31 四轮全部误判跳过右键, runtime.log 铁证),
                 //   新语音永远没被转换 → OCR 只剩时长 "5\"" 喂 LLM → 硬解成 "价格5块"/"9号链接" 回复串台。
                 //   修: 只认声波图标**同一气泡**附近的块 — vy 是倒序扫描选出的最新语音图标 (pipeline.rs 从下到上命中即停),
                 //   图标下方 ~110px 内只可能是本气泡的转写文字; 老转写都在 vy 上方, 一刀切断误判。
@@ -3156,7 +3156,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     };
 
     // A12-2A(老板 9/2 18:13 拍板): OCR 标题杂质归一化 — 单点收口
-    //   runtime.log 17:01:10 实锤 '李女士目、'; contains 白名单侥幸过, 但 history/profile/
+    //   runtime.log 17:01:10 实锤 '张女士目、'; contains 白名单侥幸过, 但 history/profile/
     //   context/save_last_reply 5 个持久化 key 按原始标题分裂 (画像断层+死循环防线减弱)
     //   归一后再进 LAST_CHAT_TITLE 缓存 / 黑名单 / 群聊检测 / pipeline / 前端显示, 全链路统一
     let chat_title = crate::whitelist::canonical_chat_title(&chat_title);
@@ -3801,6 +3801,20 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   v5.6.1 P0-1: 文字气泡发完后会话仍可能被切走, 素材同样要过会话校验 (每个素材前查一次)
     for mref in &media_refs {
         let now_title = reidentify_chat_title_band(hwnd, roi.left, roi.right);
+        // 9/28 审计 P0-4: 素材=图片/文件, 发出去**不可撤回** → 标题识别失败 (=OCR/截图失败,
+        //   空串或占位符 "?") 不再按"没切走"放行, 改 fail-closed 中止 (宁可不发, 不给错人发
+        //   收不回的东西)。文字气泡在同样情形下维持放行 (9/20 老板拍板"别吞回复", 且发错可
+        //   人工补救) —— 两种口径的差别只在可撤回性, session_switched 的放行语义不动,
+        //   由 title_unreadable 单独钉判据 + 回归测试。
+        if title_unreadable(&now_title) {
+            crate::runtime_log::warn(&format!(
+                "[watcher] 步骤9.5 标题不可识别 (OCR/截图失败), 拦截素材 {} (不可撤回物宁可不发)",
+                mref
+            ));
+            crate::stats::record_session_guard();
+            STATUS.publish(BotStage::Skipped, chat_title.clone(), "当前会话识别失败, 已拦截素材发送 (防止发错人)".to_string());
+            return Err("当前会话识别失败, 已拦截素材发送".to_string());
+        }
         if session_switched(&chat_title, &now_title) {
             crate::runtime_log::warn(&format!(
                 "[watcher] 步骤9.5 P0-1 会话拦截: 锚 '{}' → 现 '{}', 拦截素材 {} (防串聊)",
@@ -3852,6 +3866,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         };
         match send_result {
             Ok(_) => {
+                // 9/28 审计: 素材发送成功 = CF_BITMAP/CF_HDROP 留在剪贴板, 清 (best-effort)
+                crate::input::clear_clipboard_quietly(hwnd);
                 // v5.38.4 (老板 9/9 拍板): WARN 级 + 去掉内部机制名 (release 版 info 是 no-op)
                 crate::runtime_log::warn(&format!(
                     "[watcher] 步骤9.5 OK: 已发送{} {}",
@@ -3959,7 +3975,7 @@ fn cap_to_jpeg_bytes(cap: &crate::capture::WindowCapture) -> Result<Vec<u8>, Str
 /// 微信 4.x 聊天对象名字显示在聊天区顶部 nav bar: y ∈ [roi.top, roi.top+45], x > CHAT_LIST_WIDTH
 /// (老板 8/21 15:10+ 实测 nav bar ROI = (282, 30) 279x40)
 /// v5.4.2 (老板 8/27 22:33+): 改用 nav bar 全宽 OCR (nav_blocks)
-///   旧实现依赖 ROI 内 blocks (ROI left=280 把 '李' 字裁掉), 现在 nav bar 单独整宽 OCR, '李先生' 完整
+///   旧实现依赖 ROI 内 blocks (ROI left=280 把 '李' 字裁掉), 现在 nav bar 单独整宽 OCR, '张先生' 完整
 /// v5.4.3 (老板 8/28 17:58+ 拍板 B): 子图 OCR 范围裁到标题区 (y∈[15,60], x∈[w*0.30, w*0.70])
 ///   跳过左侧搜索框 + 右侧按钮, filter 防御性兜底
 fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
@@ -3987,7 +4003,7 @@ fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
     // 合并 title 文字 (从左到右) — 只并入与前一标题块紧邻的块
     // 老板 9/9 拍板 (1): 右侧图标群 (免打扰铃铛 w-167 / 最小化 w-125 / 通话图标 w-137 / 箭头 w-115)
     //   离标题尾巴 ~450px, 间距阈值 60px 天然把它们挡在外面。旧实现无条件拼接所有通过
-    //   X 过滤的块, OCR 把图标读成「目」「、」拼在标题尾部 (runtime.log 实锤 '李女士目、…')。
+    //   X 过滤的块, OCR 把图标读成「目」「、」拼在标题尾部 (runtime.log 实锤 '张女士目、…')。
     //   阈值 60px 远小于图标间距, 又远大于标题内字间距, 对窗口缩放/DPI 变化都稳。
     const TITLE_BLOCK_MAX_GAP: i32 = 60;
     let mut sb = String::new();
@@ -4258,19 +4274,19 @@ fn rollback_unsent_reply(chat_title: &str, reply_text: &str, user_msg: &str) {
 ///   会话锁定铁律 ("绝不跨会话串消息") 延伸到发送瞬间。
 ///
 /// v5.9.33 (老板 9/26 实报"提示会话已切走, 没有切走啊"): 比较**身份**而非**字节**。
-///   真机事故: 同一会话被两次 OCR 读成 '李文宇' / '李文字' (宇/字 形近), 4/4 判切走,
+///   真机事故: 同一会话被两次 OCR 读成 '张文宇' / '张文字' (宇/字 形近), 4/4 判切走,
 ///   该联系人当天回复全被丢。旧判据是严格字符串相等 → 一个字的 OCR 抖动就吞掉整轮回复。
 ///   现在: 两侧先过 canonical_chat_title (与白名单/画像同一口径) 再比 ——
-///     · 名单能唯一定位到同一个名字 (含形近字, 如 '李文字'→'李文宇') → 判同一会话;
+///     · 名单能唯一定位到同一个名字 (含形近字, 如 '张文字'→'张文宇') → 判同一会话;
 ///     · 名单为空 / 两个不同客户 → 归一后仍不等 → 照常判切走 (防串聊核心场景不削弱);
-///     · '李女士' vs '王先生' 这类真切换 → 依旧拦。
+///     · '张女士' vs '王先生' 这类真切换 → 依旧拦。
 /// v5.9.33 (原会话判据, 比对逻辑**未改**): 为什么这里不自己做 OCR 抖动归一 ——
 ///   三个调用点的两侧取值**都已经过 canonical_chat_title**:
 ///     · 锚点: 步骤6 `let chat_title = canonical_chat_title(...)` (本函数上方);
 ///     · 现值: reidentify_chat_title_band 末尾 `canonical_chat_title(&extract_chat_title(...))`。
 ///   所以抖动归一的正确落点是 canonical_chat_title 本身 (v5.9.33 已在 whitelist.rs 加形近字规则),
-///   在这里再加一层会**引入新风险**: canonical 的"尾部杂质"规则会把 '李女士2' 归成 '李女士',
-///   于是"从李女士切到李女士2"这种真切换被判成同一会话 = 串聊 (watcher 里
+///   在这里再加一层会**引入新风险**: canonical 的"尾部杂质"规则会把 '张女士2' 归成 '张女士',
+///   于是"从张女士切到张女士2"这种真切换被判成同一会话 = 串聊 (watcher 里
 ///   test_session_switched_different_title 正是钉这条的, 第一版实现把它跑红了才拆出来)。
 ///   结论: 判据保持"两侧归一值严格相等", 容错全部下沉到 canonical 层 —— 那里有精确命中短路和
 ///   形近字表白名单双重护栏, 不会把两个真实客户并成一个。
@@ -4284,6 +4300,15 @@ fn session_switched(anchor: &str, current: &str) -> bool {
         return false;
     }
     a != c
+}
+
+/// 9/28 审计 P0-4: 「当前标题根本读不出来」判据 (截图/OCR 失败 → 空串; 占位符 "?")。
+///   与 session_switched 的区别 = 语义故意相反: session_switched 里"读不出"算没切走
+///   (文字放行, 9/20 老板拍板不吞回复); 素材/不可撤回物发送方必须把"读不出"当**中止信号**。
+///   单独成函数是为了钉死这条: 未来谁改 session_switched 的空串语义, 不会顺手把素材闸改松。
+fn title_unreadable(current: &str) -> bool {
+    let c = current.trim();
+    c.is_empty() || c == "?"
 }
 
 /// v5.6.1 P0-1: 发送前重识别当前会话标题 (轻量版 — 只 OCR 标题带 ~60 行, 不做整轮 OCR)
@@ -4313,7 +4338,7 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
         band.extend_from_slice(&cap.bgr[row_start..row_end]);
     }
     // v5.9.34 (老板 9/26 拍板 方案A): 标题墨芯只有 12px, 「宇/字」这类宝盖头形近字在
-    //   亚像素渲染相位差下会被 rec 崩向错字 (9/26 实测: 真机 李文字 4/4 全错, 合成矩阵
+    //   亚像素渲染相位差下会被 rec 崩向错字 (9/26 实测: 真机 张文字 4/4 全错, 合成矩阵
     //   原生档 7/9)。2× 放大后 rec 拿到更多边缘像素, 矩阵 9/9 全对, 耗时无差 (det 恒压
     //   max_side_len=540, 放大不加推理量)。失败 → 降级原生档, 绝不因提准步骤吞回复。
     let (band_ocr, ocr_w, ocr_h_up) = match crate::ocr::upscale_band_2x(
@@ -4573,9 +4598,14 @@ pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
         if attempt > 1 {
             std::thread::sleep(std::time::Duration::from_millis(900));
         }
-        // 1) 点顶部搜索框 (窗口相对 157,55 — 微信4.0 实测位; Ctrl+F 在焦点位于会话时
-        //    是"聊天记录搜索", 全局搜索必须点搜索框本体)
-        crate::input::click_at(rect.left + 157, rect.top + 55)?;
+        // 1) 点顶部搜索框 (157,55 = 100% DPI 实测位 → 按会话 DPI 缩放, 与标题带宽 5.8.9
+        //    同口径: roi_detector::scaled_cur 在全项目里就是"物理像素=基准值×缩放"的唯一来源。
+        //    9/28 审计修: 原裸 157/55 在高 DPI 客户机物理偏移不同 → 点空 → 整条切换失败。
+        //    Ctrl+F 在焦点位于会话时是"聊天记录搜索", 全局搜索必须点搜索框本体)
+        crate::input::click_at(
+            rect.left + crate::roi_detector::scaled_cur(157),
+            rect.top + crate::roi_detector::scaled_cur(55),
+        )?;
         std::thread::sleep(std::time::Duration::from_millis(700));
         if attempt > 1 {
             // 上次尝试可能在搜索框留了字: 全选删除再粘贴
@@ -4584,6 +4614,8 @@ pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
         }
         crate::input::set_clipboard_text(&query, hwnd)?;
         crate::input::send_paste().map_err(|e| format!("搜索词粘贴被拒: {}", e))?;
+        // 9/28 审计: 搜索词 (联系人姓名) 已进搜索框, 剪贴板即刻清空 (等下拉的 2500ms 里不留名)
+        crate::input::clear_clipboard_quietly(hwnd);
         // 2) 粘贴后下拉不即时渲染 (真机 1.1s 时还没有, Enter 会被吞) → 等 2500ms
         std::thread::sleep(std::time::Duration::from_millis(2500));
         // 3) 选择阶梯: 第1次 Enter (第一项自带预选) / 第2次 ↓+Enter / 第3次 ↓↓+Enter
@@ -4785,7 +4817,7 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         );
     }
 
-    // v5.9.29 (李攀 9/24 事故, 老板拍板): 通道已被判降级 (连续硬失败≥2) → 直接粘贴,
+    // v5.9.29 (王某 9/24 事故, 老板拍板): 通道已被判降级 (连续硬失败≥2) → 直接粘贴,
     //   不再让客户白等 ~10s 的死通道重试链 (解析 1.2s + 3×(200ms+3s 硬超时));
     //   每 5 轮回探管道, 活了自动回 TSF 并清零 (channel_bypass_paste 内部完成)。
     if !injected && channel_bypass_paste(wechat_pid) {
@@ -4908,7 +4940,7 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         if !injected {
             // v5.9.7: 走到这里说明引擎**已启用**但输入通道此刻真的不可用 (DLL 缺失/注册漂移/管道断)。
             // v5.9.8: Err 文案去掉内部话术 ("红线"等), 人话进事件流 (humanize 会认这个串)。
-            // v5.9.29 (李攀 9/24 事故, 老板拍板"全部修复" — 覆盖 9/12"宁可漏发也不降级"老口径):
+            // v5.9.29 (王某 9/24 事故, 老板拍板"全部修复" — 覆盖 9/12"宁可漏发也不降级"老口径):
             //   首轮仍守红线漏一条 (防瞬时误判); 连续 ≥2 轮 = 真坏了, 100%必回优先,
             //   本条降级粘贴发出, 后续轮由上方 channel_bypass_paste 直接旁路 (不再白等 ~10s),
             //   每 5 轮回探管道, 活了自动回 TSF (CHANNEL_HARD_FAILS 归零)。
@@ -5017,6 +5049,10 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         return Err("回车未送达, 已中止本次发送".to_string());
     }
     crate::runtime_log::info(&format!("[send] 步骤6: send_enter OK, sent={}", enter_count));
+    // 9/28 审计 (数据落盘面): 回复文本刚被 Ctrl+V 用过 = 整段客户对话内容留在系统剪贴板,
+    //   任意程序/剪贴板同步工具 (Win+V 历史/输入法云/远控) 可读走。发完即清, best-effort:
+    //   抢不到剪贴板不报错, 绝不因此拖发送链。
+    crate::input::clear_clipboard_quietly(hwnd);
     // 9/20 老板拍板(精简不必要等待): 此处原有 200ms 固定等待, 已删。
     //   回车已注入 = 客户已经收到, 这 200ms 只是拖住"本轮返回" → 拆两条气泡就白付 400ms,
     //   客户连发时还会顺延成下一条的等待。删它没有任何依赖: 后续记账/画面帧都用已有数据,
@@ -5114,14 +5150,14 @@ mod tests {
         assert_eq!(search_query_for("文件传输助手"), "文件传输");
         assert_eq!(search_query_for(" 文件传输助手 "), "文件传输");
         assert_eq!(search_query_for("文件 传输 助手"), "文件传输"); // 去空格后仍命中
-        assert_eq!(search_query_for("李文宇"), "李文宇");
+        assert_eq!(search_query_for("张文宇"), "张文宇");
         assert_eq!(search_query_for("小奥A007@奥乐齐"), "小奥A007@奥乐齐");
         // 只命中含完整「文件传输助手」子串的名字; 部分重合不误伤
         assert_eq!(search_query_for("文件传输"), "文件传输");
         assert_eq!(search_query_for("传输助手"), "传输助手");
     }
 
-    /// v5.9.29 (李攀 9/24 事故): 通道降级状态机边界 —
+    /// v5.9.29 (王某 9/24 事故): 通道降级状态机边界 —
     ///   0/1 轮硬失败仍守红线试 TSF; 第 2 轮起降级粘贴; 每 5 轮回探, 探活即恢复。
     #[test]
     fn channel_bypass_decision_matrix() {
@@ -5571,7 +5607,7 @@ mod tests {
     #[test]
     fn expanded_transcription_window_bounds() {
         // 窗口边界: vy-12 以上 / vy+110 以下的块不算 (老转写都在 vy 上方, 一刀切断)
-        //   9/21 放宽: 原 56 下界漏掉渲染在 ~57-61px 的转写 → 防折叠闸失效 (12:42 李女士轮铁证)
+        //   9/21 放宽: 原 56 下界漏掉渲染在 ~57-61px 的转写 → 防折叠闸失效 (12:42 张女士轮铁证)
         let blocks = vec![
             ocr_line("上一条语音的老转写文本", 470), // vy-30: 窗口上方 → 排除
             ocr_line("放在很下面的一条转写", 620),   // vy+120: 窗口下方 → 排除
@@ -6292,11 +6328,11 @@ mod tests {
         // 步骤 4.7 已经把 nav_blocks.y 偏移回窗口坐标 (加过 NAV_BAR_HEIGHT=32)
         // v5.4.3 (老板 8/28 17:58+ 拍板 B): 起点改成 15, X 范围裁到中间 1/3, 跳搜索框+按钮
         let nav_blocks = vec![
-            line("李", 290, 32, 12, 16),    // v5.6.4 X 过滤: ≥ X_LEFT=285 才保留
+            line("张", 290, 32, 12, 16),    // v5.6.4 X 过滤: ≥ X_LEFT=285 才保留
             line("先生", 305, 32, 30, 16),  // nav bar '先生'
         ];
         let title = extract_chat_title(&nav_blocks, 32, 1180); // roi.top=32 兼容旧调用, filter 用 CHAT_TITLE_Y_TOP=15
-        assert_eq!(title, "李先生");
+        assert_eq!(title, "张先生");
     }
 
     /// v5.4.3 测试: 子图 OCR 起点 y=15 时的标题提取 (老板画框实测范围)
@@ -6347,13 +6383,13 @@ mod tests {
     fn test_extract_chat_title_gap_drops_right_icons() {
         let w = 1200_i32;
         let nav_blocks = vec![
-            line("李女士", 300, 30, 60, 20),  // 标题, 右边缘 360
+            line("张女士", 300, 30, 60, 20),  // 标题, 右边缘 360
             line("目", 906, 30, 16, 20),      // 免打扰铃铛 OCR 误识别, 间距 546 > 60
             line("、", 936, 30, 16, 20),      // 通话气泡图标, 同样超距
             line("…", 958, 30, 16, 20),       // 下拉箭头
         ];
         let title = extract_chat_title(&nav_blocks, 15, w);
-        assert_eq!(title, "李女士", "右侧图标距标题 546px, 必须被间距规则丢弃");
+        assert_eq!(title, "张女士", "右侧图标距标题 546px, 必须被间距规则丢弃");
     }
 
     /// 标题被 OCR 拆成多块 (字间距小) → 仍要完整合并, 不能误截断
@@ -6462,44 +6498,44 @@ mod tests {
     // ===== v5.6.1 P0-1 (老板目标模式 9/7): 发送前会话校验 session_switched 单元测试 =====
     #[test]
     fn test_session_switched_same_title() {
-        assert!(!session_switched("李女士", "李女士"), "同会话不应判定切走");
+        assert!(!session_switched("张女士", "张女士"), "同会话不应判定切走");
         assert!(!session_switched("老乡群(12)", "老乡群(12)"), "群名带人数同会话不判切走");
         // trim 容错: OCR 常见首尾空白
-        assert!(!session_switched("李女士", " 李女士 "), "trim 后相同不判切走");
+        assert!(!session_switched("张女士", " 张女士 "), "trim 后相同不判切走");
     }
 
     #[test]
     fn test_session_switched_different_title() {
-        assert!(session_switched("李女士", "王先生"), "不同会话必须判切走 (防串聊核心场景)");
-        assert!(session_switched("李女士", "李女士2"), "不同名 (即使近似) 判切走");
-        assert!(session_switched("  李女士", "王先生  "), "trim 后仍不同判切走");
+        assert!(session_switched("张女士", "王先生"), "不同会话必须判切走 (防串聊核心场景)");
+        assert!(session_switched("张女士", "张女士2"), "不同名 (即使近似) 判切走");
+        assert!(session_switched("  张女士", "王先生  "), "trim 后仍不同判切走");
     }
 
     #[test]
     fn test_session_switched_unreadable_fails_open() {
         // 每条必回优先级高于防串聊: 任一侧不可识别 (''/ '?') 放行 (宁回错话题不吞回复)
-        assert!(!session_switched("李女士", ""), "当前标题空 (OCR 抖动) 放行");
-        assert!(!session_switched("李女士", "?"), "当前标题占位符放行");
+        assert!(!session_switched("张女士", ""), "当前标题空 (OCR 抖动) 放行");
+        assert!(!session_switched("张女士", "?"), "当前标题占位符放行");
         assert!(!session_switched("", "王先生"), "锚点空 (vision 路径没拿到) 放行");
         assert!(!session_switched("?", "王先生"), "锚点占位符放行");
         assert!(!session_switched("", ""), "双侧空放行");
         // 带空白字符的 '?' 也要识别为占位符
-        assert!(!session_switched("李女士", " ? "), "空白包裹的占位符放行");
+        assert!(!session_switched("张女士", " ? "), "空白包裹的占位符放行");
     }
 
     /// v5.9.33 (老板 9/26 实报"提示会话已切走, 没有切走啊"): 真机那对文本原样钉住。
-    ///   事实 (2026-09-26 09:17 日志 4/4): 锚 = 开轮整图 OCR '李文宇', 现值 = 发送前窄带 OCR
-    ///   '李文字' —— 同一会话被读成两种形近写法, 旧版判 4/4 "切走" 拦下, 该联系人回复全丢。
+    ///   事实 (2026-09-26 09:17 日志 4/4): 锚 = 开轮整图 OCR '张文宇', 现值 = 发送前窄带 OCR
+    ///   '张文字' —— 同一会话被读成两种形近写法, 旧版判 4/4 "切走" 拦下, 该联系人回复全丢。
     ///
     ///   ⚠ 修在 canonical 层 (两侧取值上游都已归一, 见 session_switched 头注释):
     ///   这里直接验证"归一后相等", 即会话判据实际看到的输入已经一致。
     #[test]
     fn test_session_flow_confusable_jitter_normalized_before_guard() {
-        let names = ["李女士", "李文宇", "李攀"];
-        let anchor = crate::whitelist::canonical_chat_title_with("李文宇", &names);
-        let current = crate::whitelist::canonical_chat_title_with("李文字", &names);
-        assert_eq!(anchor, "李文宇");
-        assert_eq!(current, "李文宇", "窄带 OCR 误读必须归一到真名 (否则每轮都判切走)");
+        let names = ["张女士", "张文宇", "王某"];
+        let anchor = crate::whitelist::canonical_chat_title_with("张文宇", &names);
+        let current = crate::whitelist::canonical_chat_title_with("张文字", &names);
+        assert_eq!(anchor, "张文宇");
+        assert_eq!(current, "张文宇", "窄带 OCR 误读必须归一到真名 (否则每轮都判切走)");
         assert!(
             !session_switched(&anchor, &current),
             "归一后两侧相等 → 同一会话, 不得判切走"
@@ -6507,18 +6543,18 @@ mod tests {
     }
 
     /// 防串聊核心场景**不得**被抖动容忍削弱: 真正切走的会话必须照旧拦下。
-    ///   老板真机名单里同时有 李女士/李先生 (只差 1 个汉字) —— 绝不能当同一会话。
+    ///   老板真机名单里同时有 张女士/张先生 (只差 1 个汉字) —— 绝不能当同一会话。
     #[test]
     fn test_session_switched_still_blocks_real_switches() {
-        let names = ["李女士", "李先生", "李文宇"];
+        let names = ["张女士", "张先生", "张文宇"];
         // 归一不得把两个真实客户并成一个
-        assert_eq!(crate::whitelist::canonical_chat_title_with("李女士", &names), "李女士");
-        assert_eq!(crate::whitelist::canonical_chat_title_with("李先生", &names), "李先生");
+        assert_eq!(crate::whitelist::canonical_chat_title_with("张女士", &names), "张女士");
+        assert_eq!(crate::whitelist::canonical_chat_title_with("张先生", &names), "张先生");
         // 会话判据对真切换仍要拦 (上游已归一, 这里给归一后的值)
-        assert!(session_switched("李女士", "王先生"), "换成别人必须拦 (防串聊)");
-        assert!(session_switched("李文宇", "李女士"), "换成名单里另一个人也要拦");
+        assert!(session_switched("张女士", "王先生"), "换成别人必须拦 (防串聊)");
+        assert!(session_switched("张文宇", "张女士"), "换成名单里另一个人也要拦");
         assert!(
-            session_switched("李女士", "李先生"),
+            session_switched("张女士", "张先生"),
             "士/生 是两个真人, 必须判切走 (误判同一人 = 串聊灾难)"
         );
     }
@@ -6528,12 +6564,12 @@ mod tests {
     fn test_session_switched_empty_roster_is_strict() {
         let empty: [&str; 0] = [];
         assert_eq!(
-            crate::whitelist::canonical_chat_title_with("李文字", &empty),
-            "李文字",
+            crate::whitelist::canonical_chat_title_with("张文字", &empty),
+            "张文字",
             "名单空 → 无从判断误读, 原样返回"
         );
-        assert!(session_switched("李文宇", "李文字"), "没有名单佐证时不能猜, 照旧判切走");
-        assert!(!session_switched("李女士", "李女士"));
+        assert!(session_switched("张文宇", "张文字"), "没有名单佐证时不能猜, 照旧判切走");
+        assert!(!session_switched("张女士", "张女士"));
     }
 }
 
@@ -6727,6 +6763,7 @@ mod live_send_image_tests {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let img = r"C:\Users\Administrator\AppData\Local\WechatAIBot-Rust\data\media_send\images\测试图片.png";
         crate::input::send_image(img, hwnd).expect("send_image 全链失败");
+        crate::input::clear_clipboard_quietly(hwnd);
         std::thread::sleep(std::time::Duration::from_millis(1500));
 
         // 4) 落图证据: 整窗截图存证 (人眼复核图是否真出现在会话里)

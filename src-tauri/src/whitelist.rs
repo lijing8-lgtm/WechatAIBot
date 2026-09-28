@@ -72,7 +72,7 @@ pub fn wl_load(path: &str) -> Result<(), String> {
             }
         }
     };
-    // v5.9.33 自愈: 存量名单里的 OCR 形近字重复项 (真机: 李文宇 + 李文字, 后者是误读)
+    // v5.9.33 自愈: 存量名单里的 OCR 形近字重复项 (真机: 张文宇 + 张文字, 后者是误读)
     //   一次误读经「让它自动回」落盘后, 会**永久**让会话判据每轮判"切走"并吞掉该人所有回复 ——
     //   光靠"写入闸"只能防新增, 已污染的机器必须能自己恢复。这里在装载口按同一规则去重。
     //   保留先出现的那个 (真实联系人通常是先加的老条目, 误读是后加的) —— 顺序来自落盘文件, 确定性可复算。
@@ -149,7 +149,7 @@ pub fn get_auto_reply_list() -> Vec<AutoReplyEntry> {
 }
 
 /// A12-2A(老板 9/2 18:13 拍板): OCR 标题杂质归一化
-/// runtime.log 17:01:10 实锤: OCR 标题 '李女士目、' (比真名多 2 个杂质字符)。
+/// runtime.log 17:01:10 实锤: OCR 标题 '张女士目、' (比真名多 2 个杂质字符)。
 /// contains 匹配让白名单/KB 侥幸通过, 但 history(profile/last_ocr/last_reply)/context
 /// 5 个持久化 key 全用原始标题 → 画像断层 + TextDiffer 失效 + v5.17 死循环防线减弱。
 /// 规则: 标题 contains 某白名单名 (取最长匹配) 且杂质 (多出字符数) <= 2 → 归一为名单名。
@@ -157,8 +157,8 @@ pub fn get_auto_reply_list() -> Vec<AutoReplyEntry> {
 ///
 /// v5.9.33 (老板 9/26 实报"提示会话已切走, 没有切走啊"): 补第二类 OCR 误差 —— **形近字替换**。
 ///   真机铁证 2026-09-26 09:17:08/09:17:19/09:17:44/09:18:10: 同一会话标题被两次独立 OCR
-///   读成 '李文宇' (开轮整图) 和 '李文字' (发送前窄带) —— 宇/字 只差一笔, 4/4 全判"会话已切走"
-///   拦截发送 → 该联系人当天 4 条回复全被丢; 且误读名 '李文字' 经「让它自动回」落进白名单
+///   读成 '张文宇' (开轮整图) 和 '张文字' (发送前窄带) —— 宇/字 只差一笔, 4/4 全判"会话已切走"
+///   拦截发送 → 该联系人当天 4 条回复全被丢; 且误读名 '张文字' 经「让它自动回」落进白名单
 ///   → 同一个人裂成两个身份 (白名单/profile/history/last_reply 全分裂)。
 ///   旧的"多出字符"规则挡不住这种**等长替换**, 所以要在这里(身份归一单点收口)一并归掉。
 pub fn canonical_chat_title(chat_title: &str) -> String {
@@ -179,7 +179,7 @@ pub fn canonical_chat_title_with(chat_title: &str, names: &[&str]) -> String {
     let ct = trimmed.to_lowercase();
     // ① 精确命中名单 = 最强的身份证据, 原样返回, **绝不再做任何近似归一**。
     //    ⚠ 这一条是形近字归一的护栏: 抖动是**对称**的 (宇↔字 无从分辨哪个是原字),
-    //    若名单里同时存在 '李文宇' 与污染名 '李文字', 少了这道短路就会把**真名**归到污染名上。
+    //    若名单里同时存在 '张文宇' 与污染名 '张文字', 少了这道短路就会把**真名**归到污染名上。
     //    宁可不归一 (交给会话判据去拦), 也不把回复挂到错误身份下。
     for entry in names {
         let name = entry.trim();
@@ -202,7 +202,7 @@ pub fn canonical_chat_title_with(chat_title: &str, names: &[&str]) -> String {
             }
         }
     }
-    // ② 名单名 + 2 个以内杂质 (OCR 尾部图标污染 '李女士目、' → '李女士') → 归一
+    // ② 名单名 + 2 个以内杂质 (OCR 尾部图标污染 '张女士目、' → '张女士') → 归一
     if let Some((name_len, name)) = best {
         let title_len = trimmed.chars().count();
         let extra = title_len.saturating_sub(name_len);
@@ -220,8 +220,8 @@ pub fn canonical_chat_title_with(chat_title: &str, names: &[&str]) -> String {
 /// v5.9.33 纯函数: 两个标题是否"等长、且只在**形近字**上差 1 个字" (OCR 抖动的形状)。
 ///
 ///   ⚠ 为什么不能简单用"差 1 个汉字" —— 这是本函数最容易写错、后果最重的地方:
-///   老板真机白名单里同时有 **李女士** 和 **李先生** (只差 1 个汉字)。若判据是"差一字即同一人",
-///   两者会被归一 → 给李女士的回复可能进李先生的会话 = **串聊**, 正是 P0-1 会话闸存在的理由。
+///   老板真机白名单里同时有 **张女士** 和 **张先生** (只差 1 个汉字)。若判据是"差一字即同一人",
+///   两者会被归一 → 给张女士的回复可能进张先生的会话 = **串聊**, 正是 P0-1 会话闸存在的理由。
 ///   所以判据收紧到"差异的那对字必须落在已知**形近**字表里"; 士/生 不形近 → 永不归一。
 ///
 ///   字表只收真正长得像、OCR 常互换的字对 (宁缺毋滥; 存疑不加 —— 漏归一只是少修一例,
@@ -279,7 +279,7 @@ pub fn is_confusable_diff(a: &str, b: &str) -> bool {
     let Some(pos) = diff_pos else { return false };
     // v5.9.33 二道护栏: **姓**那一格不同 → 不归一。
     //   中文名第一字是姓, 姓氏撞形近的概率远高于名字 (王/玉、师/帅 都是真实存在的姓),
-    //   而真机那例 '李文宇'/'李文字' 差在**名** (第 3 字), 不受影响。
+    //   而真机那例 '张文宇'/'张文字' 差在**名** (第 3 字), 不受影响。
     //   宁可漏修 (少归一例), 不可错并 (串聊)。
     if pos == 0 {
         return false;
@@ -288,7 +288,7 @@ pub fn is_confusable_diff(a: &str, b: &str) -> bool {
 }
 
 /// v5.9.33 纯函数: 形近字抖动的**唯一**归一候选 (歧义不归)。
-///   例 (真机): '李文字' 对名单 ['李文宇', ...] → 唯一候选 '李文宇' → 归一;
+///   例 (真机): '张文字' 对名单 ['张文宇', ...] → 唯一候选 '张文宇' → 归一;
 ///   若同时像两个名字 → None —— 交给上层会话判据去拦 (宁可拦, 不可错归到别人名下)。
 pub fn jitter_unique_candidate(title: &str, names: &[&str]) -> Option<String> {
     let mut found: Option<String> = None;
@@ -309,9 +309,9 @@ pub fn jitter_unique_candidate(title: &str, names: &[&str]) -> Option<String> {
 }
 
 /// v5.9.33 (老板 9/26 实报, 污染根治): 入参名是否只是 **existing 名单里已有条目** 的 OCR 形近抖动。
-///   事故链 (真机 09:16): 开轮 OCR 把会话读成 '李文字' → 判新面孔 → 老板点「让它自动回」
+///   事故链 (真机 09:16): 开轮 OCR 把会话读成 '张文字' → 判新面孔 → 老板点「让它自动回」
 ///   → 前端把事件流里的**原始 OCR 名**原样写进白名单 → 同一个人从此两个身份:
-///     白名单分裂 (李文宇 + 李文字) / profile 分裂 / history last_reply 分裂 /
+///     白名单分裂 (张文宇 + 张文字) / profile 分裂 / history last_reply 分裂 /
 ///     会话判据此后每轮判"切走" (4/4 拦截, 该联系人回复全丢)。
 ///   这里在**写入闸**拦下: 新条目与已有条目等长且只差 1 个汉字 → 同一个人的误读 → 丢弃新条目。
 ///
@@ -489,38 +489,38 @@ mod tests {
     use super::*;
 
     /// v5.9.33 (老板 9/26 实报): 形近字抖动归一 —— 真机那对文本原样钉住, 防回归。
-    ///   真机铁证 2026-09-26 09:17: 同一会话被两次 OCR 读成 '李文宇'(锚) / '李文字'(现值)。
+    ///   真机铁证 2026-09-26 09:17: 同一会话被两次 OCR 读成 '张文宇'(锚) / '张文字'(现值)。
     #[test]
     fn jitter_canonicalizes_real_machine_pair() {
-        let names = ["李女士", "李先生", "秦凯", "文件传输助手", "老婆", "李文宇", "李攀"];
+        let names = ["张女士", "张先生", "秦凯", "文件传输助手", "老婆", "张文宇", "王某"];
         // 误读形 (窄带 OCR) → 归一到真名
-        assert_eq!(canonical_chat_title_with("李文字", &names), "李文宇");
+        assert_eq!(canonical_chat_title_with("张文字", &names), "张文宇");
         // 真名原样
-        assert_eq!(canonical_chat_title_with("李文宇", &names), "李文宇");
+        assert_eq!(canonical_chat_title_with("张文宇", &names), "张文宇");
     }
 
-    /// ⚠ 最重要的一条: 老板真机白名单里同时有 李女士 和 李先生 (只差 1 个汉字)。
-    ///   若判据是"差一字即同一人", 两者会被归一 → 给李女士的回复可能进李先生的会话 = 串聊。
+    /// ⚠ 最重要的一条: 老板真机白名单里同时有 张女士 和 张先生 (只差 1 个汉字)。
+    ///   若判据是"差一字即同一人", 两者会被归一 → 给张女士的回复可能进张先生的会话 = 串聊。
     ///   士/生 不形近 → 必须永不归一。
     #[test]
     fn confusable_rule_never_merges_real_distinct_contacts() {
-        let names = ["李女士", "李先生"];
-        assert_eq!(canonical_chat_title_with("李女士", &names), "李女士");
-        assert_eq!(canonical_chat_title_with("李先生", &names), "李先生");
-        assert!(!is_confusable_diff("李女士", "李先生"), "士/生 不形近, 绝不能当同一人");
-        assert!(jitter_unique_candidate("李女士", &names).is_none(), "两个真实客户不得互相归一");
+        let names = ["张女士", "张先生"];
+        assert_eq!(canonical_chat_title_with("张女士", &names), "张女士");
+        assert_eq!(canonical_chat_title_with("张先生", &names), "张先生");
+        assert!(!is_confusable_diff("张女士", "张先生"), "士/生 不形近, 绝不能当同一人");
+        assert!(jitter_unique_candidate("张女士", &names).is_none(), "两个真实客户不得互相归一");
     }
 
     #[test]
     fn confusable_rule_only_accepts_known_pairs() {
         // 形近字表内 + 差在**名** → 认
-        assert!(is_confusable_diff("李文宇", "李文字")); // 宇/字 (真机)
+        assert!(is_confusable_diff("张文宇", "张文字")); // 宇/字 (真机)
         assert!(is_confusable_diff("陈未央", "陈末央")); // 未/末 (差在第 2 字)
         assert!(is_confusable_diff("赵己明", "赵已明")); // 己/已
         // 表外 / 不同长度 / 多处不同 → 一律不认 (宁可漏修, 不可串聊)
         assert!(!is_confusable_diff("张三", "张四"));
-        assert!(!is_confusable_diff("李文宇", "李文宇宇"), "长度不同不算抖动");
-        assert!(!is_confusable_diff("李文宇", "赵文字"), "两处不同不算抖动");
+        assert!(!is_confusable_diff("张文宇", "张文宇宇"), "长度不同不算抖动");
+        assert!(!is_confusable_diff("张文宇", "赵文字"), "两处不同不算抖动");
         assert!(!is_confusable_diff("Tom", "Tim"), "字母差 1 个 = 两个人");
         assert!(!is_confusable_diff("", ""));
         // v5.9.33 姓那一格不同 → 不归一 (王/玉 都是真姓, 撞姓的概率远高于撞名)
@@ -546,11 +546,11 @@ mod tests {
     /// 回归: 旧的"尾部杂质"规则 (A12-2A) 不能被新代码破坏
     #[test]
     fn legacy_trailing_junk_still_canonicalizes() {
-        let names = ["李女士", "李文宇"];
-        assert_eq!(canonical_chat_title_with("李女士目、", &names), "李女士");
-        assert_eq!(canonical_chat_title_with("李文宇xx", &names), "李文宇");
+        let names = ["张女士", "张文宇"];
+        assert_eq!(canonical_chat_title_with("张女士目、", &names), "张女士");
+        assert_eq!(canonical_chat_title_with("张文宇xx", &names), "张文宇");
         // 杂质 > 2 字 → 不归一 (保持现状)
-        assert_eq!(canonical_chat_title_with("李女士目、大", &names), "李女士目、大");
+        assert_eq!(canonical_chat_title_with("张女士目、大", &names), "张女士目、大");
     }
 
     /// 精确命中名单 = 最强证据, 原样返回 (绝不因形近被改到别的名字上)
@@ -558,33 +558,33 @@ mod tests {
     fn exact_entry_match_wins_over_jitter() {
         // 名单里被污染成两个名字时 (真机 09:16 后的实际落盘状态):
         // 两侧都必须原样返回 —— 否则真名会被归到污染名上
-        let polluted = ["李文宇", "李文字"];
-        assert_eq!(canonical_chat_title_with("李文宇", &polluted), "李文宇");
-        assert_eq!(canonical_chat_title_with("李文字", &polluted), "李文字");
+        let polluted = ["张文宇", "张文字"];
+        assert_eq!(canonical_chat_title_with("张文宇", &polluted), "张文宇");
+        assert_eq!(canonical_chat_title_with("张文字", &polluted), "张文字");
     }
 
     /// 写入闸: 抖动名不得新增进名单 (真机污染链: 「让它自动回」把 OCR 误读名原样落盘)
     #[test]
     fn write_gate_rejects_jitter_of_existing_entry() {
-        let existing = vec!["李女士".to_string(), "李文宇".to_string()];
+        let existing = vec!["张女士".to_string(), "张文宇".to_string()];
         assert_eq!(
-            near_duplicate_entry("李文字", &existing),
-            Some("李文宇".to_string()),
+            near_duplicate_entry("张文字", &existing),
+            Some("张文宇".to_string()),
             "误读名应判为已有条目的抖动"
         );
         // 真名/全新联系人照常放行
-        assert_eq!(near_duplicate_entry("李文宇", &existing), None, "精确同名 = 幂等, 不算抖动");
+        assert_eq!(near_duplicate_entry("张文宇", &existing), None, "精确同名 = 幂等, 不算抖动");
         assert_eq!(near_duplicate_entry("王先生", &existing), None, "全新联系人必须能加进来");
-        // 李女士/李先生 这类真实近名不得互相拦
-        let two = vec!["李女士".to_string()];
-        assert_eq!(near_duplicate_entry("李先生", &two), None, "士/生 是两个真人, 不得拦");
+        // 张女士/张先生 这类真实近名不得互相拦
+        let two = vec!["张女士".to_string()];
+        assert_eq!(near_duplicate_entry("张先生", &two), None, "士/生 是两个真人, 不得拦");
     }
 
     /// 全新客户 (名单为空) 行为与旧版完全一致 —— 新规则零副作用
     #[test]
     fn empty_roster_never_blocks_anyone() {
         let empty: Vec<String> = Vec::new();
-        assert_eq!(near_duplicate_entry("李文宇", &empty), None);
+        assert_eq!(near_duplicate_entry("张文宇", &empty), None);
         assert_eq!(near_duplicate_entry("随便谁来着", &empty), None);
         assert_eq!(canonical_chat_title_with("随便谁来着", &[]), "随便谁来着");
     }

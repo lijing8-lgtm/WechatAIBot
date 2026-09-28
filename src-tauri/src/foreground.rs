@@ -33,7 +33,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// 老板 8/25 17:04+ 拍板: 不走任务栏 click (match_template 慢)
 ///   用 SwitchToThisWindow + BringWindowToTop + Alt trick 组合, 更聪明
 /// 返回: true = 已在前台 (或已成功激活), false = 失败 (模板/窗口死了/微信被强占)
-#[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
 pub fn ensure_in_foreground(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {
         crate::runtime_log::warn("[fg] ensure_in_foreground: hwnd null, return false");

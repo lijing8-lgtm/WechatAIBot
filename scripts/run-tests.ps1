@@ -16,10 +16,35 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $log = Join-Path $outDir "cargo-test-$stamp.log"
 
 # MSVC 原生链 (本机 rustup 默认 GNU, ort-sys 必须 MSVC; 见 build-msvc.ps1 同款环境)
+# 9/28 审计 P1-7: 原实现写死 C:\msvc\VC\Tools\MSVC\14.44.35207 + 10.0.22621.0 绝对路径,
+#   换机/升小版本/上 CI 直接跑不了。改**自动发现优先**: vswhere 找 VS → VC\Tools\MSVC
+#   最高版; Windows Kits → 最高 SDK。发现失败回退本机历史路径, 本机构建链零行为变化。
 $msvcVer = "14.44.35207"
 $msvcRoot = "C:\msvc\VC\Tools\MSVC\$msvcVer"
 $sdk = "C:\kits"
 $sdkVer = "10.0.22621.0"
+try {
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+  if (Test-Path $vswhere) {
+    $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+    if ($vsPath -and (Test-Path (Join-Path $vsPath "VC\Tools\MSVC"))) {
+      $found = (Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC") -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+      if ($found) { $msvcRoot = $found }
+    }
+  }
+  foreach ($cand in @((Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10"), "C:\kits")) {
+    if (Test-Path (Join-Path $cand "Lib")) {
+      $sdk = $cand
+      $v = (Get-ChildItem (Join-Path $cand "Lib") -Directory | Where-Object { $_.Name -match "^\d+\." } | Sort-Object Name -Descending | Select-Object -First 1).Name
+      if ($v) { $sdkVer = $v }
+      break
+    }
+  }
+  if (-not (Test-Path (Join-Path $msvcRoot "bin\Hostx64\x64"))) { throw "发现结果无效" }
+  Write-Host ("[env] MSVC=" + $msvcRoot + "  SDK=" + $sdk + " " + $sdkVer)
+} catch {
+  Write-Host ("[env] 自动发现失败, 回退历史路径: " + $msvcRoot + " / " + $sdk + " " + $sdkVer)
+}
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-msvc"
 $env:PATH = "$msvcRoot\bin\Hostx64\x64;$sdk\bin\$sdkVer\x64;$env:PATH"
 $env:INCLUDE = "$msvcRoot\include;$sdk\Include\$sdkVer\ucrt;$sdk\Include\$sdkVer\um;$sdk\Include\$sdkVer\shared;$sdk\Include\$sdkVer\winrt;$sdk\Include\$sdkVer\cppwinrt"

@@ -355,7 +355,7 @@ mod tests {
         //   ② 比例有界: 开放比例应落在 ~30% 附近, 不能全开也不能全关。
         let wl = vec!["微笑".to_string(), "咖啡".to_string()];
         // 确定性
-        for c in ["李攀", "李女士", "张三", "客户A"] {
+        for c in ["王某", "张女士", "张三", "客户A"] {
             let a = emoji_allowed_for_chat(c);
             for _ in 0..5 {
                 assert_eq!(a, emoji_allowed_for_chat(c), "同一 chat 判定必须稳定: {}", c);
@@ -391,6 +391,6 @@ mod tests {
     #[test]
     fn chat_gate_whitelist_empty_still_off() {
         // 白名单为空 = 功能整体关闭, 与概率闸无关 (仍不得注入)
-        assert_eq!(emoji_prompt_block_for_chat_with(&[], "李攀"), "");
+        assert_eq!(emoji_prompt_block_for_chat_with(&[], "王某"), "");
     }
 }
