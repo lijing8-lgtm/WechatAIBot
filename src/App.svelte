@@ -3280,12 +3280,23 @@
   let schedTestBusyId = $state("");   // 正在试发的任务 id (试发异步且可能十几秒, 防连点)
   let schedRuns = $state([]);         // 运行记录 (sched_runs)
   let schedRunsLoading = $state(false);
+  let schedNow = $state(Date.now() / 1000); // 倒计时基准 (与自动刷新同拍走)
+  let schedRunFilter = $state("");    // 运行记录按目标过滤 ("" = 全部)
   const SCHED_WD = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"]; // 1..7, 1=周一
 
+  // 第一性原理: 这页只回答三个问题 — 什么时候发? 发没发? 发成没?
+  // 所以页面开着就自己刷 (30s = 后端调度扫描同拍), 不逼人手点「刷新」。
   $effect(() => {
     if (page !== "schedule") return;
     loadSchedule();
     loadSchedRuns();
+    schedNow = Date.now() / 1000;
+    const tm = setInterval(() => {
+      schedNow = Date.now() / 1000;
+      loadSchedule();
+      loadSchedRuns();
+    }, 30000);
+    return () => clearInterval(tm);
   });
 
   async function loadSchedule() {
@@ -3341,10 +3352,59 @@
     return "—";
   }
 
+  // 倒计时: 用户心智是「还要等多久发」, 绝对时间要心算 → 主位给倒计时, 绝对时间垫后。
+  //   依赖 schedNow (30s 一跳), 停用/已完成不显示倒计时。
+  function fmtSchedCountdown(t) {
+    if (!t.enabled) return t.kind === "once" && !t.missed ? "已完成·不再发" : "已停用";
+    if (!t.next_fire_at) return "未排程";
+    const diff = t.next_fire_at - schedNow;
+    if (diff <= 0) return "即将发送…";
+    const m = Math.floor(diff / 60);
+    if (m < 1) return "不到 1 分钟后";
+    if (m < 60) return `${m} 分钟后`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h} 小时 ${m % 60} 分后`;
+    return `${Math.floor(h / 24)} 天后`;
+  }
+  // 轮换确定性: 下次要发的是第几条 (后端 rotation_text = texts[fire_count % len])
+  function schedNextTextIdx(t) {
+    const n = (t.texts || []).length;
+    if (n <= 1) return -1;
+    return ((t.fire_count || 0) % n + n) % n;
+  }
+  // 单次任务快捷时间 (自测场景: 1 分钟后看一眼真机链路与否)
+  function schedQuickAt(mins) {
+    const f = schedForm;
+    if (!f) return;
+    const d = new Date(Date.now() + mins * 60000);
+    const p = (n) => String(n).padStart(2, "0");
+    f.atLocal = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  // 空状态一键自测: 预填「1 分钟后单次发文件传输助手」— 30 秒内完成第一次成功发送,
+  //   比读说明书更能建立信心 (文件传输助手不在白名单/画像候选里, 所以直接预填不进名单校验的坑:
+  //   保存流程会把它自动加进定时发送名单)。
+  function openSchedSelfTest() {
+    openSchedNew();
+    const f = schedForm;
+    f.name = "自测：发文件传输助手";
+    f.targets = ["文件传输助手"];
+    f.kind = "once";
+    schedQuickAt(1);
+    f.textsArr = ["定时发送自测：收到这条说明链路正常。"];
+  }
+  // 运行记录过滤: 任务失败时按目标名对账, 不用在 50 行里肉眼扫
+  const schedRunsFiltered = $derived(
+    !schedRunFilter ? schedRuns : schedRuns.filter((r) => (r.chat_title || "") === schedRunFilter)
+  );
+  const schedRunTargets = $derived([
+    ...new Set(schedTasks.flatMap((t) => t.targets || []).concat(schedRuns.map((r) => r.chat_title).filter(Boolean))),
+  ]);
+
   function openSchedNew() {
+    // 默认「每天 09:00」: 定时发送最高频场景是每日问候/催办, 单次反而要额外选日期
     schedForm = {
       id: "", name: "", targets: [], targetInput: "",
-      textsArr: [""], kind: "once", atLocal: "", hhmm: "09:00", weekdays: [],
+      textsArr: [""], kind: "daily", atLocal: "", hhmm: "09:00", weekdays: [],
       enabled: true,
     };
     schedFormErr = "";
@@ -3359,6 +3419,7 @@
       hhmm: t.kind !== "once" ? (t.hhmm || "09:00") : "",
       weekdays: t.kind === "weekly" ? [...(t.weekdays || [])] : [],
       enabled: !!t.enabled,
+      fire_count: t.fire_count || 0, // 编辑弹窗给「下次要发的那条」打标记
     };
     schedFormErr = "";
     schedEditorOpen = true;
@@ -5253,7 +5314,7 @@
   <!-- 定时发送: 任务列表 + 新建/编辑 + 定时发送名单 + 运行记录 (后端 sched_* 命令) -->
     <section>
       <div class="section-title">定时发送</div>
-      <p class="hint">到点自动把固定文案发给指定联系人：可选<b>单次 / 每天 / 每周</b>重复；内容填多条时按顺序<b>轮换发送</b>。发送前建议先点「试发」验证一遍（试发会发到「文件传输助手」，不打扰客户）。</p>
+      <p class="hint">到点自动把固定文案发给指定联系人（<b>单次 / 每天 / 每周</b>；多条内容按顺序<b>轮换</b>）。列表每 30 秒自动刷新；第一次用建议先「试发」或建自测任务发到「文件传输助手」，不打扰客户。</p>
       {#if schedNote}<div class="note">{schedNote}</div>{/if}
       <div class="row">
         <button class="btn btn-primary" onclick={openSchedNew}>新建定时任务</button>
@@ -5262,7 +5323,14 @@
 
       <!-- 1. 任务列表 -->
       {#if schedTasks.length === 0}
-        <div class="empty">{schedLoading ? "定时任务加载中…" : "还没有定时任务，点上方「新建定时任务」创建一个"}</div>
+        <div class="empty">
+          {schedLoading ? "定时任务加载中…" : "还没有定时任务"}
+          {#if !schedLoading}
+            <div style="margin-top:10px;">
+              <button class="btn btn-secondary btn-sm" onclick={openSchedSelfTest}>先建一个自测任务（1 分钟后发文件传输助手）</button>
+            </div>
+          {/if}
+        </div>
       {:else}
         <div class="sched-task-list">
           {#each schedTasks as t (t.id)}
@@ -5275,11 +5343,21 @@
               <div class="sched-task-grid">
                 <span class="sched-k">目标</span><span class="sched-v">{t.targets.join("、") || "—"}</span>
                 <span class="sched-k">内容</span>
-                <span class="sched-v">共{t.texts.length}条：{(t.texts[0] || "").slice(0, 40)}{(t.texts[0] || "").length > 40 ? "…" : ""}</span>
+                <span class="sched-v">
+                  {#if schedNextTextIdx(t) >= 0}
+                    共 {t.texts.length} 条轮换 · 下次发第 {schedNextTextIdx(t) + 1} 条：{(t.texts[schedNextTextIdx(t)] || "").slice(0, 40)}{(t.texts[schedNextTextIdx(t)] || "").length > 40 ? "…" : ""}
+                  {:else}
+                    {(t.texts[0] || "").slice(0, 60)}{(t.texts[0] || "").length > 60 ? "…" : ""}
+                  {/if}
+                </span>
                 <span class="sched-k">重复</span><span class="sched-v">{fmtSchedRepeat(t)}</span>
-                <span class="sched-k">下次发送</span><span class="sched-v">{fmtSchedTime(t.next_fire_at)}</span>
-                <span class="sched-k">状态</span>
-                <span class="sched-v">{t.enabled ? "启用中" : "已停用"}{t.last_reason ? ` · ${t.last_reason}` : ""}</span>
+                <span class="sched-k">下次发送</span>
+                <span class="sched-v"><b class="sched-cd">{fmtSchedCountdown(t)}</b>{#if t.enabled && t.next_fire_at}（{fmtSchedTime(t.next_fire_at)}）{/if}</span>
+                <span class="sched-k">上次结果</span>
+                <span class="sched-v">
+                  {#if !t.last_fired_at && !t.last_reason}还没发过
+                  {:else}{t.last_ok ? "✅" : "❌"} {t.last_fired_at ? fmtSchedTime(t.last_fired_at) : ""} {t.last_reason || ""}{/if}
+                </span>
               </div>
               <div class="sched-task-ops">
                 <button class="btn btn-sm" disabled={schedTestBusyId === t.id} onclick={() => testSched(t)}>{schedTestBusyId === t.id ? "试发中…" : "试发"}</button>
@@ -5318,6 +5396,12 @@
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="folder" size={18} /></span>
           <span class="rule-card-title">运行记录</span>
+          {#if schedRunTargets.length}
+            <select class="sched-run-filter" bind:value={schedRunFilter} title="按目标过滤">
+              <option value="">全部目标</option>
+              {#each schedRunTargets as nm (nm)}<option value={nm}>{nm}</option>{/each}
+            </select>
+          {/if}
           <button class="btn btn-sm" onclick={loadSchedRuns} disabled={schedRunsLoading}>{schedRunsLoading ? "读取中…" : "刷新记录"}</button>
         </div>
         {#if schedRuns.length > 0}
@@ -5327,7 +5411,7 @@
                 <tr><th>时间</th><th>目标</th><th>内容</th><th>结果</th><th>原因</th></tr>
               </thead>
               <tbody>
-                {#each schedRuns as r, i (i)}
+                {#each schedRunsFiltered as r, i (i)}
                   <tr>
                     <td class="sched-runs-time">{fmtSchedRunTime(r.created_at)}</td>
                     <td>{r.chat_title || "—"}</td>
@@ -5335,6 +5419,8 @@
                     <td><span class="sched-outcome" class:ok={r.outcome === "scheduled_ok"} class:fail={r.outcome !== "scheduled_ok"}>{r.outcome === "scheduled_ok" ? "✅已发送" : "❌失败"}</span></td>
                     <td>{r.reason || "—"}</td>
                   </tr>
+                {:else}
+                  <tr><td colspan="5" class="hint" style="text-align:center;">该目标暂无记录</td></tr>
                 {/each}
               </tbody>
             </table>
@@ -5363,6 +5449,8 @@
           <div class="sched-form-row">
             <span class="sched-form-label">发送目标（可多选）</span>
             <div class="sched-target-pick">
+              <button type="button" class="sched-pick-chip sched-pick-helper" class:selected={schedForm.targets.includes("文件传输助手")}
+                onclick={() => toggleSchedTarget("文件传输助手")}>📎 文件传输助手（自测专用）</button>
               {#each schedContacts as c, i (String(c) + "#" + i)}
                 <button type="button" class="sched-pick-chip" class:selected={schedForm.targets.includes(c)}
                   onclick={() => toggleSchedTarget(c)}>{c}</button>
@@ -5384,6 +5472,9 @@
             <span class="sched-form-label">发送内容（可多条，多条 = 按顺序轮换发送）</span>
             {#each schedForm.textsArr as txt, i}
               <div class="sched-text-item">
+                {#if schedForm.id && schedForm.textsArr.length > 1 && i === ((schedForm.fire_count || 0) % schedForm.textsArr.length)}
+                  <span class="sched-next-chip" title="按轮换规则, 下次到点发这条">下次</span>
+                {/if}
                 <textarea placeholder={schedForm.textsArr.length > 1 ? `第 ${i + 1} 条（轮换）` : "要发送的内容"} bind:value={schedForm.textsArr[i]}></textarea>
                 <button type="button" class="rule-del" title="删除本条" onclick={() => removeSchedText(i)}>×</button>
               </div>
@@ -5399,7 +5490,12 @@
               <label><input type="radio" name="sched-kind" value="weekly" bind:group={schedForm.kind} />每周</label>
             </div>
             {#if schedForm.kind === "once"}
-              <input class="sched-form-input" type="datetime-local" bind:value={schedForm.atLocal} style="max-width: 240px;" />
+              <div class="sched-at-row">
+                <input class="sched-form-input" type="datetime-local" bind:value={schedForm.atLocal} style="max-width: 240px;" />
+                <button type="button" class="btn btn-sm" onclick={() => schedQuickAt(1)}>1 分钟后</button>
+                <button type="button" class="btn btn-sm" onclick={() => schedQuickAt(5)}>5 分钟后</button>
+                <button type="button" class="btn btn-sm" onclick={() => schedQuickAt(60)}>1 小时后</button>
+              </div>
             {:else}
               <div class="rule-time-row" style="margin-bottom: 8px;">
                 <span class="rule-time-label">时间</span>
@@ -7170,6 +7266,21 @@
   }
   .sched-err { font-size: 13px; color: var(--danger); margin: 6px 0; }
   .sched-modal-ops { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  /* v5.9.42c 第一性原理优化: 倒计时主位 / 轮换「下次」标 / 自测chip / 单次快捷钮 / 记录过滤 */
+  .sched-cd { color: var(--brand-600, var(--accent)); font-weight: 600; }
+  .sched-pick-helper { border-style: dashed; }
+  .sched-pick-chip.sched-pick-helper.selected { border-style: solid; }
+  .sched-next-chip {
+    flex-shrink: 0; font-size: 11px; font-weight: 600; color: #fff;
+    background: var(--brand-500, var(--accent)); border-radius: 4px;
+    padding: 1px 6px; margin-top: 6px;
+  }
+  .sched-at-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .sched-run-filter {
+    font-size: 12.5px; padding: 3px 8px; border-radius: 6px; margin-left: 4px;
+    border: 1px solid var(--border-color, #e5e7eb);
+    background: var(--bg-page, #f8fafc); color: var(--text-2);
+  }
   /* F2: KB 时效提醒条 (黄点警示样式, 复用 --warn 变量) */
   .kb-stale-bar {
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
