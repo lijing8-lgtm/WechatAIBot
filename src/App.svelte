@@ -3380,18 +3380,8 @@
     const p = (n) => String(n).padStart(2, "0");
     f.atLocal = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
   }
-  // 空状态一键自测: 预填「1 分钟后单次发文件传输助手」— 30 秒内完成第一次成功发送,
-  //   比读说明书更能建立信心 (文件传输助手不在白名单/画像候选里, 所以直接预填不进名单校验的坑:
-  //   保存流程会把它自动加进定时发送名单)。
-  function openSchedSelfTest() {
-    openSchedNew();
-    const f = schedForm;
-    f.name = "自测：发文件传输助手";
-    f.targets = ["文件传输助手"];
-    f.kind = "once";
-    schedQuickAt(1);
-    f.textsArr = ["定时发送自测：收到这条说明链路正常。"];
-  }
+  // 空状态一键自测已撤 (老板 9/28 拍板): 验证链路走任务卡「试发」按钮即可,
+  //   文件传输助手不该在用户任务页当一等公民。
   // 运行记录过滤: 任务失败时按目标名对账, 不用在 50 行里肉眼扫
   const schedRunsFiltered = $derived(
     !schedRunFilter ? schedRuns : schedRuns.filter((r) => (r.chat_title || "") === schedRunFilter)
@@ -5314,7 +5304,7 @@
   <!-- 定时发送: 任务列表 + 新建/编辑 + 定时发送名单 + 运行记录 (后端 sched_* 命令) -->
     <section>
       <div class="section-title">定时发送</div>
-      <p class="hint">到点自动把固定文案发给指定联系人（<b>单次 / 每天 / 每周</b>；多条内容按顺序<b>轮换</b>）。列表每 30 秒自动刷新；第一次用建议先「试发」或建自测任务发到「文件传输助手」，不打扰客户。</p>
+      <p class="hint">到点自动把固定文案发给指定联系人（<b>单次 / 每天 / 每周</b>；多条内容按顺序<b>轮换</b>）。列表每 30 秒自动刷新；发送前可点任务上的「试发」验证一遍，不打扰客户。</p>
       {#if schedNote}<div class="note">{schedNote}</div>{/if}
       <div class="row">
         <button class="btn btn-primary" onclick={openSchedNew}>新建定时任务</button>
@@ -5323,14 +5313,7 @@
 
       <!-- 1. 任务列表 -->
       {#if schedTasks.length === 0}
-        <div class="empty">
-          {schedLoading ? "定时任务加载中…" : "还没有定时任务"}
-          {#if !schedLoading}
-            <div style="margin-top:10px;">
-              <button class="btn btn-secondary btn-sm" onclick={openSchedSelfTest}>先建一个自测任务（1 分钟后发文件传输助手）</button>
-            </div>
-          {/if}
-        </div>
+        <div class="empty">{schedLoading ? "定时任务加载中…" : "还没有定时任务，点上方「新建定时任务」创建一个"}</div>
       {:else}
         <div class="sched-task-list">
           {#each schedTasks as t (t.id)}
@@ -5449,8 +5432,6 @@
           <div class="sched-form-row">
             <span class="sched-form-label">发送目标（可多选）</span>
             <div class="sched-target-pick">
-              <button type="button" class="sched-pick-chip sched-pick-helper" class:selected={schedForm.targets.includes("文件传输助手")}
-                onclick={() => toggleSchedTarget("文件传输助手")}>📎 文件传输助手（自测专用）</button>
               {#each schedContacts as c, i (String(c) + "#" + i)}
                 <button type="button" class="sched-pick-chip" class:selected={schedForm.targets.includes(c)}
                   onclick={() => toggleSchedTarget(c)}>{c}</button>
@@ -7266,10 +7247,8 @@
   }
   .sched-err { font-size: 13px; color: var(--danger); margin: 6px 0; }
   .sched-modal-ops { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
-  /* v5.9.42c 第一性原理优化: 倒计时主位 / 轮换「下次」标 / 自测chip / 单次快捷钮 / 记录过滤 */
+  /* v5.9.42c 第一性原理优化: 倒计时主位 / 轮换「下次」标 / 单次快捷钮 / 记录过滤 */
   .sched-cd { color: var(--brand-600, var(--accent)); font-weight: 600; }
-  .sched-pick-helper { border-style: dashed; }
-  .sched-pick-chip.sched-pick-helper.selected { border-style: solid; }
   .sched-next-chip {
     flex-shrink: 0; font-size: 11px; font-weight: 600; color: #fff;
     background: var(--brand-500, var(--accent)); border-radius: 4px;
