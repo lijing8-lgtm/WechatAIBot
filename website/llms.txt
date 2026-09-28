@@ -4,7 +4,7 @@
 
 ## 产品页面
 
-- [功能详解](https://dingdang.asia/microai/features/)：知识库报价、双库分离、6 大行业套包、图片与语音直读、语音回复（店主音色）、本地天气接话
+- [功能详解](https://dingdang.asia/microai/features/)：知识库报价、双库分离、6 大行业套包、图片与语音直读、语音回复（店主音色）、本地天气接话、定时发送主动回访
 - [常见问题](https://dingdang.asia/microai/faq/)：封号、价格、收费方式、试用说明
 - [用户协议](https://dingdang.asia/microai/terms/)
 - [隐私政策](https://dingdang.asia/microai/privacy/)
