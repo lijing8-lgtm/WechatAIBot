@@ -9,7 +9,7 @@
 //   走 mouse_event 真实鼠标 (老板 8/14 16:41+ 拍"必须真实键盘动作", 鼠标也算真实动作)
 use windows::Win32::Foundation::{GlobalFree, HWND, HGLOBAL, HANDLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_V, VIRTUAL_KEY,
+    SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP, VK_V, VIRTUAL_KEY,
 };
 // v5.38.5 (老板 9/9 拍板 P1-3 键鼠闸门): GetLastInputInfo = 系统距最后一次真实键鼠输入的毫秒数
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -1101,6 +1101,32 @@ pub fn send_esc() -> Result<u32, String> {
         inputs[1].r#type = INPUT_KEYBOARD;
         inputs[1].Anonymous.ki = KEYBDINPUT {
             wVk: VIRTUAL_KEY(VK_ESCAPE.0),
+            dwFlags: KEYEVENTF_KEYUP,
+            ..Default::default()
+        };
+        let sent = SendInput(&mut inputs, std::mem::size_of::<INPUT>() as i32);
+        if sent > 0 {
+            mark_bot_input_activity();
+        }
+        Ok(sent)
+    }
+}
+
+/// v5.9.42b 定时主动发送链: 真实键盘 ↑ (搜索下拉回退选择)。
+/// 与 send_down 同款 SendInput + 严格前台闸。
+pub fn send_up() -> Result<u32, String> {
+    guard_expected_foreground_strict()?;
+    unsafe {
+        let mut inputs: [INPUT; 2] = std::mem::zeroed();
+        inputs[0].r#type = INPUT_KEYBOARD;
+        inputs[0].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_UP.0),
+            dwFlags: Default::default(),
+            ..Default::default()
+        };
+        inputs[1].r#type = INPUT_KEYBOARD;
+        inputs[1].Anonymous.ki = KEYBDINPUT {
+            wVk: VIRTUAL_KEY(VK_UP.0),
             dwFlags: KEYEVENTF_KEYUP,
             ..Default::default()
         };

@@ -4479,7 +4479,7 @@ fn finish_stream(rest: &str, wechat_pid: u32, beats_done: usize) -> Result<usize
 // 与被动回复链完全分开的精简外发入口: **不复用 process_one_round** (被动链 90% 步骤
 // 与全部护栏建立在"有一条来自对方的消息"前提上)。串行性: 与被动回复轮共用 PROCESS_LOCK。
 // 切会话六步生产化自 live_send_image_to_filehelper (真机验证过的原型):
-//   点顶部搜索框 → 粘贴名字 → 等 2500ms (下拉渲染慢, Enter 会被吞) → ↓ → Enter → 标题核对。
+//   点顶部搜索框 → 粘贴名字 → 等 2500ms → (选择阶梯, 见 open_chat_by_name) → 标题核对。
 
 /// 读当前会话标题 (截图 → ROI → 标题带 OCR)。读不出 = None (调用方 fail-closed)。
 fn current_chat_title(hwnd: HWND) -> Option<String> {
@@ -4514,13 +4514,51 @@ fn title_matches_target(title: &str, name: &str) -> bool {
     ct.to_lowercase() == cn.to_lowercase()
 }
 
+/// v5.9.42b (老板 9/28 真机反馈): 搜索词映射。
+///   「文件传输助手」搜全名在微信下拉里排不到第一行, 搜「文件传输」才置顶;
+///   其他人名全名正常 (老板原话)。只改搜索词, 标题核对仍用全名。
+fn search_query_for(name: &str) -> String {
+    if name.replace(' ', "").contains("文件传输助手") {
+        "文件传输".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// v5.9.42b 失败存证: 把主窗截图落 data/sched_fail_*.png (PrintWindow 不含下拉弹层,
+///   但能钉死"当时停在哪个会话"这类争议, 不再靠猜)。失败只 WARN 不影响主流程。
+///   联系人名可能含 Windows 非法文件名字符 (/ \ : * ? " < > |), 一律换成 _ 再拼名。
+fn dump_sched_fail_shot(hwnd: HWND, name: &str, attempt: u32) {
+    if let Ok(cap) = crate::capture::capture_window(hwnd) {
+        let safe: String = name
+            .chars()
+            .map(|c| match c {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                _ => c,
+            })
+            .collect();
+        let path = crate::screenshot::data_path(&format!("sched_fail_{}_{}.png", safe, attempt));
+        let (w, h) = (cap.width as u32, cap.height as u32);
+        if let Err(e) = image::save_buffer(&path, &cap.bgr, w, h, image::ColorType::Rgb8) {
+            crate::runtime_log::warn(&format!("[sched] 失败存证截图未落盘: {}", e));
+        }
+    }
+}
+
 /// 按名字把微信切到指定联系人的会话。
+/// v5.9.42b 选择阶梯 (老板真机两观察定案):
+///   ① 下拉第一项**默认就带预选高亮** — 旧版无条件多按一次 ↓, 选中位被推到
+///     「人名下面一个」(老板 13:55 目击), 所以第 1 次尝试直接 Enter, 不再盲按 ↓;
+///   ② 第 2 次 ↓+Enter (无预选版本的兜底); 第 3 次 ↓↓+Enter (目标排第二行的场景);
+///   ③ 文件传输助手用简名查询 (见 search_query_for)。
+///   每一步都有 OCR 标题核对把关, 对不上绝不发送 — 阶梯只影响"试哪种选法", 不影响红线。
 /// 红线: 3 次尝试后标题仍不是目标 → Err, 调用方绝不发送 (防错发)。
 pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("目标联系人为空".to_string());
     }
+    let query = search_query_for(name);
     let t0 = std::time::Instant::now();
     let mut rect = windows::Win32::Foundation::RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rect) }.map_err(|e| format!("取微信窗口位置失败: {}", e))?;
@@ -4544,13 +4582,15 @@ pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
             let _ = crate::input::clear_input_box();
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        crate::input::set_clipboard_text(name, hwnd)?;
+        crate::input::set_clipboard_text(&query, hwnd)?;
         crate::input::send_paste().map_err(|e| format!("搜索词粘贴被拒: {}", e))?;
         // 2) 粘贴后下拉不即时渲染 (真机 1.1s 时还没有, Enter 会被吞) → 等 2500ms
         std::thread::sleep(std::time::Duration::from_millis(2500));
-        // 3) ↓ 选中下拉第一项 → Enter 打开会话
-        crate::input::send_down().map_err(|e| format!("选择搜索下拉被拒: {}", e))?;
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        // 3) 选择阶梯: 第1次 Enter (第一项自带预选) / 第2次 ↓+Enter / 第3次 ↓↓+Enter
+        for _ in 1..attempt {
+            crate::input::send_down().map_err(|e| format!("选择搜索下拉被拒: {}", e))?;
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
         crate::input::send_enter().map_err(|e| format!("确认搜索结果被拒: {}", e))?;
         std::thread::sleep(std::time::Duration::from_millis(1400));
 
@@ -4576,6 +4616,7 @@ pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
             "[sched] 切会话未命中 (第{}次): {}",
             attempt, last_err
         ));
+        dump_sched_fail_shot(hwnd, name, attempt);
         // Esc 收起搜索下拉/误开的会话干扰, 准备重试
         let _ = crate::input::send_esc();
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -5065,6 +5106,20 @@ pub(crate) fn normalize_for_echo(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v5.9.42b (老板 9/28 真机): 「文件传输助手」搜全名在下拉里排不到第一行,
+    ///   必须降级成简名「文件传输」; 其他人名一律原样 (含空格变体也要命中)。
+    #[test]
+    fn search_query_maps_filehelper_only() {
+        assert_eq!(search_query_for("文件传输助手"), "文件传输");
+        assert_eq!(search_query_for(" 文件传输助手 "), "文件传输");
+        assert_eq!(search_query_for("文件 传输 助手"), "文件传输"); // 去空格后仍命中
+        assert_eq!(search_query_for("李文宇"), "李文宇");
+        assert_eq!(search_query_for("小奥A007@奥乐齐"), "小奥A007@奥乐齐");
+        // 只命中含完整「文件传输助手」子串的名字; 部分重合不误伤
+        assert_eq!(search_query_for("文件传输"), "文件传输");
+        assert_eq!(search_query_for("传输助手"), "传输助手");
+    }
 
     /// v5.9.29 (李攀 9/24 事故): 通道降级状态机边界 —
     ///   0/1 轮硬失败仍守红线试 TSF; 第 2 轮起降级粘贴; 每 5 轮回探, 探活即恢复。
