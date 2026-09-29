@@ -29,6 +29,7 @@ const { v4: uuidv4 } = require("uuid");
 const { accrueReferralCommission, referralAvailableBalance, round2 } = require("./referral-common");
 // 渠道激活码 (老板 9/28: 只对白名单手机号开放, 付款回调自动发码; 纯逻辑在 agent.js 可单测)
 const path = require("path");
+const fs = require("fs");
 const AGENT = require("./agent");
 const AGENT_ALLOWLIST = process.env.AGENT_ALLOWLIST || ""; // "手机号:代号,..." 只存 ECS .env, 严禁进仓库
 
@@ -271,6 +272,159 @@ async function gatewayConfirmsPaid(tradeNo) {
 // 激活套餐 (M3: 升级换购/续费顺延, 结构决定在事务内自算, 与 create-order 同一批纯函数 → 口径一致)
 // 幂等: 只有把订单从 PENDING→PAID 的 affectedRows=1 那次才真正插入, 双回调只生效一次
 // ========================================================================
+// ========================================================================
+// 对账兜底 (R3-P0-1, 9/29 审计实锤: 回调是唯一发卡/激活触发器, 回调一丢 = 钱收了码不发)
+//   两层: ①触发式 — 渠道商查单/零售订单列表时, 对 PENDING>30min 且 24h 内的单顺手向网关查一次
+//         ②定时式 — 每小时扫全部 PENDING>30min 的零售+渠道单向网关补账 (REDEEM 0 元单排除)
+//   安全性: 补账只信网关 (gatewayConfirmsPaid verdict=paid 才动), unknown/unpaid 一律跳过
+//         等下轮; 激活/发码全部复用既有幂等链 (activateLicense / agentOrderFulfill 条件更新闸),
+//         回调与对账同时到达也只生效一次。不新增 Status 值 (9/28 REFUND_PENDING 回归教训)。
+// ========================================================================
+const RECONCILE_MIN_AGE_MIN = parseInt(process.env.RECONCILE_MIN_AGE_MIN || "30", 10);
+const RECONCILE_INTERVAL_MS = parseInt(process.env.RECONCILE_INTERVAL_MS || "3600000", 10);
+const RECONCILE_BATCH = parseInt(process.env.RECONCILE_BATCH || "50", 10);
+const RECONCILE_TRIGGER_MAX_AGE_H = 24; // 触发式只看 24h 内的单 (老尸体单交给定时式, 防列表请求打爆网关)
+const reconcileTriggerThrottle = new Map(); // tradeNo -> last trigger ts (5min 内同单只查一次网关)
+
+function reconcileUidFromHwid(hwid) {
+  const userId = parseInt(String(hwid || "").replace(/^uid:/, ""), 10);
+  return Number.isFinite(userId) && userId > 0 ? userId : 0;
+}
+
+// 零售单补账: 与 notify 第 4/5 段同构 (pack700 加油包特例 / activateLicense), 差别只在
+// 没有回调验签前提 → unknown 必须跳过 (notify 的 unknown 放行是建立在验签已过之上, 对账无此前提)。
+async function reconcileOneRetailOrder(o) {
+  const verdict = await gatewayConfirmsPaid(o.HupijiaoTradeNo);
+  if (verdict.verdict !== "paid") return verdict.verdict;
+  const userId = reconcileUidFromHwid(o.Hwid);
+  if (!userId) {
+    console.error(`[RECONCILE] 网关=已支付但订单 uid 解析失败, 需人工处理 tradeNo=${o.HupijiaoTradeNo} hwid=${o.Hwid}`);
+    return "unknown";
+  }
+  if (o.Plan === "pack700") {
+    const [upd] = await pool.query(
+      "UPDATE Orders SET Status = 'PAID', PaidAt = NOW(6) WHERE HupijiaoTradeNo = ? AND Status = 'PENDING'",
+      [o.HupijiaoTradeNo]
+    );
+    if (upd.affectedRows > 0) await creditPackToCloud(userId, PACK700_BONUS, o.HupijiaoTradeNo);
+    console.log(`[RECONCILE] 加油包补账 tradeNo=${o.HupijiaoTradeNo} userId=${userId}`);
+    return "paid";
+  }
+  await activateLicense(userId, o.Plan, o.HupijiaoTradeNo, o.Id);
+  console.log(`[RECONCILE] 零售单补激活 tradeNo=${o.HupijiaoTradeNo} userId=${userId} plan=${o.Plan} (回调丢失, 网关确认已付)`);
+  return "paid";
+}
+
+async function reconcilePendingOrders() {
+  try {
+    const [retail] = await pool.query(
+      "SELECT Id, HupijiaoTradeNo, Plan, Hwid FROM Orders WHERE Status = 'PENDING' AND HupijiaoTradeNo NOT LIKE 'REDEEM-%' AND CreatedAt < NOW(6) - INTERVAL ? MINUTE ORDER BY Id LIMIT ?",
+      [RECONCILE_MIN_AGE_MIN, RECONCILE_BATCH]
+    );
+    let nPaid = 0;
+    for (const o of retail) {
+      try {
+        if ((await reconcileOneRetailOrder(o)) === "paid") nPaid++;
+      } catch (e) {
+        console.error(`[RECONCILE] 零售单补账异常 tradeNo=${o.HupijiaoTradeNo}: ${e.message}`);
+      }
+    }
+    const [agent] = await pool.query(
+      "SELECT TradeNo FROM AgentOrders WHERE Status = 'PENDING' AND CreatedAt < NOW(6) - INTERVAL ? MINUTE ORDER BY Id LIMIT ?",
+      [RECONCILE_MIN_AGE_MIN, RECONCILE_BATCH]
+    );
+    let nAgent = 0;
+    for (const o of agent) {
+      try {
+        // agentOrderFulfill 自带幂等闸 + 金额核对 + 网关核验, data={} → 跳过回调金额字段核对
+        const r = await agentOrderFulfill(o.TradeNo, {});
+        if (r === "success") nAgent++;
+      } catch (e) {
+        console.error(`[RECONCILE] 渠道单补账异常 tradeNo=${o.TradeNo}: ${e.message}`);
+      }
+    }
+    if (retail.length || agent.length) {
+      console.log(`[RECONCILE] 本轮扫描: 零售PENDING=${retail.length} 补激活=${nPaid} / 渠道PENDING=${agent.length} 补发码=${nAgent}`);
+    }
+    await redeemOrphanSweep();
+  } catch (e) {
+    console.error("[RECONCILE] ERROR", e);
+  }
+}
+
+// 兑换孤儿码自愈 (R3-P1-3): 事务A(占码+落单) commit 后、activateLicense 完成前进程死亡,
+// 或激活异常后 releaseCode 自身失败 → 码 USED + REDEEM 单 PENDING = 客户持真金买的码无套餐。
+// 补激活走 activateLicense 幂等闸; 降级被拒(rejected)则退码 (与主链同一处理)。
+async function redeemOrphanSweep() {
+  let rows;
+  try {
+    [rows] = await pool.query(
+      `SELECT c.Code, c.Plan, c.UsedByUserId, o.Id AS OrderId, o.Hwid
+         FROM ActivationCodes c JOIN Orders o ON o.HupijiaoTradeNo = CONCAT('REDEEM-', c.Code)
+        WHERE c.Status = 'USED' AND o.Status = 'PENDING' LIMIT 20`
+    );
+  } catch (e) {
+    console.error(`[REDEEM-SWEEP] 扫描异常: ${e.message}`);
+    return;
+  }
+  for (const r of rows) {
+    const userId = reconcileUidFromHwid(r.Hwid);
+    if (!userId || (r.UsedByUserId && userId !== r.UsedByUserId)) {
+      console.error(`[REDEEM-SWEEP] 孤儿码归属不一致需人工 code=${r.Code} UsedByUserId=${r.UsedByUserId} hwid=${r.Hwid}`);
+      continue;
+    }
+    try {
+      const activated = await activateLicense(userId, r.Plan, `REDEEM-${r.Code}`, r.OrderId);
+      if (activated && activated.rejected) {
+        // 降级被拒: 退码 + 单子标 FAILED-VOID (与主链 releaseCode 同款, 后缀用主键 Id 绝对唯一)
+        await pool.query("UPDATE ActivationCodes SET Status='UNUSED', UsedByUserId=NULL, UsedAt=NULL WHERE Code=? AND UsedByUserId=?", [r.Code, userId]);
+        await pool.query(
+          "UPDATE Orders SET Status='FAILED', LocalTradeNo=CONCAT(LocalTradeNo,'-VOID-',Id) WHERE HupijiaoTradeNo=? AND Status IN ('PENDING','PAID','REFUND_PENDING')",
+          [`REDEEM-${r.Code}`]
+        );
+        console.log(`[REDEEM-SWEEP] 孤儿码降级被拒已退码 code=${r.Code} userId=${userId}`);
+      } else if (!activated || !activated.skipped) {
+        console.log(`[REDEEM-SWEEP] 孤儿码补激活成功 code=${r.Code} userId=${userId} plan=${r.Plan}`);
+      }
+    } catch (e) {
+      console.error(`[REDEEM-SWEEP] 孤儿码补激活失败 code=${r.Code} userId=${userId}: ${e.message}`);
+    }
+  }
+}
+
+// 触发式: 客户端/采购页轮询查单时顺手补账。5min 节流防打爆网关。
+async function maybeTriggerReconcileTradeNo(kind, tradeNo, createdAt, status) {
+  try {
+    if (status !== "PENDING" || !tradeNo || !createdAt) return;
+    const ageMs = Date.now() - new Date(createdAt).getTime();
+    if (ageMs < RECONCILE_MIN_AGE_MIN * 60000 || ageMs > RECONCILE_TRIGGER_MAX_AGE_H * 3600000) return;
+    const now = Date.now();
+    const last = reconcileTriggerThrottle.get(tradeNo) || 0;
+    if (now - last < 300000) return;
+    reconcileTriggerThrottle.set(tradeNo, now);
+    if (reconcileTriggerThrottle.size > 2000) {
+      for (const [k, t] of reconcileTriggerThrottle) if (now - t >= 300000) reconcileTriggerThrottle.delete(k);
+    }
+    if (kind === "agent") {
+      agentOrderFulfill(tradeNo, {}).then((r) => {
+        if (r === "success") console.log(`[RECONCILE] 触发式补发码 tradeNo=${tradeNo}`);
+      }).catch((e) => console.error(`[RECONCILE] 触发式补账异常 tradeNo=${tradeNo}: ${e.message}`));
+    } else {
+      const [rows] = await pool.query(
+        "SELECT Id, HupijiaoTradeNo, Plan, Hwid FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1", [tradeNo]);
+      if (rows.length) reconcileOneRetailOrder(rows[0]).catch((e) =>
+        console.error(`[RECONCILE] 触发式补账异常 tradeNo=${tradeNo}: ${e.message}`));
+    }
+  } catch (e) {
+    console.error(`[RECONCILE] maybeTrigger 异常 ${tradeNo}: ${e.message}`);
+  }
+}
+
+const reconcileInitialTimer = setTimeout(reconcilePendingOrders, 60 * 1000);
+reconcileInitialTimer.unref();
+const reconcileIntervalTimer = setInterval(reconcilePendingOrders, RECONCILE_INTERVAL_MS);
+reconcileIntervalTimer.unref();
+
 async function activateLicense(userId, planId, tradeNo, orderId) {
   const plan = PLANS[planId];
   if (!plan) throw new Error(`unknown plan: ${planId}`);
@@ -697,6 +851,8 @@ app.get("/api/payment/orders", authMiddleware, async (req, res) => {
       "SELECT Id, HupijiaoTradeNo, Plan, Amount, Status, CreatedAt, PaidAt FROM Orders WHERE Hwid = ? ORDER BY Id DESC LIMIT 50",
       [`uid:${userId}`]
     );
+    // 触发式对账 (R3-P0-1): 客户端订单列表/支付弹窗轮询时, 对 24h 内 PENDING>30min 的单顺手查网关补激活
+    for (const o of rows) maybeTriggerReconcileTradeNo("retail", o.HupijiaoTradeNo, o.CreatedAt, o.Status);
     res.json(ok({ orders: rows }));
   } catch (e) {
     console.error("[ORDERS] ERROR", e);
@@ -736,6 +892,24 @@ app.get("/api/payment/license", authMiddleware, async (req, res) => {
 function agentTagOf(req) {
   return AGENT.resolveAgent(req.user.phone, AGENT_ALLOWLIST);
 }
+
+// 渠道操作手册 (R3-P1-2, 9/29: 李攀在官网 404 盲找手册; ⚠绝不放 /microai/ 公开静态目录 —
+// 拿货价 2.2 折一旦被搜索引擎收录 = 零售价体系击穿。走鉴权路由: JWT + 白名单双重闸)。
+// PDF 落 ECS /opt/wechatbot-payment/manual/ (600, 不进 webroot 不进 git)。
+const AGENT_MANUAL_PATH = process.env.AGENT_MANUAL_PATH || path.join(__dirname, "..", "manual", "agent-manual.pdf");
+app.get("/api/payment/agent/manual", authMiddleware, (req, res) => {
+  if (!agentTagOf(req)) return res.status(403).json(err(403, "本入口仅对渠道合作商开放"));
+  fs.stat(AGENT_MANUAL_PATH, (e, st) => {
+    if (e || !st.isFile()) {
+      console.error(`[AGENT-MANUAL] 手册文件缺失: ${AGENT_MANUAL_PATH}`);
+      return res.status(404).json(err(404, "手册暂未上传, 请联系对接人"));
+    }
+    res.setHeader("Content-Type", "application/pdf");
+    const fname = encodeURIComponent("微客AI渠道操作手册.pdf");
+    res.setHeader("Content-Disposition", `inline; filename="agent-manual.pdf"; filename*=UTF-8''${fname}`);
+    fs.createReadStream(AGENT_MANUAL_PATH).pipe(res);
+  });
+});
 
 app.get("/agent", (req, res) => {
   res.sendFile(path.join(__dirname, "agent.html"));
@@ -809,6 +983,8 @@ app.get("/api/payment/agent/order/:tradeNo", authMiddleware, async (req, res) =>
       [String(req.params.tradeNo || ""), req.user.user_id]
     );
     if (!rows.length) return res.status(404).json(err(404, "采购单不存在"));
+    // 触发式对账 (R3-P0-1): 回调若丢, 渠道商打开采购页即顺手向网关查证补发 (5min 节流, 不 await)
+    maybeTriggerReconcileTradeNo("agent", rows[0].TradeNo, rows[0].CreatedAt, rows[0].Status);
     res.json(ok({ order: { ...rows[0], codes: rows[0].Status === "PAID" ? await agentOrderCodes(rows[0].TradeNo) : [] } }));
   } catch (e) {
     console.error("[AGENT-ORDER-GET] ERROR", e);
