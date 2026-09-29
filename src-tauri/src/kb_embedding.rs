@@ -341,10 +341,19 @@ pub fn backfill_batch(progress: Option<&BackfillProgress>) -> (usize, usize) {
         };
         for e in &entries {
             let text = if e.answer.is_empty() { e.question.clone() } else { format!("{}\n{}", e.question, e.answer) };
+            // R3-P1-2 (9/29): 存量迁移 — 旧版(≤5.9.44)写入的行 a 列恒 "" 但 text 同为 "q\na",
+            //   只比 text 则恒判 unchanged → 存量 KB 空答案永不愈合 (语义命中空参考/额度撞墙恒
+            //   留言模式/冲突误报三症状保留)。判据补一条: 存的 a 空**且条目本身有答案** = 旧版
+            //   漏写 → 视为需重嵌。e.answer 为空的条目不触发 (否则无答案行会每轮重嵌烧云端额度)。
+            let answer_pending = !e.answer.is_empty();
             let unchanged: Result<bool, _> = conn.query_row(
-                &format!("SELECT text FROM {EMBED_TABLE} WHERE source_ref = ?"),
+                &format!("SELECT text, a FROM {EMBED_TABLE} WHERE source_ref = ?"),
                 params![e.kb_source_ref],
-                |r| { let t: String = r.get(0)?; Ok(t == text) },
+                |r| {
+                    let t: String = r.get(0)?;
+                    let a: String = r.get(1)?;
+                    Ok(t == text && !(answer_pending && a.is_empty()))
+                },
             );
             if !matches!(unchanged, Ok(true)) {
                 todo.push((e.kb_source_ref.clone(), e.question.clone(), text, e.answer.clone()));

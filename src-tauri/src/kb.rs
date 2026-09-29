@@ -741,6 +741,11 @@ fn now() -> i64 {
 mod tests {
     use super::*;
 
+    // R3 (9/29): 5 个测试并行共享全局 KB_AUTO/KB_GENERAL (clear+add 互踩) — 实测随机红:
+    //   auto_entry 断言撞上 dedup 测试写入的 image:foo.png ("1.pdf 在"/left=doc:2.pdf right=image:foo.png)。
+    //   一把测试锁串行化 (into_inner 防某个测试 panic 后 poison 锁卡死全组)。
+    static KB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn mk(q: &str, kw: &[&str], a: &str, src: &str) -> KbEntry {
         KbEntry {
             q: q.into(),
@@ -757,6 +762,7 @@ mod tests {
 
     #[test]
     fn auto_kb_dedup_by_q_and_source_ref() {
+        let _kb_guard = KB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         KB_AUTO.write().entries.clear();
         let mut e1 = mk("测试", &["t"], "a1", "auto_image");
         e1.source_ref = "image:foo.png".into();
@@ -769,6 +775,7 @@ mod tests {
 
     #[test]
     fn backward_compat_kb_search_returns_first_hit() {
+        let _kb_guard = KB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         KB_GENERAL.write().entries.clear();
         KB_GENERAL.write().entries.push(mk("在吗", &["在吗"], "在的", "manual"));
         let hit = kb_search("在吗");
@@ -779,6 +786,7 @@ mod tests {
     // ══ v5.9.6 (老板 9/17 "知识库条目不能编辑/删除") ══
     #[test]
     fn general_update_changes_answer_and_marks_checked() {
+        let _kb_guard = KB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         KB_GENERAL.write().entries.clear();
         kb_general_add("退货政策".into(), "7天无理由".into()).unwrap();
         // 改答案
@@ -795,6 +803,7 @@ mod tests {
 
     #[test]
     fn auto_entry_remove_and_update_are_precise() {
+        let _kb_guard = KB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         KB_AUTO.write().entries.clear();
         // 两份不同资料学出同名知识: 只删/改目标那份, 另一份必须原样保留
         let mut a = mk("价格", &["价格"], "199元", "auto_doc");
@@ -826,6 +835,7 @@ mod tests {
 
     #[test]
     fn kb_import_json_accepts_both_formats() {
+        let _kb_guard = KB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         KB_GENERAL.write().entries.clear();
         let n1 = kb_import_json(r#"{"entries":[{"q":"x","a":"y","keywords":["k"]}]}"#.into()).unwrap();
         assert_eq!(n1, 1);

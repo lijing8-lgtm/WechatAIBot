@@ -350,13 +350,25 @@ fn gray_tpl_as_rgb() -> RgbImage {
     .clone()
 }
 
-/// row1 区域截图 hash (对标 .NET IsRow1Repeated L310-330, 坐标用老板 8/26 15:14 实测 row1=(165,112))
+/// row1_hash 的 ROI 几何 (提取成纯函数供测试钉判据):
+/// 中心必须与点击链同几何 (switch_to_unread: x=边界-60, y=scaled(ROW1_DY)) —
+/// R3 (9/29): 旧裸 (135,82,60,60) 在 125%/150% 高 DPI 与动态边界 (5.9.41 只改了点击没改 hash,
+/// 点击点与 hash 脱节) 下盯错区域 → "hash 重复=绕一圈"退出判据提前触发 = 其余未读漏回。
+/// 边界=225 (老板 8/26 实测旧窗口形态) 且 100% DPI 时与旧值逐像素一致。
+pub fn row1_hash_roi() -> (i32, i32, i32, i32) {
+    let half = crate::roi_detector::scaled_cur(30);
+    let cx = crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
+    let cy = crate::roi_detector::scaled_cur(ROW1_DY);
+    (cx - half, cy - half, half * 2, half * 2)
+}
+
+/// row1 区域截图 hash (对标 .NET IsRow1Repeated L310-330; 中心几何见 row1_hash_roi)
 /// 多轮循环退出判定: 跟历史任一 hash 一样 = 双击循环回起点 = 全部未读处理完
 pub fn row1_hash(cap: &crate::capture::WindowCapture) -> Option<String> {
-    let (x, y, w, h) = (ROW1_DX - 30, ROW1_DY - 30, 60, 60); // row1 中心 (165,112) → ROI (135,82) 60x60
+    let (x, y, w, h) = row1_hash_roi();
     let iw = cap.width as i32;
     let ih = cap.height as i32;
-    if x + w > iw || y + h > ih {
+    if x < 0 || y < 0 || x + w > iw || y + h > ih {
         return None;
     }
     let mut buf = Vec::with_capacity((w * h) as usize);
@@ -384,6 +396,27 @@ mod tests {
         // 老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点, row1 中心 = (165, 112)
         assert_eq!(ROW1_DX, 165);
         assert_eq!(ROW1_DY, 112);
+    }
+
+    #[test]
+    fn row1_hash_roi_matches_legacy_at_boss_geometry() {
+        // R3 (9/29): 边界=225 (老板 8/26 实测旧窗口形态) + 100% DPI → ROI 与旧裸值 (135,82,60,60)
+        //   逐像素一致 (行为兼容锚点)。测试开头显式清零全局 (5.9.41 教训: 残留污染隔壁测试)。
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        crate::roi_detector::set_current_list_boundary(225);
+        assert_eq!(row1_hash_roi(), (135, 82, 60, 60));
+    }
+
+    #[test]
+    fn row1_hash_roi_scales_with_dpi_and_boundary() {
+        // 125% DPI + 边界=350: 中心 = (350-75, 140) = (275,140), 半宽 37.5→38 → ROI (237,102,76,76)
+        //   修复前这里恒 (135,82,60,60) = 高 DPI 盯侧栏图标带 → 提前判绕圈漏回未读。
+        crate::roi_detector::set_current_dpi_scale(1.25);
+        crate::roi_detector::set_current_list_boundary(350);
+        let (x, y, w, h) = row1_hash_roi();
+        assert_eq!((x, y, w, h), (237, 102, 76, 76));
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        crate::roi_detector::set_current_list_boundary(0);
     }
 
     #[test]

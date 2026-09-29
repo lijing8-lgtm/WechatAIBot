@@ -2420,11 +2420,12 @@ fn debug_force_row1_click() -> Result<String, String> {
     })?;
     let win_left = rect.left;
     let win_top = rect.top;
-    // v5.9.41: 与 switch_to_unread 同源 — row1 x 跟随动态列表宽度, debug 命中点才和真链一致
-    let row_x = win_left + crate::roi_detector::chat_list_left_cur() - 60;
-    let row_y = win_top + crate::unread_jumper::ROW1_DY_FOR_DEBUG;
-    let tab_x = win_left + crate::unread_jumper::GREEN_CIRCLE_DX_FOR_DEBUG;
-    let tab_y = win_top + crate::unread_jumper::GREEN_CIRCLE_DY_FOR_DEBUG;
+    // R3 (9/29): 与 switch_to_unread 真链完全同源 — 内缩 60 与 y 全过 scaled_cur
+    //   (K5 落地后此命令若仍用裸常量, 高 DPI 排障命中点与真链不一致会误导下次 DPI 事故定位)
+    let row_x = win_left + crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
+    let row_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::ROW1_DY_FOR_DEBUG);
+    let tab_x = win_left + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DX_FOR_DEBUG);
+    let tab_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DY_FOR_DEBUG);
     let summary = format!(
         "WEIXIN rect=({},{})-({},{}) {}x{} | win_left={} win_top={} | green_dot_screen=({},{}) row1_screen=({},{}) | 已点击 row1 (v5.3.6 debug auto)",
         rect.left, rect.top, rect.right, rect.bottom, rect.width, rect.height,
