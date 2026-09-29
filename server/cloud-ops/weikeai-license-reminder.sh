@@ -1,5 +1,5 @@
 #!/bin/bash
-# weikeai-license-reminder.sh — 试用到期/未付意向 每日提醒 (老板 9/29 拍板"自动提醒")
+# weikeai-license-reminder.sh — 试用到期 每日提醒 (老板 9/29 拍板"自动提醒"; 9/29 晚令: 未付意向单不提醒)
 # 每天 09:05 cron。有内容才发, 走 weikeai-alert.conf 的企微自建应用通道。
 # 手机号一律 SQL 内打码 (前3****后4); 日志不落明文; SELECT 永不 * Users (9/29 教训: 密码哈希入日志)。
 set -u
@@ -20,12 +20,7 @@ Q2=$(M "SELECT CONCAT(LEFT(u.PhoneOrEmail,3),'****',RIGHT(u.PhoneOrEmail,4),'|�
           FROM Licenses l JOIN Users u ON u.Id=l.UserId
          WHERE l.Revoked=0 AND l.Plan='trial' AND l.ExpiresAt < NOW() AND l.ExpiresAt > NOW() - INTERVAL 7 DAY
          ORDER BY l.ExpiresAt DESC LIMIT 20;")
-# 3) 7 天内 ¥100+ 未付意向单 (排除 boss/渠道白名单手机号)
-Q3=$(M "SELECT CONCAT(LEFT(u.PhoneOrEmail,3),'****',RIGHT(u.PhoneOrEmail,4),'|',o.Plan,'|¥',o.Amount,'|下单',DATE_FORMAT(o.CreatedAt,'%m-%d %H:%i'))
-          FROM Orders o JOIN Users u ON u.Id = CAST(SUBSTRING(o.Hwid,5) AS UNSIGNED)
-         WHERE o.Status='PENDING' AND o.HupijiaoTradeNo LIKE 'WAI-%' AND o.Amount >= 100
-           AND o.CreatedAt > NOW() - INTERVAL 7 DAY AND u.PhoneOrEmail NOT IN ('15921036065','18620802069')
-         ORDER BY o.CreatedAt DESC LIMIT 20;")
+# (老板 9/29 令: 未付意向单不提醒 — 原 Q3 已删, 意向单靠对账兜底/人工看单)
 
 BODY=""
 if [ -n "$Q1" ]; then BODY="${BODY}【3天内到期】
@@ -33,9 +28,6 @@ $(echo "$Q1" | tr '|' '  ')
 "; fi
 if [ -n "$Q2" ]; then BODY="${BODY}【近7天已到期未转化】
 $(echo "$Q2" | tr '|' '  ')
-"; fi
-if [ -n "$Q3" ]; then BODY="${BODY}【7天内未付意向单】
-$(echo "$Q3" | tr '|' '  ')
 "; fi
 if [ -z "$BODY" ]; then
   echo "$TS NOTHING-TO-REMIND" >> "$LOG"; exit 0
