@@ -1191,6 +1191,9 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
         throw e;
       }
       console.log(`[GZH-SAVE] userId=${userId} tenant=${id} kind=${effKind} 更新 secretTouched=${!!cipher} aesTouched=${effKind === "qywx" && qyAesKey !== ""}`);
+      // v5.9.51 两段式: 新建/编辑后立刻通知桥重拉快照 —— 客户建完 pending 马上到企微点「保存」,
+      //   桥若还持旧快照 → pending 租户找不到 → GET 校验 403 → 客户看到"校验失败"干等 5 分钟 TTL。
+      gzhInvalidateBridge();
       return res.json({ success: true, id, code: existing.Code, callback_url: GZH_CALLBACK_BASE + existing.Code });
     }
 
@@ -1210,6 +1213,8 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
           [userId, insOriginalId, code, name, appid, cipher, msgToken, cfg, reqKind, reqKind === "qywx" ? qyAesKey : ""]
         );
         console.log(`[GZH-SAVE] userId=${userId} tenant=${r.insertId} kind=${reqKind} 新建 code=${code} original=${insOriginalId}${qyPendingCreate ? " (pending)" : ""}`);
+        // v5.9.51 两段式: 见 8.2 更新路注释 (客户建完 pending 立刻去企微点保存, 桥必须马上能看到该租户)
+        gzhInvalidateBridge();
         return res.json({ success: true, id: r.insertId, code, callback_url: GZH_CALLBACK_BASE + code });
       } catch (e) {
         if (e && e.code === "ER_DUP_ENTRY") {
