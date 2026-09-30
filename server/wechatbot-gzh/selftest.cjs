@@ -134,6 +134,18 @@ async function run() {
     const v2Xml = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oV2]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[voice]]></MsgType><MediaId><![CDATA[m2]]></MediaId><MsgId>9011</MsgId></xml>`;
     const v2 = await fetch(BASE + `/callback?signature=${sig(ts6, "v2")}&timestamp=${ts6}&nonce=v2`, { method: "POST", body: v2Xml });
     ok("T11 无转写语音→提示文字", (await v2.text()).includes("没听清"));
+
+    // T12 转人工关键词: 不耗AI, 未配二维码→文字降级 (HUMAN_KEYS 直命中)
+    fakeMode = "ok";
+    const beforeLen = lastBody ? lastBody.messages.length : -1;
+    const t12 = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[人工]]></Content>", "uHuman");
+    ok("T12 人工→文字降级且不走AI", t12.content.includes("二维码正在配置"), t12.content);
+    ok("T12b 人工不消耗AI调用", lastBody.messages.length === beforeLen, `before=${beforeLen} after=${lastBody.messages.length}`);
+
+    // T13 语音里说"转人工"也命中
+    const v3Xml = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oV3]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[voice]]></MsgType><Recognition><![CDATA[我要转人工]]></Recognition><MediaId><![CDATA[m3]]></MediaId><MsgId>9012</MsgId></xml>`;
+    const v3 = await fetch(BASE + `/callback?signature=${sig(ts6, "v3")}&timestamp=${ts6}&nonce=v3`, { method: "POST", body: v3Xml });
+    ok("T13 语音转人工命中", (await v3.text()).includes("二维码"), "voice human");
   } finally {
     gzh.kill(); fake.close();
     console.log(`\n==== ${pass} PASS / ${fail} FAIL ====`);
