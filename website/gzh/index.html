@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>微客AI · 公众号自动回复控制台</title>
+<meta name="description" content="微客AI公众号自动回复控制台：绑定公众号、维护知识库、一键发布到云端。">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --c-bg:#0a2540;--c-bg2:#0f3a5f;--c-accent:#16a085;--c-accent2:#1dd1a1;
+  --c-amber:#f5a623;--c-red:#e74c3c;--c-text:#ffffff;--c-mute:rgba(255,255,255,.78);
+  --card:#ffffff;--bd:#e3e8f2;--t:#1a2332;--t2:#5a6070;--t3:#9098a6;--page:#f6f7ff;
+}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--page);color:var(--t);line-height:1.65;-webkit-font-smoothing:antialiased;min-height:100vh}
+a{color:var(--c-accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:880px;margin:0 auto;padding:0 16px 72px}
+/* 顶栏（官网同族暗色渐变） */
+header{background:linear-gradient(135deg,var(--c-bg) 0%,var(--c-bg2) 55%,#0e4d63 100%);color:var(--c-text);padding:20px 16px 26px;border-bottom:3px solid var(--c-accent2)}
+.hd-in{max-width:880px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px}
+.brand-logo{width:34px;height:34px;border-radius:10px;background:#00A0C0;display:grid;place-items:center;font-size:17px;color:#0a2540;font-weight:900}
+.privacy{max-width:880px;margin:10px auto 0;font-size:12px;color:rgba(255,255,255,.72);background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:8px;padding:6px 12px}
+.hd-act{display:flex;gap:8px}
+/* 卡片（register.html 同族） */
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:20px 18px;margin-top:16px;box-shadow:0 4px 18px rgba(10,37,64,.06)}
+.card h2{font-size:16px;margin-bottom:12px;color:var(--c-bg)}
+.card h2 .sub{font-size:12px;font-weight:400;color:var(--t3);margin-left:8px}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:13px;font-weight:600;color:var(--t2);margin-bottom:5px}
+.field .hint{font-size:12px;color:var(--t3);margin-top:4px;line-height:1.5}
+input,textarea,select{width:100%;padding:10px 12px;border:1px solid var(--bd);border-radius:8px;font-size:14px;outline:none;background:#fff;color:var(--t);font-family:inherit;transition:border .2s}
+input:focus,textarea:focus,select:focus{border-color:var(--c-accent)}
+textarea{resize:vertical;min-height:64px}
+input[readonly]{background:#f2f4f8;color:var(--t2)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+@media(max-width:640px){.grid2{grid-template-columns:1fr}}
+button{cursor:pointer;border:none;font-size:14px;border-radius:8px;font-family:inherit}
+.btn-main{background:var(--c-accent);color:#fff;padding:11px 18px;font-weight:700}
+.btn-main:hover{background:var(--c-accent2);color:var(--c-bg)}
+.btn-main:disabled{background:var(--t3);cursor:not-allowed}
+.btn-ghost{background:#eef3f0;color:var(--c-bg);padding:9px 14px;font-size:13px;font-weight:600}
+.btn-ghost:hover{background:#e0ece6}
+.btn-danger{background:#fff;color:var(--c-red);border:1px solid #f3c1bd;padding:9px 14px;font-size:13px;font-weight:600}
+.btn-danger:hover{background:#fdf0ef}
+.btn-mini{background:#f2f4f8;color:var(--t2);padding:6px 10px;font-size:12px}
+.btn-mini:hover{background:#e6ebf4}
+.msg{margin-top:12px;padding:10px 12px;border-radius:8px;font-size:13px;display:none}
+.msg.err{display:block;background:#fef2f2;color:var(--c-red);border:1px solid #fecaca}
+.msg.ok{display:block;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+.hide{display:none!important}
+/* 租户卡 */
+.tenant{border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px;transition:box-shadow .15s}
+.tenant.sel{border-color:var(--c-accent);box-shadow:0 0 0 2px rgba(22,160,133,.18)}
+.tenant .tname{font-size:15px;font-weight:700;color:var(--c-bg);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.badge{font-size:11px;padding:2px 8px;border-radius:99px;font-weight:600}
+.badge.on{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+.badge.off{background:#f2f4f8;color:var(--t3);border:1px solid var(--bd)}
+.meta{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--t2);margin-top:8px}
+.meta b{color:var(--t);font-weight:600}
+.meta .mono{font-family:Consolas,Menlo,monospace}
+.tacts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.empty-guide{border:1px dashed var(--c-accent);background:#f0faf7;border-radius:12px;padding:18px;font-size:14px;color:#0b5e4b}
+.empty-guide b{display:block;font-size:15px;margin-bottom:6px}
+/* 回调 URL / 三步引导 */
+.cburl{display:flex;gap:8px;align-items:center;background:var(--c-bg);color:#d7f5ec;border-radius:10px;padding:12px 14px;font-family:Consolas,Menlo,monospace;font-size:13px;word-break:break-all;line-height:1.5}
+.cburl .cp{flex:none;background:var(--c-accent);color:#fff;padding:7px 12px;border-radius:7px;font-size:12px;font-weight:700}
+.guide{margin-top:14px;border:1px solid #fde9c8;background:#fffaf0;border-radius:10px;padding:14px 16px}
+.guide h3{font-size:14px;color:#8a5a00;margin-bottom:8px}
+.guide ol{margin-left:20px;font-size:13px;color:var(--t2)}
+.guide ol li{margin-bottom:6px}
+.guide .warn{margin-top:10px;color:var(--c-red);font-weight:700;font-size:13px;background:#fdf0ef;border:1px solid #f3c1bd;border-radius:8px;padding:8px 12px}
+/* 工作区头部 */
+.ws-bar{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.ws-bar .btns{display:flex;gap:8px;flex-wrap:wrap}
+/* 表格 */
+.tbl-wrap{overflow-x:auto;border:1px solid var(--bd);border-radius:10px;margin-top:12px}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:640px}
+th{background:#f2f6f4;color:var(--c-bg);text-align:left;padding:9px 10px;font-size:12px;border-bottom:1px solid var(--bd);white-space:nowrap}
+td{padding:8px 10px;border-bottom:1px solid #eef1f7;vertical-align:top}
+tr:last-child td{border-bottom:none}
+td.q{max-width:220px;word-break:break-word}
+td.a{max-width:300px;word-break:break-word;color:var(--t2)}
+td.kw{max-width:160px;word-break:break-all;color:var(--t3);font-size:12px}
+td.tm{white-space:nowrap;color:var(--t3);font-size:12px}
+td .btn-mini{margin-right:4px}
+td input,td textarea{font-size:13px;padding:7px 9px}
+.pg{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:13px;color:var(--t2)}
+/* 批量/工具条 */
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.bar input[type=search]{width:auto;flex:1;min-width:160px}
+.cnt{font-size:12px;color:var(--t3)}
+/* CSV */
+details.csv{margin-top:14px;border:1px solid var(--bd);border-radius:10px;padding:4px 14px}
+details.csv summary{cursor:pointer;font-size:14px;font-weight:600;color:var(--c-bg);padding:8px 0}
+details.csv .body{padding:2px 0 14px}
+.csv-note{font-size:12px;color:var(--t3);margin-top:6px;line-height:1.6}
+/* 弹层 */
+.mask{position:fixed;inset:0;background:rgba(10,37,64,.55);display:flex;align-items:center;justify-content:center;z-index:80;padding:16px}
+.dlg{background:#fff;border-radius:14px;padding:22px 20px;width:100%;max-width:400px}
+.dlg .txt{font-size:14px;color:var(--t);margin-bottom:16px;line-height:1.7}
+.dlg .acts{display:flex;gap:10px;justify-content:flex-end}
+/* toast */
+.toast{position:fixed;left:50%;bottom:36px;transform:translateX(-50%);background:var(--c-bg);color:#fff;padding:10px 20px;border-radius:8px;font-size:14px;z-index:99;opacity:0;transition:opacity .25s;pointer-events:none;max-width:86vw}
+.toast.show{opacity:1}
+footer{margin-top:34px;text-align:center;font-size:13px;color:var(--t3)}
+footer a{font-weight:600}
+.sep{border:none;border-top:1px dashed var(--bd);margin:14px 0}
+</style>
+</head>
+<body>
+<header>
+  <div class="hd-in">
+    <div class="brand"><span class="brand-logo">微</span>微客AI · 公众号自动回复控制台</div>
+    <div class="hd-act">
+      <button class="btn-mini hide" id="btn-refresh" style="background:rgba(255,255,255,.12);color:#fff">刷新</button>
+      <button class="btn-mini hide" id="btn-logout" style="background:rgba(255,255,255,.12);color:#fff">退出登录</button>
+    </div>
+  </div>
+  <div class="privacy">公众号=云端渠道：仅同步你本页填写/勾选发布的条目，聊天记录不留存</div>
+</header>
+
+<div class="wrap">
+
+  <!-- ===== 登录 ===== -->
+  <div class="card" id="v-login">
+    <h2>登录</h2>
+    <div class="field"><label>手机号</label><input id="in-phone" type="tel" maxlength="11" placeholder="11位手机号" autocomplete="tel"></div>
+    <div class="field"><label>密码</label><input id="in-pass" type="password" placeholder="登录密码" autocomplete="current-password"></div>
+    <button class="btn-main" id="btn-login" style="width:100%">登 录</button>
+    <div class="msg" id="login-err-box"><span id="login-err"></span></div>
+    <p class="msg-hint hint" style="font-size:12px;color:var(--t3);margin-top:10px">还没有账号？<a href="/microai/register.html" target="_blank">免费注册</a>（注册即送 7 天试用）</p>
+  </div>
+
+  <!-- ===== 控制台 ===== -->
+  <div id="v-main" class="hide">
+
+    <!-- 租户列表 -->
+    <div class="card">
+      <h2>我的公众号 <span class="sub">每个账号最多绑定 5 个</span></h2>
+      <div id="tenant-list"></div>
+      <div class="tacts" style="margin-top:6px"><button class="btn-main" id="btn-new-tenant">+ 绑定新公众号</button></div>
+    </div>
+
+    <!-- 绑定/编辑表单 -->
+    <div class="card hide" id="f-card">
+      <h2 id="f-title">绑定新公众号</h2>
+      <div class="grid2">
+        <div class="field"><label>公众号名称</label><input id="f-name" maxlength="64" placeholder="如：某某小铺"></div>
+        <div class="field"><label>原始ID（gh_ 开头）</label><input id="f-oid" maxlength="64" placeholder="gh_xxxxxxxx"><div class="hint">mp.weixin.qq.com 登录 → 设置与开发 → 公众号设置 → 账号详情 可查</div></div>
+      </div>
+      <div class="field"><label>消息 Token（开发者平台填写的同一个）</label>
+        <div style="display:flex;gap:8px"><input id="f-token" maxlength="64"><button class="btn-ghost" id="btn-gen-token" type="button">随机生成</button></div>
+        <div class="hint">32 位十六进制随机串，已自动生成，可手改；须与开发者平台「消息推送」里填的 Token 一致</div>
+      </div>
+      <div class="grid2">
+        <div class="field"><label>AppID（选填）</label><input id="f-appid" maxlength="64" placeholder="留空=不修改"></div>
+        <div class="field"><label>AppSecret（选填）</label><input id="f-appsecret" type="password" maxlength="128" placeholder="wx 应用密钥"><div class="hint" id="secret-hint">选填，备用能力（图片/异步消息）用；留空=不修改</div></div>
+      </div>
+      <hr class="sep">
+      <div class="field"><label>AI 人设 system_prompt（多行）</label><textarea id="c-prompt" rows="4" placeholder="你的人设+业务介绍+价目表。例：你是「某某小铺」的客服小助手，主营…，回复要简短热情"></textarea></div>
+      <div class="field"><label>关注欢迎语</label><textarea id="c-subscribe" rows="2" placeholder="新用户关注公众号时自动回复的话"></textarea></div>
+      <div class="field"><label>转人工触发词（逗号或空格分隔）</label><input id="c-human" maxlength="500" placeholder="人工,转人工,客服微信,加微信,找客服,真人"></div>
+      <div class="field"><label>客服二维码图片 URL（图文卡片封面 picurl）</label><input id="c-picurl" maxlength="500" placeholder="https://…（转人工时卡片显示的二维码图）"></div>
+      <div class="field"><label>行业知识包</label>
+        <select id="c-industry"><option value="">（不用行业包，只答我自己的知识库）</option></select>
+        <input id="c-industry-manual" class="hide" maxlength="64" placeholder="手动输入行业包代号（列表加载失败时）">
+        <div class="hint">行业包为云端只读词条，参与排序、不与你自己的知识库冲突</div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn-main" id="btn-save">保存</button>
+        <button class="btn-ghost" id="btn-cancel-edit">取消</button>
+      </div>
+      <div class="msg" id="save-err-box"><span id="save-err"></span></div>
+    </div>
+
+    <!-- 三步引导面板（保存成功后/点租户「三步引导」时展示） -->
+    <div class="card hide" id="g-card">
+      <h2>接下来：到微信开发者平台开启消息推送 <span class="sub" id="g-sub"></span></h2>
+      <div class="cburl"><span id="g-url"></span><button class="cp" id="btn-copy-url">一键复制</button></div>
+      <div class="guide">
+        <h3>三步引导</h3>
+        <ol id="g-steps"></ol>
+        <div class="warn" id="g-warn">⚠ 警告：开启消息推送后，公众号后台的「自动回复」与「自定义菜单」将失效——回复全部由微客AI云端接管，请在本页维护话术与知识库。</div>
+      </div>
+      <div class="tacts"><button class="btn-ghost" id="btn-close-guide">收起</button></div>
+    </div>
+
+    <!-- 工作区：选中租户后 -->
+    <div class="card hide" id="w-card">
+      <div class="ws-bar">
+        <div>
+          <h2 style="margin-bottom:4px" id="w-name">—</h2>
+          <div class="meta" id="w-meta"></div>
+        </div>
+        <div class="btns">
+          <button class="btn-main" id="btn-publish">🚀 发布到云端</button>
+          <button class="btn-ghost" id="btn-edit-tenant">编辑配置</button>
+          <button class="btn-ghost" id="btn-guide-tenant">三步引导</button>
+          <button class="btn-danger" id="btn-del-tenant">删除租户</button>
+        </div>
+      </div>
+
+      <hr class="sep">
+      <div class="bar">
+        <input type="search" id="kb-kw" placeholder="搜索问题/关键词…">
+        <button class="btn-ghost" id="btn-search">搜索</button>
+        <button class="btn-ghost" id="btn-new-entry">+ 新增条目</button>
+        <button class="btn-danger" id="btn-batch-del">批量删除勾选</button>
+      </div>
+
+      <div class="card hide" id="nf-card" style="margin-top:10px;box-shadow:none;background:#f8fafc">
+        <h2 style="font-size:14px">新增知识条目</h2>
+        <div class="field"><label>问题 Q</label><input id="nf-q" maxlength="500" placeholder="客户可能怎么问（一行一问题）"></div>
+        <div class="field"><label>回答 A <span class="cnt" id="nf-cnt">0/2000</span></label><textarea id="nf-a" rows="3" placeholder="按你的口径回答，≤2000 字"></textarea></div>
+        <div class="field"><label>关键词（逗号/空格分隔）</label><input id="nf-kw" maxlength="500" placeholder="触发这条回答的词，如：价格,多少钱,报价"></div>
+        <div style="display:flex;gap:8px"><button class="btn-main" id="btn-nf-save" style="padding:8px 16px">保存条目</button><button class="btn-ghost" id="btn-nf-cancel">收起</button></div>
+        <div class="msg" id="nf-err-box"><span id="nf-err"></span></div>
+      </div>
+
+      <div class="tbl-wrap"><table>
+        <thead><tr>
+          <th style="width:34px"><input type="checkbox" id="chk-all" style="width:16px;margin:0"></th>
+          <th>问题 Q</th><th>回答 A</th><th>关键词</th><th>更新时间</th><th style="width:110px">操作</th>
+        </tr></thead>
+        <tbody id="kb-body"></tbody>
+      </table></div>
+      <div class="pg">
+        <span id="pg-info">—</span>
+        <span style="display:flex;gap:8px">
+          <button class="btn-mini" id="pg-prev">← 上一页</button>
+          <button class="btn-mini" id="pg-next">下一页 →</button>
+        </span>
+      </div>
+
+      <details class="csv" id="csv-box">
+        <summary>📥 CSV 粘贴导入 / 模板下载</summary>
+        <div class="body">
+          <p class="csv-note">表头须为 <b>q,a,keywords</b>（也认中文表头 问题/答案/关键词）。字段含逗号用双引号包裹，引号内引号写两个""。注意本解析器局限：不支持引号字段内换行（一行一条）、不支持嵌套引号转义以外的其他 CSV 怪癖。</p>
+          <textarea id="csv-text" rows="6" placeholder="q,a,keywords&#10;你们几点上班?,&quot;9:00-18:00，周末不休&quot;,营业,时间"></textarea>
+          <div class="bar">
+            <button class="btn-ghost" id="btn-csv-preview">解析预览</button>
+            <button class="btn-main" id="btn-csv-import" disabled style="padding:8px 16px">确认导入</button>
+            <button class="btn-mini" id="btn-csv-tpl">下载导入模板</button>
+          </div>
+          <div id="csv-pv-info" class="cnt" style="margin-top:8px"></div>
+          <div class="msg" id="csv-err-box"><span id="csv-err"></span></div>
+        </div>
+      </details>
+      <p class="csv-note">导入只写入本页知识库草稿；<b>点上方「发布到云端」后才对线上生效</b>。同一问题重复导入会自动覆盖旧答案。</p>
+    </div>
+  </div>
+
+  <footer><a href="https://dingdang.asia" target="_blank">微客AI · dingdang.asia 官网</a>　|　<a href="/microai/faq/" target="_blank">使用帮助</a></footer>
+</div>
+
+<!-- 确认弹窗 -->
+<div class="mask hide" id="confirm-mask">
+  <div class="dlg">
+    <div class="txt" id="confirm-txt"></div>
+    <div class="acts"><button class="btn-ghost" id="confirm-no">取消</button><button class="btn-danger" id="confirm-yes">确认删除</button></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+/* =====================================================================
+ * 微客AI 公众号自动回复控制台（P1，自包含单文件）
+ * 契约：docs/gzh-p1-contract-20260930.md §2/§3/§8
+ * 形态先例：server/wechatbot-payment/src/agent.html（token localStorage /
+ *   统一 fetch 带 Authorization / 退出清 token）
+ * XSS 纪律：所有客户数据进 DOM 一律走 el()/textContent/createTextNode，
+ *   禁止 innerHTML 拼接任何接口回传或用户输入。静态骨架全部写在 HTML 里。
+ * ===================================================================== */
+var BASE = "/wechatbot/auth";
+var LOGIN_URL = BASE + "/api/auth/login";
+var $ = function (id) { return document.getElementById(id); };
+
+/* 建元素小工具：text 一律 textContent，天然免疫 XSS */
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  return e;
+}
+function clearNode(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+
+/* ---------- toast ---------- */
+var toastTimer = null;
+function toast(msg) {
+  var t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { t.classList.remove("show"); }, 2600);
+}
+
+/* ---------- 登录态 ---------- */
+var token = localStorage.getItem("gzh_token") || "";
+
+function logout(msg) {
+  localStorage.removeItem("gzh_token");
+  token = "";
+  $("v-main").classList.add("hide");
+  $("v-login").classList.remove("hide");
+  $("btn-logout").classList.add("hide");
+  $("btn-refresh").classList.add("hide");
+  if (msg) { $("login-err").textContent = msg; $("login-err-box").classList.add("err"); }
+}
+
+async function doLogin() {
+  $("login-err").textContent = "";
+  $("login-err-box").className = "msg";
+  var phone = $("in-phone").value.trim(), password = $("in-pass").value;
+  if (!/^1[3-9]\d{9}$/.test(phone)) { return showLoginErr("手机号格式不正确"); }
+  if (!password) { return showLoginErr("请输入密码"); }
+  $("btn-login").disabled = true;
+  try {
+    var r = await fetch(LOGIN_URL, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone: phone, password: password })
+    });
+    var b = null; try { b = await r.json(); } catch (_) {}
+    if (!r.ok || !b || b.code !== 0 || !b.token) {
+      throw new Error((b && b.message) || ("登录失败 (" + r.status + ")"));
+    }
+    token = b.token;
+    localStorage.setItem("gzh_token", token);
+    enter();
+  } catch (e) { showLoginErr(e.message); }
+  $("btn-login").disabled = false;
+}
+function showLoginErr(m) { $("login-err").textContent = m; $("login-err-box").className = "msg err"; }
+
+/* ---------- 统一请求 ----------
+ * 契约 §3 各端点包络不一（{success,data}/{data:{...}}/裸对象），此处宽容取：
+ * 成功 = HTTP ok 且 (code===0 或 success===true 或 无错误标记)；载荷 = body.data ?? body。 */
+async function req(path, opts) {
+  opts = opts || {};
+  var headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  var r = await fetch(BASE + path, {
+    method: opts.method || "GET",
+    headers: headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined
+  });
+  if (r.status === 401) {
+    logout("登录已过期，请重新登录");
+    var e401 = new Error("unauthorized"); e401.auth = true; throw e401;
+  }
+  var b = null; try { b = await r.json(); } catch (_) {}
+  var okHttp = r.ok;
+  var okFlag = b && (b.code === 0 || b.success === true || b.ok === true ||
+    (b.code === undefined && b.success === undefined && b.ok === undefined));
+  if (!okHttp || !okFlag) {
+    throw new Error((b && (b.message || b.error)) || ("请求失败 (" + r.status + ")"));
+  }
+  return (b && b.data !== undefined) ? b.data : b;
+}
+/* 统一 catch：401 已回登录态，其余弹 toast */
+function fail(e) { if (e && e.auth) return; toast((e && e.message) || "操作失败"); }
+
+/* ---------- 全局状态 ---------- */
+var tenants = [];          // GET /api/gzh/tenants 的 data 数组
+var currentId = null;      // 选中租户 id
+var formMode = "new";      // new | edit
+var formEditId = null;
+var industries = null;     // GET /api/gzh/industries 结果；null=未加载/失败
+var kb = { rows: [], total: 0, offset: 0, kw: "" };
+var kbLimit = 50;
+var editingRowId = null;   // 行内编辑中的条目 id
+var selIds = {};           // 勾选的条目 id -> true
+var csvParsed = null;      // 预览通过的待导入条目
+
+function currentTenant() {
+  for (var i = 0; i < tenants.length; i++) if (tenants[i].id === currentId) return tenants[i];
+  return null;
+}
+
+/* ---------- 进入控制台 ---------- */
+async function enter() {
+  $("v-login").classList.add("hide");
+  $("btn-logout").classList.remove("hide");
+  $("btn-refresh").classList.remove("hide");
+  loadIndustries();          // 不阻塞主流程
+  await loadTenants();
+  if (!token) return;        // 期间已 401 回登录态，不再展示控制台
+  $("v-main").classList.remove("hide");
+}
+async function loadIndustries() {
+  try {
+    var d = await req("/api/gzh/industries");
+    var arr = Array.isArray(d) ? d : (d && d.list) || [];
+    industries = arr;
+    fillIndustrySelect($("c-industry").value || "");
+  } catch (e) { if (!e.auth) { industries = null; } }
+}
+
+/* ---------- 租户列表 ---------- */
+async function loadTenants(keepSel) {
+  try {
+    tenants = (await req("/api/gzh/tenants")) || [];
+    if (!Array.isArray(tenants)) tenants = [];
+  } catch (e) { tenants = []; fail(e); }
+  renderTenants();
+  if (keepSel && currentId != null && !currentTenant()) { // 租户被删/不可见
+    currentId = null;
+    $("w-card").classList.add("hide");
+  }
+  if (currentId != null) refreshWorkspaceBar();
+}
+
+function industryLabel(code) {
+  if (!code) return "—";
+  if (industries) {
+    for (var i = 0; i < industries.length; i++) {
+      if (industries[i].industry === code) {
+        return (industries[i].name || code) + "（" + (industries[i].entries || 0) + " 条）";
+      }
+    }
+  }
+  return String(code);
+}
+
+function renderTenants() {
+  var box = $("tenant-list");
+  clearNode(box);
+  if (!tenants.length) {
+    var g = el("div", "empty-guide");
+    g.appendChild(el("b", null, "还没有绑定公众号 — 三步开通云端自动回复"));
+    g.appendChild(el("div", null, "① 点下方「+ 绑定新公众号」填写名称与 gh_ 原始ID；② 按保存后给出的「三步引导」，到微信开发者平台把 URL/Token 填进消息推送；③ 往知识库添加问答并点「发布到云端」。"));
+    box.appendChild(g);
+    $("w-card").classList.add("hide");
+    return;
+  }
+  for (var i = 0; i < tenants.length; i++) {
+    box.appendChild(renderTenantCard(tenants[i], i));
+  }
+}
+
+function renderTenantCard(t, idx) {
+  var card = el("div", "tenant" + (t.id === currentId ? " sel" : ""));
+  var head = el("div", "tname");
+  head.appendChild(el("span", null, t.name || "(未命名)"));
+  head.appendChild(el("span", "badge " + (t.status === 1 ? "on" : "off"), t.status === 1 ? "启用中" : "已停用"));
+  card.appendChild(head);
+
+  var meta = el("div", "meta");
+  meta.appendChild(el("span", null, "原始ID "));
+  meta.appendChild(el("b", "mono", t.original_id || "—"));
+  meta.appendChild(el("span", null, "行业包 "));
+  meta.appendChild(el("b", null, industryLabel(t.industry)));
+  meta.appendChild(el("span", null, "条目 "));
+  meta.appendChild(el("b", null, (t.kb_count == null ? 0 : t.kb_count) + " 条"));
+  meta.appendChild(el("span", null, "kb_version "));
+  meta.appendChild(el("b", null, "v" + (t.kb_version == null ? 1 : t.kb_version)));
+  card.appendChild(meta);
+
+  var acts = el("div", "tacts");
+  var bSel = el("button", "btn-main", t.id === currentId ? "已选中 ✓" : "进入知识库");
+  bSel.style.padding = "7px 14px"; bSel.style.fontSize = "13px";
+  bSel.onclick = function () { selectTenant(t.id); };
+  var bGuide = el("button", "btn-ghost", "三步引导");
+  bGuide.onclick = function () { showGuide(t); };
+  var bEdit = el("button", "btn-ghost", "编辑");
+  bEdit.onclick = function () { openForm("edit", t); };
+  acts.appendChild(bSel); acts.appendChild(bGuide); acts.appendChild(bEdit);
+  card.appendChild(acts);
+  return card;
+}
+
+function selectTenant(id) {
+  currentId = id;
+  editingRowId = null; selIds = {};
+  kb.offset = 0; kb.kw = ""; $("kb-kw").value = "";
+  renderTenants();
+  $("w-card").classList.remove("hide");
+  refreshWorkspaceBar();
+  loadKb();
+  $("w-card").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function refreshWorkspaceBar() {
+  var t = currentTenant();
+  if (!t) { $("w-card").classList.add("hide"); return; }
+  $("w-card").classList.remove("hide");
+  $("w-name").textContent = "知识库 · " + (t.name || "(未命名)");
+  var m = $("w-meta");
+  clearNode(m);
+  m.appendChild(el("span", null, "原始ID "));
+  m.appendChild(el("b", "mono", t.original_id || "—"));
+  m.appendChild(el("span", null, "行业包 "));
+  m.appendChild(el("b", null, industryLabel(t.industry)));
+  m.appendChild(el("span", null, "条目 "));
+  m.appendChild(el("b", null, (t.kb_count == null ? 0 : t.kb_count) + " 条"));
+  m.appendChild(el("span", null, "已发布版本 "));
+  m.appendChild(el("b", null, "v" + (t.kb_version == null ? 1 : t.kb_version)));
+  m.appendChild(el("span", null, "状态 "));
+  m.appendChild(el("b", null, t.status === 1 ? "启用中" : "已停用"));
+}
+
+/* ---------- 绑定/编辑表单 ---------- */
+function openForm(mode, t) {
+  formMode = mode; formEditId = t ? t.id : null;
+  $("f-title").textContent = mode === "edit" ? ("编辑租户：" + (t.name || "")) : "绑定新公众号";
+  showErr("save-err", "save-err-box", "");
+  var cfg = {};
+  if (t) {
+    cfg = t.config || {};
+    if (typeof cfg === "string") { try { cfg = JSON.parse(cfg); } catch (_) { cfg = {}; } }
+    $("f-name").value = t.name || "";
+    $("f-oid").value = t.original_id || "";
+    $("f-token").value = t.msg_token || genToken32();
+    $("f-appid").value = "";
+    $("f-appid").placeholder = "留空=不修改（列表不回显 AppID）";
+    $("f-appsecret").value = "";
+    $("f-appsecret").placeholder = t.secret_set ? "●●●●●● 已配置，留空=不修改" : "留空=不设置";
+    $("secret-hint").textContent = t.secret_set
+      ? "已配置密钥（服务端不回显明文）；留空=保留原值，填写=覆盖"
+      : "选填，备用能力（图片/异步消息）用；留空=不设置";
+  } else {
+    $("f-name").value = ""; $("f-oid").value = "";
+    $("f-token").value = genToken32();
+    $("f-appid").value = ""; $("f-appid").placeholder = "选填";
+    $("f-appsecret").value = ""; $("f-appsecret").placeholder = "选填";
+    $("secret-hint").textContent = "选填，备用能力（图片/异步消息）用；留空=不设置";
+  }
+  $("c-prompt").value = cfg.system_prompt || "";
+  $("c-subscribe").value = cfg.subscribe_text || "";
+  $("c-human").value = (cfg.human_keys || []).join(",");
+  $("c-picurl").value = cfg.kefu_picurl || t && t.kefu_picurl || "";
+  fillIndustrySelect(cfg.industry || "");
+  $("f-card").classList.remove("hide");
+  $("f-card").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function fillIndustrySelect(val) {
+  var sel = $("c-industry"), manual = $("c-industry-manual");
+  clearNode(sel);
+  if (!industries) {
+    sel.classList.add("hide");
+    manual.classList.remove("hide");
+    manual.value = val || "";
+    return;
+  }
+  sel.classList.remove("hide"); manual.classList.add("hide"); manual.value = "";
+  var opt0 = el("option", null, "（不用行业包，只答我自己的知识库）"); opt0.value = "";
+  sel.appendChild(opt0);
+  var found = !val;
+  for (var i = 0; i < industries.length; i++) {
+    var irow = industries[i];
+    var o = el("option", null, (irow.name || irow.industry) + "（" + (irow.entries || 0) + " 条）");
+    o.value = irow.industry;
+    if (irow.industry === val) { o.selected = true; found = true; }
+    sel.appendChild(o);
+  }
+  if (!found && val) { // 租户旧值不在当前包列表 → 保留可见
+    var ox = el("option", null, val + "（不在列表）"); ox.value = val; ox.selected = true;
+    sel.appendChild(ox);
+  }
+  if (!val) opt0.selected = true;
+}
+
+/* 行业包加载失败退化：手动文本框（可在 select 聚焦时重试加载） */
+async function retryIndustries() {
+  if (industries) return;
+  await loadIndustries();
+  if (industries) toast("行业包列表已加载");
+}
+
+function genToken32() {
+  try {
+    var bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    var hex = "";
+    for (var i = 0; i < 16; i++) hex += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+    return hex;
+  } catch (_) {
+    var s = "";
+    for (var j = 0; j < 32; j++) s += Math.floor(Math.random() * 16).toString(16);
+    return s;
+  }
+}
+
+function showErr(idTxt, idBox, msg) {
+  var box = $(idBox);
+  box.className = msg ? "msg err" : "msg";
+  $(idTxt).textContent = msg || "";
+}
+
+async function saveTenant() {
+  showErr("save-err", "save-err-box", "");
+  var name = $("f-name").value.trim();
+  var oid = $("f-oid").value.trim();
+  var tok = $("f-token").value.trim();
+  var appid = $("f-appid").value.trim();
+  var appsecret = $("f-appsecret").value.trim();
+  if (!name) return showErr("save-err", "save-err-box", "请填写公众号名称");
+  if (!/^gh_[A-Za-z0-9_-]{6,64}$/.test(oid)) return showErr("save-err", "save-err-box", "原始ID须为 gh_ 开头的公众号原始ID（在公众号后台「账号详情」可查）");
+  if (tok.length < 8 || tok.length > 64) return showErr("save-err", "save-err-box", "消息 Token 须 8~64 个字符");
+  if (/[\u4e00-\u9fff]/.test(tok)) return showErr("save-err", "save-err-box", "消息 Token 不能含中文（开发者平台只接受 ASCII）");
+
+  var oldCfg = {};
+  if (formMode === "edit") {
+    var t0 = currentTenantById(formEditId);
+    oldCfg = (t0 && t0.config) || {};
+    if (typeof oldCfg === "string") { try { oldCfg = JSON.parse(oldCfg); } catch (_) { oldCfg = {}; } }
+  }
+  var industryVal = industries ? $("c-industry").value : $("c-industry-manual").value.trim();
+  var cfg = Object.assign({}, oldCfg); // 未编辑字段原样保留（契约 §2 全量透传）
+  cfg.system_prompt = $("c-prompt").value;
+  cfg.subscribe_text = $("c-subscribe").value;
+  cfg.human_keys = $("c-human").value.split(/[,，;；\s]+/).filter(Boolean);
+  cfg.kefu_picurl = $("c-picurl").value.trim();
+  cfg.industry = industryVal;
+
+  var payload = {
+    name: name, original_id: oid, msg_token: tok, config: cfg
+  };
+  if (formMode === "edit") payload.id = formEditId;
+  if (appid) payload.appid = appid;
+  if (appsecret) payload.appsecret = appsecret; // 留空=保留原值（契约 §3）
+
+  $("btn-save").disabled = true;
+  try {
+    var d = await req("/api/gzh/tenant/save", { method: "POST", body: payload });
+    $("f-card").classList.add("hide");
+    await loadTenants(true);
+    var tNew = currentTenantById(d && d.id) || {
+      id: d && d.id, name: name, original_id: oid,
+      code: d && d.code, callback_url: d && d.callback_url
+    };
+    showGuide(tNew, d && d.callback_url);
+    toast("已保存 ✓");
+    if ((formMode === "new" || currentId == null) && tNew.id != null) selectTenant(tNew.id);
+  } catch (e) { fail(e); }
+  $("btn-save").disabled = false;
+}
+function currentTenantById(id) {
+  for (var i = 0; i < tenants.length; i++) if (tenants[i].id === id) return tenants[i];
+  return null;
+}
+
+/* ---------- 三步引导 ---------- */
+function callbackUrl(t, fromSave) {
+  if (fromSave) return String(fromSave);
+  if (t.callback_url) return String(t.callback_url);
+  return "https://dingdang.asia/wechatbot/gzh/callback/" + (t.code || "");
+}
+function showGuide(t, fromSave) {
+  $("g-card").classList.remove("hide");
+  $("g-sub").textContent = "「" + (t.name || "") + "」";
+  var url = callbackUrl(t, fromSave);
+  var u = $("g-url");
+  clearNode(u);
+  u.appendChild(document.createTextNode(url)); // textContent 纪律
+  u.dataset.url = url;
+  var steps = $("g-steps");
+  clearNode(steps);
+  [
+    "登录 mp.weixin.qq.com → 进入开发者平台 developers.weixin.qq.com/platform（或公众号后台「设置与开发 → 开发接口管理」）→「消息推送 / 开发接口管理-消息推送」。",
+    "推送配置填：URL = 上方回调地址；Token = 你本页填写的消息 Token（" + (t.msg_token || "本页表单里那个 32 位串") + "）；模式选「明文模式」，数据格式选「XML」。",
+    "⚠ 开启消息推送后，公众号后台原有的「自动回复」与「自定义菜单」将失效，回复全部由本页+云端接管。",
+    "回到本页，把该公众号的原始ID（" + (t.original_id || "gh_xxx") + "）确认无误并保存——填回本页即完成绑定。"
+  ].forEach(function (s) { steps.appendChild(el("li", null, s)); });
+  $("g-card").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function copyText(s) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(s).then(function () { toast("已复制"); },
+      function () { legacyCopy(s); });
+  }
+  legacyCopy(s);
+}
+function legacyCopy(s) {
+  var ta = document.createElement("textarea");
+  ta.value = s; document.body.appendChild(ta);
+  ta.select(); try { document.execCommand("copy"); toast("已复制"); } catch (_) { toast("复制失败，请手动选择"); }
+  ta.remove();
+}
+
+/* ---------- 删除（二次确认弹窗） ---------- */
+var confirmCb = null;
+function askConfirm(txt, cb) {
+  $("confirm-txt").textContent = txt;
+  confirmCb = cb;
+  $("confirm-mask").classList.remove("hide");
+}
+function delTenant() {
+  var t = currentTenant(); if (!t) return;
+  askConfirm("确认删除租户「" + (t.name || "") + "」？其知识库 " + (t.kb_count || 0) +
+    " 条将级联删除，删除即触发发布闸失效、线上停止回复，且不可恢复。", async function () {
+    try {
+      await req("/api/gzh/tenant/delete", { method: "POST", body: { id: t.id } });
+      currentId = null;
+      $("w-card").classList.add("hide");
+      await loadTenants(true);
+      toast("已删除");
+    } catch (e) { fail(e); }
+  });
+}
+
+/* ---------- 发布 ---------- */
+async function publishTenant() {
+  var t = currentTenant(); if (!t) return;
+  $("btn-publish").disabled = true;
+  try {
+    await req("/api/gzh/tenant/publish", { method: "POST", body: { id: t.id } });
+    await loadTenants(true);
+    toast("发布成功：云端公众号下次拉取即生效（≤5 分钟）");
+  } catch (e) { fail(e); }
+  $("btn-publish").disabled = false;
+}
+
+/* ---------- 知识库 ---------- */
+async function loadKb() {
+  var t = currentTenant(); if (!t) return;
+  var q = "/api/gzh/kb?tenant_id=" + encodeURIComponent(t.id) +
+    "&kw=" + encodeURIComponent(kb.kw) + "&offset=" + kb.offset + "&limit=" + kbLimit;
+  try {
+    var d = await req(q);
+    kb.rows = (d && d.rows) || [];
+    kb.total = (d && d.total) || 0;
+  } catch (e) { kb.rows = []; kb.total = 0; fail(e); }
+  // 勾选跨页清空，编辑态收回
+  selIds = {}; editingRowId = null; $("chk-all").checked = false;
+  renderKb();
+}
+
+function fmtTime(s) {
+  if (!s) return "";
+  try {
+    var d = new Date(s);
+    if (isNaN(d.getTime())) return String(s);
+    return (d.getMonth() + 1) + "/" + d.getDate() + " " +
+      String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  } catch (_) { return String(s); }
+}
+
+function renderKb() {
+  var body = $("kb-body");
+  clearNode(body);
+  var t = currentTenant();
+  if (!t) return;
+  if (!kb.rows.length) {
+    var tr = el("tr");
+    var td = el("td", null, kb.kw ? "没有匹配「" + kb.kw + "」的条目，换个词试试，或点「+ 新增条目」录入。" : "知识库还是空的 — 点上方「+ 新增条目」手工录入，或用下方「CSV 粘贴导入」批量灌入，然后点「发布到云端」。");
+    td.colSpan = 6; td.style.color = "#7a8699"; td.style.padding = "18px 12px";
+    tr.appendChild(td); body.appendChild(tr);
+  }
+  for (var i = 0; i < kb.rows.length; i++) {
+    body.appendChild(kbRow(kb.rows[i]));
+  }
+  var page = Math.floor(kb.offset / kbLimit) + 1;
+  var pages = Math.max(1, Math.ceil(kb.total / kbLimit));
+  $("pg-info").textContent = "共 " + kb.total + " 条 · 第 " + page + "/" + pages + " 页";
+  $("pg-prev").disabled = kb.offset <= 0;
+  $("pg-next").disabled = kb.offset + kbLimit >= kb.total;
+}
+
+function kbRow(r) {
+  var tr = el("tr");
+  if (editingRowId === r.id) {
+    // 行内编辑：输入框值来自 .value 赋值（textContent 纪律等价）
+    var tdChk0 = el("td"); tr.appendChild(tdChk0);
+    var tdQ = el("td"), inQ = el("input"); inQ.value = r.q || ""; inQ.maxLength = 500; tdQ.appendChild(inQ); tr.appendChild(tdQ);
+    var tdA = el("td"), inA = el("textarea"); inA.rows = 3; inA.value = r.a || ""; inA.maxLength = 2000;
+    var cntA = el("div", "cnt"); cntA.textContent = (r.a || "").length + "/2000";
+    inA.addEventListener("input", function () { cntA.textContent = inA.value.length + "/2000"; });
+    tdA.appendChild(inA); tdA.appendChild(cntA); tr.appendChild(tdA);
+    var tdK = el("td"), inK = el("input"); inK.value = r.keywords || ""; inK.maxLength = 500; inK.placeholder = "逗号分隔"; tdK.appendChild(inK); tr.appendChild(tdK);
+    tr.appendChild(el("td", "tm", "—"));
+    var tdOp = el("td");
+    var bSave = el("button", "btn-mini", "存");
+    bSave.onclick = function () { saveEntry(r.id, inQ.value, inA.value, inK.value); };
+    var bCancel = el("button", "btn-mini", "取消");
+    bCancel.onclick = function () { editingRowId = null; renderKb(); };
+    tdOp.appendChild(bSave); tdOp.appendChild(bCancel);
+    tr.appendChild(tdOp);
+    return tr;
+  }
+  var tdChk = el("td");
+  var chk = el("input"); chk.type = "checkbox"; chk.style.width = "16px"; chk.style.margin = "0";
+  chk.checked = !!selIds[r.id];
+  chk.addEventListener("change", function () { if (chk.checked) selIds[r.id] = true; else delete selIds[r.id]; });
+  tdChk.appendChild(chk); tr.appendChild(tdChk);
+  tr.appendChild(el("td", "q", r.q || ""));
+  tr.appendChild(el("td", "a", r.a || ""));
+  tr.appendChild(el("td", "kw", r.keywords || ""));
+  tr.appendChild(el("td", "tm", fmtTime(r.updated_at)));
+  var tdOp2 = el("td");
+  var bEd = el("button", "btn-mini", "编辑");
+  bEd.onclick = function () { editingRowId = r.id; renderKb(); };
+  var bDel = el("button", "btn-mini", "删");
+  bDel.style.color = "#e74c3c";
+  bDel.onclick = function () {
+    askConfirm("删除这条知识？Q：" + (r.q || "").slice(0, 40) + "…", async function () {
+      try {
+        await req("/api/gzh/kb/delete", { method: "POST", body: { tenant_id: currentId, ids: [r.id] } });
+        toast("已删除"); await reloadAfterKbChange();
+      } catch (e) { fail(e); }
+    });
+  };
+  tdOp2.appendChild(bEd); tdOp2.appendChild(bDel);
+  tr.appendChild(tdOp2);
+  return tr;
+}
+
+async function saveEntry(id, q, a, kw) {
+  q = (q || "").trim(); a = (a || "").trim(); kw = (kw || "").trim();
+  if (!q) return toast("问题 Q 不能为空");
+  if (q.length > 500) return toast("Q 超过 500 字上限");
+  if (!a) return toast("回答 A 不能为空");
+  if (a.length > 2000) return toast("A 超过 2000 字上限");
+  if (kw.length > 500) return toast("关键词超过 500 字上限");
+  var t = currentTenant(); if (!t) return;
+  try {
+    var body = { tenant_id: t.id, entries: [{ q: q, a: a, keywords: kw, id: id || undefined }] };
+    await req("/api/gzh/kb/upsert", { method: "POST", body: body });
+    editingRowId = null;
+    toast(id ? "已更新 ✓" : "已新增 ✓");
+    await reloadAfterKbChange();
+  } catch (e) { fail(e); }
+}
+
+async function batchDelete() {
+  var ids = Object.keys(selIds).map(Number);
+  if (!ids.length) return toast("先勾选要删除的行");
+  var t = currentTenant(); if (!t) return;
+  askConfirm("批量删除 " + ids.length + " 条知识？", async function () {
+    try {
+      var d = await req("/api/gzh/kb/delete", { method: "POST", body: { tenant_id: t.id, ids: ids } });
+      toast("已删除 " + ((d && d.deleted != null) ? d.deleted : ids.length) + " 条");
+      selIds = {};
+      await reloadAfterKbChange();
+    } catch (e) { fail(e); }
+  });
+}
+
+async function reloadAfterKbChange() {
+  await loadKb();
+  await loadTenants(true); // 刷新条目数/kb_version
+  if (kb.offset > 0 && kb.offset >= kb.total) { kb.offset = Math.max(0, Math.ceil(kb.total / kbLimit - 1) * kbLimit); await loadKb(); }
+}
+
+/* ---------- CSV 粘贴导入 ----------
+ * 简单 RFC 4180 解析器（够用版）。已知怪癖（注释声明）：
+ *  - 支持：字段双引号包裹（内含逗号/换行按行切分前）、引号内 "" 转义；
+ *  - 不支持：引号字段内换行（整表按 \n 先切行）、BOM 之外的其它编码怪癖、
+ *    嵌套引号转义以外的怪癖（如裸引号出现在未加引号字段中间）。 */
+function parseCsvLine(line) {
+  var out = [], i = 0, n = line.length;
+  while (true) {
+    if (i >= n) { out.push(""); break; }
+    if (line.charAt(i) === '"') {
+      var f = "", j = i + 1, closed = false;
+      while (j < n) {
+        var c = line.charAt(j);
+        if (c === '"') {
+          if (line.charAt(j + 1) === '"') { f += '"'; j += 2; continue; }
+          closed = true; j++; break;
+        }
+        f += c; j++;
+      }
+      if (!closed) { f += line.slice(j); j = n; } // 未闭合引号：吞到行尾，宽松
+      out.push(f);
+      if (j < n && line.charAt(j) === ",") { i = j + 1; continue; }
+      break;
+    }
+    var k = i, g = "";
+    while (k < n && line.charAt(k) !== ",") { g += line.charAt(k); k++; }
+    out.push(g);
+    if (k < n) { i = k + 1; continue; }
+    break;
+  }
+  return out;
+}
+
+function csvPreview() {
+  showErr("csv-err", "csv-err-box", "");
+  csvParsed = null; $("btn-csv-import").disabled = true;
+  var raw = $("csv-text").value.replace(/\r\n/g, "\n").replace(/^\uFEFF/, "");
+  var lines = raw.split("\n").filter(function (l) { return l.trim() !== ""; });
+  if (lines.length < 2) return showErr("csv-err", "csv-err-box", "至少需要表头行 + 1 条数据行");
+  var head = parseCsvLine(lines[0]).map(function (s) { return s.trim().toLowerCase(); });
+  var iQ = head.indexOf("q"); var iA = head.indexOf("a"); var iK = head.indexOf("keywords");
+  if (iQ < 0) iQ = head.indexOf("问题");
+  if (iA < 0) iA = head.indexOf("答案");
+  if (iK < 0) iK = head.indexOf("关键词");
+  if (iQ < 0 || iA < 0) return showErr("csv-err", "csv-err-box", "表头须包含 q,a,keywords（或 问题,答案,关键词）");
+  if (iK < 0) iK = -1;
+  var entries = [], bad = 0;
+  for (var i = 1; i < lines.length; i++) {
+    var cols = parseCsvLine(lines[i]);
+    var q = (cols[iQ] || "").trim(), a = (cols[iA] || "").trim();
+    var kw = (iK >= 0 && cols[iK] || "").trim();
+    if (!q || !a) { bad++; continue; }
+    if (q.length > 500 || a.length > 2000 || kw.length > 500) { bad++; continue; }
+    entries.push({ q: q, a: a, keywords: kw });
+  }
+  if (!entries.length) return showErr("csv-err", "csv-err-box", "没有有效数据行" + (bad ? ("（" + bad + " 行空/超长被跳过）") : ""));
+  csvParsed = entries;
+  $("btn-csv-import").disabled = false;
+  $("csv-pv-info").textContent = "解析预览：有效 " + entries.length + " 条" +
+    (bad ? ("，跳过 " + bad + " 条空/超长度限制行") : "") + "；确认无误后点「确认导入」（每批 50 条）。";
+}
+
+async function csvImport() {
+  var t = currentTenant();
+  if (!t || !csvParsed || !csvParsed.length) return;
+  $("btn-csv-import").disabled = true; $("btn-csv-preview").disabled = true;
+  var done = 0, total = csvParsed.length;
+  try {
+    for (var i = 0; i < total; i += kbLimit) {
+      var batch = csvParsed.slice(i, i + kbLimit); // ≤50 条/批（契约 §3）
+      await req("/api/gzh/kb/upsert", { method: "POST", body: { tenant_id: t.id, entries: batch } });
+      done += batch.length;
+      $("csv-pv-info").textContent = "导入中… " + done + "/" + total;
+    }
+    toast("导入完成 " + done + " 条 — 记得点「发布到云端」");
+    $("csv-text").value = ""; csvParsed = null;
+    $("csv-pv-info").textContent = "";
+    var box = $("csv-box"); if (box.open) box.open = false;
+    await reloadAfterKbChange();
+  } catch (e) {
+    $("csv-pv-info").textContent = "导入中断于 " + done + "/" + total + "（前序批次已入库）";
+    fail(e);
+  }
+  $("btn-csv-preview").disabled = false;
+  if (csvParsed) $("btn-csv-import").disabled = false;
+}
+
+function downloadTemplate() {
+  var tpl = "q,a,keywords\n" +
+    '"你们的营业时间？","9:00-18:00，周末不休","营业,时间,几点"\n' +
+    '"怎么收费？","基础版 ¥68/月，详情见官网定价页","价格,收费,多少钱"\n' +
+    '"支持退货吗？","7 天无理由，定制商品除外","退货,退换"\n';
+  var blob = new Blob(["\uFEFF" + tpl], { type: "text/csv;charset=utf-8" });
+  var a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "微客AI-公众号知识库-导入模板.csv";
+  document.body.appendChild(a); a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
+/* ---------- 事件绑定 ---------- */
+$("btn-login").onclick = doLogin;
+$("in-pass").addEventListener("keydown", function (e) { if (e.key === "Enter") doLogin(); });
+$("btn-logout").onclick = function () { logout(); toast("已退出"); };
+$("btn-refresh").onclick = function () {
+  if (!token) return;
+  loadIndustries();
+  loadTenants(true).then(function () { if (currentId != null) loadKb(); toast("已刷新"); });
+};
+$("btn-new-tenant").onclick = function () { openForm("new", null); };
+$("btn-gen-token").onclick = function () { $("f-token").value = genToken32(); };
+$("btn-save").onclick = saveTenant;
+$("btn-cancel-edit").onclick = function () { $("f-card").classList.add("hide"); };
+$("btn-close-guide").onclick = function () { $("g-card").classList.add("hide"); };
+$("btn-copy-url").onclick = function () { copyText($("g-url").dataset.url || ""); };
+$("c-industry").addEventListener("focus", retryIndustries);
+$("btn-edit-tenant").onclick = function () { var t = currentTenant(); if (t) openForm("edit", t); };
+$("btn-guide-tenant").onclick = function () { var t = currentTenant(); if (t) showGuide(t); };
+$("btn-del-tenant").onclick = delTenant;
+$("btn-publish").onclick = publishTenant;
+
+$("btn-search").onclick = function () { kb.kw = $("kb-kw").value.trim(); kb.offset = 0; loadKb(); };
+$("kb-kw").addEventListener("keydown", function (e) { if (e.key === "Enter") $("btn-search").click(); });
+$("pg-prev").onclick = function () { kb.offset = Math.max(0, kb.offset - kbLimit); loadKb(); };
+$("pg-next").onclick = function () { kb.offset += kbLimit; loadKb(); };
+$("chk-all").addEventListener("change", function () {
+  selIds = {};
+  if ($("chk-all").checked) for (var i = 0; i < kb.rows.length; i++) selIds[kb.rows[i].id] = true;
+  renderKb();
+});
+$("btn-batch-del").onclick = batchDelete;
+$("btn-new-entry").onclick = function () { $("nf-card").classList.toggle("hide"); $("nf-q").focus(); };
+$("btn-nf-cancel").onclick = function () { $("nf-card").classList.add("hide"); };
+$("nf-a").addEventListener("input", function () { $("nf-cnt").textContent = $("nf-a").value.length + "/2000"; });
+$("btn-nf-save").onclick = async function () {
+  showErr("nf-err", "nf-err-box", "");
+  var q = $("nf-q").value.trim(), a = $("nf-a").value.trim(), kw = $("nf-kw").value.trim();
+  if (!q) return showErr("nf-err", "nf-err-box", "问题 Q 不能为空");
+  if (!a) return showErr("nf-err", "nf-err-box", "回答 A 不能为空");
+  if (a.length > 2000) return showErr("nf-err", "nf-err-box", "A 超过 2000 字上限");
+  await saveEntry(null, q, a, kw);
+  $("nf-q").value = ""; $("nf-a").value = ""; $("nf-kw").value = ""; $("nf-cnt").textContent = "0/2000";
+};
+$("btn-csv-preview").onclick = csvPreview;
+$("btn-csv-import").onclick = csvImport;
+$("btn-csv-tpl").onclick = downloadTemplate;
+
+$("confirm-no").onclick = function () { $("confirm-mask").classList.add("hide"); confirmCb = null; };
+$("confirm-yes").onclick = function () {
+  $("confirm-mask").classList.add("hide");
+  var cb = confirmCb; confirmCb = null;
+  if (cb) cb();
+};
+
+/* ---------- 启动 ---------- */
+if (token) enter();
+</script>
+</body>
+</html>

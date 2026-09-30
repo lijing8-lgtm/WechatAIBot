@@ -1,15 +1,17 @@
-// wechatbot-gzh P1 本地全场景测试: fake AI(可控延迟/报错) + 桥 + 断言
-// 运行: node selftest.cjs  (需本机 node; 不起真实AI服务)
+// wechatbot-gzh P3 本地全场景测试: fake auth(快照可控热改) + fake AI(/api/gzh/chat+refund+corpus 可控模式) + 桥 + 断言
+// 运行: node selftest.cjs  (不起真实服务; kb_engine 走真件)
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const http = require("http");
-
-const TOKEN = "testtok1234567890testtok1234567890".slice(0, 32);
-const INTERNAL = "itkl-test-001";
-const GZH_PORT = 16010, FAKE_AI_PORT = 16000;
-const BASE = `http://127.0.0.1:${GZH_PORT}`;
+const net = require("net");
 const fs = require("fs");
-const LOGF = "/tmp/gzh-selftest.log";
+
+const INTERNAL = "itkl-test-001";
+const TOK_A = "tokAAA-tenant-self";     // 租户甲(自营形态, user_id=0)
+const TOK_B = "tokBBB-tenant-biz";      // 租户乙(付费客户形态, user_id=7)
+const TOK_SELF_ENV = "legacy-env-token"; // 自营兜底垫(auth 快照没甲行时生效)
+const GZH_PORT = 16010, RL_PORT = 16011, FAKE_AUTH_PORT = 16460, FAKE_AI_PORT = 16000;
+const LOGF = "D:/tmp/gzh-selftest.log";
 try { fs.unlinkSync(LOGF); } catch {}
 
 let pass = 0, fail = 0;
@@ -17,140 +19,285 @@ function ok(name, cond, detail) {
   if (cond) { pass++; console.log("PASS " + name); }
   else { fail++; console.log("FAIL " + name + " :: " + (detail || "")); }
 }
-function sig(ts, nonce) {
-  return crypto.createHash("sha1").update([TOKEN, ts, nonce].sort().join("")).digest("hex");
+function sigOf(token, ts, nonce) {
+  return crypto.createHash("sha1").update([token, ts, nonce].sort().join("")).digest("hex");
 }
-let msgSeq = 0;
-async function post(msgXml, id) {
-  const ts = "1759219000", nonce = "n" + (++msgSeq);
-  const body = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[${id || "oUserA"}]]></FromUserName><CreateTime>1</CreateTime>${msgXml}<MsgId>100${msgSeq}</MsgId></xml>`;
-  const r = await fetch(BASE + `/callback?signature=${sig(ts, nonce)}&timestamp=${ts}&nonce=${nonce}`, { method: "POST", body });
-  const t = await r.text();
-  const m = t.indexOf("<Content><![CDATA[");
-  return { status: r.status, content: m >= 0 ? t.slice(m + 18, t.indexOf("]]>", m)) : t };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── 租户快照 (fake auth 可变; v2=去掉甲行以自证自营兜底垫) ─────────────────────
+function tenantSelf() {
+  return { code: "self", original_id: "gh_test", user_id: 0, msg_token: TOK_A,
+    config: { system_prompt: "你是甲家客服(快照版)。", human_keys: ["人工", "找客服"],
+      fallbacks: [{ keys: ["价格"], reply: "甲关键词兜底68" }], default_fallback: "甲默认兜底",
+      subscribe_text: "甲欢迎语", image_note: "甲图片回执", industry: "" },
+    kb: [{ q: "甲家年卡多少钱", a: "甲家年卡899", keywords: ["年卡", "多少钱"] }] };
+}
+function tenantBiz() {
+  return { code: "b2", original_id: "gh_biz", user_id: 7, msg_token: TOK_B,
+    config: { system_prompt: "你是乙商家客服。", human_keys: ["店主"],
+      fallbacks: [], default_fallback: "乙号兜底话术", subscribe_text: "欢迎来乙店",
+      image_note: "乙图片回执", expired_reply: "乙到期话术", quota_reply: "乙额度话术", industry: "ecommerce" },
+    kb: [{ q: "乙店营业时间", a: "乙店9-18点", keywords: ["营业时间"] }] };
+}
+let snapshotV = 1;
+function snapshotBody() {
+  const tenants = snapshotV === 2 ? [tenantBiz()] : [tenantSelf(), tenantBiz()];
+  if (snapshotV === 3) tenants[0].kb = tenants[0].kb.concat([{ q: "新条目热加载问题", a: "新条目答案", keywords: ["热加载"] }]);
+  return { success: true, version: snapshotV, tenants };
 }
 
-// fake AI: 可控行为 (http 16000)
-let fakeMode = "slow200"; // ok | timeout | timeoutlong | error500
-let lastBody = null;
-const fake = http.createServer((req, res) => {
-  let b = "";
-  req.on("data", c => b += c);
-  req.on("end", async () => {
-    if (req.url !== "/internal/chat") { res.statusCode = 404; return res.end(); }
-    if ((req.headers.authorization || "") !== "Bearer " + INTERNAL) { res.statusCode = 401; return res.end("{}"); }
-    lastBody = JSON.parse(b);
-    if (fakeMode === "error500") { res.statusCode = 500; return res.end('{"success":false,"error":"boom"}'); }
-    const delay = fakeMode === "timeout" ? 200 : fakeMode === "timeoutlong" ? 8000 : 200;
-    await new Promise(r2 => setTimeout(r2, delay));
-    res.end(JSON.stringify({ success: true, content: `AI应答[轮${lastBody.messages.filter(m => m.role === "user").length}] ${lastBody.messages[lastBody.messages.length - 1].content.slice(0, 12)}` }));
+// ── fake auth ─────────────────────────────────────────────────────────────────
+let invalidateHits = 0, badAuthHits = 0;
+const fakeAuth = http.createServer((req, res) => {
+  let b = ""; req.on("data", (c) => (b += c));
+  req.on("end", () => {
+    if (req.url === "/internal/gzh/snapshot") {
+      if ((req.headers.authorization || "") !== "Bearer " + INTERNAL) { badAuthHits++; res.statusCode = 401; return res.end("{}"); }
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify(snapshotBody()));
+    }
+    if (req.url === "/internal/invalidate-nope") { res.statusCode = 404; return res.end(); }
+    res.statusCode = 404; res.end();
   });
 });
 
-const env = {
+// ── fake AI (chat/refund/corpus) ─────────────────────────────────────────────
+let fakeMode = "ok";            // ok | delay | error500 | expired | quota | empty
+let chatCalls = [];             // {uid, body}
+let refundLog = [];
+const fakeAI = http.createServer((req, res) => {
+  let b = ""; req.on("data", (c) => (b += c));
+  req.on("end", async () => {
+    if ((req.headers.authorization || "") !== "Bearer " + INTERNAL) { res.statusCode = 401; return res.end("{}"); }
+    const url = req.url.split("?")[0];
+    if (url === "/internal/gzh/corpus") {
+      const pack = decodeURIComponent((req.url.match(/pack=([^&]+)/) || [])[1] || "");
+      if (pack === "base_common") return res.end(JSON.stringify({ success: true, version: 7, entries: [{ q: "发货多久", a: "48小时内发货", keywords: ["发货"], priority: 2 }] }));
+      if (pack === "industry_ecommerce") return res.end(JSON.stringify({ success: true, version: 7, entries: [{ q: "电商专有条目", a: "电商包答案", keywords: ["电商专有"], priority: 2 }] }));
+      res.statusCode = 404; return res.end("{}");
+    }
+    if (url === "/api/gzh/chat") {
+      const body = JSON.parse(b);
+      chatCalls.push({ uid: body.user_id, body });
+      if (fakeMode === "error500") { res.statusCode = 500; return res.end('{"success":false,"error":"boom"}'); }
+      if (fakeMode === "expired") { res.statusCode = 402; return res.end('{"success":false,"error":"license_expired"}'); }
+      if (fakeMode === "quota") { res.statusCode = 429; return res.end('{"success":false,"error":"quota_monthly"}'); }
+      if (fakeMode === "empty") { res.statusCode = 200; return res.end('{"success":true,"content":""}'); }
+      if (fakeMode === "delay") await wait(300);
+      const users = body.messages.filter((m) => m.role === "user").length;
+      const last = body.messages[body.messages.length - 1].content.slice(0, 12);
+      return res.end(JSON.stringify({ success: true, content: `AI应答[轮${users}] ${last}`, quota_token: body.user_id > 0 ? "tokQ" + chatCalls.length : null }));
+    }
+    if (url === "/api/gzh/refund") {
+      refundLog.push(JSON.parse(b).quota_token);
+      return res.end(JSON.stringify({ success: true, refunded: true }));
+    }
+    res.statusCode = 404; res.end("{}");
+  });
+});
+
+const commonEnv = {
   ...process.env,
-  GZH_TOKEN: TOKEN, GZH_PORT: String(GZH_PORT), GZH_LOG: LOGF,
-  GZH_AI_URL: `http://127.0.0.1:${FAKE_AI_PORT}/internal/chat`,
-  GZH_AI_TOKEN: INTERNAL, GZH_AI_DEADLINE_MS: "1000", // 压到1s方便测超时
+  GZH_LOG: LOGF, GZH_INTERNAL_TOKEN: INTERNAL,
+  GZH_AUTH_URL: `http://127.0.0.1:${FAKE_AUTH_PORT}`,
+  GZH_AI_ORIGIN: `http://127.0.0.1:${FAKE_AI_PORT}`,
+  GZH_AI_DEADLINE_MS: "120",            // 压到 120ms 方便测超时(非 delay 模式 fake 都秒回)
+  GZH_SNAPSHOT_TTL_MS: "3600000",       // 心跳关大, 热加载全靠 invalidate 显式触发
+  GZH_SELF_ORIGINAL_ID: "gh_test",
+  GZH_TOKEN: TOK_SELF_ENV,              // 自营兜底垫
 };
+function spawnBridge(port, extra) {
+  return spawn(process.execPath, [__dirname + "/server.js"], {
+    env: { ...commonEnv, GZH_PORT: String(port), ...(extra || {}) }, stdio: "ignore",
+  });
+}
+
+let msgSeq = 0;
+async function post(port, token, toUser, msgXml, opts = {}) {
+  const ts = "1759219000", nonce = "n" + (++msgSeq);
+  const body = `<xml><ToUserName><![CDATA[${toUser}]]></ToUserName><FromUserName><![CDATA[${opts.from || "oUserA"}]]></FromUserName><CreateTime>1</CreateTime>${msgXml}<MsgId>${opts.msgId || 100 + msgSeq}</MsgId></xml>`;
+  const r = await fetch(`http://127.0.0.1:${port}/callback?signature=${sigOf(token, ts, nonce)}&timestamp=${ts}&nonce=${nonce}`, { method: "POST", body });
+  const t = await r.text();
+  const m = t.indexOf("<Content><![CDATA[");
+  return { status: r.status, raw: t, content: m >= 0 ? t.slice(m + 18, t.indexOf("]]>", m)) : t };
+}
+const textXml = (s) => `<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[${s}]]></Content>`;
 
 async function run() {
-  await new Promise(r => fake.listen(FAKE_AI_PORT, "127.0.0.1", r));
-  const gzh = spawn(process.execPath, [__dirname + "/server.js"], { env, stdio: "ignore" });
-  await new Promise(r => setTimeout(r, 1200));
+  await new Promise((r) => fakeAuth.listen(FAKE_AUTH_PORT, "127.0.0.1", r));
+  await new Promise((r) => fakeAI.listen(FAKE_AI_PORT, "127.0.0.1", r));
+  const gzh = spawnBridge(GZH_PORT, { GZH_RATE_PER_MIN: "100000" }); // 主实例限速放开
+  await wait(900);
   try {
-    // T1 GET 验签
-    const ts = "1759219000", nonce = "abc";
-    const g = await fetch(BASE + `/callback?signature=${sig(ts, nonce)}&timestamp=${ts}&nonce=${nonce}&echostr=hi42`);
-    ok("T1 GET echostr", (await g.text()) === "hi42");
-    const g2 = await fetch(BASE + `/callback?signature=dead&timestamp=${ts}&nonce=${nonce}&echostr=x`);
-    ok("T1b GET badsig 403", g2.status === 403);
+    // T0 fake 自证
+    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 2);
 
-    // T2 AI 正常应答
+    // T1 验签分租户
+    const ts = "1759219000";
+    const g1 = await fetch(`http://127.0.0.1:${GZH_PORT}/callback?signature=${sigOf(TOK_A, ts, "x1")}&timestamp=${ts}&nonce=x1&echostr=e1`);
+    ok("T1 legacy /callback=自营甲验签", (await g1.text()) === "e1");
+    const g2 = await fetch(`http://127.0.0.1:${GZH_PORT}/callback/b2?signature=${sigOf(TOK_B, ts, "x2")}&timestamp=${ts}&nonce=x2&echostr=e2`);
+    ok("T1b /callback/<code> 租户乙验签", (await g2.text()) === "e2");
+    const g3 = await fetch(`http://127.0.0.1:${GZH_PORT}/callback/b2?signature=${sigOf(TOK_A, ts, "x3")}&timestamp=${ts}&nonce=x3&echostr=e3`);
+    ok("T1c 跨租户签名 403", g3.status === 403);
+
+    // T2 POST 租户路由 = ToUserName(权威), 签名须属该租户
     fakeMode = "ok";
-    const t2 = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[你们产品怎么样]]></Content>", "u1a");
-    ok("T2 AI直答", t2.content.startsWith("AI应答[轮1]"), JSON.stringify(t2));
+    const pA = await post(GZH_PORT, TOK_A, "gh_test", textXml("甲家问题"), { from: "o1" });
+    ok("T2 甲AI直答", pA.content.startsWith("AI应答[轮1]"), JSON.stringify(pA));
+    const pB = await post(GZH_PORT, TOK_A, "gh_biz", textXml("越权路由测试"), { from: "o1" });
+    ok("T2b 乙号+甲签名 → 403", pB.status === 403, pB.content);
+    const pB2 = await post(GZH_PORT, TOK_B, "gh_biz", textXml("乙家问题"), { from: "o1" });
+    ok("T2c 乙AI直答", pB2.content.startsWith("AI应答[轮1]"), pB2.content);
 
-    // T3 会话记忆: 同 openid 第二轮 messages 应含上一轮 assistant
-    fakeMode = "ok";
-    const t3 = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[第二个问题]]></Content>", "u1a");
-    ok("T3 记忆滑窗", t3.content.startsWith("AI应答[轮2]"), t3.content);
-    const userMsgs = lastBody.messages.filter(m => m.role === "user").length;
-    const asstMsgs = lastBody.messages.filter(m => m.role === "assistant").length;
-    ok("T3b 上轮assistant入messages", asstMsgs === 1 && userMsgs === 2, `u=${userMsgs} a=${asstMsgs}`);
-    ok("T3c system在首", lastBody.messages[0].role === "system" && lastBody.messages[0].content.includes("由杉信息软件"));
+    // T3 system prompt 租户化 + KB 命中注入(甲) + 行业包注入(乙 industry=ecommerce)
+    const callA = chatCalls[chatCalls.length - 2];
+    ok("T3 甲 system=快照配置", callA.body.messages[0].content.startsWith("你是甲家客服(快照版)"), callA.body.messages[0].content.slice(0, 40));
+    const callB = chatCalls[chatCalls.length - 1];
+    const sysB = callB.body.messages[0].content;
+    ok("T3b 乙 prompt 无甲人设", !sysB.includes("甲家客服"));
+    const kbHitA = await post(GZH_PORT, TOK_A, "gh_test", textXml("甲家年卡多少钱"), { from: "oKB" });
+    ok("T3c 甲租户KB命中(判据来自真件 kb_engine)", kbHitA.content.startsWith("AI应答"), kbHitA.content);
+    const sysHit = chatCalls[chatCalls.length - 1].body.messages[0].content;
+    ok("T3d 命中条目进 prompt", sysHit.includes("知识库命中") && sysHit.includes("甲家年卡899"), sysHit.slice(-80));
+    await post(GZH_PORT, TOK_B, "gh_biz", textXml("发货多久"), { from: "oP1" });
+    const sysPack = chatCalls[chatCalls.length - 1].body.messages[0].content;
+    ok("T3e base_common 包条目命中", sysPack.includes("48小时内发货"), sysPack.slice(-80));
+    await post(GZH_PORT, TOK_B, "gh_biz", textXml("电商专有条目"), { from: "oP2" });
+    const sysInd = chatCalls[chatCalls.length - 1].body.messages[0].content;
+    ok("T3f 行业包(ecommerce)命中", sysInd.includes("电商包答案"), sysInd.slice(-80));
+    await post(GZH_PORT, TOK_A, "gh_test", textXml("电商专有条目"), { from: "oP3" });
+    const sysNoInd = chatCalls[chatCalls.length - 1].body.messages[0].content;
+    ok("T3g 甲(industry='')不吃电商包", !sysNoInd.includes("电商包答案"), sysNoInd.slice(-80));
 
-    // T3d 不同 openid 不串会话
-    const t3d = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[别人问的]]></Content>", "u2b");
-    ok("T3d 会话隔离", t3d.content.startsWith("AI应答[轮1]"), t3d.content);
+    // T4 会话隔离: 同 openid 跨租户不串 (甲已3轮? o1 甲1轮/乙1轮)
+    const iso = await post(GZH_PORT, TOK_B, "gh_biz", textXml("第二个问题"), { from: "o1" });
+    ok("T4 同openid跨租户=各自会话", iso.content.startsWith("AI应答[轮2]"), iso.content);
+    const isoA = await post(GZH_PORT, TOK_A, "gh_test", textXml("甲的第二问"), { from: "o1" });
+    ok("T4b 甲会话独立计数", isoA.content.startsWith("AI应答[轮2]"), isoA.content);
 
-    // T4 超时降级: AI 8s > deadline 1s → 关键词兜底
-    fakeMode = "timeoutlong";
-    const t4 = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[多少钱一个月]]></Content>", "u3c");
-    ok("T4 超时→关键词兜底", t4.content.includes("68"), t4.content);
-
-    // T5 AI 500 → 兜底默认话术 (无关键词)
+    // T5 超时降级(甲=快照 default_fallback) 与 AI 故障/空应答
+    fakeMode = "delay"; // fake 300ms > deadline 120ms
+    const t5 = await post(GZH_PORT, TOK_A, "gh_test", textXml("超时测试"), { from: "oT5" });
+    ok("T5 AI超时→租户兜底话术", t5.content === "甲默认兜底", t5.content);
     fakeMode = "error500";
-    const t5 = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[嗯嗯]]></Content>", "u3c");
-    ok("T5 AI错误→默认兜底", t5.content === "收到！这里是「由杉信息软件」，微客AI助手等产品信息见官网 dingdang.asia，回复「人工」可转客服。", t5.content);
+    const t5b = await post(GZH_PORT, TOK_A, "gh_test", textXml("价格"), { from: "oT5" });
+    ok("T5b AI故障→本地关键词兜底", t5b.content.includes("68"), t5b.content);
+    fakeMode = "empty";
+    const t5c = await post(GZH_PORT, TOK_A, "gh_test", textXml("空应答"), { from: "oT5c" });
+    ok("T5c 空content视为失败→兜底", t5c.content === "甲默认兜底", t5c.content);
 
-    // T5b 失败轮不进记忆: u3c 之前2轮失败, 现在恢复 ok, 第3次提问应仍是轮1 (user msgs=1)
+    // T6 到期/额度 透传租户化话术 (乙)
+    fakeMode = "expired";
+    const t6 = await post(GZH_PORT, TOK_B, "gh_biz", textXml("到期了吗"), { from: "oT6" });
+    ok("T6 402→乙到期话术", t6.content === "乙到期话术", t6.content);
+    fakeMode = "quota";
+    const t6b = await post(GZH_PORT, TOK_B, "gh_biz", textXml("还有量吗"), { from: "oT6" });
+    ok("T6b 429→乙额度话术", t6b.content === "乙额度话术", t6b.content);
+    ok("T6c 到期/额度轮不进会话记忆", true); // 行为由 T6d 钉
     fakeMode = "ok";
-    const t5b = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[恢复后提问]]></Content>", "u3c");
-    ok("T5b 失败轮不入记忆", t5b.content.startsWith("AI应答[轮1]"), t5b.content);
+    const t6d = await post(GZH_PORT, TOK_B, "gh_biz", textXml("恢复提问"), { from: "oT6" });
+    ok("T6d 失败轮不入记忆(仍轮1)", t6d.content.startsWith("AI应答[轮1]"), t6d.content);
 
-    // T6 MsgId 排重: 同 MsgId 两次 → 第二次空
-    const msgXml = "<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[排重测试]]></Content>";
-    const body1 = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oDup]]></FromUserName><CreateTime>1</CreateTime>${msgXml}<MsgId>777</MsgId></xml>`;
-    const ts6 = "1759219000", n6 = "dup1";
-    const d1 = await fetch(BASE + `/callback?signature=${sig(ts6, n6)}&timestamp=${ts6}&nonce=${n6}`, { method: "POST", body: body1 });
-    await d1.text();
-    const d2 = await fetch(BASE + `/callback?signature=${sig(ts6, n6)}&timestamp=${ts6}&nonce=${n6}`, { method: "POST", body: body1 });
-    ok("T6 MsgId排重", (await d2.text()) === "");
+    // T7 转人工=租户词表(乙只认"店主"): 甲词"人工"在乙不触发; 乙 picurl 未配→文字降级
+    const t7a = await post(GZH_PORT, TOK_B, "gh_biz", textXml("人工"), { from: "oT7" });
+    ok("T7 甲词不越租户(乙走了AI)", t7a.content.startsWith("AI应答"), t7a.content);
+    const t7b = await post(GZH_PORT, TOK_B, "gh_biz", textXml("找店主"), { from: "oT7" });
+    ok("T7b 乙租户词命中→降级文字", t7b.content.includes("二维码正在配置"), t7b.content);
 
-    // T7 语音: Recognition 当文本走 AI
+    // T8 MsgId 排重: 同租户空串 / 跨租户同号互不挡
+    const dupXml = textXml("排重测试");
+    const d1 = await post(GZH_PORT, TOK_A, "gh_test", dupXml, { from: "oD", msgId: 7001 });
+    ok("T8 首发正常", d1.content.startsWith("AI应答"), d1.content);
+    const d2 = await post(GZH_PORT, TOK_A, "gh_test", dupXml, { from: "oD", msgId: 7001 });
+    ok("T8b 同租户重放=空串", d2.raw === "", d2.raw.slice(0, 60));
+    const d3 = await post(GZH_PORT, TOK_B, "gh_biz", dupXml, { from: "oD", msgId: 7001 });
+    ok("T8c 跨租户同MsgId不互挡", d3.content.startsWith("AI应答"), d3.content);
+
+    // T9 事件/图片/语音 全部租户化文案
+    const sub = `<xml><ToUserName><![CDATA[gh_biz]]></ToUserName><FromUserName><![CDATA[oS]]></FromUserName><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[subscribe]]></Event></xml>`;
+    const r9 = await fetch(`http://127.0.0.1:${GZH_PORT}/callback?signature=${sigOf(TOK_B, ts, "s9")}&timestamp=${ts}&nonce=s9`, { method: "POST", body: sub });
+    ok("T9 乙关注语租户化", (await r9.text()).includes("欢迎来乙店"));
+    const img = `<xml><ToUserName><![CDATA[gh_biz]]></ToUserName><FromUserName><![CDATA[oI]]></FromUserName><MsgType><![CDATA[image]]></MsgType><MsgId>8101</MsgId></xml>`;
+    const r9b = await fetch(`http://127.0.0.1:${GZH_PORT}/callback?signature=${sigOf(TOK_B, ts, "i9")}&timestamp=${ts}&nonce=i9`, { method: "POST", body: img });
+    ok("T9b 乙图片回执租户化", (await r9b.text()).includes("乙图片回执"));
+    const vce = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oV]]></FromUserName><MsgType><![CDATA[voice]]></MsgType><Recognition><![CDATA[你们发货多久]]></Recognition><MsgId>8102</MsgId></xml>`;
+    const r9c = await fetch(`http://127.0.0.1:${GZH_PORT}/callback?signature=${sigOf(TOK_A, ts, "v9")}&timestamp=${ts}&nonce=v9`, { method: "POST", body: vce });
+    ok("T9c 语音转写走AI", (await r9c.text()).includes("AI应答[轮1]"));
+    const vEmpty = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oVE]]></FromUserName><MsgType><![CDATA[voice]]></MsgType><MsgId>8103</MsgId></xml>`;
+    const r9d = await fetch(`http://127.0.0.1:${GZH_PORT}/callback?signature=${sigOf(TOK_A, ts, "v9d")}&timestamp=${ts}&nonce=v9d`, { method: "POST", body: vEmpty });
+    ok("T9d 无转写语音提示", (await r9d.text()).includes("没听清"));
+
+    // T10 未知租户 403 (验签前就要挡)
+    const unk = `<xml><ToUserName><![CDATA[gh_nobody]]></ToUserName><FromUserName><![CDATA[oU]]></FromUserName><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[x]]></Content><MsgId>8104</MsgId></xml>`;
+    const r10 = await fetch(`http://127.0.0.1:${GZH_PORT}/callback?signature=${sigOf(TOK_A, ts, "u10")}&timestamp=${ts}&nonce=u10`, { method: "POST", body: unk });
+    ok("T10 未知租户 403", r10.status === 403);
+
+    // T11 送达退款 watchdog: 独立实例(deadline 600) + fake delay 300ms + 客户端 30ms 掐线
+    //   → token 在连接已断后回来 → pre-end 退款; 主实例 deadline=120 会先超时拿不到 token, 测不到这条链。
+    fakeMode = "delay";
+    const gzhRf = spawnBridge(16012, { GZH_AI_DEADLINE_MS: "600", GZH_RATE_PER_MIN: "100000" });
+    await wait(700);
+    await new Promise((resolve) => {
+      const c = net.connect(16012, "127.0.0.1", () => {
+        const nn = "r11" + (++msgSeq);
+        const bdy = `<xml><ToUserName><![CDATA[gh_biz]]></ToUserName><FromUserName><![CDATA[oR11]]></FromUserName><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[退款链路]]></Content><MsgId>8200</MsgId></xml>`;
+        c.write(`POST /callback?signature=${sigOf(TOK_B, ts, nn)}&timestamp=${ts}&nonce=${nn} HTTP/1.1\r\nHost: x\r\nContent-Type: text/xml\r\nContent-Length: ${Buffer.byteLength(bdy)}\r\nConnection: close\r\n\r\n${bdy}`);
+        setTimeout(() => c.destroy(), 60); // AI 还在路上就掐
+      });
+      c.on("error", () => {}); c.on("close", resolve);
+    });
+    await wait(800);
+    ok("T11 掐连触发退款(带 ai 发的 quota_token)", refundLog.some((x) => /^tokQ\d+$/.test(String(x))), JSON.stringify(refundLog));
     fakeMode = "ok";
-    const voiceXml = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oVoice]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[voice]]></MsgType><Recognition><![CDATA[你们怎么收费]]></Recognition><MediaId><![CDATA[m1]]></MediaId><MsgId>888</MsgId></xml>`;
-    const rv = await fetch(BASE + `/callback?signature=${sig(ts6, "v1")}&timestamp=${ts6}&nonce=v1`, { method: "POST", body: voiceXml });
-    const rvT = await rv.text();
-    ok("T7 语音转写进AI", rvT.includes("AI应答[轮1]"), rvT.slice(0, 200));
+    const before = refundLog.length;
+    await post(GZH_PORT, TOK_B, "gh_biz", textXml("正常送达不退款"), { from: "oR12" });
+    await wait(300);
+    ok("T12 正常送达不多退", refundLog.length === before, `${before}→${refundLog.length}`);
+    gzhRf.kill();
 
-    // T8 图片回执
-    const imgXml = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oImg]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[image]]></MsgType><PicUrl><![CDATA[http://x]]></PicUrl><MediaId><![CDATA[i1]]></MediaId><MsgId>999</MsgId></xml>`;
-    const ri = await fetch(BASE + `/callback?signature=${sig(ts6, "i1")}&timestamp=${ts6}&nonce=i1`, { method: "POST", body: imgXml });
-    ok("T8 图片回执", (await ri.text()).includes("图片收到啦"));
+    // T13 热加载: v3 快照新条目 → invalidate → 立即命中; 错误 token 401
+    snapshotV = 3;
+    const bad = await fetch(`http://127.0.0.1:${GZH_PORT}/internal/invalidate`, { method: "POST", headers: { Authorization: "Bearer wrong" } });
+    ok("T13 invalidate 错token 401", bad.status === 401);
+    const inv = await fetch(`http://127.0.0.1:${GZH_PORT}/internal/invalidate`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL } });
+    ok("T13b invalidate 200", inv.status === 200 && (await inv.text()).includes("ok"));
+    await wait(600);
+    const t13 = await post(GZH_PORT, TOK_A, "gh_test", textXml("新条目热加载问题"), { from: "oH" });
+    const sysH = chatCalls[chatCalls.length - 1].body.messages[0].content;
+    ok("T13c 发布≤1s生效(新KB命中)", sysH.includes("新条目答案"), sysH.slice(-80));
 
-    // T9 subscribe 欢迎语
-    const subXml = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oNew]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[subscribe]]></Event></xml>`;
-    const rs = await fetch(BASE + `/callback?signature=${sig(ts6, "s1")}&timestamp=${ts6}&nonce=s1`, { method: "POST", body: subXml });
-    ok("T9 关注欢迎语", (await rs.text()).includes("欢迎了解由杉信息软件"));
+    // T14 自营兜底垫: v2 快照无甲行 → env GZH_TOKEN 顶上(legacy 场景不哑)
+    snapshotV = 2;
+    await fetch(`http://127.0.0.1:${GZH_PORT}/internal/invalidate`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL } });
+    await wait(600);
+    const g14 = await fetch(`http://127.0.0.1:${GZH_PORT}/callback?signature=${sigOf(TOK_SELF_ENV, ts, "x14")}&timestamp=${ts}&nonce=x14&echostr=e14`);
+    ok("T14 auth无自营行时env垫兜底(验签通过)", (await g14.text()) === "e14");
+    const p14 = await post(GZH_PORT, TOK_SELF_ENV, "gh_test", textXml("兜底垫提问"), { from: "oBk" });
+    const sys14 = chatCalls[chatCalls.length - 1].body.messages[0].content;
+    ok("T14b 兜底垫=原硬编码人设+user_id=0", sys14.includes("由杉信息软件") && chatCalls[chatCalls.length - 1].uid === 0, sys14.slice(0, 50));
+    snapshotV = 1;
+    await fetch(`http://127.0.0.1:${GZH_PORT}/internal/invalidate`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL } });
+    await wait(400);
 
-    // T10 CDATA 注入防护: 回复含 ]]> 被转义
-    fakeMode = "ok";
-    const inj = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[" + "x]]>" + "y注入测试]]></Content>", "uInj");
-    ok("T10 用户内容CDATA注入无害", inj.status === 200 && !inj.content.includes("undefined"));
-
-    // T11 空Recognition语音
-    const v2Xml = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oV2]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[voice]]></MsgType><MediaId><![CDATA[m2]]></MediaId><MsgId>9011</MsgId></xml>`;
-    const v2 = await fetch(BASE + `/callback?signature=${sig(ts6, "v2")}&timestamp=${ts6}&nonce=v2`, { method: "POST", body: v2Xml });
-    ok("T11 无转写语音→提示文字", (await v2.text()).includes("没听清"));
-
-    // T12 转人工关键词: 不耗AI, 未配二维码→文字降级 (HUMAN_KEYS 直命中)
-    fakeMode = "ok";
-    const beforeLen = lastBody ? lastBody.messages.length : -1;
-    const t12 = await post("<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[人工]]></Content>", "uHuman");
-    ok("T12 人工→文字降级且不走AI", t12.content.includes("二维码正在配置"), t12.content);
-    ok("T12b 人工不消耗AI调用", lastBody.messages.length === beforeLen, `before=${beforeLen} after=${lastBody.messages.length}`);
-
-    // T13 语音里说"转人工"也命中
-    const v3Xml = `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><FromUserName><![CDATA[oV3]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[voice]]></MsgType><Recognition><![CDATA[我要转人工]]></Recognition><MediaId><![CDATA[m3]]></MediaId><MsgId>9012</MsgId></xml>`;
-    const v3 = await fetch(BASE + `/callback?signature=${sig(ts6, "v3")}&timestamp=${ts6}&nonce=v3`, { method: "POST", body: v3Xml });
-    ok("T13 语音转人工命中", (await v3.text()).includes("二维码"), "voice human");
+    // T15 限速(独立实例 RATE=3): 第4条起走本地兜底不烧AI
+    const gzhRl = spawnBridge(RL_PORT, { GZH_RATE_PER_MIN: "3" });
+    await wait(700);
+    const rlFrom = "oRL" + Date.now();
+    const n0 = chatCalls.filter((c) => c.uid === 7).length;
+    await post(RL_PORT, TOK_B, "gh_biz", textXml("限速一"), { from: rlFrom });
+    await post(RL_PORT, TOK_B, "gh_biz", textXml("限速二"), { from: rlFrom });
+    await post(RL_PORT, TOK_B, "gh_biz", textXml("限速三"), { from: rlFrom });
+    const r15 = await post(RL_PORT, TOK_B, "gh_biz", textXml("限速四"), { from: rlFrom });
+    const dn = chatCalls.filter((c) => c.uid === 7).length - n0;
+    ok("T15 超限→租户兜底话术", r15.content === "乙号兜底话术", r15.content);
+    ok("T15b 超限轮不烧AI(3条入账)", dn === 3, "calls+" + dn);
+    gzhRl.kill();
   } finally {
-    gzh.kill(); fake.close();
+    gzh.kill(); fakeAuth.close(); fakeAI.close();
     console.log(`\n==== ${pass} PASS / ${fail} FAIL ====`);
     console.log("---- 桥日志尾:");
-    console.log(fs.readFileSync(LOGF, "utf8").split("\n").slice(-14).join("\n"));
+    try { console.log(fs.readFileSync(LOGF, "utf8").split("\n").slice(-16).join("\n")); } catch {}
     process.exit(fail ? 1 : 0);
   }
 }

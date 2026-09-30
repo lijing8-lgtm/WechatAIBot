@@ -1375,6 +1375,264 @@ app.post("/internal/chat", async (req, res) => {
   }
 });
 
+// ========================================================================
+// 公众号模块 P1 (契约 docs/gzh-p1-contract-20260930.md §4/§5, 2026-09-30):
+//   闸+账端点家族。桥 (wechatbot-gzh) 是唯一调用方, user_id 由桥的租户关系给出
+//   (非客户输入), 因此全部走 internal 三连校验 (环回 + INTERNAL_TOKEN), 不走 JWT。
+//   · getUserPlanActiveByUid: 免 JWT 按 uid 查 auth §4 /internal/gzh/license/:uid,
+//     与 getUserPlanActive 同缓存 (_userCache, 键加 "u:" 前缀避免与 JWT 路径的
+//     原值键冲突)、同 60s TTL、同降级语义 —— 9/15 收敛口径: 查询失败=unknown,
+//     只拦"确定 inactive" (licenseGate.shouldHardBlock), 绝不因 auth 抖动停付费客户。
+//   · quota_token 台账: quota.js 无逐条流水 (refund=按 uid 盲退), 台账补"哪一次扣费
+//     允许退": consume 成功即发票, 桥"送达失败补退" (§7) 凭票退, 一票一用, 幂等。
+//   · 纪律: 不新增任何 Status/池类型 (REFUND_PENDING 教训), 不新增 npm 依赖
+//     (台账=进程内 Map, 随机=crypto 现有)。全链顺序照抄 /api/ai/chat:
+//     校验(400) → 闸(402, 先于 consume) → consume(429) → 上游 → 失败当场 refund。
+// ========================================================================
+
+// 取用户档位 (免 JWT 版, 契约 §4→§5)。返回结构与 getUserPlanActive 完全对齐:
+//   {plan, active, activatedAt(ms), reason, good, cachedAt} —— good 语义同现链路:
+//   auth 查不出来 (reason=query_failed / status=unknown / 非2xx / 网络失败) 一律
+//   good=false 降级, 不硬拦也不凭空造付费档位。
+async function getUserPlanActiveByUid(uid) {
+  const cacheKey = "u:" + String(uid); // 与 JWT 路径的键 (user_id 原值) 隔离
+  const now = Date.now();
+  const cached = _userCache.get(cacheKey);
+  if (cached && now - cached.cachedAt < 60000) return cached;
+  try {
+    const r = await axios.get(`${AUTH_URL}/internal/gzh/license/${uid}`,
+      { headers: { Authorization: `Bearer ${INTERNAL_TOKEN}` }, timeout: 5000, validateStatus: () => true });
+    if (r.status >= 200 && r.status < 300 && r.data && typeof r.data === "object") {
+      const acct = r.data; // 契约 §4: 顶层四字段 {plan, active, activated_at, reason}
+      // auth 把"查库失败"包成 reason:"query_failed" (与 /api/auth/verify 的 account 同源) ——
+      //   那同样不是"客户没付费" (getUserPlanActive:455 的三条铁律, 这里一条不能少)。
+      const unknown = acct.status === "unknown" || acct.reason === "query_failed";
+      if (!unknown) {
+        // 账期锚点口径与 verify 路径完全一致: activated_at → ms, 缺失=NaN → 自然月 (v5.8.17)
+        const activatedAt = acct.activated_at ? new Date(acct.activated_at).getTime() : NaN;
+        const entry = {
+          plan: acct.plan || "none",
+          active: acct.active === true,
+          activatedAt,
+          reason: acct.reason || (acct.active === true ? null : "inactive"),
+          good: true,
+          cachedAt: now,
+        };
+        if (!Number.isFinite(activatedAt)) {
+          console.warn(`[QUOTA] uid=${uid} license.activated_at 缺失/非法 (${acct.activated_at}) → 月池按自然月切`);
+        }
+        _userCache.set(cacheKey, entry);
+        return entry;
+      }
+      console.warn(`[QUOTA] auth 未能判定 uid=${uid} (reason=${acct.reason}) → 走降级路径`);
+    } else {
+      console.warn(`[QUOTA] license-by-uid 非 2xx uid=${uid} status=${r.status}`);
+    }
+  } catch (e) {
+    console.warn('[QUOTA] getUserPlanActiveByUid FAIL:', e.message);
+  }
+  // 降级: 优先沿用上次已知档位 (含账期锚点, 理由同 getUserPlanActive v5.8.17 注释);
+  //   无历史则按未激活档兜底 —— 但 good=false, 闸口 (shouldHardBlock) 不据此硬拦。
+  const kept = cached
+    ? { plan: cached.plan, active: cached.active, activatedAt: cached.activatedAt, good: false, cachedAt: now }
+    : { plan: 'none', active: false, activatedAt: NaN, good: false, cachedAt: now };
+  if (cached) {
+    console.warn(`[QUOTA] uid=${uid} 降级: 沿用上次已知档位 plan=${kept.plan} active=${kept.active}`);
+  } else {
+    console.warn(`[QUOTA] uid=${uid} 降级: 无历史档位可沿用 → 按未激活档计量 (闸放行, unknown 语义)`);
+  }
+  _userCache.set(cacheKey, kept);
+  return kept;
+}
+
+// ── quota_token 台账: token -> {uid, ts, used} (契约 §5) ────────────────────
+//   进程内驻留, 重启即丢 —— 可接受: 台账只保护"60s 内的送达补退", 丢了最坏是那条
+//   消费不再可退 (与不发票等价), 不会错退/多退, 账不破。
+const QUOTA_TOKEN_TTL_MS = 60 * 1000;
+const QUOTA_TOKEN_MAX = 5000;
+const _gzhTokens = new Map();
+// 清理风格照桥 sessions 滑窗 (wechatbot-gzh/server.js:152 getSession):
+//   发票时惰性清过期; 仍超上限则按插入序 (最老在前) 驱逐一半 —— 只增不减在这里不允许。
+function gzhTokenIssue(uid) {
+  const now = Date.now();
+  for (const [t, v] of _gzhTokens) if (now - v.ts > QUOTA_TOKEN_TTL_MS) _gzhTokens.delete(t);
+  if (_gzhTokens.size > QUOTA_TOKEN_MAX) {
+    for (const t of [..._gzhTokens.keys()].slice(0, QUOTA_TOKEN_MAX >> 1)) _gzhTokens.delete(t);
+  }
+  const token = crypto.randomBytes(8).toString("hex"); // 16 hex 字符, 契约 "<hex16>"
+  _gzhTokens.set(token, { uid: String(uid), ts: now, used: false });
+  return token;
+}
+
+// 三连 internal 校验: 与 /internal/chat (上方) 逐字同语义 —— 环回 / INTERNAL_TOKEN
+//   已配置(503) / Bearer 相等(401)。抽成函数只为这一族四个端点共用, 判定零变化。
+function gzhInternalGate(req, res) {
+  if (!loopbackOnly(req, res)) return false;
+  if (!INTERNAL_TOKEN) {
+    res.status(503).json({ success: false, error: "INTERNAL_TOKEN not configured" });
+    return false;
+  }
+  const auth = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  if (auth !== INTERNAL_TOKEN) {
+    res.status(401).json({ success: false, error: "unauthorized" });
+    return false;
+  }
+  return true;
+}
+
+// brain.js 已在上方挂载; 复用其 mtime 缓存读 BRAIN_DIR/corpus.json (契约 §6 "不建第二份")
+const { loadCorpus: gzhLoadCorpus } = require("./brain");
+
+// POST /api/gzh/chat —— 桥的唯一带闸带账 AI 入口 (契约 §5)。
+//   入参 {user_id, openid, messages[≤64条/≤20000字], max_tokens(封顶1024), temperature}。
+//   user_id=0 = 自营号: 免闸免账直调 (与 /internal/chat 语义一致, 公司自担 key 成本)。
+//   校验先于扣费 (/api/ai/chat:1167 的教训: 先 consume 再校验, 400 也白扣一条不退)。
+app.post("/api/gzh/chat", async (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  const _t0 = Date.now();
+  const b = req.body || {};
+  // 缺 user_id 绝不能落到 0 (自营免闸免账) —— Number(null)===0 是暗坑, 先行显式判掉
+  const uid = (b.user_id === null || b.user_id === undefined) ? NaN : Number(b.user_id);
+  if (!Number.isInteger(uid) || uid < 0) {
+    return res.status(400).json({ success: false, error: "user_id 必填 (非负整数, 0=自营)" });
+  }
+  const { messages, max_tokens, temperature } = b;
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return res.status(400).json({ success: false, error: "messages 必填" });
+  }
+  if (messages.length > 64) {
+    return res.status(400).json({ success: false, error: "messages 过多 (最多 64 条)" });
+  }
+  const _totalChars = messages.reduce(
+    (n, m) => n + (m && typeof m.content === "string" ? m.content.length : 0), 0);
+  if (_totalChars > 20000) {
+    return res.status(400).json({ success: false, error: "单次请求文本过长 (最多 20000 字)" });
+  }
+  // 服务端封顶 (基线同 /internal/chat:1361, 默认 256, 上限 1024)
+  const _n = parseInt(max_tokens, 10);
+  const _maxTokens = Math.min(Number.isFinite(_n) && _n > 0 ? _n : 256, 1024);
+  const _temp = typeof temperature === "number" ? temperature : 0.7;
+
+  let quotaTaken = false; // 只有真的发生 consume 才置 true; refund 与发票都只认它
+  if (uid !== 0) {
+    // ===== 1) 到期硬闸: 先于 consume (否则每次被拒白扣一条), 形状复用 licenseBlocked =====
+    const planActive = await getUserPlanActiveByUid(uid);
+    if (licenseBlocked(res, planActive)) {
+      console.warn(`[GZH-CHAT] uid=${uid} 硬停 (reason=${planActive.reason || 'inactive'} plan=${planActive.plan})`);
+      return;
+    }
+    // ===== 2) 额度账: anchor 口径与 /api/ai/chat:1199 逐参一致 (activatedAt, NaN=自然月) =====
+    const quotaResult = quota.consume(uid, planActive.plan, planActive.active, planActive.activatedAt);
+    if (!quotaResult.ok) {
+      console.warn(`[GZH-CHAT] uid=${uid} REJECT ${quotaResult.reason} (tier=${quotaResult.quota_info.tier} month=${quotaResult.quota_info.month_used}/${quotaResult.quota_info.monthly})`);
+      return res.status(429).json({
+        success: false,
+        error: quotaResult.reason,
+        message: quotaResult.reason === 'quota_daily'
+          ? "今日回复已达上限, 请明天再试"
+          : (quotaResult.quota_info?.tier === '未激活'
+              ? "当前套餐未激活或已到期, 续费后即可继续智能回复"
+              : "本周额度已用完, 下周自动释放; 升级套餐可立即获得更多额度"),
+        quota_info: quotaResult.quota_info,
+      });
+    }
+    quotaTaken = true;
+  }
+
+  try {
+    const upstream = await callUpstreamAI(messages, {
+      model: UPSTREAM_MODEL,  // ignore caller model, server decides (同 /api/ai/chat:1217)
+      max_tokens: _maxTokens,
+      temperature: _temp,
+    });
+    const content =
+      upstream?.choices?.[0]?.message?.content?.toString() ||
+      upstream?.text ||
+      upstream?.content ||
+      "";
+    if (!content) {
+      // "没产出回复"与我方失败同论 (先例 /internal/chat:1368 判 empty 即 502):
+      //   有 consume 就当场退, 且不发票 (无回复可谈"送达失败")。
+      if (quotaTaken) { try { quota.refund(uid); } catch (_) {} }
+      console.warn(`[GZH-CHAT] uid=${uid} empty_content cost=${Date.now() - _t0}ms`);
+      return res.status(502).json({ success: false, error: "empty_content" });
+    }
+    // ===== 3) 成功: 消费发生时发票 (桥凭票做"送达失败补退", 契约 §7) =====
+    const quota_token = quotaTaken ? gzhTokenIssue(uid) : null;
+    console.log(
+      `[GZH-CHAT] uid=${uid} cost=${Date.now() - _t0}ms len=${content.length} msgs=${messages.length} tok=${quota_token ? 1 : 0}`
+    ); // openid 不打 (租户侧身份, 桥已打码, 这里最小暴露)
+    res.json({ success: true, content, quota_token });
+  } catch (e) {
+    console.error(`[GZH-CHAT] uid=${uid} ERROR: ${String(e.message).slice(0, 140)}`);
+    // ===== 4) 我方原因导致"这次没产出回复" → 当场把刚扣的那一条退回去 =====
+    //   与 /api/ai/chat:1251 同构 (同一把 quota.refund, 同样吞异常不掩盖错误响应)。
+    if (quotaTaken) { try { quota.refund(uid); } catch (_) {} }
+    if (e.message.includes("all_keys_failed") || e.message.includes("cooling down") || e.message.includes("upstream_timeout")) {
+      return res.status(503).json({
+        success: false,
+        error: e.message,
+        message: "AI 服务暂时不可用, 本次未消耗额度, 请稍后重试",
+      });
+    }
+    res.status(502).json({
+      success: false,
+      error: "upstream_error",
+      message: "AI 服务暂时不可用, 本次未消耗额度, 请稍后重试",
+      detail: String(e.message).slice(0, 120),
+    });
+  }
+});
+
+// POST /api/gzh/refund —— 送达失败补退 (契约 §5): 幂等。
+//   命中且未过期且未用 → quota.refund(uid) → 标 used (票作废); 重复/过期/陌生票一律
+//   refunded:false 且不报错 (桥只管尽力补退, 不该因二次退款吃 4xx 再重试)。**不新增 Status**。
+app.post("/api/gzh/refund", (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  const token = typeof (req.body || {}).quota_token === "string" ? (req.body || {}).quota_token : "";
+  const rec = token ? _gzhTokens.get(token) : null;
+  const now = Date.now();
+  if (!rec || rec.used || now - rec.ts > QUOTA_TOKEN_TTL_MS) {
+    return res.json({ success: true, refunded: false });
+  }
+  rec.used = true; // 先作废再退: 即便 refund 抛错/返回 false, 这张票也绝不二次放行
+  let didRefund = false;
+  try { didRefund = quota.refund(rec.uid) === true; } catch (e) { console.warn(`[GZH-REFUND] quota.refund FAIL: ${e.message}`); }
+  console.log(`[GZH-REFUND] uid=${rec.uid} token=${token.slice(0, 4)}.. refunded=${didRefund} age=${now - rec.ts}ms`);
+  res.json({ success: true, refunded: didRefund });
+});
+
+// GET /internal/gzh/corpus-names —— 行业包清单 (契约 §5; auth §3 /api/gzh/industries
+//   透传本端点并要求"顶层就是数组", 勿包 {success,data})。数据源 = brain corpus.json packs。
+app.get("/internal/gzh/corpus-names", (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  const c = gzhLoadCorpus();
+  if (!c) return res.status(500).json({ success: false, error: "brain_corpus_missing" });
+  const packs = c.packs || {};
+  res.json(Object.keys(packs).map((k) => {
+    const p = packs[k] || {};
+    return { industry: k, name: p.name || k, entries: Array.isArray(p.entries) ? p.entries.length : 0 };
+  }));
+});
+
+// GET /internal/gzh/corpus?pack=&v= —— 单包下发 (桥 PACK 拉取, 读 j.entries)。
+//   白名单 = packs 的键本身 (无路径注入面); ?v= 与 corpus.version 同值 → unchanged (同 brain.js:330)。
+app.get("/internal/gzh/corpus", (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  const c = gzhLoadCorpus();
+  if (!c) return res.status(500).json({ success: false, error: "brain_corpus_missing" });
+  const packName = String((req.query && req.query.pack) || "");
+  const pack = (c.packs || {})[packName];
+  if (!pack || typeof pack !== "object") {
+    return res.status(400).json({ success: false, error: "pack 不存在", available: Object.keys(c.packs || {}) });
+  }
+  const wantV = parseInt(req.query.v, 10);
+  if (Number.isFinite(wantV) && wantV === c.version) {
+    return res.json({ success: true, version: c.version, unchanged: true });
+  }
+  res.json({ success: true, version: c.version, ...pack });
+});
+
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 天气查询 (高德 Web 服务 API) — POST /api/weather/query

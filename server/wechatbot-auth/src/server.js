@@ -861,6 +861,505 @@ app.post("/api/referral/withdraw", authMiddleware, async (req, res) => {
   }
 });
 
+// ===========================================================================
+// 8. 公众号模块 P1 (契约 docs/gzh-p1-contract-20260930.md §1/§3/§4, 2026-09-30)
+//   公开: /api/gzh/*   —— 挂 authMiddleware (JWT), 错误形状 {success:false,error} (对齐 ai/gzh 侧)
+//   内部: /internal/gzh/* —— loopbackOnly + Bearer INTERNAL_TOKEN 三连环 (照抄 ai L1273-1284 写法),
+//         供桥拉租户快照与 ai 按 user_id 查 license (免 JWT)
+//   INTERNAL_TOKEN 可空 = internal 口直接 503 (与 ai 行为一致; 部署时从 ai 现行值同步添加, §0)
+//   GZH_SECRET_KEY = 32B base64 (aes-256-gcm 密钥), 仅在要写 AppSecret 时必需;
+//         给了但解出来不是 32 字节 = 配置错误, 启动即 throw (防半坏状态上线)
+// ===========================================================================
+const http = require("http");
+const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || "";
+let GZH_SECRET_BUF = null;
+if (process.env.GZH_SECRET_KEY) {
+  GZH_SECRET_BUF = Buffer.from(String(process.env.GZH_SECRET_KEY), "base64");
+  if (GZH_SECRET_BUF.length !== 32)
+    throw new Error("GZH_SECRET_KEY 必须 base64 解出 32 字节 (生成: openssl rand -base64 32)");
+}
+const GZH_BRIDGE = { host: "127.0.0.1", port: 6010 }; // §0 桥
+const GZH_AI = { host: "127.0.0.1", port: 6000 };     // §0 ai
+const GZH_CALLBACK_BASE = "https://dingdang.asia/wechatbot/gzh/callback/"; // §3 callback_url
+// §1 闸: 每用户 ≤5 租户(自营除外) / 每租户 ≤2000 条 / Q≤500 / A≤2000 / Keywords≤500
+const GZH_TENANT_MAX = 5;
+const GZH_KB_MAX_PER_TENANT = 2000;
+const GZH_KB_BATCH_MAX = 50; // §3 kb/upsert ≤50 条/批
+const GZH_Q_MAX = 500;
+const GZH_A_MAX = 2000;
+const GZH_KW_MAX = 500;
+
+// ---- AES-256-GCM (node:crypto 原生, 禁 shell) ----
+// 密文形状: base64(iv[12B]):base64(tag[16B]):base64(cipher)。AppSecret 只进不回:
+// 任何 API/快照一律不回传明文或密文, 只回 secret_set 布尔。
+function gzhSecretKey() {
+  if (!GZH_SECRET_BUF) {
+    const e = new Error("GZH_SECRET_KEY 未配置 (仅写入 AppSecret 时必需)");
+    e.httpStatus = 503;
+    throw e;
+  }
+  return GZH_SECRET_BUF;
+}
+function gzhEncrypt(plain) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv("aes-256-gcm", gzhSecretKey(), iv);
+  const enc = Buffer.concat([c.update(String(plain), "utf8"), c.final()]);
+  return `${iv.toString("base64")}:${c.getAuthTag().toString("base64")}:${enc.toString("base64")}`;
+}
+// P1 的 API/快照都不解回明文; 本函数留给备用链路 (image/异步链取真 secret 调微信 API)
+function gzhDecrypt(cipherStr) {
+  const parts = String(cipherStr || "").split(":");
+  if (parts.length !== 3) throw new Error("AppSecretCipher 形状损坏");
+  const d = crypto.createDecipheriv("aes-256-gcm", gzhSecretKey(), Buffer.from(parts[0], "base64"));
+  d.setAuthTag(Buffer.from(parts[1], "base64"));
+  return Buffer.concat([d.update(Buffer.from(parts[2], "base64")), d.final()]).toString("utf8");
+}
+
+// ---- 环回守卫 + 三连环 (从 ai server.js 照抄, 含 LOOPBACK_ADDRS 集合) ----
+const LOOPBACK_ADDRS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+function loopbackOnly(req, res) {
+  const ra = (req.socket && req.socket.remoteAddress) || "";
+  if (!LOOPBACK_ADDRS.has(ra)) {
+    res.status(403).json({ success: false, error: "internal endpoint is loopback-only" });
+    return false;
+  }
+  return true;
+}
+// 环回 → INTERNAL_TOKEN 未配置 503 → Bearer 不匹配 401 (与 ai /internal/* 三连同文案)
+function gzhInternalGate(req, res) {
+  if (!loopbackOnly(req, res)) return false;
+  if (!INTERNAL_TOKEN) {
+    res.status(503).json({ success: false, error: "INTERNAL_TOKEN not configured" });
+    return false;
+  }
+  const auth = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  if (auth !== INTERNAL_TOKEN) {
+    res.status(401).json({ success: false, error: "unauthorized" });
+    return false;
+  }
+  return true;
+}
+
+// ---- 小工具 ----
+const gzhErr = (res, status, message) => res.status(status).json({ success: false, error: message });
+// 长度闸按"字符"数 (码点计, emoji 算 1 字, 对齐契约 A≤2000 字的语义)
+const lenChar = (s) => Array.from(String(s == null ? "" : s)).length;
+function gzhParseConfig(raw) {
+  if (!raw) return {};
+  try {
+    const o = JSON.parse(raw);
+    return o && typeof o === "object" && !Array.isArray(o) ? o : {};
+  } catch (e) {
+    return {};
+  }
+}
+// JWT 用户归属校验: 只看/只改自己名下租户 (自营 UserId=0, 会员 user_id≥1, 天然不可达)
+async function gzhOwnTenant(userId, id) {
+  const [rows] = await pool.query(
+    "SELECT * FROM GzhTenants WHERE Id = ? AND UserId = ? LIMIT 1",
+    [Number(id), Number(userId)]
+  );
+  return rows[0] || null;
+}
+// §3 publish/delete: fire-and-forget 通知桥立即重拉快照 (Bearer INTERNAL_TOKEN, 2s 超时;
+//   失败仅 console.warn —— 桥侧 TTL 5min 会兜底重拉, 绝不阻塞本服务响应)
+function gzhInvalidateBridge() {
+  try {
+    const body = "{}";
+    const req = http.request(
+      {
+        ...GZH_BRIDGE,
+        method: "POST",
+        path: "/internal/invalidate",
+        headers: {
+          "Authorization": "Bearer " + INTERNAL_TOKEN,
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+        },
+        timeout: 2000,
+      },
+      (r) => {
+        r.resume(); // 消费掉响应体, 释放 socket
+        if (r.statusCode >= 400)
+          console.warn(`[GZH] invalidate 桥返回 ${r.statusCode} (TTL 5min 兜底)`);
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout 2s")));
+    req.on("error", (e) => console.warn(`[GZH] invalidate 通知桥失败(TTL 5min 兜底): ${e.message}`));
+    req.end(body);
+  } catch (e) {
+    console.warn(`[GZH] invalidate 通知桥异常: ${e.message}`);
+  }
+}
+function gzhHttpGet(origin, path, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { ...origin, method: "GET", path, headers: { "Authorization": "Bearer " + INTERNAL_TOKEN }, timeout: timeoutMs },
+      (r) => {
+        let body = "";
+        r.on("data", (c) => (body += c));
+        r.on("end", () => {
+          if (r.statusCode !== 200) return reject(new Error(`HTTP ${r.statusCode}: ${String(body).slice(0, 120)}`));
+          try { resolve(JSON.parse(body)); } catch (e) { reject(new Error("非 JSON 响应: " + String(body).slice(0, 80))); }
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error(`timeout ${timeoutMs}ms`)));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+// 8.1 GET /api/gzh/tenants —— 名下租户列表 (§3; secret_set 只回布尔, 永不回明文/密文)
+app.get("/api/gzh/tenants", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const [rows] = await pool.query(
+      `SELECT t.Id, t.Code, t.Name, t.OriginalId, t.Status, t.ConfigJson, t.KbVersion,
+              (SELECT COUNT(*) FROM GzhKb k WHERE k.TenantId = t.Id) AS KbCount,
+              (t.AppSecretCipher IS NOT NULL AND t.AppSecretCipher <> '') AS SecretSet
+       FROM GzhTenants t WHERE t.UserId = ? ORDER BY t.Id ASC`,
+      [userId]
+    );
+    res.json({
+      success: true,
+      data: rows.map((r) => {
+        const cfg = gzhParseConfig(r.ConfigJson);
+        return {
+          id: r.Id, code: r.Code, name: r.Name, original_id: r.OriginalId, status: r.Status,
+          industry: cfg.industry || "", kefu_picurl: cfg.kefu_picurl || "",
+          config: cfg, kb_count: Number(r.KbCount), kb_version: r.KbVersion,
+          secret_set: Number(r.SecretSet) === 1,
+        };
+      }),
+    });
+  } catch (e) {
+    console.error("[GZH-TENANTS] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.2 POST /api/gzh/tenant/save —— upsert (§3)
+//   id 有=改自己的; 无=新建(闸 ≤5 + 自动生成 8 位 csprng Code)
+//   appsecret 空串/缺省 = 保留旧值 (更新) / 留 NULL (新建); 非空才必需 GZH_SECRET_KEY
+const GZH_CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"; // 去易歧义字符 i/l/o/1/0 (同推荐码思路)
+function gzhGenCode() {
+  let s = "";
+  for (let i = 0; i < 8; i++) s += GZH_CODE_ALPHABET[crypto.randomInt(0, GZH_CODE_ALPHABET.length)];
+  return s;
+}
+app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const b = req.body || {};
+    const id = b.id != null && b.id !== "" ? Number(b.id) : 0;
+    const name = String(b.name == null ? "" : b.name).trim();
+    const originalId = String(b.original_id == null ? "" : b.original_id).trim();
+    const msgToken = String(b.msg_token == null ? "" : b.msg_token).trim();
+    const appid = String(b.appid == null ? "" : b.appid).trim();
+    const appsecret = String(b.appsecret == null ? "" : b.appsecret).trim();
+    if (!name || lenChar(name) > 64) return gzhErr(res, 400, "name 必填 (≤64)");
+    if (!originalId || lenChar(originalId) > 64) return gzhErr(res, 400, "original_id 必填 (≤64)");
+    if (!msgToken || lenChar(msgToken) > 64) return gzhErr(res, 400, "msg_token 必填 (≤64)");
+    if (lenChar(appid) > 64) return gzhErr(res, 400, "appid ≤64");
+    let configJson = null;
+    if (b.config !== undefined && b.config !== null) {
+      if (typeof b.config !== "object" || Array.isArray(b.config))
+        return gzhErr(res, 400, "config 必须是对象 (§2 形状)");
+      configJson = JSON.stringify(b.config);
+    }
+    let cipher = null;
+    if (appsecret) {
+      try { cipher = gzhEncrypt(appsecret); }
+      catch (e) { if (e.httpStatus) return gzhErr(res, e.httpStatus, e.message); throw e; }
+    }
+
+    if (id > 0) {
+      const t = await gzhOwnTenant(userId, id);
+      if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+      const sets = ["Name = ?", "OriginalId = ?", "MsgToken = ?"];
+      const vals = [name, originalId, msgToken];
+      // appid 与 appsecret 同构「空=保留」(控制台编辑表单不回显 appid, 无条件覆盖会抹掉存量值)
+      if (appid !== "") { sets.push("AppId = ?"); vals.push(appid); }
+      if (configJson != null) { sets.push("ConfigJson = ?"); vals.push(configJson); }
+      if (cipher) { sets.push("AppSecretCipher = ?"); vals.push(cipher); } // 空=保留旧值, 不碰该列
+      vals.push(id, userId);
+      try {
+        const [r] = await pool.query(`UPDATE GzhTenants SET ${sets.join(", ")} WHERE Id = ? AND UserId = ?`, vals);
+        if (!r.affectedRows) return gzhErr(res, 404, "租户不存在或不属于你");
+      } catch (e) {
+        if (e && e.code === "ER_DUP_ENTRY")
+          return gzhErr(res, 409, String(e.message).includes("OriginalId") ? "original_id 已被占用" : "唯一键冲突");
+        throw e;
+      }
+      console.log(`[GZH-SAVE] userId=${userId} tenant=${id} 更新 secretTouched=${!!cipher}`);
+      return res.json({ success: true, id, code: t.Code, callback_url: GZH_CALLBACK_BASE + t.Code });
+    }
+
+    // 新建: 租户数闸 (§1, 每用户 ≤5; 自营 UserId=0 不在用户名下, 天然不占闸)
+    const [[{ cnt }]] = await pool.query("SELECT COUNT(*) AS cnt FROM GzhTenants WHERE UserId = ?", [userId]);
+    if (cnt >= GZH_TENANT_MAX) return gzhErr(res, 400, `每个会员最多 ${GZH_TENANT_MAX} 个租户`);
+    const cfg = configJson != null ? configJson : "{}"; // 新建缺 config → 空对象, 桥按 §2 缺省规则垫自营默认
+    for (let i = 0; i < 8; i++) {
+      // 8 位 csprng Code, 撞唯一索引重试 (同 ensureRefCode 思路)
+      const code = gzhGenCode();
+      try {
+        const [r] = await pool.query(
+          `INSERT INTO GzhTenants (UserId, OriginalId, Code, Name, AppId, AppSecretCipher, MsgToken, Status, ConfigJson, KbVersion)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1)`,
+          [userId, originalId, code, name, appid, cipher, msgToken, cfg]
+        );
+        console.log(`[GZH-SAVE] userId=${userId} tenant=${r.insertId} 新建 code=${code} original=${originalId}`);
+        return res.json({ success: true, id: r.insertId, code, callback_url: GZH_CALLBACK_BASE + code });
+      } catch (e) {
+        if (e && e.code === "ER_DUP_ENTRY") {
+          if (String(e.message).includes("UX_GzhTenants_Code")) continue; // 只有撞 Code 才重试
+          return gzhErr(res, 409, String(e.message).includes("OriginalId") ? "original_id 已被占用" : "唯一键冲突");
+        }
+        throw e;
+      }
+    }
+    return gzhErr(res, 500, "Code 连续 8 次撞唯一索引, 请重试");
+  } catch (e) {
+    console.error("[GZH-SAVE] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.3 POST /api/gzh/tenant/delete —— Status=0 + 级联删 GzhKb; 发布闸: 删除即触发快照失效 (§3)
+app.post("/api/gzh/tenant/delete", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const id = Number((req.body || {}).id);
+    if (!(id > 0)) return gzhErr(res, 400, "id 必填");
+    const t = await gzhOwnTenant(userId, id);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    await pool.query("UPDATE GzhTenants SET Status = 0 WHERE Id = ? AND UserId = ?", [id, userId]);
+    const [kb] = await pool.query("DELETE FROM GzhKb WHERE TenantId = ?", [id]);
+    console.log(`[GZH-DEL] userId=${userId} tenant=${id} kbDeleted=${kb.affectedRows} → 通知桥快照失效`);
+    gzhInvalidateBridge();
+    res.json({ success: true, deleted: true, kb_deleted: kb.affectedRows });
+  } catch (e) {
+    console.error("[GZH-DEL] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.4 GET /api/gzh/kb?tenant_id&kw&offset&limit=50 —— 分页列表 (§3)
+app.get("/api/gzh/kb", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const tid = Number(req.query.tenant_id);
+    if (!(tid > 0)) return gzhErr(res, 400, "tenant_id 必填");
+    const t = await gzhOwnTenant(userId, tid);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    const kw = String(req.query.kw || "").trim().slice(0, 100);
+    const offset = Math.max(0, parseInt(req.query.offset || "0", 10) || 0);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit || "50", 10) || 50));
+    let where = "TenantId = ?";
+    const vals = [tid];
+    if (kw) {
+      // 转义 LIKE 通配符后只作为参数传入 (不拼字面量进 SQL)
+      const like = "%" + kw.replace(/[\\%_]/g, "\\$&") + "%";
+      where += " AND (Q LIKE ? OR Keywords LIKE ?)";
+      vals.push(like, like);
+    }
+    const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total FROM GzhKb WHERE ${where}`, vals);
+    const [rows] = await pool.query(
+      `SELECT Id, Q, A, Keywords, UpdateTime FROM GzhKb WHERE ${where}
+       ORDER BY Priority DESC, Id DESC LIMIT ? OFFSET ?`,
+      [...vals, limit, offset]
+    );
+    res.json({
+      success: true,
+      data: {
+        rows: rows.map((r) => ({ id: r.Id, q: r.Q, a: r.A, keywords: r.Keywords, updated_at: r.UpdateTime })),
+        total: Number(total),
+      },
+    });
+  } catch (e) {
+    console.error("[GZH-KB-LIST] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.5 POST /api/gzh/kb/upsert —— ≤50 条/批; 逐条长度闸; 不自动 bump KbVersion (发布是显式动作) (§3)
+//   entry 带 id=定向更新 (必须属于该租户); 不带 id=按 Q upsert (UNIQUE(TenantId,Q(128)) 兜底覆盖)
+app.post("/api/gzh/kb/upsert", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const b = req.body || {};
+    const tid = Number(b.tenant_id);
+    if (!(tid > 0)) return gzhErr(res, 400, "tenant_id 必填");
+    const t = await gzhOwnTenant(userId, tid);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    const entries = Array.isArray(b.entries) ? b.entries : [];
+    if (!entries.length || entries.length > GZH_KB_BATCH_MAX)
+      return gzhErr(res, 400, `entries 必填, ≤${GZH_KB_BATCH_MAX} 条/批`);
+    // 全批预检: 有半条不合格就不落库 (避免"灌一半"的尴尬中间态)
+    for (let i = 0; i < entries.length; i++) {
+      const e0 = entries[i] || {};
+      const q = String(e0.q == null ? "" : e0.q).trim();
+      const a = String(e0.a == null ? "" : e0.a).trim();
+      const kws = String(e0.keywords == null ? "" : e0.keywords).trim();
+      if (!q || lenChar(q) > GZH_Q_MAX) return gzhErr(res, 400, `第 ${i + 1} 条: q 必填 (≤${GZH_Q_MAX})`);
+      if (!a || lenChar(a) > GZH_A_MAX) return gzhErr(res, 400, `第 ${i + 1} 条: a 必填 (≤${GZH_A_MAX} 字)`);
+      if (lenChar(kws) > GZH_KW_MAX) return gzhErr(res, 400, `第 ${i + 1} 条: keywords ≤${GZH_KW_MAX}`);
+    }
+    // 条数闸 (§1 每租户 ≤2000; 同用户并发批之间为近似值, 属自助超限, 可接受)
+    const [[{ cnt }]] = await pool.query("SELECT COUNT(*) AS cnt FROM GzhKb WHERE TenantId = ?", [tid]);
+    if (cnt + entries.length > GZH_KB_MAX_PER_TENANT)
+      return gzhErr(res, 400, `租户知识库上限 ${GZH_KB_MAX_PER_TENANT} 条 (当前 ${cnt})`);
+    let inserted = 0, replaced = 0, unchanged = 0;
+    for (const e0 of entries) {
+      const q = String(e0.q).trim(), a = String(e0.a).trim(), kws = String(e0.keywords == null ? "" : e0.keywords).trim();
+      if (e0.id != null && e0.id !== "") {
+        const [r] = await pool.query(
+          "UPDATE GzhKb SET Q = ?, A = ?, Keywords = ? WHERE Id = ? AND TenantId = ?",
+          [q, a, kws, Number(e0.id), tid]
+        );
+        if (!r.affectedRows) return gzhErr(res, 400, `条目 id=${e0.id} 不存在或不在该租户下`);
+        replaced++;
+        continue;
+      }
+      const [r] = await pool.query(
+        `INSERT INTO GzhKb (TenantId, Q, A, Keywords) VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE A = VALUES(A), Keywords = VALUES(Keywords)`,
+        [tid, q, a, kws]
+      );
+      // MySQL affectedRows 语义: 1=新插 2=撞 UNIQUE(TenantId,Q) 覆盖 0=内容完全没变
+      if (r.affectedRows === 1) inserted++;
+      else if (r.affectedRows === 2) replaced++;
+      else unchanged++;
+    }
+    console.log(`[GZH-KB-UPSERT] userId=${userId} tenant=${tid} inserted=${inserted} replaced=${replaced} unchanged=${unchanged} (KbVersion 不动)`);
+    res.json({ success: true, ok: true, replaced, inserted, unchanged });
+  } catch (e) {
+    console.error("[GZH-KB-UPSERT] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.6 POST /api/gzh/kb/delete —— {tenant_id, ids:[]} → {deleted} (§3)
+app.post("/api/gzh/kb/delete", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const b = req.body || {};
+    const tid = Number(b.tenant_id);
+    if (!(tid > 0)) return gzhErr(res, 400, "tenant_id 必填");
+    const t = await gzhOwnTenant(userId, tid);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    const ids = (Array.isArray(b.ids) ? b.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    if (!ids.length) return gzhErr(res, 400, "ids[] 必填");
+    const [r] = await pool.query(`DELETE FROM GzhKb WHERE TenantId = ? AND Id IN (?)`, [tid, ids]);
+    console.log(`[GZH-KB-DEL] userId=${userId} tenant=${tid} deleted=${r.affectedRows}/${ids.length}`);
+    res.json({ success: true, deleted: r.affectedRows });
+  } catch (e) {
+    console.error("[GZH-KB-DEL] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.7 POST /api/gzh/tenant/publish —— KbVersion+1, fire-and-forget 通知桥重拉 (§3, 失败忽略 TTL 兜底)
+app.post("/api/gzh/tenant/publish", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const id = Number((req.body || {}).id);
+    if (!(id > 0)) return gzhErr(res, 400, "id 必填");
+    const t = await gzhOwnTenant(userId, id);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    const [r] = await pool.query("UPDATE GzhTenants SET KbVersion = KbVersion + 1 WHERE Id = ? AND UserId = ?", [id, userId]);
+    if (!r.affectedRows) return gzhErr(res, 404, "租户不存在或不属于你");
+    const [after] = await pool.query("SELECT KbVersion FROM GzhTenants WHERE Id = ?", [id]);
+    console.log(`[GZH-PUBLISH] userId=${userId} tenant=${id} KbVersion=${t.KbVersion}→${after[0].KbVersion} → 通知桥重拉`);
+    gzhInvalidateBridge();
+    res.json({ success: true, kb_version: after[0].KbVersion });
+  } catch (e) {
+    console.error("[GZH-PUBLISH] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.8 GET /api/gzh/industries —— 5min 内存缓存转 ai /internal/gzh/corpus-names (§3/§5)
+const GZH_INDUSTRIES_TTL_MS = 5 * 60 * 1000;
+let _gzhIndustriesCache = { at: 0, data: null };
+app.get("/api/gzh/industries", authMiddleware, async (req, res) => {
+  try {
+    if (!INTERNAL_TOKEN) return gzhErr(res, 503, "INTERNAL_TOKEN not configured");
+    if (_gzhIndustriesCache.data && Date.now() - _gzhIndustriesCache.at < GZH_INDUSTRIES_TTL_MS)
+      return res.json({ success: true, data: _gzhIndustriesCache.data, cached: true });
+    const data = await gzhHttpGet(GZH_AI, "/internal/gzh/corpus-names", 4000);
+    if (!Array.isArray(data)) return gzhErr(res, 502, "ai corpus-names 返回形状异常");
+    _gzhIndustriesCache = { at: Date.now(), data };
+    res.json({ success: true, data });
+  } catch (e) {
+    console.warn(`[GZH-INDUSTRIES] 转 ai 失败: ${e.message}`);
+    gzhErr(res, 502, "行业包服务暂不可用: " + e.message);
+  }
+});
+
+// 8.9 GET /internal/gzh/snapshot —— 桥快照 (三连环; 仅 Status=1; 不含 AppId/AppSecretCipher) (§4)
+// version 算法 (契约 §4 "MAX(KbVersion)×1e6+行数校验", 实现自由, 可比较新旧):
+//   version = MAX(活跃租户的 KbVersion) × 1_000_000 + SUM(活跃租户的 KB 条目行数)
+//   · publish 是 KbVersion 唯一写口 → ×1e6 主导, 发布必让版本严格变大;
+//   · kb 增删/租户增删改变行数 → 低 6 位随之变化 → 桥据此判"变了/更新了";
+//   · 行数超过 999999 才会向高位进位 (全平台十万级条目才会摸到, 远超 P1 规模), 届时改实现即可。
+app.get("/internal/gzh/snapshot", async (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  try {
+    const [trows] = await pool.query(
+      `SELECT Id, Code, OriginalId, UserId, MsgToken, ConfigJson, KbVersion
+       FROM GzhTenants WHERE Status = 1 ORDER BY Id ASC`
+    );
+    const [krows] = await pool.query(
+      `SELECT k.TenantId, k.Q, k.A, k.Keywords FROM GzhKb k
+       JOIN GzhTenants t ON t.Id = k.TenantId WHERE t.Status = 1
+       ORDER BY k.Priority DESC, k.Id ASC`
+    );
+    const byTenant = new Map(
+      trows.map((t) => [
+        t.Id,
+        {
+          code: t.Code, original_id: t.OriginalId, user_id: t.UserId, msg_token: t.MsgToken,
+          config: gzhParseConfig(t.ConfigJson), kb: [],
+        },
+      ])
+    );
+    for (const k of krows) {
+      const tenant = byTenant.get(k.TenantId);
+      if (tenant) tenant.kb.push({ q: k.Q, a: k.A, keywords: k.Keywords });
+    }
+    const maxVer = trows.reduce((m, t) => Math.max(m, t.KbVersion), 0);
+    const version = maxVer * 1000000 + krows.length;
+    console.log(`[GZH-SNAPSHOT] tenants=${trows.length} kb=${krows.length} maxVer=${maxVer} version=${version}`);
+    res.json({ version, tenants: trows.map((t) => byTenant.get(t.Id)) });
+  } catch (e) {
+    console.error("[GZH-SNAPSHOT] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.10 GET /internal/gzh/license/:user_id —— ai 免 JWT 按 uid 查套餐 (§4)
+//   口径与 §6 /api/auth/verify 的 account 完全同源 (同一个 getActiveSubscription → 同一 SQL),
+//   只回契约点名的四字段 {plan, active, activated_at, reason}
+app.get("/internal/gzh/license/:user_id", async (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  try {
+    const uid = Number(req.params.user_id);
+    if (!Number.isInteger(uid) || uid <= 0) return gzhErr(res, 400, "user_id 非法");
+    const account = await getActiveSubscription(uid);
+    res.json({
+      plan: account.plan || null,
+      active: !!account.active,
+      activated_at: account.activated_at || null,
+      reason: account.reason || null,
+    });
+  } catch (e) {
+    console.error("[GZH-LICENSE] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
 // 全局错误处理
 // v5.8.10: 参数名不能叫 err —— 它会把模块级的响应助手 `err()` 遮蔽掉,
 //   于是 err(500, ...) 变成"把 Error 对象当函数调用" → TypeError,

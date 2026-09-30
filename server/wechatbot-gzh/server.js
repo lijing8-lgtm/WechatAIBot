@@ -1,29 +1,32 @@
-// wechatbot-gzh (2026-09-30 P1): 公众号消息桥 —— AI 直答 + 4.2s 硬超时 + 关键词兜底 + openid 会话记忆
-//   订阅号(未认证)形态: custom/send 无权限, 只有 5 秒被动回复一次出结果 →
-//   AI 必须在窗口内返回; 超时/上游故障绝不放任消息石沉大海, 降级本地兜底话术 (100%必回铁律公众号版)。
+// wechatbot-gzh P3 (2026-09-30): 公众号多租户云桥 —— 租户路由 + auth 快照热加载 + 三层知识(租户KB/行业包/纯AI) + 额度同池 + 送达退款
+//   接口真值=docs/gzh-p1-contract-20260930.md §7; 判据移植=kb_engine.js (客户端 kb_matcher.rs 关键词路)
+//   脉络: P0 管道(d33fa09)→P1 AI直答(18a6dbd)→P2 转人工卡片(d16440a)→本 P3 产品化。
+//   铁律沿用: 5s 窗口硬超时 4200ms·100%必回(超时/故障兜底话术)·XML 解析 indexOf 版(正则反斜杠会被传输链剥掉, 9/30 踩坑勿改回)·
+//   内网 HTTP 一律核心 http.request(全局 fetch 拦 6000 端口=bad port, 9/30 线上实锤)。
 const http = require("http");
-const https = require("https");
 const crypto = require("crypto");
 const fs = require("fs");
+const { searchKb } = require("./kb_engine");
 
 const PORT = parseInt(process.env.GZH_PORT || "6010", 10);
-const TOKEN = process.env.GZH_TOKEN;
-if (!TOKEN) { console.error("[gzh] GZH_TOKEN missing"); process.exit(1); }
 const LOG = process.env.GZH_LOG || "/var/log/wechatbot-gzh.log";
-const AI_URL = process.env.GZH_AI_URL || "http://127.0.0.1:6000/internal/chat";
-const AI_TOKEN = process.env.GZH_AI_TOKEN || "";
+const AUTH_URL = process.env.GZH_AUTH_URL || "http://127.0.0.1:4460";
+const AI_ORIGIN = process.env.GZH_AI_ORIGIN || "http://127.0.0.1:6000";
+const AI_CHAT_URL = AI_ORIGIN + "/api/gzh/chat";
+const INTERNAL_TOKEN = process.env.GZH_INTERNAL_TOKEN || process.env.GZH_AI_TOKEN || "";
 const AI_DEADLINE_MS = parseInt(process.env.GZH_AI_DEADLINE_MS || "4200", 10);
-// P0 兼容: GZH_AI_DISABLED=1 时跳过 AI 直回管道验证话术 (部署冒烟用)
-const AI_DISABLED = process.env.GZH_AI_DISABLED === "1";
-// 转人工二维码链路 (可选): 配齐 APPID+SECRET+客服图 才启用"人工→回二维码图", 缺任何一环自动降级文字引导
-const WX_APPID = process.env.GZH_APPID || "";
-const WX_SECRET = process.env.GZH_APPSECRET || "";
-const KEFU_IMG_PATH = process.env.GZH_KEFU_IMG || "";
+const SNAP_TTL_MS = parseInt(process.env.GZH_SNAPSHOT_TTL_MS || "300000", 10);
+const RATE_PER_MIN = parseInt(process.env.GZH_RATE_PER_MIN || "30", 10);
+const SELF_ORIGINAL_ID = process.env.GZH_SELF_ORIGINAL_ID || "gh_bc28fb7dbe5b"; // 自营号原始ID(公开值)
+// legacy 兜底垫: auth 未迁完/宕机时自营号仍能回(自营行进快照后此垫仅保险)
+const SELF_TOKEN = process.env.GZH_TOKEN || "";
+const SELF_KEFU_PICURL = process.env.GZH_KEFU_PICURL || "";
+const SELF_KEFU_URL = process.env.GZH_KEFU_URL || "";
 
 function log(s) { fs.appendFileSync(LOG, new Date().toISOString() + " " + s + "\n"); }
 
-// ── 产品知识库 (事实全部来自 9/29 统一口径官网文案+台账; 名单外一律不编, 引导官网/人工) ──
-const SYSTEM_PROMPT = [
+// ── 自营默认文案 (= P2 原文; 快照到位后作为 config 缺省仍对所有租户生效) ──────────
+const SELF_SYSTEM_PROMPT = [
   "你是「由杉信息软件」微信公众号的AI客服，帮商家解答自家三款软件。",
   "【微客AI助手】桌面AI自动回复软件（Windows 10/11）。7×24小时自动回复客户消息，客户感知不到机器人。",
   "核心能力：上传价目表(PDF/Word/图片)AI拆成可追溯报价卡，错价拦截；知识库/商品资料学习；6大行业话术套包(电商/本地店/上门服务/B2B/教育/房产等)；客户发产品图直接看懂秒答；语音消息听懂直接聊(可用店主音色语音回复)；快递单号自动查轨迹；学习库与发送库分离防内部资料外流；数据全存自己电脑，云端只做授权/支付/推理不留存经营数据。",
@@ -39,9 +42,7 @@ const SYSTEM_PROMPT = [
   "- 涉及退款、投诉、故障、合作代理 → 引导回复「人工」。",
 ].join("\n");
 
-// ── 兜底话术 (AI 超时/故障时; 也作关键词直答) ────────────────────────────────
-// 注意: 裸"客服"二字太宽(功能提问常含它, 9/30 实测误杀), 不进兜底/人工组; 转人工触发见 HUMAN_KEYS
-const FALLBACKS = [
+const DEFAULT_FALLBACKS = [
   { keys: ["投诉", "退款", "退货", "故障", "坏了", "用不了"],
     reply: "好的，已记录您的问题，客服会在工作时间跟进（官网 dingdang.asia 也可联系我们）。" },
   { keys: ["价格", "多少钱", "收费", "费用", "定价", "月卡", "季卡", "年卡"],
@@ -53,22 +54,114 @@ const FALLBACKS = [
   { keys: ["代理", "加盟", "合作", "渠道"],
     reply: "渠道合作欢迎！回复「人工」留下联系方式，或直接到官网 dingdang.asia 洽谈。" },
 ];
-const DEFAULT_FALLBACK = "收到！这里是「由杉信息软件」，微客AI助手等产品信息见官网 dingdang.asia，回复「人工」可转客服。";
-function localAnswer(text) {
-  for (const f of FALLBACKS) if (f.keys.some(k => text.includes(k))) return f.reply;
-  return null;
+// 裸"客服"误杀教训(9/30): HUMAN_KEYS 只收明确意向词
+const DEFAULT_HUMAN_KEYS = ["人工", "转人工", "客服微信", "加微信", "找客服", "真人"];
+const DEFAULT_SUBSCRIBE = "欢迎了解由杉信息软件～微客AI助手（微信客服AI自动回复）试用0元7天全功能，想问什么直接发文字，回复「人工」转客服。";
+const DEFAULT_FALLBACK_TEXT = "收到！有问题直接描述就行，回复「人工」可转客服。产品信息见官网 dingdang.asia";
+const DEFAULT_IMAGE_NOTE = "图片收到啦～目前先用文字把问题说清楚，我能更快帮到您（回复「人工」可转客服）。";
+const DEFAULT_EXPIRED_REPLY = "本号智能客服服务已到期暂停，有事留言客服会跟进；产品官网 dingdang.asia";
+const DEFAULT_QUOTA_REPLY = "今天的自动回复额度用完啦，明天恢复；急事回复「人工」或到官网 dingdang.asia 找客服。";
+
+// ── 租户快照 (auth /internal/gzh/snapshot) ─────────────────────────────────────
+let snap = { version: -1, ts: 0, byOriginal: new Map(), byCode: new Map(), count: 0 };
+let snapFetching = null;
+
+// 自营兜底行: auth 未 seed/宕机时自营号仍能接客(冷启动就必须存在, 不能等快照成功才有)。
+// 快照到位后若含自营行则以快照为准(此垫只补空缺); user_id=0 → ai 侧免闸免账。
+function selfFallbackRow() {
+  return {
+    code: "self", original_id: SELF_ORIGINAL_ID, user_id: 0, msg_token: SELF_TOKEN,
+    cfg: { system_prompt: SELF_SYSTEM_PROMPT, kefu_picurl: SELF_KEFU_PICURL, kefu_url: SELF_KEFU_URL,
+           subscribe_text: DEFAULT_SUBSCRIBE, human_keys: DEFAULT_HUMAN_KEYS, fallbacks: DEFAULT_FALLBACKS,
+           default_fallback: DEFAULT_FALLBACK_TEXT, image_note: DEFAULT_IMAGE_NOTE, industry: "",
+           expired_reply: DEFAULT_EXPIRED_REPLY, quota_reply: DEFAULT_QUOTA_REPLY },
+    kb: [],
+  };
+}
+if (SELF_TOKEN) { const t = selfFallbackRow(); snap.byOriginal.set(t.original_id, t); if (t.code) snap.byCode.set(t.code, t); snap.count = snap.byOriginal.size; }
+
+function normalizeTenant(raw) {
+  // null/空串/错类型 config 值一律剔掉回落到缺省 (客户网页填崩了也不能让桥崩——100%必回铁律)
+  const clean = {};
+  for (const [k, v] of Object.entries(raw.config || {})) if (v != null && v !== "") clean[k] = v;
+  const cfg = Object.assign({
+    system_prompt: "", subscribe_text: DEFAULT_SUBSCRIBE, human_keys: DEFAULT_HUMAN_KEYS,
+    kefu_picurl: "", kefu_url: "", fallbacks: DEFAULT_FALLBACKS, default_fallback: DEFAULT_FALLBACK_TEXT,
+    industry: "", image_note: DEFAULT_IMAGE_NOTE, expired_reply: DEFAULT_EXPIRED_REPLY, quota_reply: DEFAULT_QUOTA_REPLY,
+  }, clean);
+  if (!Array.isArray(cfg.human_keys) || !cfg.human_keys.every((x) => typeof x === "string")) cfg.human_keys = DEFAULT_HUMAN_KEYS;
+  if (!Array.isArray(cfg.fallbacks) || !cfg.fallbacks.every((f) => f && Array.isArray(f.keys) && typeof f.reply === "string")) cfg.fallbacks = DEFAULT_FALLBACKS;
+  if (typeof cfg.system_prompt !== "string") cfg.system_prompt = "";
+  const kb = (raw.kb || []).map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, priority: (e.priority == null ? 10 : e.priority) }));
+  return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb };
 }
 
-// ── 会话记忆: openid -> messages(不含system), TTL 30min, 滑窗8条 ──────────────
-const SESSION_TTL_MS = 30 * 60 * 1000, SESSION_WINDOW = 8, SESSION_MAX = 2000;
+function installSnapshot(j) {
+  if (!j || !Array.isArray(j.tenants)) throw new Error("bad_snapshot"); // 契约§4只定 tenants 形状, 不要求 success 字段
+  const byOriginal = new Map(), byCode = new Map();
+  for (const raw of j.tenants) {
+    if (!raw.original_id) continue;
+    const t = normalizeTenant(raw);
+    byOriginal.set(t.original_id, t);
+    if (t.code) byCode.set(t.code, t);
+  }
+  const self = byOriginal.get(SELF_ORIGINAL_ID);
+  if (!self && SELF_TOKEN) byOriginal.set(SELF_ORIGINAL_ID, selfFallbackRow());
+  else if (self) {
+    if (!self.cfg.system_prompt) self.cfg.system_prompt = SELF_SYSTEM_PROMPT;
+    if (!self.cfg.kefu_picurl && SELF_KEFU_PICURL) self.cfg.kefu_picurl = SELF_KEFU_PICURL;
+    if (!self.cfg.kefu_url && SELF_KEFU_URL) self.cfg.kefu_url = SELF_KEFU_URL;
+  }
+  snap = { version: j.version | 0, ts: Date.now(), byOriginal, byCode, count: byOriginal.size };
+  log(`SNAP_OK v=${snap.version} tenants=${snap.count}`);
+}
+
+function fetchSnapshot() {
+  if (snapFetching) return snapFetching;
+  snapFetching = httpGetJson(AUTH_URL + "/internal/gzh/snapshot", { Authorization: "Bearer " + INTERNAL_TOKEN }, 3000)
+    .then((r) => { if (r.status !== 200) throw new Error("snap_http_" + r.status); installSnapshot(JSON.parse(r.body)); })
+    .catch((e) => log("SNAP_FAIL " + String(e.message).slice(0, 120)))
+    .finally(() => { snapFetching = null; });
+  return snapFetching;
+}
+function ensureSnapshot() { // 30s 心跳: 过期即拉, 失败保留旧快照(绝不因 auth 抖动停回复)
+  if (Date.now() - snap.ts >= SNAP_TTL_MS) fetchSnapshot();
+}
+setInterval(ensureSnapshot, 30 * 1000).unref();
+
+function findTenant(originalId, code) {
+  return snap.byOriginal.get(originalId || "__") || (code ? snap.byCode.get(code) : undefined);
+}
+
+// ── 行业包 (ai /internal/gzh/corpus?pack=; 数据源=cloud-brain corpus.json, 不建第二份) ──
+const packCache = new Map(); // pack名 -> {entries, ts}
+const PACK_TTL_MS = 3600 * 1000;
+async function packEntries(name) { // name: base_common / industry_x
+  const c = packCache.get(name);
+  if (c && Date.now() - c.ts < PACK_TTL_MS) return c.entries;
+  try {
+    const r = await httpGetJson(AI_ORIGIN + "/internal/gzh/corpus?pack=" + encodeURIComponent(name), { Authorization: "Bearer " + INTERNAL_TOKEN }, 3000);
+    if (r.status !== 200) throw new Error("corpus_http_" + r.status);
+    const j = JSON.parse(r.body);
+    const entries = (j.entries || j.pack?.entries || []).map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, priority: Math.min(e.priority | 0, 5) })); // 包内 priority 封顶5 < 租户10, 同分租户胜
+    packCache.set(name, { entries, ts: Date.now() });
+    return entries;
+  } catch (e) {
+    log("PACK_MISS " + name + " " + String(e.message).slice(0, 80));
+    return c ? c.entries : []; // 拉新失败用旧包继续答
+  }
+}
+
+// ── 会话记忆: (tenant|openid) -> msgs, TTL 30min, 滑窗8条 ─────────────────────
+const SESSION_TTL_MS = 30 * 60 * 1000, SESSION_WINDOW = 8, SESSION_MAX = 4000;
 const sessions = new Map();
-function getSession(openid) {
+function getSession(key) {
   const now = Date.now();
   for (const [k, v] of sessions) if (now - v.ts > SESSION_TTL_MS) sessions.delete(k);
-  let s = sessions.get(openid);
-  if (!s) { s = { msgs: [], ts: now }; sessions.set(openid, s); }
+  let s = sessions.get(key);
+  if (!s) { s = { msgs: [], ts: now }; sessions.set(key, s); }
   if (sessions.size > SESSION_MAX) {
-    for (const k of [...sessions.keys()].slice(0, SESSION_MAX >> 1)) if (k !== openid) sessions.delete(k);
+    for (const k of [...sessions.keys()].slice(0, SESSION_MAX >> 1)) if (k !== key) sessions.delete(k);
   }
   s.ts = now;
   return s;
@@ -78,10 +171,20 @@ function pushMsg(s, role, content) {
   if (s.msgs.length > SESSION_WINDOW) s.msgs = s.msgs.slice(-SESSION_WINDOW);
 }
 
-// ── XML 解析: indexOf 版 (heredoc/传输链路会剥正则反斜杠, 9/30 踩坑, 勿改回正则) ──
+// ── 每租户限速 30/min (超限走本地兜底, 不烧 AI 不排队) ─────────────────────────
+const rlBuckets = new Map();
+function rlHit(code) {
+  const now = Date.now();
+  let b = rlBuckets.get(code);
+  if (!b || now - b.start > 60 * 1000) { b = { start: now, n: 0 }; rlBuckets.set(code, b); }
+  if (rlBuckets.size > 2000) rlBuckets.clear();
+  b.n += 1;
+  return b.n > RATE_PER_MIN;
+}
+
+// ── XML: indexOf 解 CDATA (勿改回正则) ──────────────────────────────────────────
 function pick(xml, tag) {
-  const open = "<" + tag + ">";
-  const close = "</" + tag + ">";
+  const open = "<" + tag + ">", close = "</" + tag + ">";
   const i = xml.indexOf(open);
   if (i < 0) return null;
   const j = xml.indexOf(close, i);
@@ -89,8 +192,8 @@ function pick(xml, tag) {
   if (v.startsWith("<![CDATA[")) v = v.slice(9, v.lastIndexOf("]]>"));
   return v.trim();
 }
-function checkSig(signature, timestamp, nonce) {
-  const arr = [TOKEN, timestamp || "", nonce || ""].sort();
+function checkSig(token, signature, timestamp, nonce) {
+  const arr = [token, timestamp || "", nonce || ""].sort();
   return crypto.createHash("sha1").update(arr.join(""), "utf8").digest("hex") === signature;
 }
 function textReply(from, to, content) {
@@ -99,12 +202,7 @@ function textReply(from, to, content) {
     + "<CreateTime>" + Math.floor(Date.now() / 1000) + "</CreateTime><MsgType><![CDATA[text]]></MsgType>"
     + "<Content><![CDATA[" + safe + "]]></Content></xml>";
 }
-function imageReply(from, to, mediaId) {
-  return "<xml><ToUserName><![CDATA[" + from + "]]></ToUserName><FromUserName><![CDATA[" + to + "]]></FromUserName>"
-    + "<CreateTime>" + Math.floor(Date.now() / 1000) + "</CreateTime><MsgType><![CDATA[image]]></MsgType>"
-    + "<Image><MediaId><![CDATA[" + mediaId + "]]></MediaId></Image></xml>";
-}
-// 图文被动回复: 素材库图片的 CDN 永久链接当封面, 打开即大图长按识别(未认证号拿不到 media_id 的正解, 9/30 实查)
+// 图文被动回复(未认证号转人工正解, 9/30 实查): 素材库 CDN 永久链当封面
 function newsReply(from, to, title, desc, picUrl, url) {
   const x = (s) => String(s).replace("]]>", "]]&gt;");
   return "<xml><ToUserName><![CDATA[" + x(from) + "]]></ToUserName><FromUserName><![CDATA[" + x(to) + "]]></FromUserName>"
@@ -113,65 +211,27 @@ function newsReply(from, to, title, desc, picUrl, url) {
     + "<PicUrl><![CDATA[" + x(picUrl) + "]]></PicUrl><Url><![CDATA[" + x(url) + "]]></Url>"
     + "</item></Articles></xml>";
 }
-// 转人工触发组: 优先于 AI。有二维码图链→图文卡片; 没有则文字引导
-const HUMAN_KEYS = ["人工", "转人工", "客服微信", "加微信", "找客服", "真人"];
-const KEFU_PICURL = process.env.GZH_KEFU_PICURL || "";
-const KEFU_URL = process.env.GZH_KEFU_URL || ""; // 点击卡片打开的页面 (可指原图直链)
-function humanReply(from, to) {
-  if (KEFU_PICURL) return newsReply(from, to, "人工客服微信二维码", "点开图片长按识别，加客服微信直接聊", KEFU_PICURL, KEFU_URL || KEFU_PICURL);
-  if (kefuMediaId) return imageReply(from, to, kefuMediaId);
-  return textReply(from, to, "客服二维码正在配置中，急事可先到官网 dingdang.asia 联系我们，或稍后回复「人工」再试一次。");
+function humanReply(t, from, to) {
+  const c = t.cfg;
+  if (c.kefu_picurl) return newsReply(from, to, "人工客服微信二维码", "点开图片长按识别，加客服微信直接聊", c.kefu_picurl, c.kefu_url || c.kefu_picurl);
+  return textReply(from, to, "客服二维码正在配置中，急事可先联系官网，或稍后回复「人工」再试一次。");
+}
+function localAnswer(t, text) {
+  for (const f of t.cfg.fallbacks) if (f.keys.some((k) => text.includes(k))) return f.reply;
+  return null;
 }
 
-// ── 微信 API (转人工二维码用): token 缓存 + 临时素材上传, 全部核心 https.request ──
-function httpsJson(url) {
+// ── 内网 HTTP: 核心 http (禁全局 fetch, 6000=bad port 血案) ──────────────────
+function httpGetJson(url, headers, timeoutMs) {
   return new Promise((resolve, reject) => {
-    https.get(url, { timeout: 3000 }, (res) => {
-      let b = ""; res.on("data", c => b += c);
-      res.on("end", () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
-    }).on("error", reject).on("timeout", function () { this.destroy(new Error("wx_api_timeout")); });
+    const u = new URL(url);
+    const req = http.get({ hostname: u.hostname, port: u.port || 80, path: u.pathname + u.search, headers, timeout: timeoutMs }, (res) => {
+      let body = ""; res.on("data", (c) => (body += c)); res.on("end", () => resolve({ status: res.statusCode, body }));
+    });
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("gzh_get_timeout")));
   });
 }
-function wxUploadImage(filePath, token) {
-  return new Promise((resolve, reject) => {
-    const buf = fs.readFileSync(filePath);
-    const boundary = "gzhbd" + Date.now();
-    const head = Buffer.from("--" + boundary + "\r\nContent-Disposition: form-data; name=\"media\"; filename=\"kefu.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n");
-    const tail = Buffer.from("\r\n--" + boundary + "--\r\n");
-    const body = Buffer.concat([head, buf, tail]);
-    const req = https.request(
-      "https://api.weixin.qq.com/cgi-bin/media/upload?access_token=" + encodeURIComponent(token) + "&type=image",
-      { method: "POST", timeout: 5000, headers: { "Content-Type": "multipart/form-data; boundary=" + boundary, "Content-Length": body.length } },
-      (res) => { let b = ""; res.on("data", c => b += c); res.on("end", () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } }); }
-    );
-    req.on("error", reject).on("timeout", () => req.destroy(new Error("upload_timeout")));
-    req.end(body);
-  });
-}
-let _wxToken = { v: "", exp: 0 };
-let kefuMediaId = "";
-async function refreshKefuMedia() {
-  if (!WX_APPID || !WX_SECRET || !KEFU_IMG_PATH || !fs.existsSync(KEFU_IMG_PATH)) return;
-  try {
-    if (!_wxToken.v || Date.now() > _wxToken.exp) {
-      const t = await httpsJson("https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=" + WX_APPID + "&secret=" + WX_SECRET);
-      if (!t.access_token) { log("WX_TOKEN_FAIL " + JSON.stringify(t).slice(0, 120)); return; } // 常见: 40164 IP不在白名单
-      _wxToken = { v: t.access_token, exp: Date.now() + (t.expires_in - 600) * 1000 };
-    }
-    const up = await wxUploadImage(KEFU_IMG_PATH, _wxToken.v);
-    if (up.media_id) { kefuMediaId = up.media_id; log("KEFU_MEDIA_OK " + kefuMediaId.slice(0, 10) + "***"); }
-    else { log("KEFU_UPLOAD_FAIL " + JSON.stringify(up).slice(0, 120)); if (up.errcode === 40164) _wxToken.v = ""; }
-  } catch (e) { log("KEFU_REFRESH_ERR " + String(e.message).slice(0, 100)); }
-}
-// 临时素材 3 天过期: 启动一次 + 每 24h 续一次; 拉不到就文字降级
-if (WX_APPID && WX_SECRET && KEFU_IMG_PATH) {
-  refreshKefuMedia();
-  setInterval(refreshKefuMedia, 24 * 3600 * 1000).unref();
-}
-
-// ── AI 调用: 用核心 http.request, 不能用全局 fetch —
-//   Node18+ 的 undici 按 fetch 标准拦截 blocked ports, 6000=X11 在名单里 → TypeError:bad port (9/30 线上实锤)。
-//   硬超时 = socket timeout; 任何失败返回 null 交给兜底。
 function httpPostJson(url, headers, payload, timeoutMs) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -180,47 +240,65 @@ function httpPostJson(url, headers, payload, timeoutMs) {
       { hostname: u.hostname, port: u.port || 80, path: u.pathname + u.search, method: "POST",
         headers: Object.assign({ "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) }, headers),
         timeout: timeoutMs },
-      (res) => {
-        let body = "";
-        res.on("data", (c) => (body += c));
-        res.on("end", () => resolve({ status: res.statusCode, body }));
-      }
+      (res) => { let body = ""; res.on("data", (c) => (body += c)); res.on("end", () => resolve({ status: res.statusCode, body })); }
     );
     req.on("error", reject);
-    req.on("timeout", () => { req.destroy(new Error("gzh_ai_timeout_" + timeoutMs + "ms")); });
+    req.on("timeout", () => req.destroy(new Error("gzh_ai_timeout_" + timeoutMs + "ms")));
     req.end(data);
   });
 }
 
-async function askAI(openid, text) {
-  if (AI_DISABLED || !AI_TOKEN) return null;
-  const s = getSession(openid);
+// ── AI 调用: 三层来源 = 租户KB ∪ 行业包 (同分池) → InPrompt → 纯AI ──────────────
+async function askAI(t, openid, text) {
+  const key = (t.code || t.original_id) + "|" + openid;
+  const s = getSession(key);
   pushMsg(s, "user", text);
-  const messages = [{ role: "system", content: SYSTEM_PROMPT }].concat(s.msgs);
+  const pool = t.kb.concat(await packEntries("base_common"), t.cfg.industry ? await packEntries("industry_" + t.cfg.industry) : []);
+  let sys = t.cfg.system_prompt;
+  const hits = searchKb(pool, text, 3);
+  if (hits.length) {
+    sys += "\n\n【知识库命中，优先据此回答（与提问无关的条目忽略）】\n" + hits.map((h) => "Q: " + h.q + "\nA: " + h.a).join("\n");
+    log(`KB_HIT ${t.code} n=${hits.length} top=${hits[0].score.toFixed(2)}`);
+  }
+  const messages = [{ role: "system", content: sys }].concat(s.msgs);
   const t0 = Date.now();
   try {
-    const r = await httpPostJson(
-      AI_URL,
-      { Authorization: "Bearer " + AI_TOKEN },
-      { messages, max_tokens: 220, temperature: 0.7 },
-      AI_DEADLINE_MS
-    );
+    const r = await httpPostJson(AI_CHAT_URL, { Authorization: "Bearer " + INTERNAL_TOKEN }, { user_id: t.user_id, openid, messages, max_tokens: 220, temperature: 0.7 }, AI_DEADLINE_MS);
     const cost = Date.now() - t0;
-    let j = {};
-    try { j = JSON.parse(r.body); } catch {}
-    if (r.status !== 200 || !j.success || !j.content) {
-      log(`AI_FAIL http=${r.status} cost=${cost}ms err=${String(j.error || "").slice(0, 80)}`);
-      s.msgs.pop(); // 失败轮不进记忆
-      return null;
+    let j = {}; try { j = JSON.parse(r.body); } catch {}
+    if (r.status === 200 && j.success && j.content) {
+      log(`AI_OK uid=${t.user_id} cost=${cost}ms len=${j.content.length}`);
+      pushMsg(s, "assistant", j.content);
+      return { reply: j.content, quota_token: j.quota_token || null };
     }
-    log(`AI_OK cost=${cost}ms len=${j.content.length}`);
-    pushMsg(s, "assistant", j.content);
-    return j.content;
+    s.msgs.pop(); // 失败轮不进记忆
+    if (r.status === 402 && j.error === "license_expired") return { reply: t.cfg.expired_reply };
+    if (r.status === 429 && /quota_/.test(String(j.error))) return { reply: t.cfg.quota_reply };
+    log(`AI_FAIL uid=${t.user_id} http=${r.status} cost=${cost}ms err=${String(j.error || "").slice(0, 80)}`);
+    return null;
   } catch (e) {
-    log(`AI_ERR cost=${Date.now() - t0}ms ${(e.name + ":" + e.message).slice(0, 120)}`);
+    log(`AI_ERR uid=${t.user_id} cost=${Date.now() - t0}ms ${(e.name + ":" + e.message).slice(0, 120)}`);
     s.msgs.pop();
     return null;
   }
+}
+
+// 送达退款: 被动回复拿不到微信送达回执——回写帧在 end 完成前被掐(5s 超时断连)=「扣了条没回复」, 退还那次消费。
+// ai 台账一次性+60s TTL, 重复退只会 refunded:false, 桥端无需记账。
+// 两种掐连形态都要盖住(T11 血案): ①AI 已回、end 半途断 → close 监听+!writableFinished
+// ②AI 还在路上连接就断(close 先于 token 存在发生, 事后挂监听收不到) → 入口注册 alive 旗, AI 回来时判旗。
+function doRefund(quotaToken, why) {
+  log("DELIVERY_MISS(" + why + ") → refund " + String(quotaToken).slice(0, 8));
+  httpPostJson(AI_ORIGIN + "/api/gzh/refund", { Authorization: "Bearer " + INTERNAL_TOKEN }, { quota_token: quotaToken }, 1500)
+    .then((r) => log("REFUND_RESP " + String(r.body).slice(0, 80)))
+    .catch((e) => log("REFUND_ERR " + String(e.message).slice(0, 80)));
+}
+function finishReply(res, alive, quotaToken, xml) {
+  if (quotaToken && !alive) { doRefund(quotaToken, "pre-end"); } // 连接早已断, 写了也没人收
+  else if (quotaToken) {
+    res.on("close", () => { if (!res.writableFinished) doRefund(quotaToken, "mid-write"); });
+  }
+  try { res.end(xml); } catch {}
 }
 
 const seen = new Map();
@@ -232,57 +310,81 @@ function seenDup(id) {
   return false;
 }
 
+function loopback(req) {
+  const ra = (req.socket && req.socket.remoteAddress) || "";
+  return ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1";
+}
+function bearerOk(req) {
+  if (!loopback(req)) return false;
+  if (!INTERNAL_TOKEN) return false;
+  const auth = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  return auth === INTERNAL_TOKEN;
+}
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://gzh");
-  if (u.pathname === "/health") { res.end("ok"); return; }
-  if (u.pathname !== "/callback") { res.statusCode = 404; res.end(); return; }
-  if (req.method === "GET") {
+  const path = u.pathname;
+  if (path === "/health") { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ ok: true, snap_version: snap.version, tenants: snap.count, packs: packCache.size, uptime: process.uptime() })); return; }
+  if (path === "/internal/invalidate") { // 发布即生效: auth publish 后打这里, 桥立即重拉
+    if (!bearerOk(req)) { res.statusCode = 401; res.end(); return; }
+    snap.ts = 0; fetchSnapshot(); res.end("{\"ok\":true}"); return;
+  }
+  let code = null;
+  if (path === "/callback") code = null;
+  else if (path.startsWith("/callback/")) code = decodeURIComponent(path.slice("/callback/".length));
+  else { res.statusCode = 404; res.end(); return; }
+
+  if (req.method === "GET") { // 接入验证: GET 不带租户信息, 只能靠 path code; legacy /callback=自营
     const q = u.searchParams;
-    if (checkSig(q.get("signature"), q.get("timestamp"), q.get("nonce"))) {
-      log("CHECK_PASS");
+    const t = code ? snap.byCode.get(code) : findTenant(SELF_ORIGINAL_ID, null);
+    if (!t) { log("CHECK_NO_TENANT code=" + (code || "self")); res.statusCode = 403; res.end("forbidden"); return; }
+    if (checkSig(t.msg_token, q.get("signature"), q.get("timestamp"), q.get("nonce"))) {
+      log("CHECK_PASS " + (code || "self"));
       res.end(q.get("echostr") || "");
-    } else { log("CHECK_FAIL sig=" + q.get("signature")); res.statusCode = 403; res.end("forbidden"); }
+    } else { log("CHECK_FAIL " + (code || "self")); res.statusCode = 403; res.end("forbidden"); }
     return;
   }
   if (req.method !== "POST") { res.statusCode = 405; res.end(); return; }
   const q = u.searchParams;
   let body = "";
-  req.on("data", c => { body += c; if (body.length > 200000) { res.statusCode = 413; res.end(); req.destroy(); } });
+  req.on("data", (c) => { body += c; if (body.length > 200000) { res.statusCode = 413; res.end(); req.destroy(); } });
   req.on("end", async () => {
+    let alive = true; // 断连旗必须在 askAI 之前挂(close 可能早于 token 存在, 见 finishReply 注释)
+    res.on("close", () => { alive = false; });
     try {
-      if (!checkSig(q.get("signature"), q.get("timestamp"), q.get("nonce"))) {
-        log("POST_SIG_FAIL"); res.statusCode = 403; res.end("forbidden"); return;
-      }
       const msgType = pick(body, "MsgType");
       const msgId = pick(body, "MsgId") || "";
       const from = pick(body, "FromUserName") || "";
       const to = pick(body, "ToUserName") || "";
       const fromMask = from.slice(0, 6) + "***";
-      if (msgId && seenDup(msgId)) { log("DUP id=" + msgId); res.end(""); return; }
-      log("MSG type=" + msgType + " id=" + msgId + " from=" + fromMask);
-      if (msgType === "text") {
-        const content = (pick(body, "Content") || "").slice(0, 500);
-        log("TEXT " + fromMask + ": " + content.slice(0, 60));
-        if (HUMAN_KEYS.some(k => content.includes(k))) return res.end(humanReply(from, to));
-        const answer = (await askAI(from, content)) || localAnswer(content) || DEFAULT_FALLBACK;
-        res.end(textReply(from, to, answer));
-      } else if (msgType === "voice") {
-        const rec = (pick(body, "Recognition") || "").slice(0, 500);
-        log(`VOICE ${fromMask} rec_len=${rec.length}`);
-        if (!rec) return res.end(textReply(from, to, "没听清呢，麻烦用文字再说一下～"));
-        if (HUMAN_KEYS.some(k => rec.includes(k))) return res.end(humanReply(from, to));
-        const answer = (await askAI(from, rec)) || localAnswer(rec) || DEFAULT_FALLBACK;
-        res.end(textReply(from, to, answer));
+      // 租户权威=ToUserName(推送原文自带); path code 只作降级提示
+      const t = findTenant(to, code);
+      if (!t) { log("UNKNOWN_TENANT to=" + to + " code=" + (code || "-")); res.statusCode = 403; res.end("forbidden"); return; }
+      if (!checkSig(t.msg_token, q.get("signature"), q.get("timestamp"), q.get("nonce"))) { log("POST_SIG_FAIL " + t.code); res.statusCode = 403; res.end("forbidden"); return; }
+      const dupKey = (t.code || to) + "|" + msgId;
+      if (msgId && seenDup(dupKey)) { log("DUP " + dupKey); res.end(""); return; } // 微信 3 次重试→第 2/3 次空串不处理
+      log(`MSG t=${t.code} type=${msgType} id=${msgId} from=${fromMask}`);
+      const c = t.cfg;
+      if (msgType === "text" || msgType === "voice") {
+        const content = msgType === "voice" ? (pick(body, "Recognition") || "").slice(0, 500) : (pick(body, "Content") || "").slice(0, 500);
+        if (msgType === "voice" && !content) return res.end(textReply(from, to, "没听清呢，麻烦用文字再说一下～"));
+        log((msgType === "voice" ? "VOICE " : "TEXT ") + t.code + " " + fromMask + ": " + content.slice(0, 60));
+        if (c.human_keys.some((k) => content.includes(k))) return res.end(humanReply(t, from, to)); // 人工不走 AI 不烧额度
+        if (rlHit(t.code)) { log("RL_HIT " + t.code); return res.end(textReply(from, to, localAnswer(t, content) || c.default_fallback)); }
+        const r = content ? await askAI(t, from, content) : null;
+        const answer = (r && r.reply) || localAnswer(t, content) || c.default_fallback;
+        return finishReply(res, alive, r && r.quota_token, textReply(from, to, answer));
       } else if (msgType === "event") {
         const ev = pick(body, "Event") || "";
-        log("EVENT " + ev + " from=" + fromMask);
-        if (ev === "subscribe") res.end(textReply(from, to, "欢迎了解由杉信息软件～微客AI助手（微信客服AI自动回复）试用0元7天全功能，想问什么直接发文字，回复「人工」转客服。"));
+        log("EVENT " + t.code + " " + ev + " from=" + fromMask);
+        if (ev === "subscribe") res.end(textReply(from, to, c.subscribe_text));
         else res.end("");
       } else if (msgType === "image") {
-        res.end(textReply(from, to, "图片收到啦～目前先用文字把问题说清楚，我能更快帮到您（回复「人工」可转客服）。"));
+        res.end(textReply(from, to, c.image_note));
       } else { res.end(""); }
-    } catch (e) { log("ERR " + e.message); res.end(""); }
+    } catch (e) { log("ERR " + String(e.message).slice(0, 150)); try { res.end(""); } catch {} }
   });
 });
 
-server.listen(PORT, "127.0.0.1", () => log("START port=" + PORT + " ai=" + (AI_DISABLED ? "disabled" : AI_URL)));
+if (!INTERNAL_TOKEN) { console.error("[gzh] GZH_INTERNAL_TOKEN missing"); process.exit(1); }
+server.listen(PORT, "127.0.0.1", () => { log(`START P3 port=${PORT} auth=${AUTH_URL} ai=${AI_CHAT_URL}`); fetchSnapshot(); });

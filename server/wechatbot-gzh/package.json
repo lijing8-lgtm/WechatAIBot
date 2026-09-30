@@ -1,0 +1,11 @@
+{
+  "name": "wechatbot-gzh",
+  "version": "3.0.0",
+  "description": "公众号消息桥 多租户版 (P3: 租户路由+热加载快照+三层知识检索+额度同池+送达退款) — 零依赖 Node, 无 npm 包",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "selftest": "node selftest.cjs",
+    "kbtest": "node kb_engine.test.cjs"
+  }
+}

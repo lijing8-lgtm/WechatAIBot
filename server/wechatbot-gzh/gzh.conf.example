@@ -1,10 +1,21 @@
 # wechatbot-gzh 环境变量样例 (真实文件 /opt/wechatbot-gzh/gzh.conf, 600, 严禁入库)
-# GZH_TOKEN  = 消息推送配置里的 Token (与开发者平台后台一致, sha1 验签用)
-# GZH_AESKEY = EncodingAESKey (明文模式暂不使用, 切安全模式时解密用)
+# ── P3 (多租户) ──
+# 租户表+知识库+msg_token 主源=auth DB (GzhTenants/GzhKb), 桥经内部口拉快照;
+# GZH_TOKEN 降级为「自营兜底垫」: auth 快照里没有自营行时才用它 (迁移过渡期保险)。
 GZH_TOKEN=<从 ECS /opt/wechatbot-gzh/gzh.conf 读, 打码>
-GZH_AESKEY=<同上>
+GZH_AESKEY=<同上, 明文模式未启用, 备而不用>
+# GZH_INTERNAL_TOKEN = 三服务共享内部凭据 (同 /opt/wechatbot-ai/.env INTERNAL_TOKEN 值; 缺此桥拒启)
+GZH_INTERNAL_TOKEN=<同 ai 值, 严禁入库>
+GZH_AUTH_URL=http://127.0.0.1:4460
+GZH_AI_ORIGIN=http://127.0.0.1:6000
+GZH_SNAPSHOT_TTL_MS=300000
+GZH_RATE_PER_MIN=30
+GZH_SELF_ORIGINAL_ID=gh_bc28fb7dbe5b
+# ── 自营内容兜底 (auth 无自营行时生效; seed 完成后以快照行为准) ──
 # GZH_KEFU_PICURL = 素材库客服二维码图 CDN 永久链接 (/0=原图), 转人工回图文卡片
-# GZH_KEFU_URL   = 卡片点击打开页 (缺省用 PICURL 原图)
+# GZH_KEFU_URL    = 卡片点击打开页 (缺省用 PICURL 原图)
 GZH_KEFU_PICURL=
 GZH_KEFU_URL=
 GZH_PORT=6010
+# ── legacy (P1/P2 变量, P3 不再读取; 装机后可清) ──
+# GZH_AI_URL / GZH_AI_TOKEN / GZH_AI_DISABLED / GZH_APPID / GZH_APPSECRET / GZH_KEFU_IMG
