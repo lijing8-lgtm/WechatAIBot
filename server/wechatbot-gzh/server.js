@@ -67,7 +67,7 @@ const DEFAULT_FALLBACKS = [
 ];
 // 裸"客服"误杀教训(9/30): HUMAN_KEYS 只收明确意向词
 const DEFAULT_HUMAN_KEYS = ["人工", "转人工", "客服微信", "加微信", "找客服", "真人"];
-const DEFAULT_SUBSCRIBE = "欢迎了解由杉信息软件～微客AI助手（微信客服AI自动回复）试用0元7天全功能，想问什么直接发文字，回复「人工」转客服。";
+const DEFAULT_SUBSCRIBE = "您好，欢迎咨询～有什么问题直接发文字就行，回复「人工」可转人工客服。"; // 10/1 老板令: 空欢迎语默认中性化(旧=我们推广文案会发给客户的客户); 自租户自配不受影响
 const DEFAULT_FALLBACK_TEXT = "收到！有问题直接描述就行，回复「人工」可转客服。产品信息见官网 dingdang.asia";
 const DEFAULT_IMAGE_NOTE = "图片收到啦～目前先用文字把问题说清楚，我能更快帮到您（回复「人工」可转客服）。";
 const DEFAULT_EXPIRED_REPLY = "本号智能客服服务已到期暂停，有事留言客服会跟进；产品官网 dingdang.asia";
