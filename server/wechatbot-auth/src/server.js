@@ -1060,7 +1060,11 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
     const appsecret = String(b.appsecret == null ? "" : b.appsecret).trim();
     if (!name || lenChar(name) > 64) return gzhErr(res, 400, "name 必填 (≤64)");
     if (!originalId || lenChar(originalId) > 64) return gzhErr(res, 400, "original_id 必填 (≤64)");
-    if (!msgToken || lenChar(msgToken) > 64) return gzhErr(res, 400, "msg_token 必填 (≤64)");
+    // msg_token: 新建必填; 更新空=保留 (列表接口不回传 token=客户凭据, 编辑 config 时前端拿不到它;
+    //   曾按"更新也必填"实现 → 控制台编辑态用 genToken32() 兜底 → 一保存云端换 token 而微信后台还是旧的
+    //   → 该号验签全挂=静默炸号事故。两处前端(控制台/客户端)同受此保留语义保护。)
+    if (lenChar(msgToken) > 64) return gzhErr(res, 400, "msg_token ≤64");
+    if (id === 0 && !msgToken) return gzhErr(res, 400, "msg_token 必填 (新建时)");
     if (lenChar(appid) > 64) return gzhErr(res, 400, "appid ≤64");
     let configJson = null;
     if (b.config !== undefined && b.config !== null) {
@@ -1077,9 +1081,10 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
     if (id > 0) {
       const t = await gzhOwnTenant(userId, id);
       if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
-      const sets = ["Name = ?", "OriginalId = ?", "MsgToken = ?"];
-      const vals = [name, originalId, msgToken];
-      // appid 与 appsecret 同构「空=保留」(控制台编辑表单不回显 appid, 无条件覆盖会抹掉存量值)
+      const sets = ["Name = ?", "OriginalId = ?"];
+      const vals = [name, originalId];
+      // token/appid 与 appsecret 同构「空=保留」(列表接口不回传这两个客户凭据字段, 无条件覆盖会抹掉存量值)
+      if (msgToken !== "") { sets.push("MsgToken = ?"); vals.push(msgToken); }
       if (appid !== "") { sets.push("AppId = ?"); vals.push(appid); }
       if (configJson != null) { sets.push("ConfigJson = ?"); vals.push(configJson); }
       if (cipher) { sets.push("AppSecretCipher = ?"); vals.push(cipher); } // 空=保留旧值, 不碰该列

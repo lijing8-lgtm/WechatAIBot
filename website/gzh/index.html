@@ -513,7 +513,10 @@ function openForm(mode, t) {
     if (typeof cfg === "string") { try { cfg = JSON.parse(cfg); } catch (_) { cfg = {}; } }
     $("f-name").value = t.name || "";
     $("f-oid").value = t.original_id || "";
-    $("f-token").value = t.msg_token || genToken32();
+    // 列表接口按设计不回传 msg_token(客户凭据); 编辑态留空=保留原值。
+    //   ⚠ 绝不能 genToken32() 兜底: 一保存云端换 token 而微信后台还是旧的 → 该号验签全挂=静默炸号。
+    $("f-token").value = "";
+    $("f-token").placeholder = "留空=保留现有 Token（只有同时在微信后台改了才填新值）";
     $("f-appid").value = "";
     $("f-appid").placeholder = "留空=不修改（列表不回显 AppID）";
     $("f-appsecret").value = "";
@@ -600,7 +603,8 @@ async function saveTenant() {
   var appsecret = $("f-appsecret").value.trim();
   if (!name) return showErr("save-err", "save-err-box", "请填写公众号名称");
   if (!/^gh_[A-Za-z0-9_-]{6,64}$/.test(oid)) return showErr("save-err", "save-err-box", "原始ID须为 gh_ 开头的公众号原始ID（在公众号后台「账号详情」可查）");
-  if (tok.length < 8 || tok.length > 64) return showErr("save-err", "save-err-box", "消息 Token 须 8~64 个字符");
+  if (formMode !== "edit" && (tok.length < 8 || tok.length > 64)) return showErr("save-err", "save-err-box", "消息 Token 须 8~64 个字符（新建必填；编辑留空=保留）");
+  if (tok.length > 0 && (tok.length < 8 || tok.length > 64)) return showErr("save-err", "save-err-box", "消息 Token 须 8~64 个字符");
   if (/[\u4e00-\u9fff]/.test(tok)) return showErr("save-err", "save-err-box", "消息 Token 不能含中文（开发者平台只接受 ASCII）");
 
   var oldCfg = {};
@@ -618,8 +622,9 @@ async function saveTenant() {
   cfg.industry = industryVal;
 
   var payload = {
-    name: name, original_id: oid, msg_token: tok, config: cfg
+    name: name, original_id: oid, config: cfg
   };
+  if (tok) payload.msg_token = tok; // 编辑留空=保留(不发该键, 与 appid/secret 同构)
   if (formMode === "edit") payload.id = formEditId;
   if (appid) payload.appid = appid;
   if (appsecret) payload.appsecret = appsecret; // 留空=保留原值（契约 §3）

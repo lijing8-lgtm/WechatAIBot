@@ -455,6 +455,15 @@ impl AuthClient {
         }
     }
 
+    /// P2 (9/30 公众号模块): 云端 auth 网关基址 (config ai.auth_url, 默认值本模块 b64 藏)。
+    ///   gzh.rs 全部走 with_token_retry + 此基址拼 /api/gzh/*, 不平行实现第二套取址/凭证链。
+    pub fn auth_base_url(&self) -> Result<String, String> {
+        let c = self.config.lock();
+        c.as_ref()
+            .map(|x| x.auth_url.clone())
+            .ok_or_else(|| "auth config missing (config.json ai 段)".to_string())
+    }
+
     /// 用 phone + password 登录 wechatbot-auth 拿 HS256 JWT
     /// v5.8.16: 外面包一层失败退避 (见 login_inner)
     pub fn login(&self) -> Result<String, String> {

@@ -24,6 +24,7 @@ mod cropper;          // v5.2 Phase 1
 mod dedup;            // v5.2 Phase 1
 mod foreground;       // v5.2.4 (老板 8/25 17:04+ 拍板: SwitchToThisWindow + BringWindowToTop 激活到前台, 不走任务栏 click)
 mod history_store;    // v5.2 Phase 2 (老板 8/25 08:58 批准)
+mod gzh;              // P2 (9/30 老板令「打包装机」): 公众号模块云代理 — 租户绑定/知识库发布, 契约 docs/gzh-p1-contract-20260930.md
 mod input;
 pub mod ole_dragdrop;     // 9/10 P0 (老板拍 B 方案): OLE 拖拽发图/发文件 (替换 CF_BITMAP 偏色 + 剪贴板竞争)
 mod kb;
@@ -2224,6 +2225,65 @@ async fn cloud_quota_fetch() -> Result<serde_json::Value, String> {
         .map_err(|e| format!("join: {e}"))?
 }
 
+// ====== P2 公众号模块 (9/30 老板令「打包装机我测试」; 云端契约 docs/gzh-p1-contract-20260930.md) ======
+//   全走 auth 网关 JWT (with_token_retry 自愈), blocking 网络统一 spawn_blocking (同 cloud_quota_fetch 形态)
+
+#[tauri::command]
+async fn gzh_tenants_list() -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(crate::gzh::tenants_list)
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
+#[tauri::command]
+async fn gzh_industries() -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(crate::gzh::industries)
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
+#[tauri::command]
+async fn gzh_published(tenant_id: i64) -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::gzh::published(tenant_id))
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
+#[tauri::command]
+async fn gzh_kb_sync(
+    tenant_id: i64,
+    entries: Vec<serde_json::Value>,
+    remove_ids: Vec<i64>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::gzh::kb_sync(tenant_id, entries, remove_ids))
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
+#[tauri::command]
+async fn gzh_tenant_save(
+    id: Option<i64>,
+    name: String,
+    original_id: String,
+    msg_token: String,
+    appid: String,
+    appsecret: String,
+    config: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gzh::tenant_save(id, name, original_id, msg_token, appid, appsecret, config)
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
+}
+
+#[tauri::command]
+async fn gzh_tenant_delete(id: i64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::gzh::tenant_delete(id))
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
 /// 删除素材
 #[tauri::command]
 fn media_delete(source_ref: String) -> Result<(), String> {
@@ -3158,6 +3218,12 @@ pub fn run() {
             media_send_suggest_desc,
             limits_status,
             cloud_quota_fetch,
+            gzh_tenants_list,
+            gzh_industries,
+            gzh_published,
+            gzh_kb_sync,
+            gzh_tenant_save,
+            gzh_tenant_delete,
             limits_ack,
             media_delete,
             media_set_default,
