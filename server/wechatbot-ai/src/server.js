@@ -1339,6 +1339,42 @@ app.post("/internal/quota-bonus", (req, res) => {
   res.json({ success: true, results });
 });
 
+// 内部端点 (公众号桥 wechatbot-gzh, P1 9/30): 复用模型池+fallback, 不走 JWT/额度/到期闸。
+//   公众号未认证号只有 5 秒被动回复窗口, "先应答后补发"的客服消息接口无权限 →
+//   超时控制放在调用方 (桥侧 4.2s abort), 本端点保持薄: 只透传 messages 到上游取 content。
+//   这是老板自营渠道的流量, 消耗公司 key 池, 不属于任何客户配额账 → 无 quota.consume/refund。
+app.post("/internal/chat", async (req, res) => {
+  if (!loopbackOnly(req, res)) return;
+  if (!INTERNAL_TOKEN) {
+    return res.status(503).json({ success: false, error: "INTERNAL_TOKEN not configured" });
+  }
+  const auth = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  if (auth !== INTERNAL_TOKEN) {
+    return res.status(401).json({ success: false, error: "unauthorized" });
+  }
+  const { messages, max_tokens, temperature } = req.body || {};
+  if (!Array.isArray(messages) || messages.length === 0 || messages.length > 60) {
+    return res.status(400).json({ success: false, error: "messages[] 必填且 1-60 条" });
+  }
+  try {
+    const upstream = await callUpstreamAI(messages, {
+      max_tokens: Math.min(parseInt(max_tokens || "256", 10) || 256, 1024),
+      temperature: typeof temperature === "number" ? temperature : 0.7,
+    });
+    const content =
+      upstream?.choices?.[0]?.message?.content?.toString() ||
+      upstream?.text ||
+      upstream?.content || "";
+    if (!content) {
+      return res.status(502).json({ success: false, error: "empty_content" });
+    }
+    res.json({ success: true, content });
+  } catch (e) {
+    console.warn(`[INTERNAL] chat failed: ${String(e.message).slice(0, 140)}`);
+    res.status(503).json({ success: false, error: String(e.message).slice(0, 140) });
+  }
+});
+
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 天气查询 (高德 Web 服务 API) — POST /api/weather/query
