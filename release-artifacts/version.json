@@ -1,7 +1,7 @@
 {
-    "version": "5.9.46",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.46-setup.zip",
-    "sha256": "63a6a4c957a5d21228dd7ae1c9072ccd9d0c7f5dcd14ec6fe79c1d3da8a604cc",
-    "sig": "1C3hq8TJn7c0izAih4BHpiQBH3/nn1zLzDHvJcS8lo6+6b2lLmfoU6XSMz8LbFIIxKEzOY71H19s7m5Hygn+Cg==",
-    "changelog": "v5.9.46 更新：高分辨率屏幕下切换未读会话的点击更准；定时发送新增防发错人保护，套餐到期或未登录时自动暂停；输入法自动修复更可靠；知识库回复内容更完整；发送稳定性与剪贴板安全多处加固。建议尽快升级。"
+    "version": "5.9.47",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.47-setup.zip",
+    "sha256": "d60a24e8ea051948e2c19ed1f734e446c9ffd344064a1c70b2dc4790e490f070",
+    "sig": "qrxCFY3wTNQlTxVFm68klLlRDJgttChdCy/XMdamVRuX6q6PlGJ3nQEnmjl6O4cEWctToSMK/bxmhmOA3wvEDA==",
+    "changelog": "v5.9.47 更新：修复高分屏下连续未读会话漏回复；知识库参考答案自动补全，升级后旧词条自动愈合，无需手动重存。"
 }
