@@ -175,9 +175,12 @@ pub fn tenant_save(
     Ok(json!({ "id": v.get("id"), "code": v.get("code"), "callback_url": v.get("callback_url") }))
 }
 
-// ── v5.9.50 企业微信-微信客服 接入 (路线A) ─────────────────────────────────────
+// ── v5.9.50 企业微信-微信客服 接入 (路线A) · v5.9.51 两段式自动绑定 (契约 qy-autobind-20260930 §6) ─
 //   契约 (与云端已约定): tenant/save body 新增 kind("gzh"|"qywx")、qy_aes_key(43位)；
-//   qywx 租户 original_id=corpid(ww开头)、appsecret=自建应用secret、config.qy_agentid=数字串;
+//   qywx 租户 original_id=corpid(ww开头)、appsecret=自建应用secret; AgentId 全链零消费 → 表单删栏,
+//   config 里也不再写 qy_agentid (本模块出口顺手摘除存量残留键, 不透传不落云);
+//   两段式: 新建 + corpid 空 = pending 建形 (不发 original_id 键, 云端自造 ww-pending-<code>,
+//   企微 GET 校验时回填真实 corpid); corpid 非空的旧路径逐字节不变 (acc-qy/自营 seed 兼容)。
 //   qywx 回调地址 = https://dingdang.asia/wechatbot/gzh/qy/callback/<code>。
 //   IPC 通道纪律 (老板 9/29 令「100%稳定, lib.rs 零改动」): Tauri 命令包装器在 lib.rs 且禁碰,
 //   新字段 kind/qy_aes_key 借既有 config 对象透传进来, 本模块出口 build_save_body 把它们**摘出
@@ -203,7 +206,9 @@ fn valid_qy_aes_key(s: &str) -> bool {
 }
 
 /// 组装 tenant/save 请求体 + kind 分路校验 (纯函数, 可测; tenant_save 唯一出口)。
-/// kind 缺省/非 qywx = "gzh"; qywx: corpid 必合法, aeskey 新建必 43 位、更新留空=保留。
+/// kind 缺省/非 qywx = "gzh"; qywx: corpid 必合法 (pending 建形除外), aeskey 新建必 43 位、更新留空=保留。
+/// 两段式 (契约 §6): 新建 + corpid 空 = pending 建形 —— corpid 免除格式校验、不发 original_id 键
+/// (云端走 pending 路自造 ww-pending-<code>), 此时 aeskey 必填、secret 可空 (第二步再补)。
 fn build_save_body(
     id: Option<i64>,
     name: String,
@@ -217,20 +222,24 @@ fn build_save_body(
     let mut kind = "gzh".to_string();
     let mut aes_key = String::new();
     if let Value::Object(map) = &mut config {
-        // 摘出 (remove) 而非只读 — config 进 body 前必须已不含这两个契约顶层字段
+        // 摘出 (remove) 而非只读 — config 进 body 前必须已不含这些契约顶层字段
         if let Some(k) = map.remove("kind") {
             kind = k.as_str().unwrap_or("gzh").to_string();
         }
         if let Some(a) = map.remove("qy_aes_key") {
             aes_key = a.as_str().unwrap_or("").to_string();
         }
+        // AgentId 全链零消费 (契约 §6.1): 不再透传, 存量行残留键在这里被顺带清掉
+        map.remove("qy_agentid");
     }
     if kind != "gzh" && kind != "qywx" {
         return Err(format!("kind 仅支持 gzh/qywx (收到: {kind})"));
     }
+    // pending 建形: 仅 qywx 新建 (id 空) 且 corpid 留空
+    let qy_pending_new = kind == "qywx" && id.is_none() && original_id.is_empty();
     if kind == "qywx" {
-        if !valid_qywx_corpid(&original_id) {
-            return Err("企业微信租户的 original_id 须为企业ID: ww 开头 + 8~32 位 [A-Za-z0-9_-] (企业微信首页右上角可见)".into());
+        if !qy_pending_new && !valid_qywx_corpid(&original_id) {
+            return Err("企业微信租户的 original_id 须为企业ID: ww 开头 + 8~32 位 [A-Za-z0-9_-] (两段式绑定的企业ID由软件自动识别, 无需手填)".into());
         }
         if aes_key.is_empty() {
             if id.is_none() {
@@ -248,6 +257,10 @@ fn build_save_body(
     if kind == "qywx" {
         if let Some(map) = body.as_object_mut() {
             map.insert("qy_aes_key".into(), json!(aes_key));
+            if qy_pending_new {
+                // pending 路: 不发 original_id 键 (空串缺省由云端自造 ww-pending-<code>)
+                map.remove("original_id");
+            }
         }
     }
     Ok(body)
@@ -353,10 +366,10 @@ mod tests {
         assert_eq!(body["original_id"], "wwAbCdEf12345");
         assert_eq!(body["appsecret"], "secRETxxxxxxxxxxxxxxxx"); // 复用现有参数透传
         assert_eq!(body["id"], Value::Null); // 新建
-        // 摘除: 这两个键绝不落云 ConfigJson
+        // 摘除: 契约顶层字段绝不落云 ConfigJson; AgentId 全链零消费 → 残留键顺带清掉, 也不透传
         assert!(body["config"].get("kind").is_none());
         assert!(body["config"].get("qy_aes_key").is_none());
-        assert_eq!(body["config"]["qy_agentid"], "1000002");
+        assert!(body["config"].get("qy_agentid").is_none());
         assert_eq!(body["config"]["system_prompt"], "人设");
     }
 
@@ -408,6 +421,40 @@ mod tests {
         assert!(e.contains("新建"), "{e}");
         let ok = build_save_body(Some(3), "n".to_string(), "wwAbCdEf12345".to_string(), "".to_string(), "".to_string(), "".to_string(), json!({ "kind": "qywx" })).expect("更新留空=保留");
         assert_eq!(ok["qy_aes_key"], "");
+        // 更新态规则不变: corpid 仍必须合法 (空 corpid 只在「新建」才是 pending 建形)
+        let e = build_save_body(Some(3), "n".to_string(), "".to_string(), "".to_string(), "".to_string(), "".to_string(), json!({ "kind": "qywx" })).unwrap_err();
+        assert!(e.contains("original_id"), "更新空 corpid → {e}");
+    }
+
+    #[test]
+    fn build_save_body_qywx_pending_new_drops_original_id_key() {
+        // 契约 §6.2 第一段: qywx 新建 + corpid 空 = pending 建形 —— 不发 original_id 键 (云端自造
+        // ww-pending-<code>), corpid 免除格式校验, aeskey 必 43 位, secret 可空 (第二步再补)。
+        let aes = "z9Y8x7".repeat(7) + "q"; // 6×7+1 = 恰 43 位
+        assert_eq!(aes.chars().count(), 43);
+        let body = build_save_body(
+            None,
+            "企微客服".to_string(),
+            "".to_string(),
+            "tok12345678".to_string(),
+            "".to_string(),
+            "".to_string(), // secret 留空 = 第二步填
+            json!({ "kind": "qywx", "qy_aes_key": aes }),
+        )
+        .expect("pending 建形载荷应通过");
+        assert!(body.get("original_id").is_none(), "pending 路不发 original_id 键");
+        assert_eq!(body["kind"], "qywx");
+        assert_eq!(body["qy_aes_key"], aes);
+        assert_eq!(body["id"], Value::Null);
+        assert_eq!(body["appsecret"], "");
+        // pending 路的 aeskey 闸照常: 缺 / 位数错 全拒
+        let e = build_save_body(None, "n".to_string(), "".to_string(), "tk".to_string(), "".to_string(), "".to_string(), json!({ "kind": "qywx" })).unwrap_err();
+        assert!(e.contains("AESKey"), "{e}");
+        let e = build_save_body(None, "n".to_string(), "".to_string(), "tk".to_string(), "".to_string(), "".to_string(), json!({ "kind": "qywx", "qy_aes_key": "a".repeat(42) })).unwrap_err();
+        assert!(e.contains("AESKey"), "{e}");
+        // gzh 侧不受影响: 空 original_id 仍照发空串键 (公众号无 pending 概念)
+        let g = build_save_body(None, "n".to_string(), "".to_string(), "tk".to_string(), "".to_string(), "".to_string(), json!({})).unwrap();
+        assert_eq!(g["original_id"], "");
     }
 
     #[test]

@@ -1,5 +1,7 @@
 // wechatbot-gzh P3 本地全场景测试: fake auth(快照可控热改) + fake AI(/api/gzh/chat+refund+corpus 可控模式) + 桥 + 断言
 // v5.9.50: +QY 段 —— fake qyapi(kf 四口) + fake auth qy_token + 真加密回调打桥(验签/解密/success/cursor持久/转人工/退款/欢迎语/渠道闸)
+// v5.9.51: +Q10 两段式绑定段 —— fake auth /internal/gzh/qy_bind + pending 租户(快照可变 original_id):
+//   发现403→bind409→bind成功回显→invalidate后严格路放行 全链 + POST pending=CB_PENDING 403 + 假auth自证(404/401闸)
 // 运行: node selftest.cjs  (不起真实服务; kb_engine 走真件)
 const { spawn } = require("child_process");
 const crypto = require("crypto");
@@ -33,6 +35,15 @@ const QY_MSG_TOKEN = "qyTok-QY1-tenant";   // 回调 Token(qywx 行仍复用 msg
 const KF_ID = "wk_kf_test001";
 const QY_AES = Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 7 + 13) & 0xff)).toString("base64").replace(/=+$/, "");   // 43位定值
 const QY_AES_BAD = Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 5 + 91) & 0xff)).toString("base64").replace(/=+$/, "");
+// v5.9.51 两段式绑定(Q10): pending 租户 = original_id 走可变闭包(fake auth qy_bind 回填即改这里, invalidate 后桥快照自证更新)
+const PEND_CODE = "qy9";                       // 回调路径 code(qy_bind body.code = 这个)
+const PEND_CORPID = "wwPendCorp77ab";          // 待发现真 corpid: 过 /^ww[A-Za-z0-9_-]{8,32}$/
+let pendOriginal = "ww-pending-P8CODE01";      // 初始 pending 态; bind 成功后 = PEND_CORPID
+let qyBindCalls = [], bindMode = "ok";         // ok | conflict(409)
+let bind404 = false;                            // true=fake 一律 404(不中: Code≠/非 pending)
+let bindDown = null;                            // "refuse"=qy_bind 请求直接掐连接(在服 req 上 destroy, 绕开 keep-alive 假通路, 测桥端 BIND_ERR 路)
+const PEND_BAD_CORPID = "wwx";                  // 过不了格式闸的 receiveid(<8 尾段): 桥须 403 且零 bind
+const qyBindHits = () => qyBindCalls.length;
 function qyEncrypt(aesKeyB64, msg, receiveid) { // 自造官方形态密文: random16 + len(4B网络序) + msg + receiveid + PKCS7(块32)
   const key = Buffer.from(String(aesKeyB64) + "=", "base64");
   const lenB = Buffer.alloc(4); lenB.writeUInt32BE(Buffer.byteLength(msg, "utf8"));
@@ -52,9 +63,10 @@ async function qyFireEvent(port, evToken, openKfId, opts = {}) { // 模拟企微
   const enc = qyEncrypt(opts.key || QY_AES, plain, opts.receiveid || QY_CORPID);
   const sig = qySignOf(opts.token || QY_MSG_TOKEN, ts, nonce, enc);
   const p = opts.code ? `/qy/callback/${opts.code}` : "/qy/callback";
+  const to = opts.to || QY_CORPID; // v5.9.51: pending 段用真实 corpid 当外层 ToUserName(code 降级定位)
   const t0 = Date.now();
   const r = await fetch(`http://127.0.0.1:${port}${p}?msg_signature=${sig}&timestamp=${ts}&nonce=${nonce}`, {
-    method: "POST", body: `<xml><ToUserName><![CDATA[${QY_CORPID}]]></ToUserName><AgentID>1000001</AgentID><Encrypt><![CDATA[${enc}]]></Encrypt></xml>`,
+    method: "POST", body: `<xml><ToUserName><![CDATA[${to}]]></ToUserName><AgentID>1000001</AgentID><Encrypt><![CDATA[${enc}]]></Encrypt></xml>`,
   });
   const text = await r.text();
   return { status: r.status, text, ms: Date.now() - t0 };
@@ -80,7 +92,7 @@ function tenantBiz() {
 }
 let snapshotV = 1;
 function snapshotBody() {
-  const tenants = snapshotV === 2 ? [tenantBiz(), tenantQy()] : [tenantSelf(), tenantBiz(), tenantQy()];
+  const tenants = snapshotV === 2 ? [tenantBiz(), tenantQy(), tenantQyPending()] : [tenantSelf(), tenantBiz(), tenantQy(), tenantQyPending()]; // v5.9.51: 全版本带 pending 行(Q10)
   if (snapshotV === 3) tenants[0].kb = tenants[0].kb.concat([{ q: "新条目热加载问题", a: "新条目答案", keywords: ["热加载"] }]);
   return { success: true, version: snapshotV, tenants };
 }
@@ -89,6 +101,11 @@ function tenantQy() { // v5.9.50 企微 kf 租户: 快照多 kind/aes_key 两字
     config: { system_prompt: "你是企微客服。", human_keys: ["人工"], subscribe_text: "企微欢迎语", default_fallback: "企微默认兜底", fallbacks: [], industry: "" },
     kb: [{ q: "qy专属问题", a: "qy库答案", keywords: ["qy专属"], channels: "qywx" },
       { q: "gzh专属问题", a: "gzh库答案", keywords: ["gzh专属"], channels: "gzh" }] };
+}
+function tenantQyPending() { // v5.9.51 两段式 pending 租户: original_id=闭包可变(fake auth qy_bind 回填即改), GET 校验走 verifyGetAny+bind 路
+  return { code: PEND_CODE, original_id: pendOriginal, user_id: 10, msg_token: QY_MSG_TOKEN, kind: "qywx", aes_key: QY_AES,
+    config: { system_prompt: "你是 pending 企微客服。", human_keys: ["人工"], subscribe_text: "pending 欢迎语", default_fallback: "pending 兜底", fallbacks: [], industry: "" },
+    kb: [] };
 }
 
 // ── fake auth ─────────────────────────────────────────────────────────────────
@@ -106,6 +123,20 @@ const fakeAuth = http.createServer((req, res) => {
       qyTokenHits++;
       if (/fresh=1/.test(req.url || "")) qyTokenFreshHits++;
       return res.end(JSON.stringify({ success: true, access_token: "QYATK" + qyTokenHits }));
+    }
+    if (req.url === "/internal/gzh/qy_bind" && req.method === "POST") { // v5.9.51 契约§2.2 假实现: 闸/Bearer/命中条件/唯一性可控
+      if (bindDown) return req.socket.destroy(); // 模拟网络故障: 不响应直接掐(桥端复用 keep-alive 连接也能测到 error 路; 关端口重听法会被 keep-alive 骗过)
+      if ((req.headers.authorization || "") !== "Bearer " + INTERNAL) { badAuthHits++; res.statusCode = 401; return res.end("{}"); }
+      let bj = {}; try { bj = JSON.parse(b || "{}"); } catch {}
+      qyBindCalls.push(bj);
+      if (bind404) { res.statusCode = 404; return res.end(JSON.stringify({ success: false, error: "not_found" })); } // 不中(Code≠/非pending)
+      if (bindMode === "conflict") { res.statusCode = 409; return res.end(JSON.stringify({ success: false, error: "corpid 已绑定其他租户" })); }
+      if (bj.code !== PEND_CODE) { res.statusCode = 404; return res.end(JSON.stringify({ success: false, error: "not_found" })); }
+      if (!/^ww[A-Za-z0-9_-]{8,32}$/.test(String(bj.corpid || ""))) { res.statusCode = 400; return res.end(JSON.stringify({ success: false, error: "bad_corpid" })); } // 契约§2.2 GZH_CORPID_RE 闸
+      if (pendOriginal === bj.corpid) return res.end(JSON.stringify({ success: true, id: 91, already: true })); // 重放(快照滞后窗): 行已==corpid → already:true
+      if (!pendOriginal.startsWith("ww-pending-")) { res.statusCode = 404; return res.end(JSON.stringify({ success: false, error: "not_found" })); } // 已回填成别的 corpid → 不中
+      pendOriginal = bj.corpid;
+      return res.end(JSON.stringify({ success: true, id: 91, already: false }));
     }
     if (req.url === "/internal/invalidate-nope") { res.statusCode = 404; return res.end(); }
     res.statusCode = 404; res.end();
@@ -182,7 +213,7 @@ const commonEnv = {
   GZH_SNAPSHOT_TTL_MS: "3600000",       // 心跳关大, 热加载全靠 invalidate 显式触发
   GZH_SELF_ORIGINAL_ID: "gh_test",
   GZH_TOKEN: TOK_SELF_ENV,              // 自营兜底垫
-  GZH_QYAPI_ORIGIN: `http://127.0.0.1:${QYAPI_PORT}`, // QY 段: qyapi 出站注水口(核心 http 分支, 协议嗅探)
+  GZH_QYAPI_ORIGIN: `http://127.0.0.1:${QYAPI_PORT}`, // QY 段: qyapi 出站注水口(核心 http 分支, 协议嗅探); AUTH_URL 亦走 http 且端口 16460——自证桥端内网调用必须核心 http(全局 fetch 见 6000=bad port 血案)
   GZH_QY_STATE: QY_STATE_F,             // cursor 落盘注入 /tmp(默认同目录=污染仓库)
 };
 function spawnBridge(port, extra) {
@@ -210,7 +241,7 @@ async function run() {
   await wait(900);
   try {
     // T0 fake 自证
-    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 3);
+    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 4); // v5.9.51 +qy9 pending 行
 
     // T1 验签分租户
     const ts = "1759219000";
@@ -464,7 +495,93 @@ async function run() {
     await qyFireEvent(GZH_PORT, "ETK9", KF_ID);
     await wait(700);
     ok("Q9 msgid 排重(重发不烧AI不重复回)", qySendCalls.length === 5 && qy9() === q9c && qySyncCalls.length === 7, `send=${qySendCalls.length} sync=${qySyncCalls.length}`);
-    console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length);
+    // ══ Q10 段 (v5.9.51 两段式自动绑定: pending 租户 GET 发现→auth 回填→严格路接管; POST pending 一律 403) ══
+    // 时序自洽: 此段前快照 v1 恒含 qy9(original_id=ww-pending-*) 行; pendOriginal 仅 fake auth 侧可变。
+    // Q10a POST pending → CB_PENDING 403(回 forbidden 绝不 success)
+    const x10a = await qyFireEvent(GZH_PORT, "ETKX", KF_ID, { code: PEND_CODE, to: PEND_CORPID, receiveid: PEND_CORPID });
+    ok("Q10a pending 租户 POST→403 且 body≠success", x10a.status === 403 && x10a.text === "forbidden", JSON.stringify(x10a));
+    // Q10b 解出 receiveid 不合 corpid 正则 → 403 且绝不打 auth(不回填)
+    {
+      const h = qyBindHits();
+      const tsx = qyNow(), ncx = "q10b", enc = qyEncrypt(QY_AES, "ECHO_BADID", PEND_BAD_CORPID);
+      const g = await fetch(`http://127.0.0.1:${GZH_PORT}/qy/callback/${PEND_CODE}?msg_signature=${qySignOf(QY_MSG_TOKEN, tsx, ncx, enc)}&timestamp=${tsx}&nonce=${ncx}&echostr=${encodeURIComponent(enc)}`);
+      ok("Q10b 发现 corpid 过不了格式闸→403 零 bind", g.status === 403 && qyBindHits() === h, "hits " + h + "→" + qyBindHits());
+    }
+    // Q10c auth bind 409(corpid 已占) → GET 403 不回填
+    {
+      bindMode = "conflict";
+      const tsx = qyNow(), ncx = "q10c", enc = qyEncrypt(QY_AES, "ECHO_C409", PEND_CORPID);
+      const g = await fetch(`http://127.0.0.1:${GZH_PORT}/qy/callback/${PEND_CODE}?msg_signature=${qySignOf(QY_MSG_TOKEN, tsx, ncx, enc)}&timestamp=${tsx}&nonce=${ncx}&echostr=${encodeURIComponent(enc)}`);
+      ok("Q10c bind 409→GET 403(不回显 echostr)", g.status === 403 && (await g.text()) !== "ECHO_C409");
+      bindMode = "ok";
+    }
+    // Q10d auth 404(不命中) → 同样 403
+    {
+      bind404 = true;
+      const tsx = qyNow(), ncx = "q10d", enc = qyEncrypt(QY_AES, "ECHO_D404", PEND_CORPID);
+      const g = await fetch(`http://127.0.0.1:${GZH_PORT}/qy/callback/${PEND_CODE}?msg_signature=${qySignOf(QY_MSG_TOKEN, tsx, ncx, enc)}&timestamp=${tsx}&nonce=${ncx}&echostr=${encodeURIComponent(enc)}`);
+      ok("Q10d bind 404→GET 403", g.status === 403);
+      bind404 = false;
+    }
+    // Q10e bind 网络拒绝 → 403(BIND_ERR 路, 不挂桥)
+    {
+      bindDown = "refuse";
+      const tsx = qyNow(), ncx = "q10e", enc = qyEncrypt(QY_AES, "ECHO_E", PEND_CORPID);
+      const g = await fetch(`http://127.0.0.1:${GZH_PORT}/qy/callback/${PEND_CODE}?msg_signature=${qySignOf(QY_MSG_TOKEN, tsx, ncx, enc)}&timestamp=${tsx}&nonce=${ncx}&echostr=${encodeURIComponent(enc)}`);
+      ok("Q10e auth 网络失败→GET 403(桥存活)", g.status === 403);
+      bindDown = null;
+    }
+    // Q10f 正链: GET pending → verifyGetAny 发现 corpid → fake auth 收 {code,corpid} → success → 回显 echostr 明文
+    {
+      const before = fs.readFileSync(LOGF, "utf8").length;
+      const echoX = "ECHO_BIND_OK_" + Date.now();
+      const tsx = qyNow(), ncx = "q10f", enc = qyEncrypt(QY_AES, echoX, PEND_CORPID);
+      const g = await fetch(`http://127.0.0.1:${GZH_PORT}/qy/callback/${PEND_CODE}?msg_signature=${qySignOf(QY_MSG_TOKEN, tsx, ncx, enc)}&timestamp=${tsx}&nonce=${ncx}&echostr=${encodeURIComponent(enc)}`);
+      const body = await g.text();
+      const tailLog = fs.readFileSync(LOGF, "utf8").slice(before);
+      ok("Q10f pending GET 全链: 200+明文回显", g.status === 200 && body === echoX, g.status + "|" + body.slice(0, 40));
+      const hit = qyBindCalls[qyBindCalls.length - 1] || {};
+      ok("Q10fb fake auth 收到 {code,corpid}", hit.code === PEND_CODE && hit.corpid === PEND_CORPID, JSON.stringify(hit));
+      ok("Q10fc 日志 BIND_PASS 且 corpid 打码(无完整串)", tailLog.includes("[qy] BIND_PASS " + PEND_CODE) && !tailLog.includes(PEND_CORPID), tailLog.slice(-220));
+      ok("Q10fd 桥侧 Bearer=INTERNAL_TOKEN(fake auth 零 401)", badAuthHits === 0, "badAuthHits=" + badAuthHits);
+    }
+    // Q10g 重放(快照滞后窗): auth 已回填但桥快照仍旧 → 桥仍走 pending 路 → fake 返回 already:true → 200 幂等
+    {
+      const h0 = qyBindHits();
+      const echoR = "ECHO_REPLAY_" + Date.now();
+      const tsx = qyNow(), ncx = "q10g", enc = qyEncrypt(QY_AES, echoR, PEND_CORPID);
+      const g = await fetch(`http://127.0.0.1:${GZH_PORT}/qy/callback/${PEND_CODE}?msg_signature=${qySignOf(QY_MSG_TOKEN, tsx, ncx, enc)}&timestamp=${tsx}&nonce=${ncx}&echostr=${encodeURIComponent(enc)}`);
+      ok("Q10g bind 重放(already:true)→GET 仍 200+明文", g.status === 200 && (await g.text()) === echoR && qyBindHits() === h0 + 1, "hits " + h0 + "→" + qyBindHits());
+    }
+    // Q10h invalidate 同步回填后: 严格比对路接管(不再打 bind) + POST 放行 success + 错 corpid 密文被挡
+    {
+      await fetch(`http://127.0.0.1:${GZH_PORT}/internal/invalidate`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL } });
+      await wait(700);
+      const h0 = qyBindHits();
+      const echoY = "ECHO_STRICT_" + Date.now();
+      const tsx = qyNow(), ncx = "q10h", enc = qyEncrypt(QY_AES, echoY, PEND_CORPID);
+      const g = await fetch(`http://127.0.0.1:${GZH_PORT}/qy/callback/${PEND_CODE}?msg_signature=${qySignOf(QY_MSG_TOKEN, tsx, ncx, enc)}&timestamp=${tsx}&nonce=${ncx}&echostr=${encodeURIComponent(enc)}`);
+      ok("Q10h 回填后同 GET 走严格路(零 bind 调用)→200+明文", g.status === 200 && (await g.text()) === echoY && qyBindHits() === h0, "hits " + h0 + "→" + qyBindHits());
+      const xh = qyFireEvent(GZH_PORT, "", "", { to: PEND_CORPID, receiveid: PEND_CORPID }); // 空 evToken/kfId: 不触发 handleKfEvent, 零副作用
+      const x = await xh;
+      ok("Q10hb 回填后 POST 放行 success", x.status === 200 && x.text === "success", JSON.stringify(x));
+      const enc2 = qyEncrypt(QY_AES, "ECHO_WRONG", "wwZzzOtherCorp1");
+      const ts2 = qyNow();
+      const g2 = await fetch(`http://127.0.0.1:${GZH_PORT}/qy/callback/${PEND_CODE}?msg_signature=${qySignOf(QY_MSG_TOKEN, ts2, "q10hc", enc2)}&timestamp=${ts2}&nonce=q10hc&echostr=${encodeURIComponent(enc2)}`);
+      ok("Q10hc 回填后 receiveid≠corpid → 403(pending 特权已收回)", g2.status === 403 && qyBindHits() === h0);
+    }
+    // Q10i fake auth 自证(直连, 不经桥): 错 Bearer=401 / Code 不命中=404 / 重放=already:true / 错 corpid 形状=400
+    {
+      const badHdr = await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/qy_bind`, { method: "POST", headers: { Authorization: "Bearer nope", "Content-Type": "application/json" }, body: "{}" });
+      ok("Q10i fake auth 错 Bearer→401", badHdr.status === 401);
+      const miss = await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/qy_bind`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL, "Content-Type": "application/json" }, body: JSON.stringify({ code: "nope", corpid: PEND_CORPID }) });
+      ok("Q10ib Code 不命中→404", miss.status === 404);
+      const rp = await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/qy_bind`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL, "Content-Type": "application/json" }, body: JSON.stringify({ code: PEND_CODE, corpid: PEND_CORPID }) })).json();
+      ok("Q10ic 重放→{success:true,already:true}", rp.success === true && rp.already === true, JSON.stringify(rp));
+      const badId = await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/qy_bind`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL, "Content-Type": "application/json" }, body: JSON.stringify({ code: PEND_CODE, corpid: "notAcorpid" }) });
+      ok("Q10id corpid 形状闸→400", badId.status === 400);
+    }
+    console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits());
   } finally {
     gzh.kill(); fakeAuth.close(); fakeAI.close(); fakeQyApi.close();
     console.log(`\n==== ${pass} PASS / ${fail} FAIL ====`);

@@ -1,4 +1,6 @@
-// qy_crypt.js v5.9.50 (2026-09-29): 企业微信回调加解密(微信客服 kf 通道) —— 纯 node crypto, 零依赖 CJS
+// qy_crypt.js v5.9.51 (2026-09-30): +verifyGetAny(两段式绑定: 验签解密同 verifyGet 但不比对 receiveid, 交调用方判格式)
+// qy_crypt.js v5.9.51 (2026-09-30): 企业微信回调加解密(微信客服 kf 通道) —— 纯 node crypto, 零依赖 CJS
+//   v5.9.51: +verifyGetAny —— 两段式自动绑定 pending 租户用, 同 verifyGet 但不比对 receiveid(契约 docs/qy-autobind-contract-20260930.md §4)。
 //   算法=官方 WXBizMsgCrypt 核实: 验签 sha1(sort([token,timestamp,nonce,密文]).join) 小写hex;
 //   AES-256-CBC key=Base64Decode(EncodingAESKey+"=") 32字节, iv=key 前16字节;
 //   明文=random16 + msg_len(4字节网络序) + msg + receiveid, PKCS7 按块剥除(官方块长32, 兼容16倍数形态)。
@@ -50,6 +52,17 @@ function verifyGet(token, aesKeyB64, corpid, query) { // URL 接入验证: echos
   } catch { return null; }
 }
 
+function verifyGetAny(token, aesKeyB64, query) { // v5.9.51 两段式绑定(pending 租户): 与 verifyGet 同验签+解密, 但**不比对 receiveid**——
+  // corpid 此时未知, 由调用方(server.js)拿回 {plain, receiveid} 过格式闸后交 auth 回填。失败路径同 verifyGet 一律 null 不抛。
+  try {
+    const echo = query.echostr || "";
+    if (!echo) return null;
+    if (sign(token, query.timestamp, query.nonce, echo) !== (query.msg_signature || "")) return null;
+    const r = decrypt(aesKeyB64, echo);
+    return { plain: r.msg, receiveid: r.receiveid };
+  } catch { return null; }
+}
+
 function decryptPost(token, aesKeyB64, corpid, query, xmlBody) { // 消息推送: <xml>..><Encrypt>密文</Encrypt></xml> → {plainXml} | null
   try {
     const enc = pickTag(String(xmlBody || ""), "Encrypt");
@@ -61,4 +74,4 @@ function decryptPost(token, aesKeyB64, corpid, query, xmlBody) { // 消息推送
   } catch { return null; }
 }
 
-module.exports = { sign, decrypt, verifyGet, decryptPost };
+module.exports = { sign, decrypt, verifyGet, verifyGetAny, decryptPost };

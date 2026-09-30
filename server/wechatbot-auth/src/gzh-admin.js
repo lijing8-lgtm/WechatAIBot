@@ -148,13 +148,9 @@ async function cmdTenantUpsert(flags) {
     throw new Error("已建租户不允许修改 kind (GZH_SEED_KIND 与存量 Kind 不一致)");
 
   // qywx 专属校验 (与 server.js /tenant/save 同口径)
+  // v5.9.51: AgentId 全链零消费 (两段式自动绑定, 契约 qy-autobind) → 校验块已删; agentid 键若在 config-file 里也无人消费, 无副作用
   if (effKind === "qywx") {
     if (!GZH_CORPID_RE.test(originalId)) throw new Error("kind=qywx: GZH_SEED_ORIGINAL_ID 必须是合法 corpid (ww 开头 8~32 位)");
-    if (configJson != null) {
-      const ag = JSON.parse(configJson).qy_agentid;
-      if (ag != null && String(ag).trim() !== "" && !/^\d{1,12}$/.test(String(ag).trim()))
-        throw new Error("kind=qywx: config.qy_agentid 必须是数字串且 ≤12 位");
-    }
     if (exist.length === 0) {
       // 新建 qywx: aes + appsecret 必填 (更新时 aes 空=保留, appsecret 空=保留)
       if (!GZH_AESKEY_RE.test(aesKey)) throw new Error("kind=qywx 播种: GZH_SEED_AES_KEY 必须是恰好 43 位 [A-Za-z0-9]");

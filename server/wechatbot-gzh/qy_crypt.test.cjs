@@ -1,4 +1,4 @@
-// qy_crypt.test.cjs v5.9.50: 企微加解密单测 —— 自造加密样本 round-trip + 全失败路径(错签/错key/错receiveid/坏长度)
+// qy_crypt.test.cjs v5.9.51: 企微加解密单测 —— 自造加密样本 round-trip + 全失败路径(错签/错key/错receiveid/坏长度) + verifyGetAny(pending 绑定路, 不比对 receiveid)
 // 运行: node qy_crypt.test.cjs (直跑无框架; 密钥取确定性字节序列, 篡改样本结果可复算不随机会漂)
 const crypto = require("crypto");
 const qyc = require("./qy_crypt");
@@ -118,6 +118,21 @@ function signOf(ts, nonce, cipher, token) { return qyc.sign(token || TOKEN, ts, 
   const q = { msg_signature: signOf("1759219008", "n9", enc), timestamp: "1759219008", nonce: "n9" };
   const d = qyc.decryptPost(TOKEN, AES, CORPID, q, body);
   ok("12 事件推送 round-trip: plainXml 逐字节还原", !!d && d.plainXml === evXml);
+}
+
+// 13) v5.9.51 verifyGetAny(pending 绑定路): 同验签解密但不比对 receiveid → {plain, receiveid} | null
+{
+  const plain = "ECHO_any_任意corpid回显";
+  const OTHER = "wwDiscoveredCorp9x"; // ≠ CORPID: 正是 pending 场景(租户还不知道自己 corpid)
+  const enc = encrypt(AES, plain, OTHER);
+  const q = { msg_signature: signOf("1759219009", "na", enc), timestamp: "1759219009", nonce: "na", echostr: enc };
+  const r = qyc.verifyGetAny(TOKEN, AES, q);
+  ok("13a verifyGetAny 正样本: {plain,receiveid} 齐解", !!r && r.plain === plain && r.receiveid === OTHER, JSON.stringify(r));
+  ok("13b 同一样本 verifyGet(严格比对) 仍 null(证明 Any 未偷比对)", qyc.verifyGet(TOKEN, AES, CORPID, q) === null);
+  const qBad = Object.assign({}, q, { msg_signature: "0".repeat(40) });
+  ok("13c 错签 verifyGetAny=null", qyc.verifyGetAny(TOKEN, AES, qBad) === null);
+  ok("13d 错 aesKey verifyGetAny=null", qyc.verifyGetAny(TOKEN, AES_BAD, q) === null);
+  ok("13e 缺 echostr verifyGetAny=null", qyc.verifyGetAny(TOKEN, AES, { msg_signature: "x", timestamp: "1", nonce: "2" }) === null);
 }
 
 console.log(`\n==== qy_crypt: ${pass} PASS / ${fail} FAIL ====`);

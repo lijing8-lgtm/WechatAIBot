@@ -1,6 +1,7 @@
 // wechatbot-gzh P3 (2026-09-30): 公众号多租户云桥 —— 租户路由 + auth 快照热加载 + 三层知识(租户KB/行业包/纯AI) + 额度同池 + 送达退款
 // v5.9.50 (2026-09-29): +企业微信-微信客服(kf)回调通道 —— /qy/callback 验签解密(qy_crypt.js) + kf_msg_or_event 异步拉取/回复 + cursor 持久化。
 //   接口真值=docs/gzh-p1-contract-20260930.md §7; 判据移植=kb_engine.js (客户端 kb_matcher.rs 关键词路)
+// v5.9.51 (2026-09-30): +企微两段式自动绑定(契约 qy-autobind-contract-20260930 §4) —— pending 租户 GET 解出 receiveid→auth /internal/gzh/qy_bind 回填; POST 一律 403。
 //   脉络: P0 管道(d33fa09)→P1 AI直答(18a6dbd)→P2 转人工卡片(d16440a)→P3 产品化→企微kf(v5.9.50)。
 //   铁律沿用: 5s 窗口硬超时 4200ms·100%必回(超时/故障兜底话术)·XML 解析 indexOf 版(正则反斜杠会被传输链剥掉, 9/30 踩坑勿改回)·
 //   内网 HTTP 一律核心 http.request(全局 fetch 拦 6000 端口=bad port, 9/30 线上实锤)·企微推送先回 "success" 再干活(连续10分钟不应答=配置被标异常)。
@@ -29,6 +30,9 @@ const SELF_KEFU_URL = process.env.GZH_KEFU_URL || "";
 const QYAPI_ORIGIN = process.env.GZH_QYAPI_ORIGIN || "https://qyapi.weixin.qq.com";
 const QY_STATE_FILE = process.env.GZH_QY_STATE || __dirname + "/qy_state.json";
 const QY_TIMEOUT_MS = 8000; // qyapi 出站硬超时(本仓库规矩: 核心 http/https, 不用第三方库)
+// v5.9.51 两段式自动绑定(契约§4): qywx 租户 original_id 以此前缀开头 = pending(待企微校验回填); corpid 格式闸同 auth GZH_CORPID_RE
+const QY_PENDING_PREFIX = "ww-pending-";
+const QY_CORPID_RE = /^ww[A-Za-z0-9_-]{8,32}$/;
 
 function log(s) { fs.appendFileSync(LOG, new Date().toISOString() + " " + s + "\n"); }
 
@@ -456,7 +460,7 @@ async function qyHandleMsg(t, m, openKfId, stale) {
   else if (r && r.quota_token) doRefund(r.quota_token, "qy_send_" + j.errcode); // 扣量没送到=与 gzh 送达退款同判据
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, "http://gzh");
   const path = u.pathname;
   if (path === "/health") { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ ok: true, snap_version: snap.version, tenants: snap.count, packs: packCache.size, uptime: process.uptime() })); return; }
@@ -475,8 +479,27 @@ const server = http.createServer((req, res) => {
     const q = u.searchParams;
     if (isQy) { // 企微: echostr=base64密文 → 验签解密对 corpid → 原样回明文(纯文本, 无引号无BOM)
       const t = code ? snap.byCode.get(code) : null;
+      const qq = { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce"), echostr: q.get("echostr") };
+      if (t && t.kind === "qywx" && t.aes_key && String(t.original_id || "").startsWith(QY_PENDING_PREFIX)) {
+        // v5.9.51 pending 路: corpid 未知 → verifyGetAny 解出 receiveid 过格式闸 → auth /internal/gzh/qy_bind 回填 → 回显明文。
+        // auth 非200/网络失败 → 403 且不回显(企微侧显示校验失败=正确语义); 日志只带状态码, 不打凭据。
+        const r = qyc.verifyGetAny(t.msg_token, t.aes_key, qq);
+        if (!r || !QY_CORPID_RE.test(r.receiveid)) { log("[qy] BIND_REJECT code=" + code); res.statusCode = 403; res.end("forbidden"); return; }
+        try {
+          const br = await httpPostJson(AUTH_URL + "/internal/gzh/qy_bind", { Authorization: "Bearer " + INTERNAL_TOKEN }, { code, corpid: r.receiveid }, 3000);
+          let bj = {}; try { bj = JSON.parse(br.body); } catch {}
+          if (br.status === 200 && bj.success) {
+            log("[qy] BIND_PASS " + code + " → " + r.receiveid.slice(0, 8) + "***");
+            res.end(r.plain); return;
+          }
+          log("[qy] BIND_FAIL " + code + " http=" + br.status);
+        } catch (e) {
+          log("[qy] BIND_ERR " + code + " " + String(e.message).slice(0, 80));
+        }
+        res.statusCode = 403; res.end("forbidden"); return;
+      }
       const plain = t && t.kind === "qywx" && t.aes_key
-        ? qyc.verifyGet(t.msg_token, t.aes_key, t.original_id, { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce"), echostr: q.get("echostr") })
+        ? qyc.verifyGet(t.msg_token, t.aes_key, t.original_id, qq)
         : null;
       if (plain == null) { log("[qy] CHECK_FAIL code=" + (code || "-")); res.statusCode = 403; res.end("forbidden"); return; }
       log("[qy] CHECK_PASS " + t.code); res.end(plain); return;
@@ -501,6 +524,7 @@ const server = http.createServer((req, res) => {
         const to = pick(body, "ToUserName") || ""; // 外层明文自带 corpid, 租户权威同 gzh 路
         const t = findTenant(to, code);
         if (!t || t.kind !== "qywx") { log("[qy] NO_TENANT to=" + to + " code=" + (code || "-")); res.statusCode = 403; res.end("forbidden"); return; }
+        if (String(t.original_id || "").startsWith(QY_PENDING_PREFIX)) { log("[qy] CB_PENDING " + t.code); res.statusCode = 403; res.end("forbidden"); return; } // pending=无 secret 干不了活, 只服务 GET 校验(契约§状态语义/§4.3; 日志名按任务书 CB_PENDING)
         const dec = qyc.decryptPost(t.msg_token, t.aes_key, t.original_id, { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce") }, body);
         if (!dec) { log("[qy] SIG_FAIL " + t.code); res.statusCode = 403; res.end("forbidden"); return; }
         const ev = pick(dec.plainXml, "Event") || "";

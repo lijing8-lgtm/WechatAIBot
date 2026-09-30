@@ -320,21 +320,39 @@
   let gzhKwFilter = $state("");
   const gzhCur = $derived(gzhTenants.find((x) => x.id === gzhSel));
   const gzhCbUrl = $derived(gzhCur ? "https://dingdang.asia/wechatbot/gzh/callback/" + (gzhCur.code || "") : "");
-  // ── v5.9.50 企业微信-微信客服 接入 (路线A): 设置页第三 tab ──────────────────
+  // ── v5.9.50 企业微信-微信客服 接入 (路线A) · v5.9.51 两段式自动绑定 (契约 qy-autobind-20260930 §6) ─
   //   租户分流: refreshGzh 拉一次 gzh_tenants_list, 按 kind 切 gzh/qywx 两组; 选中(gzhSel/qySel)、
   //   已发布映射(gzhPubMap/qyPubMap)、勾选数组(gzhCheckedQ/qyCheckedQ) 各管各的, 互不串。
   //   kind/qy_aes_key 搭 config 对象过 IPC (lib.rs 零改动), gzh.rs 出口摘出提升到 body 顶层。
   //   加载/错误/成功提示复用 gzhLoading/gzhErr/gzhMsg 三个状态 (两 tab 同一次 refreshGzh 全刷)。
+  //   两段式 (客户手抄项 3→1, 只剩 Secret): 第一步填 名称+随机 Token/AESKey → save(corpid 留空)
+  //   = 云端 pending 建形 (original_id=ww-pending-<code>); 第二步给回调 URL+Token+AESKey 三串去企微
+  //   粘贴, 每 5s 重拉 tenants, 该租户 original_id 不再是 ww-pending- 前缀 = 企微已校验并回填真实
+  //   企业ID → 露出 Secret + 「完成绑定」(只补 secret, Token/AESKey 留空=保留, 免得误轮换)。
+  //   AgentId 全链零消费 (契约 A): 表单/校验/config 三处全删。
   let qyTenants = $state([]);
   let qySel = $state(0);
   let qyPubMap = $state({}); // 同构 gzhPubMap: q -> {id, channels}
   let qyCheckedQ = $state([]);
   let qyShowGuide = $state(false); // 企微教程折叠卡展开态
-  let qyBind = $state({ name: "", corpid: "", agentid: "", secret: "", msg_token: gzhTok32(), aes_key: qyAes43() });
+  let qyStep = $state(1); // 未绑定形态机: 1=第一步建形表单 2=第二步等待企微验证
+  let qyBind = $state({ name: "", secret: "", msg_token: gzhTok32(), aes_key: qyAes43() });
+  let qyPend = $state(null); // 第一步建出的待验证租户 {id, code, name, msg_token, aes_key}
+  let qyPendCorpid = $state(""); // 轮询解出的真实企业ID (非空 = 验证已通过)
+  let qyPendSec = $state(""); // 第二步 Secret 输入
+  let qyPendSecretSet = $state(false); // 第一步已顺手填过 Secret (列表回显 secret_set)
+  let qyPendTicks = $state(0); // 已轮询次数 (≥24 = 120s 未过 → 给排查提示)
+  let qyPendTimer = null; // 5s 轮询句柄 (非响应式; onDestroy/完成/取消三处注销)
   let qyCfg = $state({ system_prompt: "", subscribe_text: "", human_keys_text: "", kefu_picurl: "", industry: "" });
   let qySec = $state({ secret: "", msg_token: "", aes_key: "" }); // 编辑态凭据三件套: 留空=保留 (凭据永不回显)
   const qyCur = $derived(qyTenants.find((x) => x.id === qySel));
   const qyCbUrl = $derived(qyCur ? "https://dingdang.asia/wechatbot/gzh/qy/callback/" + (qyCur.code || "") : "");
+  const qyPendCbUrl = $derived(qyPend ? "https://dingdang.asia/wechatbot/gzh/qy/callback/" + (qyPend.code || "") : "");
+  // pending 判据: 云端已派生 pending 布尔 (契约 §3), 旧云缺该字段时回退前缀判据 — 两判据等价
+  function qyIsPending(t) {
+    if (!t) return false;
+    return typeof t.pending === "boolean" ? t.pending : String(t.original_id || "").startsWith("ww-pending-");
+  }
   function gzhTok32() {
     const a = new Uint8Array(16);
     crypto.getRandomValues(a);
@@ -483,27 +501,93 @@
     if (!confirm(`解绑公众号「${(t.name || "").replace(/"/g, "'")}」? 已发布到云端的知识条目将同时删除。`)) return;
     try { await invoke("gzh_tenant_delete", { id: t.id }); await refreshGzh(); } catch (e) { gzhErr = String(e); }
   }
-  // ── v5.9.50 企业微信 (路线A): 绑定/话术保存/解绑 ────────────────────────────
-  //   kind/qy_aes_key 放进 config = 契约路线A 的 IPC 搭车通道 (lib.rs 零改动);
-  //   gzh.rs build_save_body 会把这两个键摘出 config、提升到 body 顶层再发云端。
+  // ── v5.9.51 企业微信 两段式自动绑定 (契约 §6): 建形 / 轮询验证 / 补 Secret 完成 ──────────
+  //   kind/qy_aes_key 放进 config = IPC 搭车通道 (lib.rs 零改动, 命令签名 7 参数不变);
+  //   gzh.rs build_save_body 把这两个键摘出 config 提升到 body 顶层, 并顺带清掉 qy_agentid 残留。
+  function qyStopPendPoll() {
+    if (qyPendTimer) { clearInterval(qyPendTimer); qyPendTimer = null; }
+  }
+  function qyStartPendPoll() {
+    qyStopPendPoll();
+    qyPendTicks = 0;
+    qyPendTimer = setInterval(qyPendTick, 5000); // 5s 一拉 (契约 §6.2 轮询节奏)
+    qyPendTick(); // 进场即探一次: 列表可能已回填完 (或第一步 save 回来即已识别)
+  }
+  async function qyPendTick() {
+    if (!qyPend) { qyStopPendPoll(); return; }
+    let all = [];
+    try { all = (await invoke("gzh_tenants_list")) || []; } catch { return; } // 网络抖动不中止等待
+    const t = all.find((x) => x.id === qyPend.id);
+    if (!t) { // 待验证租户在别处被解绑 → 回第一步重填
+      qyStopPendPoll(); qyStep = 1; qyPend = null; qyPendCorpid = "";
+      gzhErr = "待验证的企业微信租户已不存在，请重新发起绑定";
+      return;
+    }
+    qyTenants = all.filter((x) => x.kind === "qywx"); // 顺手同步列表 (管理卡徽标/继续配置按钮用)
+    qyPendSecretSet = !!t.secret_set;
+    if (qyIsPending(t)) {
+      qyPendTicks++; // 仍带 ww-pending- 前缀 = 企微还没来验 (或校验没过)
+      return;
+    }
+    qyPendCorpid = String(t.original_id || ""); // 企微 GET 校验通过, 云端已回填真实 corpid
+    qyStopPendPoll(); // 结果不可逆, 停了省调用
+  }
   async function qyBindSave() {
+    // 第一步: 名称 + 随机 Token/AESKey (Secret 选填, 可稍后) → corpid 留空 = pending 建形
     gzhErr = "";
-    const n = qyBind.name.trim(), cid = qyBind.corpid.trim(), aid = qyBind.agentid.trim(),
-      sec = qyBind.secret.trim(), tk = qyBind.msg_token.trim(), ak = qyBind.aes_key.trim();
-    if (!n) { gzhErr = "请填写企业名称（自己看的）"; return; }
-    if (!/^ww[A-Za-z0-9_-]{8,32}$/.test(cid)) { gzhErr = "企业ID须为 ww 开头 (企业微信首页右上角可见)"; return; }
-    if (!/^\d{1,16}$/.test(aid)) { gzhErr = "应用 AgentId 须为数字（自建应用详情页可见）"; return; }
-    if (sec.length < 16) { gzhErr = "应用 Secret 太短 — 请从自建应用详情页复制完整串"; return; }
+    const n = qyBind.name.trim(), sec = qyBind.secret.trim(), tk = qyBind.msg_token.trim(), ak = qyBind.aes_key.trim();
+    if (!n) { gzhErr = "请填写企业名称（自己看的，如：XX公司客服）"; return; }
+    if (sec && sec.length < 16) { gzhErr = "应用 Secret 太短 — 请复制完整串，或留空稍后再填"; return; }
     if (tk.length < 8 || tk.length > 64 || /[\u4e00-\u9fff]/.test(tk)) { gzhErr = "消息 Token 须 8~64 位且不含中文 (企微 API 接收只接受 ASCII)"; return; }
     if (!/^[A-Za-z0-9]{43}$/.test(ak)) { gzhErr = "EncodingAESKey 须为 43 位字母数字（直接点「随机生成」即可）"; return; }
     try {
-      await invoke("gzh_tenant_save", {
-        id: null, name: n, originalId: cid, msgToken: tk, appid: "", appsecret: sec,
-        config: { kind: "qywx", qy_agentid: aid, qy_aes_key: ak },
+      const r = await invoke("gzh_tenant_save", {
+        id: null, name: n, originalId: "", msgToken: tk, appid: "", appsecret: sec,
+        config: { kind: "qywx", qy_aes_key: ak }, // originalId 空 → 云端自造 ww-pending-<code>
       });
-      qyBind = { name: "", corpid: "", agentid: "", secret: "", msg_token: gzhTok32(), aes_key: qyAes43() };
-      await refreshGzh();
+      qyPend = {
+        id: Number(r.id), code: String(r.code || String(r.callback_url || "").split("/").pop() || ""),
+        name: n, msg_token: tk, aes_key: ak,
+      };
+      qyPendCorpid = ""; qyPendSec = ""; qyPendSecretSet = !!sec;
+      qyBind = { name: "", secret: "", msg_token: gzhTok32(), aes_key: qyAes43() }; // 下次绑定用新随机串
+      qyStep = 2;
+      await refreshGzh(); // 管理卡/发布卡数据就位 (pending 租户照常可配话术与勾选知识)
+      qyStartPendPoll();
     } catch (e) { gzhErr = String(e); }
+  }
+  async function qyFinishBind() {
+    // 第二步收尾: 只补 Secret —— msg_token/qy_aes_key 留空 (= 云端保留原值, 不重发免得误轮换),
+    //   config 只带 kind 保路由, 不带第一步凭据 (主控 9/30 补令)。
+    if (!qyPend) { qyStep = 1; return; }
+    gzhErr = "";
+    const sec = qyPendSec.trim();
+    if (!sec && !qyPendSecretSet) { gzhErr = "请填写应用 Secret（企微自建应用详情页「获取」后复制）"; return; }
+    if (sec && sec.length < 16) { gzhErr = "应用 Secret 太短 — 请从自建应用详情页复制完整串"; return; }
+    try {
+      await invoke("gzh_tenant_save", {
+        id: qyPend.id, name: qyPend.name, originalId: qyPendCorpid, msgToken: "", appid: "",
+        appsecret: sec, config: { kind: "qywx" },
+      });
+      qyStopPendPoll();
+      gzhMsg = "企业微信绑定完成，云端 ≤5 分钟生效 — 勾知识条目发布即可接待";
+      qyStep = 1; qyPend = null; qyPendCorpid = ""; qyPendSec = "";
+      await refreshGzh(); // 回已绑定管理态
+    } catch (e) { gzhErr = String(e); }
+  }
+  function qyAbortPend() { // 取消等待: 租户留在列表里 (管理卡标「待验证」), 之后可「继续配置」回来
+    qyStopPendPoll();
+    qyStep = 1; qyPend = null; qyPendCorpid = ""; qyPendSec = "";
+    refreshGzh();
+  }
+  function qyResumePend(t) {
+    // 恢复路径: 从管理卡点「继续配置」回第二步 (凭据不回显, 只给回调地址)
+    if (!t) return;
+    qyPend = { id: Number(t.id), code: String(t.code || ""), name: t.name || "", msg_token: "", aes_key: "" };
+    qyPendCorpid = qyIsPending(t) ? "" : String(t.original_id || "");
+    qyPendSec = ""; qyPendSecretSet = !!t.secret_set;
+    qyStep = 2;
+    qyStartPendPoll();
   }
   async function qyCfgSave() {
     const t = qyCur; if (!t) return;
@@ -512,7 +596,7 @@
     if (aes && !/^[A-Za-z0-9]{43}$/.test(aes)) { gzhErr = "EncodingAESKey 须恰为 43 位字母数字（留空=保留原值）"; return; }
     if (tk && (tk.length < 8 || tk.length > 64 || /[\u4e00-\u9fff]/.test(tk))) { gzhErr = "消息 Token 须 8~64 位且不含中文（留空=保留原值）"; return; }
     const cfg = {
-      ...gzhParseCfg(t), // 保住云端既有键 (含 qy_agentid)
+      ...gzhParseCfg(t), // 保住云端既有话术键 (存量残留 qy_agentid 由 gzh.rs 出口摘除, 不再落云)
       system_prompt: qyCfg.system_prompt,
       subscribe_text: qyCfg.subscribe_text,
       human_keys: qyCfg.human_keys_text.split(/[,，;；、\s]+/).filter(Boolean),
@@ -2769,6 +2853,7 @@
   onDestroy(() => {
     if (learnTimer) clearInterval(learnTimer);
     if (voicePollTimer) clearInterval(voicePollTimer);
+    if (qyPendTimer) clearInterval(qyPendTimer); // v5.9.51: 企微两段式验证轮询也要注销
   });
 
   async function applyKbPack(p) {
@@ -5580,7 +5665,7 @@
         </div>
       {/if}
 
-      <!-- v5.9.50 企业微信-微信客服 tab (路线A): 教程 / 绑定 / 回调+凭据+话术; 未绑定=表单, 已绑定=管理 -->
+      <!-- v5.9.51 企业微信-微信客服 tab (两段式自动绑定): 教程 / 第一步建形 / 第二步等企微验证+补 Secret / 已绑定=管理 -->
       {#if settingsTab === "qywx"}
         <div class="card">
           <div class="setting-row">
@@ -5589,30 +5674,82 @@
           </div>
           {#if gzhErr}<p class="hint" style="color: var(--warn);">{gzhErr}</p>{/if}
           {#if gzhMsg}<p class="note">{gzhMsg}</p>{/if}
-          <!-- 文字步骤教程折叠卡 (编号列表①~⑦, 与公众号图文教程同款形态, 图未备先纯文字) -->
+          <!-- 两段式教程折叠卡 (第一段=本软件建形, 第二段=企微贴串验证; 原「抄企业ID/AgentId」两步已删) -->
           <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
-            <button class="btn btn-sm btn-secondary" onclick={() => (qyShowGuide = !qyShowGuide)}>{qyShowGuide ? "收起开通教程 ▲" : "📖 第一次接入企业微信客服？七步教程（约 10 分钟，无需任何代码）"}</button>
+            <button class="btn btn-sm btn-secondary" onclick={() => (qyShowGuide = !qyShowGuide)}>{qyShowGuide ? "收起开通教程 ▲" : "📖 第一次接入企业微信客服？两步绑定教程（约 10 分钟，无需代码，不用抄企业ID）"}</button>
             {#if qyShowGuide}
-              <ol style="margin: 10px 0 4px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
+              <p class="hint" style="margin: 10px 0 2px;"><b>准备（企业微信后台）</b></p>
+              <ol style="margin: 0 0 6px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
                 <li><b>注册/登录企业微信</b>：打开 work.weixin.qq.com — 没有企业微信的先用手机号注册一个（免费）。</li>
                 <li><b>开通微信客服</b>：管理后台「管理工具 → 协作 → 微信客服」→ 开通并创建客服账号。</li>
-                <li><b>创建自建应用</b>：「应用管理 → 自建应用」创建（名字随意，如「AI客服」），拿到 <b>AgentId</b>；应用详情页「接收消息 → 设置API接收」：URL＝本软件绑定成功后显示的<b>专属回调地址</b>（见下方，点复制），Token＝本软件表单点「随机生成」后<b>原样粘贴同一串</b>，EncodingAESKey＝同样点「随机生成」再原样粘贴同一串。保存时微信侧<b>无需启用消息推送</b>——企微会自动验证回调 URL，本软件已就绪。</li>
+                <li><b>创建自建应用</b>：「应用管理 → 自建应用」创建（名字随意，如「AI客服」）——<b>不需要抄任何 ID</b>，企业ID 由软件在企微验证时自动识别。</li>
+              </ol>
+              <p class="hint" style="margin: 6px 0 2px;"><b>第一段 · 在本软件生成回调配置</b></p>
+              <ol start="4" style="margin: 0 0 6px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
+                <li><b>点「生成回调配置」</b>：下方填个企业名称（自己看的），消息 Token 与 EncodingAESKey 各点一次「随机生成」，Secret 可留空稍后填 → 软件给出<b>专属回调地址</b>并进入等待验证。</li>
+              </ol>
+              <p class="hint" style="margin: 6px 0 2px;"><b>第二段 · 回企业微信后台贴三串</b></p>
+              <ol start="5" style="margin: 0 0 4px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
+                <li><b>设置API接收</b>：应用详情页「接收消息 → 设置API接收」→ URL / Token / EncodingAESKey 三串用软件上的「复制」按钮逐条原样粘贴再保存——企微会自动验证回调，本软件随即显示「已识别企业」。企微侧<b>无需启用消息推送</b>。</li>
                 <li><b>企业可信IP</b>：同页「企业可信IP」填入 <b>59.110.222.241</b>。</li>
-                <li><b>抄两串凭据</b>：应用详情页复制 <b>Secret</b>；<b>企业ID</b> 在企业微信首页右上角（ww 开头那串）。</li>
-                <li><b>回本软件填表绑定</b>：企业ID / AgentId / Secret / Token / EncodingAESKey 原样粘贴进下方表单 → 点「绑定企业微信」。</li>
-                <li><b>勾选知识条目发布</b>：下方列表把想让客服回答的条目勾上「企业微信」列 → 点发布按钮。约 5 分钟后从客服入口发一条相关问题验证。</li>
+                <li><b>补 Secret 完成绑定</b>：应用详情页复制 <b>Secret</b> → 贴回本软件点「完成绑定」。全程要手抄的只有 Secret 这一项。</li>
+                <li><b>勾选知识条目发布</b>：绑定完成后的管理卡下方，把想让客服回答的条目勾上「企业微信」列 → 点发布按钮。约 5 分钟后从客服入口发一条相关问题验证。</li>
               </ol>
               <p class="hint">电脑关机企微客服也在自动回复（云端值守）；改话术/知识随时来这页。</p>
             {/if}
           </div>
-          {#if gzhLoading}
+          {#if qyStep === 2 && qyPend}
+            <!-- 第二步: 三串贴企微 + 5s 轮询等回填 (original_id 不再是 ww-pending- 前缀 = 验证已过) -->
+            <div class="setting-row" style="margin-top: 0;"><span>第二步 · 回调配置已生成：{qyPend.name}</span></div>
+            <p class="hint">到企微「自建应用 → 接收消息 → 设置API接收」，把下面三串逐条「复制」粘贴进去并保存；企微会自动来验证，验证一过这边立刻提示。</p>
+            <div class="row" style="gap: 6px; align-items: center;">
+              <span style="width: 96px;">回调 URL</span>
+              <code style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{qyPendCbUrl}</code>
+              <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyPendCbUrl)}>复制</button>
+            </div>
+            {#if qyPend.msg_token}
+              <div class="row" style="gap: 6px; align-items: center;">
+                <span style="width: 96px;">Token</span>
+                <code style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{qyPend.msg_token}</code>
+                <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyPend.msg_token)}>复制</button>
+              </div>
+            {/if}
+            {#if qyPend.aes_key}
+              <div class="row" style="gap: 6px; align-items: center;">
+                <span style="width: 96px;">AESKey</span>
+                <code style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{qyPend.aes_key}</code>
+                <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyPend.aes_key)}>复制</button>
+              </div>
+            {:else}
+              <p class="hint">Token / EncodingAESKey 以上次生成的值为准（软件出于安全不回显凭据）；如需换新，绑定完成后到管理卡「凭据更新」里重置。</p>
+            {/if}
+            <div class="setting-row" style="margin-top: 10px;"><span>企业微信后台清单（三步）</span></div>
+            <ol style="margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.8;">
+              <li>「设置API接收」：URL / Token / EncodingAESKey 三串原样粘贴 → 保存（无需启用消息推送，企微自动验证）。</li>
+              <li>「企业可信IP」：填入 <b>59.110.222.241</b>。</li>
+              <li>「微信客服」：管理工具 → 协作 → 微信客服 → 创建客服账号并接入本应用。</li>
+            </ol>
+            {#if qyPendCorpid}
+              <p class="note" style="color: var(--ok, #1a7f37);">已识别企业 {qyPendCorpid} ✓ 企业微信验证已通过 — 只差 Secret，补上即完成绑定。</p>
+              <div class="row" style="gap: 6px; margin-top: 6px;">
+                <input type="text" style="flex: 1;" placeholder={qyPendSecretSet ? "应用 Secret（第一步已填过，留空＝沿用）" : "应用 Secret（自建应用详情页「获取」后复制粘贴）"} bind:value={qyPendSec} />
+                <button class="btn btn-primary" onclick={qyFinishBind}>完成绑定</button>
+              </div>
+            {:else}
+              <p class="hint" style="margin-top: 10px;">⏳ 等待企业微信验证…（每 5 秒自查一次；三串贴好并保存后一般几秒内通过）</p>
+              {#if qyPendTicks >= 24}
+                <p class="hint" style="color: var(--warn);">已等 2 分钟仍未通过 — 逐条排查：① 三串是否原样粘贴（多一个空格都会验签失败）② 「企业可信IP」是否已填 59.110.222.241 ③ 回调在云端值守，本机可关机不影响验证。也可先「稍后再说」，验证通过后回到下方企业微信列表点该租户的「继续配置」。</p>
+              {/if}
+              <div class="row" style="gap: 6px; margin-top: 8px;">
+                <button class="btn btn-sm btn-secondary" onclick={qyAbortPend}>稍后再说</button>
+              </div>
+            {/if}
+          {:else if gzhLoading}
             <p class="hint">加载中…</p>
           {:else if !qyTenants.length}
-            <p class="hint">先按上方教程第 1~5 步备好 企业ID/AgentId/Secret；Token 与 EncodingAESKey 直接点表单里的「随机生成」，绑定成功后回到企微「设置API接收」页填软件显示的回调地址和这两串同值即可。</p>
+            <div class="setting-row" style="margin-top: 0;"><span>第一步 · 生成回调配置</span><span class="hint">只填名称；企业ID 由软件自动识别</span></div>
+            <p class="hint">绑定分两步：软件先给出<b>回调地址 + Token + EncodingAESKey</b>，你贴到企微后台保存（企微自动验证，无需手抄企业ID/AgentId）；验证通过后回来补一项 <b>Secret</b> 即完成。</p>
             <input type="text" placeholder="企业名称（自己看的，如：XX公司客服）" bind:value={qyBind.name} />
-            <input type="text" placeholder="企业ID（ww 开头，企业微信首页右上角可见）" bind:value={qyBind.corpid} maxlength="34" />
-            <input type="text" placeholder="应用 AgentId（纯数字，自建应用详情页可见）" bind:value={qyBind.agentid} maxlength="16" />
-            <input type="text" placeholder="应用 Secret（自建应用详情页复制）" bind:value={qyBind.secret} />
             <div class="row" style="gap: 6px;">
               <input type="text" style="flex: 1;" placeholder="消息 Token（点随机生成，去企微填同一个）" bind:value={qyBind.msg_token} maxlength="64" />
               <button class="btn btn-sm btn-secondary" onclick={() => (qyBind.msg_token = gzhTok32())}>随机生成</button>
@@ -5621,26 +5758,33 @@
               <input type="text" style="flex: 1;" placeholder="EncodingAESKey（43 位，点随机生成，去企微填同一个）" bind:value={qyBind.aes_key} maxlength="43" />
               <button class="btn btn-sm btn-secondary" onclick={() => (qyBind.aes_key = qyAes43())}>随机生成</button>
             </div>
+            <input type="text" placeholder="应用 Secret（自建应用详情页复制；可稍后填 — 验证通过后还能补）" bind:value={qyBind.secret} />
             <div class="row" style="margin-top: 8px; gap: 6px;">
-              <button class="btn btn-primary" onclick={qyBindSave}>绑定企业微信</button>
+              <button class="btn btn-primary" onclick={qyBindSave}>生成回调配置</button>
             </div>
           {:else}
             {#if qyTenants.length > 1}
               <div class="row" style="gap: 6px; margin-bottom: 8px;">
                 {#each qyTenants as t}
-                  <button class="btn btn-sm" class:btn-primary={t.id === qySel} onclick={() => refreshQySel(t.id)}>{t.name || t.original_id}</button>
+                  <button class="btn btn-sm" class:btn-primary={t.id === qySel} onclick={() => refreshQySel(t.id)}>{t.name || t.original_id}{#if qyIsPending(t)}（待验证）{/if}</button>
                 {/each}
               </div>
             {/if}
             <div class="setting-row">
-              <span>{qyCur.name || qyCur.original_id}</span>
-              <span class="hint">企业ID {qyCur.original_id}</span>
+              <span>{qyCur.name || qyCur.original_id}{#if qyIsPending(qyCur)} <span style="color: var(--warn);">⏳ 待企业微信验证</span>{/if}</span>
+              <span class="hint">{qyIsPending(qyCur) ? "企业ID：验证通过后由软件自动识别" : "企业ID " + qyCur.original_id}</span>
             </div>
             <p class="hint">回调地址：<code>{qyCbUrl}</code>（企微应用「接收消息 → 设置API接收」的 URL 填这个；Token/EncodingAESKey 与本软件保存的同值）</p>
             <div class="row" style="gap: 6px; margin-bottom: 10px;">
               <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyCbUrl)}>复制回调地址</button>
+              {#if qyIsPending(qyCur)}
+                <button class="btn btn-sm btn-primary" onclick={() => qyResumePend(qyCur)}>继续配置（等验证 / 补 Secret）</button>
+              {/if}
               <button class="btn btn-sm btn-secondary" onclick={qyDeleteTenant}>解绑</button>
             </div>
+            {#if qyIsPending(qyCur)}
+              <p class="hint">话术配置与知识条目发布现在就能做（不依赖 Secret），验证通过后客服自动开始接待；期间企微侧消息由云端挂起不回复。</p>
+            {/if}
 
             <div class="setting-row" style="margin-top: 10px;"><span>凭据更新（留空＝保留原值）</span></div>
             <div class="row" style="gap: 6px;">

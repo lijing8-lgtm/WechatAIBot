@@ -893,12 +893,15 @@ const GZH_KW_MAX = 500;
 const GZH_CHANNELS_MAX = 32;
 const GZH_CHANNELS_RE = /^(gzh|qywx)(,(gzh|qywx))*$/;
 // v5.9.50 企业微信(微信客服)通道: qywx 租户复用 GzhTenants 行 (Kind='qywx', OriginalId=corpid,
-//   MsgToken=回调Token, AppSecretCipher=gzhEncrypt(自建应用secret), AppId 留空, QyAesKey=EncodingAESKey,
-//   agentid 存 ConfigJson.qy_agentid)。以下闸与契约 (与桥侧/客户端已约定) 同口径:
+//   MsgToken=回调Token, AppSecretCipher=gzhEncrypt(自建应用secret), AppId 留空, QyAesKey=EncodingAESKey)。
+// 2026-09-30 两段式契约 (docs/qy-autobind-contract-20260930.md §auth):
+//   A) AgentId 全链零消费 → GZH_AGENTID_RE 与 server 侧校验整体移除 (存量 ConfigJson.qy_agentid 残留键不清洗, 无害);
+//   B) pending 语义: OriginalId 以 "ww-pending-" 开头 = 待企微校验 (Status=1, 有 Token+AESKey, 可无 Secret)。
+//   以下闸与契约 (与桥侧/客户端已约定) 同口径:
 const GZH_KINDS = ["gzh", "qywx"];                        // 租户类型白名单 (缺省 gzh)
 const GZH_CORPID_RE = /^ww[A-Za-z0-9_-]{8,32}$/;          // corpid: ww 开头 + 8~32 位
 const GZH_AESKEY_RE = /^[A-Za-z0-9]{43}$/;                // EncodingAESKey: 恰好 43 位
-const GZH_AGENTID_RE = /^\d{1,12}$/;                      // agentid: 数字串 ≤12 位 (存 config.qy_agentid)
+const GZH_PENDING_PREFIX = "ww-pending-";                 // 两段式 pending 占位前缀 (gzh 租户永不出现)
 
 // ---- AES-256-GCM (node:crypto 原生, 禁 shell) ----
 // 密文形状: base64(iv[12B]):base64(tag[16B]):base64(cipher)。AppSecret 只进不回:
@@ -1030,6 +1033,7 @@ function gzhHttpGet(origin, path, timeoutMs) {
 
 // 8.1 GET /api/gzh/tenants —— 名下租户列表 (§3; secret_set 只回布尔, 永不回明文/密文)
 //   v5.9.50: 回显 kind (gzh|qywx) 供控制台区分企业微信/公众号卡片; corpid/original_id 原样回显 (非机密)
+//   2026-09-30 契约 §auth.3: 加 pending (OriginalId 以 "ww-pending-" 开头的派生布尔, 前端不自己拼字符串)
 app.get("/api/gzh/tenants", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
@@ -1047,6 +1051,7 @@ app.get("/api/gzh/tenants", authMiddleware, async (req, res) => {
         return {
           id: r.Id, code: r.Code, name: r.Name, original_id: r.OriginalId, status: r.Status,
           kind: String(r.Kind) === "qywx" ? "qywx" : "gzh",
+          pending: String(r.OriginalId).startsWith(GZH_PENDING_PREFIX),
           industry: cfg.industry || "", kefu_picurl: cfg.kefu_picurl || "",
           config: cfg, kb_count: Number(r.KbCount), kb_version: r.KbVersion,
           secret_set: Number(r.SecretSet) === 1,
@@ -1063,8 +1068,15 @@ app.get("/api/gzh/tenants", authMiddleware, async (req, res) => {
 //   id 有=改自己的; 无=新建(闸 ≤5 + 自动生成 8 位 csprng Code)
 //   appsecret 空串/缺省 = 保留旧值 (更新) / 留 NULL (新建); 非空才必需 GZH_SECRET_KEY
 //   v5.9.50: 新增 kind("gzh"|"qywx" 缺省"gzh") 与 qy_aes_key。qywx 校验: original_id=corpid、
-//   qy_aes_key 恰好 43 位、msg_token 规则同现有、appsecret 新建必填(编辑空=保留)、
-//   config.qy_agentid 若给须数字串≤12位。已建租户 kind 不可改; Kind 列永不进 UPDATE。
+//   qy_aes_key 恰好 43 位、msg_token 规则同现有、appsecret 新建必填(编辑空=保留)。
+//   2026-09-30 两段式契约 §auth.1 改造:
+//   - 新建 qywx 且 original_id 空/缺省 → pending 行: Code 先生成, OriginalId="ww-pending-"+code
+//     (撞 UX_GzhTenants_Code 重试时占位串随新 code 重算); corpid 格式闸免除; qy_aes_key 仍必填(GET 校验要用);
+//     appsecret 允许缺省。
+//   - 新建 qywx 显式给 original_id → 现行 corpid 校验 + secret 必填规则原样保留 (acc-qy/自营 seed 兼容)。
+//   - 更新 qywx pending 行 → msg_token/qy_aes_key 不可改 (缺省/不一致都拒 400), secret 缺省=允许;
+//     带真 corpid 保存即补绑 (走普通 UPDATE, OriginalId 唯一键兜底撞占用 409)。
+//   已建租户 kind 不可改; Kind 列永不进 UPDATE。agentid 全链零消费, server 侧不再校验。
 const GZH_CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"; // 去易歧义字符 i/l/o/1/0 (同推荐码思路)
 function gzhGenCode() {
   let s = "";
@@ -1088,7 +1100,11 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
     const qyAesKey = String(b.qy_aes_key == null ? "" : b.qy_aes_key).trim();
 
     if (!name || lenChar(name) > 64) return gzhErr(res, 400, "name 必填 (≤64)");
-    if (!originalId || lenChar(originalId) > 64) return gzhErr(res, 400, "original_id 必填 (≤64)");
+    // 两段式 §auth.1: 仅"新建 qywx 且 original_id 空/缺省"这一种形态放行空值 (pending, 稍后以
+    //   "ww-pending-"+code 占位入库); 其余路径必填规则原样不动 (更新带空 original_id 会抹掉占位/真值, 必须拒)。
+    const qyPendingCreate = id === 0 && reqKind === "qywx" && originalId === "";
+    if (originalId && lenChar(originalId) > 64) return gzhErr(res, 400, "original_id 必填 (≤64)");
+    if (!originalId && !qyPendingCreate) return gzhErr(res, 400, "original_id 必填 (≤64)");
     // msg_token: 新建必填; 更新空=保留 (列表接口不回传 token=客户凭据, 编辑 config 时前端拿不到它;
     //   曾按"更新也必填"实现 → 控制台编辑态用 genToken32() 兜底 → 一保存云端换 token 而微信后台还是旧的
     //   → 该号验签全挂=静默炸号事故。两处前端(控制台/客户端)同受此保留语义保护。)
@@ -1113,23 +1129,34 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
       if (rawKind !== "" && reqKind !== effKind) return gzhErr(res, 400, "已建租户不允许修改 kind");
     }
 
-    // qywx 专属校验 (按 effKind; agentid 归 config, 只在给 config 时校验)
+    // qywx 专属校验 (按 effKind)。2026-09-30 两段式: agentid 校验整体移除 (AgentId 全链零消费);
+    //   新建路按 original_id 是否给了真 corpid 分成显式路(现行规则原样)与 pending 路(免 corpid 闸、免 secret)。
     if (effKind === "qywx") {
-      if (!GZH_CORPID_RE.test(originalId))
-        return gzhErr(res, 400, "kind=qywx: original_id 必须是合法 corpid (ww 开头 8~32 位)");
-      if (id === 0) {
+      if (id === 0 && originalId === "") {
+        // pending 新建: corpid 格式闸免除; aes 必填 (GET 回调校验要用); secret 允许缺省
         if (!GZH_AESKEY_RE.test(qyAesKey))
           return gzhErr(res, 400, "kind=qywx 新建: qy_aes_key 必须是恰好 43 位 [A-Za-z0-9]");
-        if (!appsecret)
-          return gzhErr(res, 400, "kind=qywx 新建: appsecret 必填 (编辑时可留空=保留)");
-      } else if (qyAesKey !== "" && !GZH_AESKEY_RE.test(qyAesKey)) {
-        // 更新: 空=保留(不校验也不 SET); 非空才要求合法 43 位
-        return gzhErr(res, 400, "kind=qywx: qy_aes_key 非空时必须是恰好 43 位 [A-Za-z0-9]");
-      }
-      if (configJson != null) {
-        const ag = JSON.parse(configJson).qy_agentid;
-        if (ag != null && String(ag).trim() !== "" && !GZH_AGENTID_RE.test(String(ag).trim()))
-          return gzhErr(res, 400, "kind=qywx: config.qy_agentid 必须是数字串且 ≤12 位");
+      } else {
+        if (!GZH_CORPID_RE.test(originalId))
+          return gzhErr(res, 400, "kind=qywx: original_id 必须是合法 corpid (ww 开头 8~32 位)");
+        if (id === 0) {
+          if (!GZH_AESKEY_RE.test(qyAesKey))
+            return gzhErr(res, 400, "kind=qywx 新建: qy_aes_key 必须是恰好 43 位 [A-Za-z0-9]");
+          if (!appsecret)
+            return gzhErr(res, 400, "kind=qywx 新建: appsecret 必填 (编辑时可留空=保留)");
+        } else if (qyAesKey !== "" && !GZH_AESKEY_RE.test(qyAesKey)) {
+          // 更新: 空=保留(不校验也不 SET); 非空才要求合法 43 位
+          return gzhErr(res, 400, "kind=qywx: qy_aes_key 非空时必须是恰好 43 位 [A-Za-z0-9]");
+        }
+        // pending 行保护 (§auth.1 / 状态语义): 待企微校验期间 Token/EncodingAESKey 是 GET 校验的
+        //   唯一凭据, 不可**改成别的值** —— 非空且与存量不一致才拒。
+        //   ⚠ 空值必须放行=「空=保留」: 列表接口按设计不回传这两个凭据, 两前端(控制台/客户端)第二步
+        //     「完成绑定」只能发空串; 若把空也判成"改", 完成绑定 100% 400 (集成复核抓出, 测试已钉死)。
+        //   (注: "ww-pending-abcdefgh" 恰好也过 GZH_CORPID_RE, 编辑态原样回传占位串即走此守卫。)
+        if (id > 0 && String(existing.OriginalId).startsWith(GZH_PENDING_PREFIX) &&
+            ((msgToken !== "" && msgToken !== String(existing.MsgToken)) ||
+             (qyAesKey !== "" && qyAesKey !== String(existing.QyAesKey == null ? "" : existing.QyAesKey))))
+          return gzhErr(res, 400, "pending 期 Token 与 EncodingAESKey 不可改（留空即可，原值自动保留）");
       }
     }
 
@@ -1152,7 +1179,12 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
       vals.push(id, userId);
       try {
         const [r] = await pool.query(`UPDATE GzhTenants SET ${sets.join(", ")} WHERE Id = ? AND UserId = ?`, vals);
-        if (!r.affectedRows) return gzhErr(res, 404, "租户不存在或不属于你");
+        // ⚠ affectedRows=0 ≠ 不存在: MySQL 计的是"值真变了"的行数, 全等值更新(用户开编辑页直接点保存)也是 0。
+        //   曾据此直接 404「租户不存在或不属于你」=误伤无变更保存(集成复核抓出)。改回查一次存在性再判。
+        if (!r.affectedRows) {
+          const again = await gzhOwnTenant(userId, id);
+          if (!again) return gzhErr(res, 404, "租户不存在或不属于你");
+        }
       } catch (e) {
         if (e && e.code === "ER_DUP_ENTRY")
           return gzhErr(res, 409, String(e.message).includes("OriginalId") ? "original_id 已被占用" : "唯一键冲突");
@@ -1169,13 +1201,15 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
     for (let i = 0; i < 8; i++) {
       // 8 位 csprng Code, 撞唯一索引重试 (同 ensureRefCode 思路)
       const code = gzhGenCode();
+      // pending 行占位 OriginalId 必须随 code 派生: 撞 UX_GzhTenants_Code 重试时换新 code 重算
+      const insOriginalId = qyPendingCreate ? GZH_PENDING_PREFIX + code : originalId;
       try {
         const [r] = await pool.query(
           `INSERT INTO GzhTenants (UserId, OriginalId, Code, Name, AppId, AppSecretCipher, MsgToken, Status, ConfigJson, KbVersion, Kind, QyAesKey)
            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?)`,
-          [userId, originalId, code, name, appid, cipher, msgToken, cfg, reqKind, reqKind === "qywx" ? qyAesKey : ""]
+          [userId, insOriginalId, code, name, appid, cipher, msgToken, cfg, reqKind, reqKind === "qywx" ? qyAesKey : ""]
         );
-        console.log(`[GZH-SAVE] userId=${userId} tenant=${r.insertId} kind=${reqKind} 新建 code=${code} original=${originalId}`);
+        console.log(`[GZH-SAVE] userId=${userId} tenant=${r.insertId} kind=${reqKind} 新建 code=${code} original=${insOriginalId}${qyPendingCreate ? " (pending)" : ""}`);
         return res.json({ success: true, id: r.insertId, code, callback_url: GZH_CALLBACK_BASE + code });
       } catch (e) {
         if (e && e.code === "ER_DUP_ENTRY") {
@@ -1290,7 +1324,14 @@ app.post("/api/gzh/kb/upsert", authMiddleware, async (req, res) => {
           "UPDATE GzhKb SET Q = ?, A = ?, Keywords = ?, Channels = ? WHERE Id = ? AND TenantId = ?",
           [q, a, kws, ch, Number(e0.id), tid]
         );
-        if (!r.affectedRows) return gzhErr(res, 400, `条目 id=${e0.id} 不存在或不在该租户下`);
+        // ⚠ affectedRows=0 ≠ 不存在: 内容完全没变(用户在行内点保存没改字)也是 0。
+        //   曾据此直接 400「条目不存在」=误伤无变更保存(与 tenant/save 同源 bug, 集成复核一并抓出)。回查存在性再判。
+        if (!r.affectedRows) {
+          const [[{ c2 }]] = await pool.query("SELECT COUNT(*) AS c2 FROM GzhKb WHERE Id = ? AND TenantId = ?", [Number(e0.id), tid]);
+          if (!c2) return gzhErr(res, 400, `条目 id=${e0.id} 不存在或不在该租户下`);
+          unchanged++;
+          continue;
+        }
         replaced++;
         continue;
       }
@@ -1506,6 +1547,57 @@ app.get("/internal/gzh/qy_token", async (req, res) => {
     return res.json({ success: true, access_token: data.access_token });
   } catch (e) {
     console.error("[QY-TOKEN] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.12 POST /internal/gzh/qy_bind —— 两段式自动绑定回填 (2026-09-30 契约 §auth.2)
+//   挂 gzhInternalGate (三连环, 与 snapshot/qy_token 同级)。桥 GET /qy/callback 对 pending 租户
+//   解出 receiveid(=corpid) 后调本口回填: OriginalId "ww-pending-<code>" → 真 corpid。
+//   body {code, corpid}: corpid 必须过 GZH_CORPID_RE 否则 400。
+//   按 Code 找 Kind='qywx' 行 (gzh 行/无此行 → 404):
+//     - 已非 pending 且 OriginalId===corpid → 幂等重放 {success:true, already:true}
+//     - 已非 pending 且不等 → 409 (不许改绑)
+//     - pending → UPDATE ... WHERE Id=? AND OriginalId LIKE 'ww-pending-%'; affectedRows=0=并发抢绑 409;
+//       撞 UX_GzhTenants_OriginalId (并发改同一 corpid) → 409 "corpid 已绑定其他租户"。
+//   成功回 {success:true, id, tenant_id, already:false} (id=契约 §auth.2 字段名, tenant_id=桥侧消费字段, 双发)。
+//   日志 corpid 打码 (留头 5 位); 本口不碰 secret/cipher。
+function qyMaskCorpid(c) { return String(c).slice(0, 5) + "***"; }
+app.post("/internal/gzh/qy_bind", async (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  try {
+    const b = req.body || {};
+    const code = String(b.code == null ? "" : b.code).trim();
+    const corpid = String(b.corpid == null ? "" : b.corpid).trim();
+    if (!code) return gzhErr(res, 400, "code 必填");
+    if (!GZH_CORPID_RE.test(corpid)) return gzhErr(res, 400, "corpid 格式非法 (ww 开头 8~32 位)");
+    const [rows] = await pool.query(
+      "SELECT Id, OriginalId FROM GzhTenants WHERE Code = ? AND Kind = 'qywx' LIMIT 1", [code]
+    );
+    const t = rows[0];
+    if (!t) return gzhErr(res, 404, "qywx 租户不存在");
+    if (!String(t.OriginalId).startsWith(GZH_PENDING_PREFIX)) {
+      if (t.OriginalId === corpid) {
+        console.log(`[QY-BIND] code=${code} tenant=${t.Id} corpid=${qyMaskCorpid(corpid)} 重放=幂等`);
+        return res.json({ success: true, already: true, id: t.Id, tenant_id: t.Id });
+      }
+      return gzhErr(res, 409, "租户已绑定其他 corpid, 不可改绑");
+    }
+    let r;
+    try {
+      [r] = await pool.query(
+        "UPDATE GzhTenants SET OriginalId = ? WHERE Id = ? AND OriginalId LIKE 'ww-pending-%'",
+        [corpid, t.Id]
+      );
+    } catch (e) {
+      if (e && e.code === "ER_DUP_ENTRY") return gzhErr(res, 409, "corpid 已绑定其他租户");
+      throw e;
+    }
+    if (!r.affectedRows) return gzhErr(res, 409, "绑定冲突: pending 状态已变, 请重试");
+    console.log(`[QY-BIND] code=${code} tenant=${t.Id} corpid=${qyMaskCorpid(corpid)} 回填成功`);
+    res.json({ success: true, already: false, id: t.Id, tenant_id: t.Id });
+  } catch (e) {
+    console.error("[QY-BIND] ERROR", e);
     gzhErr(res, 500, "服务异常: " + e.message);
   }
 });
