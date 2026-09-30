@@ -52,6 +52,15 @@ button{cursor:pointer;border:none;font-size:14px;border-radius:8px;font-family:i
 .msg{margin-top:12px;padding:10px 12px;border-radius:8px;font-size:13px;display:none}
 .msg.err{display:block;background:#fef2f2;color:var(--c-red);border:1px solid #fecaca}
 .msg.ok{display:block;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+/* 凭据折叠区（企微编辑态） */
+details.cred{margin:2px 0 14px;border:1px solid var(--bd);border-radius:10px;padding:10px 14px;background:#fbfcfe}
+details.cred summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--t2);line-height:1.5}
+details.cred[open] summary{margin-bottom:12px}
+/* 知识库发布状态条 */
+.pubbar{display:flex;align-items:center;gap:12px;margin-top:14px;padding:10px 14px;border-radius:10px;border:1px solid var(--bd);background:#f8fafc;font-size:13px;color:var(--t2);flex-wrap:wrap}
+.pubbar.dirty{background:#fffaf0;border-color:#f5d9a8}
+.pubbar #pub-txt{flex:1;min-width:220px;line-height:1.6}
+.pubbar button{flex:none;white-space:nowrap;padding:9px 16px}
 .hide{display:none!important}
 /* 租户卡 */
 .tenant{border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px;transition:box-shadow .15s}
@@ -62,6 +71,7 @@ button{cursor:pointer;border:none;font-size:14px;border-radius:8px;font-family:i
 .badge.off{background:#f2f4f8;color:var(--t3);border:1px solid var(--bd)}
 .badge.kind-gz{background:#eef3ff;color:#3457a6;border:1px solid #c9d7f5}
 .badge.kind-qy{background:#e8f8f2;color:#0b7a55;border:1px solid #b7e8d2}
+.badge.dirty{background:#fff7e8;color:#8a5a00;border:1px solid #f5d9a8}
 .field button.cp{flex:none;background:var(--c-accent);color:#fff;padding:8px 12px;border-radius:7px;font-size:12px;font-weight:700;border:none;cursor:pointer;white-space:nowrap}
 .badge.gz{background:#f0faf7;color:#0b7a55;border:1px solid #bfe8da}
 .badge.qy{background:#eaf2ff;color:#2456a6;border:1px solid #bcd4f5}
@@ -152,7 +162,9 @@ footer a{font-weight:600}
       <div class="tacts" style="margin-top:6px"><button class="btn-main" id="btn-new-tenant">+ 绑定新账号</button></div>
     </div>
 
-    <!-- 绑定/编辑表单（双通道：公众号 / 企业微信客服；Token/AESKey 本页自动生成，复制即用） -->
+    <!-- 绑定/编辑表单（v5.9.52 第一性原理: 只管「接入」——名称/原始ID/凭据。
+         人设·欢迎语·转人工·行业包 = 「AI 调教」，在工作区内独立卡片（保存即生效，无需发布）。
+         企微新建: 第一步只填名称, Token/AESKey 隐藏载体自动生成, 第二步卡展示三值复制即用。 -->
     <div class="card hide" id="f-card">
       <h2 id="f-title">绑定新公众号</h2>
       <div class="field"><label>账号类型</label>
@@ -166,25 +178,19 @@ footer a{font-weight:600}
         <div class="field"><label>名称（自己分辨用）</label><input id="f-name" maxlength="64" placeholder="如：某某小铺"></div>
         <div class="field" id="f-oid-field"><label id="f-oid-label">原始ID（gh_ 开头）</label><input id="f-oid" maxlength="64" placeholder="gh_xxxxxxxx"><div class="hint" id="f-oid-hint">mp.weixin.qq.com 登录 → 设置与开发 → 公众号设置 → 账号详情 可查</div></div>
       </div>
-      <div class="field hide" id="f-secret-field"><label>应用 Secret</label><input id="f-secret" type="password" maxlength="64" autocomplete="new-password"><div class="hint">只加密存云端服务器，不下发、不外传；编辑留空=保留</div></div>
-      <div class="field hide" id="f-aes-field"><label>EncodingAESKey（43 位）</label>
-        <div style="display:flex;gap:8px"><input id="f-aeskey" maxlength="43" autocomplete="off"><button class="btn-ghost" id="btn-regen-aes" type="button">随机生成</button><button class="cp" id="btn-copy-aes" type="button">复制</button></div>
-        <div class="hint">已随机生成；企微「设置API接收」里粘贴这一串即可，无需自己编</div>
-      </div>
-      <div class="field"><label id="f-token-label">消息 Token（开发者平台填写的同一个）</label>
+      <div class="field" id="f-token-field"><label>消息 Token（开发者平台填写的同一个）</label>
         <div style="display:flex;gap:8px"><input id="f-token" maxlength="64" autocomplete="off"><button class="btn-ghost" id="btn-gen-token" type="button">随机生成</button><button class="cp" id="btn-copy-token" type="button">复制</button></div>
         <div class="hint" id="f-token-hint">32 位随机串已自动生成，可手改；须与开发者平台「消息推送」里填的 Token 一致</div>
       </div>
-      <hr class="sep">
-      <div class="field"><label>AI 人设 system_prompt（多行）</label><textarea id="c-prompt" rows="4" placeholder="你的人设+业务介绍+价目表。例：你是「某某小铺」的客服小助手，主营…，回复要简短热情"></textarea></div>
-      <div class="field"><label id="c-subscribe-label">关注欢迎语</label><textarea id="c-subscribe" rows="2" placeholder="新用户关注公众号时自动回复的话"></textarea></div>
-      <div class="field"><label>转人工触发词（逗号或空格分隔）</label><input id="c-human" maxlength="500" placeholder="人工,转人工,客服微信,加微信,找客服,真人"></div>
-      <div class="field" id="c-picurl-field"><label>客服二维码图片 URL（图文卡片封面 picurl）</label><input id="c-picurl" maxlength="500" placeholder="https://…（转人工时卡片显示的二维码图）"></div>
-      <div class="field"><label>行业知识包</label>
-        <select id="c-industry"><option value="">（不用行业包，只答我自己的知识库）</option></select>
-        <input id="c-industry-manual" class="hide" maxlength="64" placeholder="手动输入行业包代号（列表加载失败时）">
-        <div class="hint">行业包为云端只读词条，参与排序、不与你自己的知识库冲突</div>
-      </div>
+      <details class="cred hide" id="f-cred">
+        <summary>凭据：消息 Token / EncodingAESKey / 应用 Secret — 只在企微后台同步改过后才需要动，误改 = 回复全断</summary>
+        <div class="field" style="margin-top:12px" id="fe-token-field"><label>消息 Token</label><input id="fe-token" maxlength="64" autocomplete="off" placeholder="留空 = 保留现有 Token（只有同时在企微后台改了才填新值）"></div>
+        <div class="field" id="f-aes-field"><label>EncodingAESKey（43 位）</label>
+          <div style="display:flex;gap:8px"><input id="f-aeskey" maxlength="43" autocomplete="off"><button class="btn-ghost" id="btn-regen-aes" type="button">随机生成</button><button class="cp" id="btn-copy-aes" type="button">复制</button></div>
+          <div class="hint">改了这里必须同步粘贴到企微「设置API接收」并保存，否则验签全挂</div>
+        </div>
+        <div class="field" id="f-secret-field"><label>应用 Secret</label><input id="f-secret" type="password" maxlength="64" autocomplete="new-password"><div class="hint">只加密存云端服务器，不下发、不外传；留空 = 保留</div></div>
+      </details>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn-main" id="btn-save">保存</button>
         <button class="btn-ghost" id="btn-cancel-edit">取消</button>
@@ -240,7 +246,8 @@ footer a{font-weight:600}
       <div class="tacts"><button class="btn-ghost" id="btn-close-guide">收起</button></div>
     </div>
 
-    <!-- 工作区：选中租户后 -->
+    <!-- 工作区：选中租户后（第一性原理 = 账号生命周期工作台：
+         调教(保存即生效) → 知识库(发布状态条可见) → 引导/接入编辑跟状态走） -->
     <div class="card hide" id="w-card">
       <div class="ws-bar">
         <div>
@@ -248,14 +255,35 @@ footer a{font-weight:600}
           <div class="meta" id="w-meta"></div>
         </div>
         <div class="btns">
-          <button class="btn-main" id="btn-publish">🚀 发布到云端</button>
-          <button class="btn-ghost" id="btn-edit-tenant">编辑配置</button>
-          <button class="btn-ghost" id="btn-guide-tenant">三步引导</button>
-          <button class="btn-danger" id="btn-del-tenant">删除租户</button>
+          <button class="btn-ghost" id="btn-edit-tenant">编辑接入信息</button>
+          <button class="btn-ghost" id="btn-guide-tenant">配置引导</button>
         </div>
       </div>
 
       <hr class="sep">
+      <div id="t-sec">
+        <h2 style="font-size:14px">AI 调教 <span class="sub">人设 · 欢迎语 · 转人工 · 行业包 — 保存即生效，无需发布</span></h2>
+        <div class="field"><label>AI 人设 system_prompt（多行）</label><textarea id="c-prompt" rows="4" placeholder="你的人设+业务介绍+价目表。例：你是「某某小铺」的客服小助手，主营…，回复要简短热情"></textarea><div class="hint">留空 = 用微客AI内置通用客服人设</div></div>
+        <div class="field"><label id="c-subscribe-label">欢迎语</label><textarea id="c-subscribe" rows="2" placeholder="新用户关注公众号时自动回复的话"></textarea><div class="hint">留空 = 使用微客AI默认欢迎语</div></div>
+        <div class="grid2">
+          <div class="field"><label>转人工触发词（逗号或空格分隔）</label><input id="c-human" maxlength="500" placeholder="人工,转人工,客服微信,加微信,找客服,真人"><div class="hint">客户消息里出现这些词即转人工、不再走 AI；留空 = 用左边那组默认词</div></div>
+          <div class="field"><label>行业知识包</label>
+            <select id="c-industry"><option value="">（不用行业包，只答我自己的知识库）</option></select>
+            <input id="c-industry-manual" class="hide" maxlength="64" placeholder="手动输入行业包代号（列表加载失败时）">
+            <div class="hint">云端只读词条，参与排序、不与你自己的知识库冲突</div>
+          </div>
+        </div>
+        <div class="field" id="c-picurl-field"><label>客服二维码图片 URL（转人工时图文卡片封面）</label><input id="c-picurl" maxlength="500" placeholder="https://…（转人工时卡片显示的二维码图）"></div>
+        <div style="display:flex;gap:8px"><button class="btn-main" id="btn-save-tune" style="padding:8px 16px">保存调教</button></div>
+        <div class="msg" id="tune-err-box"><span id="tune-err"></span></div>
+      </div>
+
+      <hr class="sep">
+      <div class="pubbar" id="pub-bar">
+        <span id="pub-txt">—</span>
+        <button class="btn-main" id="btn-publish">🚀 发布到云端</button>
+      </div>
+
       <div class="bar">
         <input type="search" id="kb-kw" placeholder="搜索问题/关键词…">
         <button class="btn-ghost" id="btn-search">搜索</button>
@@ -267,7 +295,7 @@ footer a{font-weight:600}
         <h2 style="font-size:14px">新增知识条目</h2>
         <div class="field"><label>问题 Q</label><input id="nf-q" maxlength="500" placeholder="客户可能怎么问（一行一问题）"></div>
         <div class="field"><label>回答 A <span class="cnt" id="nf-cnt">0/2000</span></label><textarea id="nf-a" rows="3" placeholder="按你的口径回答，≤2000 字"></textarea></div>
-        <div class="field"><label>关键词（逗号/空格分隔）</label><input id="nf-kw" maxlength="500" placeholder="触发这条回答的词，如：价格,多少钱,报价"></div>
+        <div class="field"><label>关键词（可选）</label><input id="nf-kw" maxlength="500" placeholder="如：价格,多少钱,报价"><div class="hint">可不填 — AI 主要按语义理解匹配；填触发词可提高命中精度</div></div>
         <div style="display:flex;gap:8px"><button class="btn-main" id="btn-nf-save" style="padding:8px 16px">保存条目</button><button class="btn-ghost" id="btn-nf-cancel">收起</button></div>
         <div class="msg" id="nf-err-box"><span id="nf-err"></span></div>
       </div>
@@ -301,7 +329,7 @@ footer a{font-weight:600}
           <div class="msg" id="csv-err-box"><span id="csv-err"></span></div>
         </div>
       </details>
-      <p class="csv-note">导入只写入本页知识库草稿；<b>点上方「发布到云端」后才对线上生效</b>。同一问题重复导入会自动覆盖旧答案。</p>
+      <p class="csv-note">导入后点上方「发布」立即生效（不发布也会在几分钟内自动生效）。同一问题重复导入会自动覆盖旧答案。</p>
     </div>
   </div>
 
@@ -483,13 +511,13 @@ function renderTenants() {
   if (!tenants.length) {
     var g = el("div", "empty-guide");
     g.appendChild(el("b", null, "还没有绑定账号 — 三步开通云端自动回复"));
-    g.appendChild(el("div", null, "① 点下方「+ 绑定新账号」，选微信公众号（填名称与 gh_ 原始ID）或企业微信（填企业ID/AgentId/Secret，Token 与 AESKey 本页自动生成）；② 按保存后给出的引导，到微信/企微后台把回调地址与 Token 等填进消息接收；③ 往知识库添加问答并点「发布到云端」。"));
+    g.appendChild(el("div", null, "① 点下方「+ 绑定新账号」，选公众号或企业微信客服（企业微信只需填个名字，Token 等本页自动生成）；② 按引导把回调配置粘贴到微信/企微后台（企业微信校验通过会自动识别你的企业ID，最后补一个 Secret 即完成）；③ 进工作台录入问答、点「发布」。"));
     box.appendChild(g);
     $("w-card").classList.add("hide");
     return;
   }
   for (var i = 0; i < tenants.length; i++) {
-    box.appendChild(renderTenantCard(tenants[i], i));
+    box.appendChild(renderTenantCard(tenants[i]));
   }
 }
 
@@ -497,35 +525,48 @@ function isQy(t) { return t && t.kind === "qywx"; }
 /* KB 渠道打标: 租户类型即渠道, 用户零选择。服务端 ODKU 整体覆盖语义 —— 每次 upsert 必须带
  *   channels, 否则编辑一条 qywx 条目会把存量渠道重置成默认 gzh → 企微侧 AI 池过滤掉该条=静默失答。 */
 function kbChannelsFor(t) { return isQy(t) ? "qywx" : "gzh"; }
-function renderTenantCard(t, idx) {
+/* 生命周期卡片: 待企微验证→「继续配置」; 有未发布改动→琥珀标; 动作跟状态走。
+ *   pending 卡不放「引导」钮(继续配置本身就是引导), 但保留「进入工作台」= 等校验期间可先录知识库。 */
+function renderTenantCard(t) {
   var card = el("div", "tenant" + (t.id === currentId ? " sel" : ""));
+  var pending = isPending(t);
   var head = el("div", "tname");
   head.appendChild(el("span", null, t.name || "(未命名)"));
   head.appendChild(el("span", "badge " + (isQy(t) ? "kind-qy" : "kind-gz"), isQy(t) ? "企业微信客服" : "公众号"));
-  if (isPending(t)) head.appendChild(el("span", "badge off", "待企微验证"));
-  head.appendChild(el("span", "badge " + (t.status === 1 ? "on" : "off"), t.status === 1 ? "启用中" : "已停用"));
+  if (pending) head.appendChild(el("span", "badge off", "待企微验证"));
+  else head.appendChild(el("span", "badge " + (t.status === 1 ? "on" : "off"), t.status === 1 ? "启用中" : "已停用"));
+  var dn = dirtyGet(t.id);
+  if (dn > 0 && !pending) head.appendChild(el("span", "badge dirty", "未发布 " + dn + " 处"));
   card.appendChild(head);
 
   var meta = el("div", "meta");
   meta.appendChild(el("span", null, isQy(t) ? "企业ID " : "原始ID "));
-  meta.appendChild(el("b", "mono", isPending(t) ? "（等待企微校验）" : (t.original_id || "—")));
-  meta.appendChild(el("span", null, "行业包 "));
-  meta.appendChild(el("b", null, industryLabel(t.industry)));
+  meta.appendChild(el("b", "mono", pending ? "（等待企微校验）" : (t.original_id || "—")));
   meta.appendChild(el("span", null, "条目 "));
   meta.appendChild(el("b", null, (t.kb_count == null ? 0 : t.kb_count) + " 条"));
-  meta.appendChild(el("span", null, "kb_version "));
+  meta.appendChild(el("span", null, "线上版本 "));
   meta.appendChild(el("b", null, "v" + (t.kb_version == null ? 1 : t.kb_version)));
   card.appendChild(meta);
 
   var acts = el("div", "tacts");
-  var bSel = el("button", "btn-main", t.id === currentId ? "已选中 ✓" : "进入知识库");
+  if (pending) {
+    var bCont = el("button", "btn-main", "继续配置 →");
+    bCont.style.padding = "7px 14px"; bCont.style.fontSize = "13px";
+    bCont.onclick = function () { resumePending(t); };
+    acts.appendChild(bCont);
+  }
+  var bSel = el("button", pending ? "btn-ghost" : "btn-main", pending ? "进入工作台" : (t.id === currentId ? "已选中 ✓" : "进入工作台"));
   bSel.style.padding = "7px 14px"; bSel.style.fontSize = "13px";
   bSel.onclick = function () { selectTenant(t.id); };
-  var bGuide = el("button", "btn-ghost", isQy(t) ? (isPending(t) ? "继续配置" : "企微配置引导") : "三步引导");
-  bGuide.onclick = function () { if (isQy(t) && isPending(t)) resumePending(t); else showGuide(t); };
-  var bEdit = el("button", "btn-ghost", "编辑");
-  bEdit.onclick = function () { openForm("edit", t); };
-  acts.appendChild(bSel); acts.appendChild(bGuide); acts.appendChild(bEdit);
+  acts.appendChild(bSel);
+  if (!pending) {
+    var bGuide = el("button", "btn-ghost", isQy(t) ? "配置引导" : "三步引导");
+    bGuide.onclick = function () { showGuide(t); };
+    acts.appendChild(bGuide);
+  }
+  var bDel = el("button", "btn-danger", "删除");
+  bDel.onclick = function () { delTenant(t); };
+  acts.appendChild(bDel);
   card.appendChild(acts);
   return card;
 }
@@ -537,6 +578,7 @@ function selectTenant(id) {
   renderTenants();
   $("w-card").classList.remove("hide");
   refreshWorkspaceBar();
+  loadTuning(currentTenant()); // 只在切租户时灌值, 刷新不回灌(免覆盖未保存编辑)
   loadKb();
   $("w-card").scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -545,7 +587,7 @@ function refreshWorkspaceBar() {
   var t = currentTenant();
   if (!t) { $("w-card").classList.add("hide"); return; }
   $("w-card").classList.remove("hide");
-  $("w-name").textContent = (isQy(t) ? "企业微信客服知识库 · " : "公众号知识库 · ") + (t.name || "(未命名)");
+  $("w-name").textContent = (isQy(t) ? "企业微信客服 · " : "公众号 · ") + (t.name || "(未命名)");
   var m = $("w-meta");
   clearNode(m);
   m.appendChild(el("span", null, isQy(t) ? "企业ID " : "原始ID "));
@@ -554,55 +596,126 @@ function refreshWorkspaceBar() {
   m.appendChild(el("b", null, industryLabel(t.industry)));
   m.appendChild(el("span", null, "条目 "));
   m.appendChild(el("b", null, (t.kb_count == null ? 0 : t.kb_count) + " 条"));
-  m.appendChild(el("span", null, "已发布版本 "));
+  m.appendChild(el("span", null, "线上版本 "));
   m.appendChild(el("b", null, "v" + (t.kb_version == null ? 1 : t.kb_version)));
   m.appendChild(el("span", null, "状态 "));
   m.appendChild(el("b", null, t.status === 1 ? "启用中" : "已停用"));
   $("btn-guide-tenant").textContent = isQy(t) ? (isPending(t) ? "继续配置" : "配置引导") : "三步引导";
+  refreshPubBar();
 }
 
-/* ---------- 绑定/编辑表单 ---------- */
-/* 表单当前类型: 新建取选择器; 编辑取存量 kind (后端 kind 不可改, 选择器同步 disabled) */
-function currentFormKind() { return $("f-kind").value === "qywx" ? "qywx" : "gzh"; }
+/* ---------- 未发布改动追踪 ----------
+ * 本机 localStorage 计数: 任何成功的 kb 增/删/改/导入都累加, 发布成功清零。
+ *   ⚠ 语义说真话: 桥端快照是 TTL 心跳无条件重装的, 不发布也会 ≤5 分钟自然生效;
+ *     「发布」= 立即生效 + KbVersion+1 计入线上版本审计。
+ *   误报无害(其他端/客户端改的、或已自动生效) → 发布是幂等的, 多点一次只是版本 +1。 */
+function dirtyMap() {
+  try { var m = JSON.parse(localStorage.getItem("gzh_kb_dirty") || "{}"); return (m && typeof m === "object") ? m : {}; }
+  catch (_) { return {}; }
+}
+function dirtyGet(id) { return dirtyMap()[id] || 0; }
+function dirtyAdd(id, n) {
+  var m = dirtyMap(); m[id] = (m[id] || 0) + (n || 1);
+  try { localStorage.setItem("gzh_kb_dirty", JSON.stringify(m)); } catch (_) {}
+  renderTenants(); refreshPubBar();
+}
+function dirtyClear(id) {
+  var m = dirtyMap();
+  if (!m[id]) return;
+  delete m[id];
+  try { localStorage.setItem("gzh_kb_dirty", JSON.stringify(m)); } catch (_) {}
+}
 
+/* ---------- 发布状态条（发布按钮挪到这里 = 动作跟状态走） ---------- */
+function refreshPubBar() {
+  var bar = $("pub-bar");
+  var t = currentTenant();
+  if (!t) { bar.classList.add("hide"); return; }
+  bar.classList.remove("hide");
+  var n = dirtyGet(t.id);
+  if (n > 0) {
+    bar.classList.add("dirty");
+    $("pub-txt").textContent = "有 " + n + " 处知识库改动未发布 — 不发布也会在几分钟内自动生效；点「发布」立即生效并计入线上版本。";
+    $("btn-publish").textContent = "🚀 发布（" + n + " 处改动）";
+  } else {
+    bar.classList.remove("dirty");
+    $("pub-txt").textContent = "线上知识库 v" + (t.kb_version == null ? 1 : t.kb_version) + " · 共 " + (t.kb_count == null ? 0 : t.kb_count) + " 条 ✓ — 改动条目后这里会提醒发布。";
+    $("btn-publish").textContent = "🚀 发布到云端";
+  }
+}
+
+/* ---------- 绑定/编辑表单（只管接入） ----------
+ * 表单当前类型: 新建取选择器; 编辑取存量 kind (后端 kind 不可改, 选择器同步 disabled)
+ * 凭据可见性矩阵 applyKindUi:
+ *   gzh 新建/编辑 → f-token 可见(f-token-field); 凭据折叠区隐藏
+ *   qy  新建      → 全部隐藏: f-token/f-aeskey 是隐藏载体(自动生成), 第二步卡展示三值
+ *   qy  编辑      → f-token-field 隐藏; 凭据折叠区展开可见(fe-token/aes/secret, 留空=保留) */
 function openForm(mode, t) {
   formMode = mode; formEditId = t ? t.id : null;
   var kind = mode === "edit" && t ? (isQy(t) ? "qywx" : "gzh") : ($("f-kind").value === "qywx" ? "qywx" : "gzh");
   $("f-kind").value = kind;
   $("f-kind").disabled = mode === "edit"; // 已建租户 kind 不可改 (auth 同规则, 前端先把口子堵上)
-  $("f-title").textContent = mode === "edit" ? ("编辑账号：" + (t.name || ""))
-    : (kind === "qywx" ? "绑定企业微信客服" : "绑定新公众号");
+  $("f-title").textContent = mode === "edit" ? ("编辑接入信息：" + (t.name || ""))
+    : (kind === "qywx" ? "绑定企业微信客服 · 第一步（只填名称）" : "绑定新公众号");
   showErr("save-err", "save-err-box", "");
-  var cfg = {};
   if (t) {
-    cfg = t.config || {};
-    if (typeof cfg === "string") { try { cfg = JSON.parse(cfg); } catch (_) { cfg = {}; } }
+    // ⚠ original_id 原样回传(含 pending 占位串): auth 更新路必填 original_id,
+    //   曾回传空串 → pending 行改名也 400 = 编辑全废。qy 行该输入框隐藏, 纯载体。
     $("f-name").value = t.name || "";
-    $("f-oid").value = isPending(t) ? "" : (t.original_id || ""); // pending 行不回显占位串
-    // 列表接口按设计不回传 msg_token(客户凭据); 编辑态留空=保留原值。
+    $("f-oid").value = t.original_id || "";
+    // 列表接口按设计不回传 msg_token/qy_aes_key/appsecret(客户凭据); 编辑态留空=保留原值。
     //   ⚠ 绝不能 genToken32()/genAes43() 兜底: 一保存云端换 token/AESKey 而企微(微信)后台还是旧的 → 验签/解密全挂=静默炸号。
-    $("f-token").value = "";
-    $("f-aeskey").value = "";
-    $("f-secret").value = "";
-    $("f-token").placeholder = "留空=保留现有 Token（只有同时在开发者平台改了才填新值）";
-    $("f-aeskey").placeholder = "留空=保留现有 AESKey";
-    $("f-secret").placeholder = isPending(t) ? "企业微信校验通过后填；也可先留空" : ("留空=保留" + (t.secret_set ? "（已设置 ✓）" : ""));
+    $("f-token").value = ""; $("fe-token").value = "";
+    $("f-aeskey").value = ""; $("f-secret").value = "";
+    $("f-token").placeholder = "留空 = 保留现有 Token（只有同时在开发者平台改了才填新值）";
+    $("f-secret").placeholder = "留空 = 保留" + (t.secret_set ? "（已设置 ✓）" : "");
   } else {
     $("f-name").value = ""; $("f-oid").value = "";
     $("f-token").value = genToken32();
     $("f-aeskey").value = genAes43();
-    $("f-secret").value = "";
+    $("f-secret").value = ""; $("fe-token").value = "";
     $("f-token").placeholder = "32 位随机串"; $("f-aeskey").placeholder = "43 位随机串";
-    $("f-secret").placeholder = "可留空，校验通过后再填";
   }
-  $("c-prompt").value = cfg.system_prompt || "";
-  $("c-subscribe").value = cfg.subscribe_text || "";
-  $("c-human").value = (cfg.human_keys || []).join(",");
-  $("c-picurl").value = cfg.kefu_picurl || t && t.kefu_picurl || "";
-  fillIndustrySelect(cfg.industry || "");
+  $("f-cred").open = false;
   applyKindUi(kind);
   $("f-card").classList.remove("hide");
   $("f-card").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+/* ---------- AI 调教卡（人设/欢迎语/转人工/二维码/行业包；保存即生效，无需发布） ---------- */
+function loadTuning(t) {
+  var cfg = (t && t.config) || {};
+  if (typeof cfg === "string") { try { cfg = JSON.parse(cfg) || {}; } catch (_) { cfg = {}; } }
+  $("c-prompt").value = cfg.system_prompt || "";
+  $("c-subscribe").value = cfg.subscribe_text || "";
+  $("c-human").value = (cfg.human_keys || []).join(",");
+  $("c-picurl").value = cfg.kefu_picurl || "";
+  $("c-subscribe-label").textContent = isQy(t) ? "客服欢迎语" : "关注欢迎语";
+  $("c-subscribe").placeholder = isQy(t) ? "客户点开客服时第一句自动回复的话" : "新用户关注公众号时自动回复的话";
+  $("c-picurl-field").classList.toggle("hide", isQy(t)); // 图文卡片仅公众号转人工回复用; 企微纯文本回复无此概念
+  fillIndustrySelect(cfg.industry || "");
+  showErr("tune-err", "tune-err-box", "");
+}
+async function saveTuning() {
+  var t = currentTenant(); if (!t) return;
+  showErr("tune-err", "tune-err-box", "");
+  var old = t.config || {};
+  if (typeof old === "string") { try { old = JSON.parse(old) || {}; } catch (_) { old = {}; } }
+  var cfg = Object.assign({}, old); // 未在本卡的键原样保留
+  cfg.system_prompt = $("c-prompt").value;
+  cfg.subscribe_text = $("c-subscribe").value;
+  cfg.human_keys = $("c-human").value.split(/[,，;；\s]+/).filter(Boolean);
+  cfg.kefu_picurl = $("c-picurl").value.trim();
+  cfg.industry = industries ? $("c-industry").value : $("c-industry-manual").value.trim();
+  $("btn-save-tune").disabled = true;
+  try {
+    // 只发 config + name + original_id(载体, pending 占位串也须回传); 不发 token/aes/secret = 云端「缺省=保留」,
+    //   两张卡(接入/调教)各改各的列, 永不互踩。保存后 auth 即时通知桥重拉 → 调教即时生效。
+    await req("/api/gzh/tenant/save", { method: "POST", body: { id: t.id, name: t.name || "", original_id: t.original_id || "", config: cfg } });
+    await loadTenants(true);
+    toast("已保存 ✓ 调教即时生效（无需发布）");
+  } catch (e) { fail(e); }
+  $("btn-save-tune").disabled = false;
 }
 
 /* pending 租户 (v5.9.51 两段式): OriginalId 以 ww-pending- 开头 = 已发回调配置、等企微校验回填企业ID。
@@ -613,32 +726,25 @@ function isPending(t) {
   return String(t.original_id || "").indexOf("ww-pending-") === 0;
 }
 
-/* 按类型切换字段显隐与文案。企微两段式: 第一步只填名称(Token/AESKey 自动生成) → 第二步企微校验通过自动识别企业ID → 补 Secret 完成 */
+/* 按类型+模式切换字段显隐（凭据可见性矩阵见 openForm 注释）。
+ * 企微新建第一步只剩「名称」: Token/AESKey 隐藏载体自动生成, 第二步卡展示三值复制即用。 */
 function applyKindUi(kind) {
   var qy = kind === "qywx";
+  var isEdit = formMode === "edit";
   $("f-oid-field").classList.toggle("hide", qy); // 企微不再手抄企业ID (两段式自动识别)
-  $("f-secret-field").classList.toggle("hide", qy); // 企微 Secret 挪到第二步卡, 第一步隐藏
-  $("f-aes-field").classList.toggle("hide", !qy);
-  $("f-token-label").textContent = qy ? "消息 Token（自动生成，去企微「设置API接收」粘贴同一串）" : "消息 Token（开发者平台填写的同一个）";
-  $("f-token-hint").textContent = qy
-    ? "本页生成的随机串；到企微「接收消息-设置API接收」时原样粘贴。编辑留空=保留，别乱改"
-    : "32 位十六进制随机串，已自动生成，可手改；须与开发者平台「消息推送」里填的 Token 一致";
-  $("c-picurl-field").classList.toggle("hide", qy); // 图文卡片仅公众号转人工回复用; 企微纯文本回复无此概念
-  $("c-subscribe-label").textContent = qy ? "客服欢迎语（客户进入客服会话时自动发）" : "关注欢迎语";
-  $("c-subscribe").placeholder = qy ? "客户点开客服时第一句自动回复的话" : "新用户关注公众号时自动回复的话";
-  if (formMode === "new") {
-    $("f-title").textContent = qy ? "绑定企业微信客服 · 第一步" : "绑定新公众号";
+  $("f-token-field").classList.toggle("hide", qy); // qy: 新建=隐藏载体; 编辑=凭据折叠区 fe-token
+  $("f-cred").classList.toggle("hide", !qy || !isEdit); // 凭据折叠区仅企微编辑态出现
+  if (!isEdit) {
+    $("f-title").textContent = qy ? "绑定企业微信客服 · 第一步（只填名称）" : "绑定新公众号";
   }
-  $("btn-save").textContent = (qy && formMode === "new") ? "生成回调配置 →" : "保存";
+  $("btn-save").textContent = (qy && !isEdit) ? "生成回调配置 →" : "保存";
 }
 
 /* ---------- 两段式第二步 (v5.9.51) ---------- */
 var s2 = { id: null, poll: null, deadline: 0, code: "", miss: 0 };
-var s2PendingCfg = null; // 第一步表单刚提交的 config (恢复路径为 null → 不重发, 空=保留)
 
-function s2Show(id, code, name, cfg) {
+function s2Show(id, code, name) {
   s2.id = id; s2.code = code || ""; s2.deadline = Date.now() + 10 * 60 * 1000;
-  s2PendingCfg = cfg || null;
   $("s2-url").value = "https://dingdang.asia/wechatbot/gzh/qy/callback/" + s2.code;
   $("s2-token").value = $("f-token").value;
   $("s2-aes").value = $("f-aeskey").value || genAes43();
@@ -700,12 +806,11 @@ async function s2Done() {
   showErr("s2-err", "s2-err-box", "");
   var t = currentTenantById(s2.id);
   var body = { id: s2.id, name: (t && t.name) || "企业微信客服", appsecret: sec };
-  if (s2PendingCfg) body.config = s2PendingCfg; // 仅第一段新提交才带 config; 恢复路径不带=不覆盖
-  // 不发 msg_token/qy_aes_key: 第一步 save 已落库; 第二步重发只会引入误轮换风险(空=保留即正道)
+  // 只发 appsecret: token/aes/config 第一步 save 已落库, 重发只会引入误轮换风险(空=保留即正道)
   $("btn-s2-done").disabled = true;
   try {
     await req("/api/gzh/tenant/save", { method: "POST", body: body });
-    s2Stop(); s2PendingCfg = null;
+    s2Stop();
     $("s2-card").classList.add("hide");
     $("f-card").classList.add("hide");
     await loadTenants(true);
@@ -792,68 +897,55 @@ function showErr(idTxt, idBox, msg) {
 async function saveTenant() {
   showErr("save-err", "save-err-box", "");
   var qy = $("f-kind").value === "qywx"; // 编辑态选择器 disabled=存量 kind, 与服务端 effKind 等价
+  var isEdit = formMode === "edit";
   var name = $("f-name").value.trim();
-  var oid = $("f-oid").value.trim();
-  var tok = $("f-token").value.trim();
-  var aes = qy ? $("f-aeskey").value.trim() : "";
-  var secret = qy ? $("f-secret").value.trim() : "";
+  var oid = $("f-oid").value.trim(); // qy 编辑/新建=隐藏载体(openForm 已填 original_id 原样回传); gzh=用户输入
+  var tok = qy && isEdit ? $("fe-token").value.trim() : $("f-token").value.trim();
+  var aes = $("f-aeskey").value.trim();
+  var secret = $("f-secret").value.trim();
   function err(m) { return showErr("save-err", "save-err-box", m); }
   if (!name) return err(qy ? "请填写企业名称（自己分辨用）" : "请填写公众号名称");
-  if (qy) {
-    // v5.9.51 两段式: 新建不收企业ID(企微校验时自动识别); 编辑态(存量真 corpid)才校验
-    if (formMode === "edit") {
-      if (!/^ww[A-Za-z0-9_-]{8,32}$/.test(oid)) return err("企业ID须为 ww 开头 10~35 位（企微管理后台首页右上角那串）");
-      if (aes !== "" && !/^[A-Za-z0-9]{43}$/.test(aes)) return err("EncodingAESKey 须恰好 43 位字母/数字（留空=保留现有值）");
-    } else if (aes === "" || !/^[A-Za-z0-9]{43}$/.test(aes)) {
-      return err("EncodingAESKey 须恰好 43 位（点「随机生成」即可）");
+  if (!qy && !/^gh_[A-Za-z0-9_-]{3,64}$/.test(oid)) return err("原始ID须为 gh_ 开头的公众号原始ID（在公众号后台「账号详情」可查）");
+  if (qy && !isEdit) {
+    // 企微新建: token/aes 是用户看不见的隐藏载体 → 坏值静默重新生成, 绝不拿校验错打断用户
+    if (!/^[A-Za-z0-9]{43}$/.test(aes)) { aes = genAes43(); $("f-aeskey").value = aes; }
+    if (tok.length < 8 || tok.length > 64 || /[\u4e00-\u9fff]/.test(tok)) { tok = genToken32(); $("f-token").value = tok; }
+  }
+  if (!qy) {
+    if (isEdit) {
+      if (tok && (tok.length < 8 || tok.length > 64)) return err("消息 Token 须 8~64 个字符（留空=保留现有值）");
+    } else {
+      if (tok.length < 8 || tok.length > 64) return err("消息 Token 须 8~64 个字符（用「随机生成」那串就行）");
+      if (/[\u4e00-\u9fff]/.test(tok)) return err("消息 Token 不能含中文（微信后台只接受 ASCII）");
     }
-  } else {
-    if (!/^gh_[A-Za-z0-9_-]{3,64}$/.test(oid)) return err("原始ID须为 gh_ 开头的公众号原始ID（在公众号后台「账号详情」可查）");
   }
-  // AppID/AppSecret(公众号的) 已从表单移除 (全链零消费) → 保存不发这两个键, 云端「空=保留」原值不动
-  if (formMode !== "edit" && (tok.length < 8 || tok.length > 64)) return err("消息 Token 须 8~64 个字符（新建必填；编辑留空=保留）");
-  if (tok.length > 0 && (tok.length < 8 || tok.length > 64)) return err("消息 Token 须 8~64 个字符");
-  if (/[\u4e00-\u9fff]/.test(tok)) return err("消息 Token 不能含中文（微信/企微后台只接受 ASCII）");
-
-  var oldCfg = {};
-  if (formMode === "edit") {
-    var t0 = currentTenantById(formEditId);
-    oldCfg = (t0 && t0.config) || {};
-    if (typeof oldCfg === "string") { try { oldCfg = JSON.parse(oldCfg); } catch (_) { oldCfg = {}; } }
-  }
-  var industryVal = industries ? $("c-industry").value : $("c-industry-manual").value.trim();
-  var cfg = Object.assign({}, oldCfg); // 未编辑字段原样保留（契约 §2 全量透传）
-  cfg.system_prompt = $("c-prompt").value;
-  cfg.subscribe_text = $("c-subscribe").value;
-  cfg.human_keys = $("c-human").value.split(/[,，;；\s]+/).filter(Boolean);
-  cfg.kefu_picurl = $("c-picurl").value.trim();
-  cfg.industry = industryVal;
-
-  var payload = { name: name, original_id: oid, config: cfg };
+  if (qy && isEdit && aes !== "" && !/^[A-Za-z0-9]{43}$/.test(aes)) return err("EncodingAESKey 须恰好 43 位字母/数字（留空=保留现有值）");
+  // AppID/AppSecret(公众号的) 已全链零消费 → 保存不发这两个键; config 不在本表单(调教卡专管), 不发 = 云端原值不动
+  var payload = { name: name, original_id: oid };
   if (tok) payload.msg_token = tok; // 编辑留空=保留(不发该键; AESKey/Secret 同构)
   if (qy && aes) payload.qy_aes_key = aes;
   if (qy && secret) payload.appsecret = secret; // 服务端 qywx 路: 此键=企微应用Secret, 加密存储
-  if (qy && formMode !== "edit") payload.kind = "qywx"; // 新建显式声明; 编辑不发(kind 不可变, 免撞「不允许修改 kind」拒)
-  if (formMode === "edit") payload.id = formEditId;
+  if (qy && !isEdit) payload.kind = "qywx"; // 新建显式声明; 编辑不发(kind 不可变)
+  if (isEdit) payload.id = formEditId;
 
   $("btn-save").disabled = true;
   try {
     var d = await req("/api/gzh/tenant/save", { method: "POST", body: payload });
     $("f-card").classList.add("hide");
     await loadTenants(true);
-    if (qy && formMode === "new") {
+    if (qy && !isEdit) {
       // 两段式: 第一步完成 → 直接进企微后台配置卡 (crypto 三值 + 轮询等校验回填)
-      s2Show(d && d.id, (d && d.code) || "", name, cfg);
+      s2Show(d && d.id, (d && d.code) || "", name);
       toast("回调配置已生成 ✓");
       return;
     }
     var tNew = currentTenantById(d && d.id) || {
       id: d && d.id, name: name, original_id: oid, kind: qy ? "qywx" : "gzh",
-      code: d && d.code, callback_url: d && d.callback_url, config: cfg
+      code: d && d.code, callback_url: d && d.callback_url
     };
     showGuide(tNew, qy ? null : d && d.callback_url); // qy 的 save 回包 callback_url 是公众号路固定值 → 忽略, 由 kind+code 推
     toast("已保存 ✓");
-    if ((formMode === "new" || currentId == null) && tNew.id != null) selectTenant(tNew.id);
+    if ((!isEdit || currentId == null) && d && d.id != null) selectTenant(d.id);
   } catch (e) { fail(e); }
   $("btn-save").disabled = false;
 }
@@ -965,28 +1057,29 @@ function askConfirm(txt, cb) {
   confirmCb = cb;
   $("confirm-mask").classList.remove("hide");
 }
-function delTenant() {
-  var t = currentTenant(); if (!t) return;
+function delTenant(t) {
+  if (!t) return;
   askConfirm("确认删除「" + (t.name || "") + "」？其知识库 " + (t.kb_count || 0) +
-    " 条将级联删除，删除即触发发布闸失效、线上停止回复，且不可恢复。", async function () {
+    " 条将级联删除，线上停止回复，且不可恢复。", async function () {
     try {
       await req("/api/gzh/tenant/delete", { method: "POST", body: { id: t.id } });
-      currentId = null;
-      $("w-card").classList.add("hide");
+      if (currentId === t.id) { currentId = null; $("w-card").classList.add("hide"); }
+      dirtyClear(t.id);
       await loadTenants(true);
       toast("已删除");
     } catch (e) { fail(e); }
   });
 }
 
-/* ---------- 发布 ---------- */
+/* ---------- 发布（= 知识库草稿立即生效 + KbVersion+1; 调教/接入保存本就即时, 无需发布） ---------- */
 async function publishTenant() {
   var t = currentTenant(); if (!t) return;
   $("btn-publish").disabled = true;
   try {
-    await req("/api/gzh/tenant/publish", { method: "POST", body: { id: t.id } });
+    var d = await req("/api/gzh/tenant/publish", { method: "POST", body: { id: t.id } });
+    dirtyClear(t.id);
     await loadTenants(true);
-    toast("发布成功：" + (isQy(t) ? "企业微信客服" : "公众号") + "云端下次拉取即生效（≤5 分钟）");
+    toast("已发布 ✓ 线上立即生效（v" + ((d && d.kb_version) || (t.kb_version == null ? 1 : t.kb_version)) + "）");
   } catch (e) { fail(e); }
   $("btn-publish").disabled = false;
 }
@@ -1023,7 +1116,7 @@ function renderKb() {
   if (!t) return;
   if (!kb.rows.length) {
     var tr = el("tr");
-    var td = el("td", null, kb.kw ? "没有匹配「" + kb.kw + "」的条目，换个词试试，或点「+ 新增条目」录入。" : "知识库还是空的 — 点上方「+ 新增条目」手工录入，或用下方「CSV 粘贴导入」批量灌入，然后点「发布到云端」。");
+    var td = el("td", null, kb.kw ? "没有匹配「" + kb.kw + "」的条目，换个词试试，或点「+ 新增条目」录入。" : "知识库还是空的 — ① 点上方「+ 新增条目」录入问答，或用下方 CSV 批量导入；② 点上方「发布」立即生效（不发布也会在几分钟内自动生效）。");
     td.colSpan = 6; td.style.color = "#7a8699"; td.style.padding = "18px 12px";
     tr.appendChild(td); body.appendChild(tr);
   }
@@ -1076,7 +1169,9 @@ function kbRow(r) {
     askConfirm("删除这条知识？Q：" + (r.q || "").slice(0, 40) + "…", async function () {
       try {
         await req("/api/gzh/kb/delete", { method: "POST", body: { tenant_id: currentId, ids: [r.id] } });
-        toast("已删除"); await reloadAfterKbChange();
+        toast("已删除");
+        dirtyAdd(currentId, 1);
+        await reloadAfterKbChange();
       } catch (e) { fail(e); }
     });
   };
@@ -1098,6 +1193,7 @@ async function saveEntry(id, q, a, kw) {
     await req("/api/gzh/kb/upsert", { method: "POST", body: body });
     editingRowId = null;
     toast(id ? "已更新 ✓" : "已新增 ✓");
+    dirtyAdd(t.id, 1);
     await reloadAfterKbChange();
   } catch (e) { fail(e); }
 }
@@ -1111,6 +1207,7 @@ async function batchDelete() {
       var d = await req("/api/gzh/kb/delete", { method: "POST", body: { tenant_id: t.id, ids: ids } });
       toast("已删除 " + ((d && d.deleted != null) ? d.deleted : ids.length) + " 条");
       selIds = {};
+      dirtyAdd(t.id, ids.length);
       await reloadAfterKbChange();
     } catch (e) { fail(e); }
   });
@@ -1197,10 +1294,11 @@ async function csvImport() {
       done += batch.length;
       $("csv-pv-info").textContent = "导入中… " + done + "/" + total;
     }
-    toast("导入完成 " + done + " 条 — 记得点「发布到云端」");
+    toast("导入完成 " + done + " 条 — 点上方「发布」立即生效");
     $("csv-text").value = ""; csvParsed = null;
     $("csv-pv-info").textContent = "";
     var box = $("csv-box"); if (box.open) box.open = false;
+    dirtyAdd(t.id, done);
     await reloadAfterKbChange();
   } catch (e) {
     $("csv-pv-info").textContent = "导入中断于 " + done + "/" + total + "（前序批次已入库）";
@@ -1247,7 +1345,7 @@ $("btn-s2-token").onclick = function () { copyText($("s2-token").value); };
 $("btn-s2-aes").onclick = function () { copyText($("s2-aes").value); };
 $("btn-s2-done").onclick = s2Done;
 $("btn-s2-cancel").onclick = function () {
-  s2Stop(); s2PendingCfg = null;
+  s2Stop();
   $("s2-card").classList.add("hide");
   toast("已收起（绑定记录保留为「待企微验证」，可随时点卡片「配置引导 → 继续配置」回来）");
 };
@@ -1257,7 +1355,7 @@ $("btn-copy-url").onclick = function () { copyText($("g-url").dataset.url || "")
 $("c-industry").addEventListener("focus", retryIndustries);
 $("btn-edit-tenant").onclick = function () { var t = currentTenant(); if (t) openForm("edit", t); };
 $("btn-guide-tenant").onclick = function () { var t = currentTenant(); if (!t) return; if (isQy(t) && isPending(t)) resumePending(t); else showGuide(t); };
-$("btn-del-tenant").onclick = delTenant;
+$("btn-save-tune").onclick = saveTuning;
 $("btn-publish").onclick = publishTenant;
 
 $("btn-search").onclick = function () { kb.kw = $("kb-kw").value.trim(); kb.offset = 0; loadKb(); };
