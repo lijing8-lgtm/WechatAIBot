@@ -93,6 +93,15 @@ brain.js BRAIN_DIR corpus.json（cloud-brain/build-brain.cjs 产物，现 v7）�
 ## 8. 控制台页（website/gzh/index.html，自包含，形态=payment/src/agent.html 先例）
 登录（复用 auth /api/auth/login，token localStorage `gzh_token`）→ 租户卡片列表（绑定表单：AppID/AppSecret/Token/原始ID 展示 callback_url 复制+「开发者平台三步」引导卡，含**开推送=菜单+自动回复双失效**显式告知）→ 知识库表格（增删改+CSV 粘贴导入（表头 q,a,keywords）+行业包下拉+转人工配置（二维码图 URL）+发布按钮）→ 用量占位（P1 只读显示租户条目数；合并用量 P2）。API 前缀 `/wechatbot/auth/`；页脚链回官网。
 
+## 8.5 实现期勘误（9/30 部署日实测定稿，以此为准）
+
+1. **snapshot 响应形状**：auth 实回 `{version, tenants}`，无 `success` 字段（§4 未定义 success，桥判据=`Array.isArray(tenants)`，不认 success）。
+2. **V3 验收语义修正**：陌生/无套餐 uid 调 /api/gzh/chat = **402 license_expired 硬停**（getActiveSubscription 确定 no_license），不是"落 trial 池"——到期硬停执行力扩到新渠道本就是产品要求；真账链路验收须用 DB 里真实 active 账号（consume→发票→当场退=净零，账不动）。
+3. **gzh-admin CLI 参数只认 `--k=v` 形态**（parseFlags 不消费空格分隔值；`--user-id 0` 会把 `0` 丢掉）。deploy 模板已钉注释。
+4. **E2E MsgId 必须每次唯一**（写死会被桥排重挡成空串=假 FAIL，`DUP` 日志即实锤）。
+5. **自营租户 config 必须自足**：seed 除 system_prompt 外要写全 kefu_picurl/kefu_url/human_keys/industry（从 gzh.env 读值注入），env `GZH_KEFU_*` 只作冷启动兜底垫；日后清 env 不致卡片退化。
+6. 网关加固落地形态：nginx `^~ /wechatbot/(auth|payment|gzh)/` 与 `/ai-proxy/` 四块内**嵌套** `location ~ /internal/ { return 403; }`（^~ 跳同级正则=必须嵌套，9/23 webroot 血案同源机制）；公网反向自证 403 在 verify-p3 V5a 常驻。
+
 ## 9. 测试与验收（全绿才部署）
 - `server/wechatbot-gzh/kb_engine.test.cjs`：移植 kb_matcher.rs test 模块关键用例（含 9/18 纯疑问词黑名单钉死用例）。
 - `selftest.cjs` 扩展 P3 多租户场景：fake auth 快照+fake ai（带 token/refund）：T13+ 租户路由(双号)/各自验签/各自HUMAN/限速429路径/送达退款幂等/快照失效重拉。
