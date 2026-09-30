@@ -91,25 +91,46 @@ function textReply(from, to, content) {
     + "<Content><![CDATA[" + safe + "]]></Content></xml>";
 }
 
-// ── AI 调用: fetch + AbortController 硬超时; 任何失败返回 null 交给兜底 ──────
+// ── AI 调用: 用核心 http.request, **不能**用全局 fetch —
+//   Node18+ 的 undici 按 fetch 标准拦截 blocked ports, 6000=X11 在名单里 → TypeError:bad port (9/30 线上实锤)。
+//   硬超时 = socket timeout; 任何失败返回 null 交给兜底。
+function httpPostJson(url, headers, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const data = JSON.stringify(payload);
+    const req = http.request(
+      { hostname: u.hostname, port: u.port || 80, path: u.pathname + u.search, method: "POST",
+        headers: Object.assign({ "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) }, headers),
+        timeout: timeoutMs },
+      (res) => {
+        let body = "";
+        res.on("data", (c) => (body += c));
+        res.on("end", () => resolve({ status: res.statusCode, body }));
+      }
+    );
+    req.on("error", reject);
+    req.on("timeout", () => { req.destroy(new Error("gzh_ai_timeout_" + timeoutMs + "ms")); });
+    req.end(data);
+  });
+}
+
 async function askAI(openid, text) {
   if (AI_DISABLED || !AI_TOKEN) return null;
   const s = getSession(openid);
   pushMsg(s, "user", text);
   const messages = [{ role: "system", content: SYSTEM_PROMPT }].concat(s.msgs);
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), AI_DEADLINE_MS);
   const t0 = Date.now();
   try {
-    const r = await fetch(AI_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + AI_TOKEN },
-      body: JSON.stringify({ messages, max_tokens: 220, temperature: 0.7 }),
-      signal: ctl.signal,
-    });
-    const j = await r.json().catch(() => ({}));
+    const r = await httpPostJson(
+      AI_URL,
+      { Authorization: "Bearer " + AI_TOKEN },
+      { messages, max_tokens: 220, temperature: 0.7 },
+      AI_DEADLINE_MS
+    );
     const cost = Date.now() - t0;
-    if (!r.ok || !j.success || !j.content) {
+    let j = {};
+    try { j = JSON.parse(r.body); } catch {}
+    if (r.status !== 200 || !j.success || !j.content) {
       log(`AI_FAIL http=${r.status} cost=${cost}ms err=${String(j.error || "").slice(0, 80)}`);
       s.msgs.pop(); // 失败轮不进记忆
       return null;
@@ -118,10 +139,10 @@ async function askAI(openid, text) {
     pushMsg(s, "assistant", j.content);
     return j.content;
   } catch (e) {
-    log(`AI_ERR cost=${Date.now() - t0}ms ${String(e.name || e.message).slice(0, 60)}`);
+    log(`AI_ERR cost=${Date.now() - t0}ms ${(e.name + ":" + e.message).slice(0, 120)}`);
     s.msgs.pop();
     return null;
-  } finally { clearTimeout(timer); }
+  }
 }
 
 const seen = new Map();
