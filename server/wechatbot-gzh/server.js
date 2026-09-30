@@ -104,9 +104,21 @@ function imageReply(from, to, mediaId) {
     + "<CreateTime>" + Math.floor(Date.now() / 1000) + "</CreateTime><MsgType><![CDATA[image]]></MsgType>"
     + "<Image><MediaId><![CDATA[" + mediaId + "]]></MediaId></Image></xml>";
 }
-// 转人工触发组: 优先于 AI, 有二维码 media 直接发图, 没有则文字引导
+// 图文被动回复: 素材库图片的 CDN 永久链接当封面, 打开即大图长按识别(未认证号拿不到 media_id 的正解, 9/30 实查)
+function newsReply(from, to, title, desc, picUrl, url) {
+  const x = (s) => String(s).replace("]]>", "]]&gt;");
+  return "<xml><ToUserName><![CDATA[" + x(from) + "]]></ToUserName><FromUserName><![CDATA[" + x(to) + "]]></FromUserName>"
+    + "<CreateTime>" + Math.floor(Date.now() / 1000) + "</CreateTime><MsgType><![CDATA[news]]></MsgType><ArticleCount>1</ArticleCount><Articles><item>"
+    + "<Title><![CDATA[" + x(title) + "]]></Title><Description><![CDATA[" + x(desc) + "]]></Description>"
+    + "<PicUrl><![CDATA[" + x(picUrl) + "]]></PicUrl><Url><![CDATA[" + x(url) + "]]></Url>"
+    + "</item></Articles></xml>";
+}
+// 转人工触发组: 优先于 AI。有二维码图链→图文卡片; 没有则文字引导
 const HUMAN_KEYS = ["人工", "转人工", "客服微信", "加微信", "找客服", "真人"];
+const KEFU_PICURL = process.env.GZH_KEFU_PICURL || "";
+const KEFU_URL = process.env.GZH_KEFU_URL || ""; // 点击卡片打开的页面 (可指原图直链)
 function humanReply(from, to) {
+  if (KEFU_PICURL) return newsReply(from, to, "人工客服微信二维码", "点开图片长按识别，加客服微信直接聊", KEFU_PICURL, KEFU_URL || KEFU_PICURL);
   if (kefuMediaId) return imageReply(from, to, kefuMediaId);
   return textReply(from, to, "客服二维码正在配置中，急事可先到官网 dingdang.asia 联系我们，或稍后回复「人工」再试一次。");
 }

@@ -3,4 +3,8 @@
 # GZH_AESKEY = EncodingAESKey (明文模式暂不使用, 切安全模式时解密用)
 GZH_TOKEN=<从 ECS /opt/wechatbot-gzh/gzh.conf 读, 打码>
 GZH_AESKEY=<同上>
+# GZH_KEFU_PICURL = 素材库客服二维码图 CDN 永久链接 (/0=原图), 转人工回图文卡片
+# GZH_KEFU_URL   = 卡片点击打开页 (缺省用 PICURL 原图)
+GZH_KEFU_PICURL=
+GZH_KEFU_URL=
 GZH_PORT=6010
