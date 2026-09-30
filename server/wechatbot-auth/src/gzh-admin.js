@@ -10,6 +10,9 @@
 //         GZH_SEED_MSG_TOKEN     开发者平台消息 Token (必填)
 //         GZH_SEED_APPID         可选 AppID
 //         GZH_SEED_APPSECRET     可选 AppSecret 明文 → 用 GZH_SECRET_KEY 加密后入库, 不回显
+//         GZH_SEED_KIND          v5.9.50 可选 "gzh"(缺省)|"qywx"; 已建租户 kind 不可改 (与 server.js 同闸)
+//         GZH_SEED_AES_KEY       v5.9.50 kind=qywx 播种必填: EncodingAESKey (恰好 43 位 [A-Za-z0-9]) → 存 QyAesKey 列;
+//                                更新时留空=保留存量 (与 token/secret 同构), 仅 qywx 行写入, Kind 列不进 UPDATE
 //       upsert 语义: OriginalId 已存在 → 更新 (appsecret 缺省=保留旧值); 不存在 → 新建 (自动生成 8 位 Code,
 //       并套用与 API 相同的 ≤5 租户闸; UserId=0 自营不受闸)。输出 id/code/callback_url, msg_token 打码。
 //   node src/gzh-admin.js kb-bulk <tenant_id> <entries.json>
@@ -45,6 +48,9 @@ const GZH_A_MAX = 2000;
 const GZH_KW_MAX = 500;
 const GZH_CHANNELS_MAX = 32; // 同 server.js: Channels 列宽 varchar(32)
 const GZH_CHANNELS_RE = /^(gzh|qywx)(,(gzh|qywx))*$/; // gzh=公众号 qywx=企业微信(预留), 逗号分隔 —— 两处改动必须同步
+// v5.9.50 企业微信(微信客服)通道: qywx 租户复用 GzhTenants 行 (Kind='qywx', QyAesKey=EncodingAESKey) —— 与 server.js 同口径, 两处改动必须同步
+const GZH_CORPID_RE = /^ww[A-Za-z0-9_-]{8,32}$/; // corpid: ww 开头 + 8~32 位
+const GZH_AESKEY_RE = /^[A-Za-z0-9]{43}$/; // EncodingAESKey: 恰好 43 位
 const lenChar = (s) => Array.from(String(s == null ? "" : s)).length;
 const mask = (s) => (s ? String(s).slice(0, 3) + "****" + String(s).slice(-2) : "(空)");
 
@@ -117,10 +123,16 @@ async function cmdTenantUpsert(flags) {
   const msgToken = String(process.env.GZH_SEED_MSG_TOKEN || "").trim();
   const appid = String(process.env.GZH_SEED_APPID || "").trim();
   const appsecret = String(process.env.GZH_SEED_APPSECRET || "").trim();
+  // v5.9.50: kind / aes_key 播种 (qywx 测试租户)。GZH_SEED_KIND 未显式给 → 缺省 gzh。
+  const kindRaw = process.env.GZH_SEED_KIND;
+  const hasKind = kindRaw != null && String(kindRaw).trim() !== "";
+  const kind = (hasKind ? String(kindRaw).trim().toLowerCase() : "gzh");
+  const aesKey = String(process.env.GZH_SEED_AES_KEY || "").trim();
   if (!Number.isInteger(userId) || userId < 0) throw new Error("--user-id 必填整数 (0=自营)");
   if (!name || lenChar(name) > 64) throw new Error("--name 必填 (≤64)");
   if (!originalId || lenChar(originalId) > 64) throw new Error("环境变量 GZH_SEED_ORIGINAL_ID 必填");
   if (!msgToken || lenChar(msgToken) > 64) throw new Error("环境变量 GZH_SEED_MSG_TOKEN 必填");
+  if (hasKind && kind !== "gzh" && kind !== "qywx") throw new Error("GZH_SEED_KIND 只能是 gzh 或 qywx");
   let configJson = null;
   if (flags["config-file"]) {
     const raw = fs.readFileSync(path.resolve(String(flags["config-file"])), "utf8");
@@ -128,17 +140,42 @@ async function cmdTenantUpsert(flags) {
     if (!o || typeof o !== "object" || Array.isArray(o)) throw new Error("config-file 必须是 JSON 对象 (§2 形状)");
     configJson = JSON.stringify(o);
   }
+
+  const [exist] = await pool.query("SELECT Id, Code, Kind FROM GzhTenants WHERE OriginalId = ? LIMIT 1", [originalId]);
+  // 生效 kind: 更新=存量 (kind 不可改, 只挑校验规则); 新建=请求值
+  const effKind = exist.length > 0 ? (String(exist[0].Kind) === "qywx" ? "qywx" : "gzh") : kind;
+  if (exist.length > 0 && hasKind && kind !== effKind)
+    throw new Error("已建租户不允许修改 kind (GZH_SEED_KIND 与存量 Kind 不一致)");
+
+  // qywx 专属校验 (与 server.js /tenant/save 同口径)
+  if (effKind === "qywx") {
+    if (!GZH_CORPID_RE.test(originalId)) throw new Error("kind=qywx: GZH_SEED_ORIGINAL_ID 必须是合法 corpid (ww 开头 8~32 位)");
+    if (configJson != null) {
+      const ag = JSON.parse(configJson).qy_agentid;
+      if (ag != null && String(ag).trim() !== "" && !/^\d{1,12}$/.test(String(ag).trim()))
+        throw new Error("kind=qywx: config.qy_agentid 必须是数字串且 ≤12 位");
+    }
+    if (exist.length === 0) {
+      // 新建 qywx: aes + appsecret 必填 (更新时 aes 空=保留, appsecret 空=保留)
+      if (!GZH_AESKEY_RE.test(aesKey)) throw new Error("kind=qywx 播种: GZH_SEED_AES_KEY 必须是恰好 43 位 [A-Za-z0-9]");
+      if (!appsecret) throw new Error("kind=qywx 播种: GZH_SEED_APPSECRET 必填 (编辑时可留空=保留)");
+    } else if (aesKey !== "" && !GZH_AESKEY_RE.test(aesKey)) {
+      throw new Error("kind=qywx: GZH_SEED_AES_KEY 非空时必须是恰好 43 位 [A-Za-z0-9]");
+    }
+  }
+
   const cipher = appsecret ? gzhEncrypt(appsecret) : null; // 明文只在这一步存在, 加密后立即丢弃
 
-  const [exist] = await pool.query("SELECT Id, Code FROM GzhTenants WHERE OriginalId = ? LIMIT 1", [originalId]);
   if (exist.length > 0) {
     const sets = ["Name = ?", "MsgToken = ?", "AppId = ?", "Status = 1"]; // 运维 upsert 顺带复活停用行
     const vals = [name, msgToken, appid];
     if (configJson != null) { sets.push("ConfigJson = ?"); vals.push(configJson); }
     if (cipher) { sets.push("AppSecretCipher = ?"); vals.push(cipher); } // 缺省=保留旧值
+    // v5.9.50: qy_aes_key 空=保留 (与 token/secret 同构), 仅 qywx 行写; Kind 永不进 UPDATE (不可变)
+    if (effKind === "qywx" && aesKey !== "") { sets.push("QyAesKey = ?"); vals.push(aesKey); }
     vals.push(exist[0].Id);
     await pool.query(`UPDATE GzhTenants SET ${sets.join(", ")} WHERE Id = ?`, vals);
-    console.log(`[tenant-upsert] 更新 id=${exist[0].Id} name=${name} original=${originalId} msgToken=${mask(msgToken)} secretTouched=${!!cipher}`);
+    console.log(`[tenant-upsert] 更新 id=${exist[0].Id} kind=${effKind} name=${name} original=${originalId} msgToken=${mask(msgToken)} secretTouched=${!!cipher} aesTouched=${effKind === "qywx" && aesKey !== ""}`);
     console.log(`  code=${exist[0].Code} callback_url=${GZH_CALLBACK_BASE}${exist[0].Code}`);
     return;
   }
@@ -150,11 +187,11 @@ async function cmdTenantUpsert(flags) {
     const code = gzhGenCode();
     try {
       const [r] = await pool.query(
-        `INSERT INTO GzhTenants (UserId, OriginalId, Code, Name, AppId, AppSecretCipher, MsgToken, Status, ConfigJson, KbVersion)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1)`,
-        [userId, originalId, code, name, appid, cipher, msgToken, configJson != null ? configJson : "{}"]
+        `INSERT INTO GzhTenants (UserId, OriginalId, Code, Name, AppId, AppSecretCipher, MsgToken, Status, ConfigJson, KbVersion, Kind, QyAesKey)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?)`,
+        [userId, originalId, code, name, appid, cipher, msgToken, configJson != null ? configJson : "{}", kind, kind === "qywx" ? aesKey : ""]
       );
-      console.log(`[tenant-upsert] 新建 id=${r.insertId} userId=${userId} name=${name} original=${originalId} msgToken=${mask(msgToken)} secretSet=${!!cipher}`);
+      console.log(`[tenant-upsert] 新建 id=${r.insertId} userId=${userId} kind=${kind} name=${name} original=${originalId} msgToken=${mask(msgToken)} secretSet=${!!cipher} aesLen=${kind === "qywx" ? aesKey.length : 0}`);
       console.log(`  code=${code} callback_url=${GZH_CALLBACK_BASE}${code}`);
       return;
     } catch (e) {
@@ -224,7 +261,8 @@ async function cmdSnapshotCheck() {
   console.log(`[snapshot-check] version=${snap.version} tenants=${(snap.tenants || []).length} kb_rows=${totalKb}`);
   for (const t of snap.tenants || []) {
     // 只打行数级信息; msg_token/config 正文绝不外打到终端日志
-    console.log(`  code=${t.code} original=${t.original_id} user_id=${t.user_id} kb=${(t.kb || []).length} msg_token=${mask(t.msg_token)}`);
+    // v5.9.50: kind 与 aes_key 存在性 (aes_key 脱敏 → 只显示长度, 不打值)
+    console.log(`  code=${t.code} kind=${t.kind || "gzh"} original=${t.original_id} user_id=${t.user_id} kb=${(t.kb || []).length} msg_token=${mask(t.msg_token)} aes_key_len=${(t.aes_key || "").length}`);
   }
 }
 

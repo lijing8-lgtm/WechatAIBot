@@ -871,6 +871,7 @@ app.post("/api/referral/withdraw", authMiddleware, async (req, res) => {
 //         给了但解出来不是 32 字节 = 配置错误, 启动即 throw (防半坏状态上线)
 // ===========================================================================
 const http = require("http");
+const https = require("https"); // v5.9.50: 企业微信 access_token 回源用 core https (不经 axios)
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || "";
 let GZH_SECRET_BUF = null;
 if (process.env.GZH_SECRET_KEY) {
@@ -891,6 +892,13 @@ const GZH_KW_MAX = 500;
 // 三端一脑·渠道维度: 条目按渠道发布 (gzh=公众号, qywx=企业微信 预留), 逗号分隔; Channels 列宽 varchar(32)
 const GZH_CHANNELS_MAX = 32;
 const GZH_CHANNELS_RE = /^(gzh|qywx)(,(gzh|qywx))*$/;
+// v5.9.50 企业微信(微信客服)通道: qywx 租户复用 GzhTenants 行 (Kind='qywx', OriginalId=corpid,
+//   MsgToken=回调Token, AppSecretCipher=gzhEncrypt(自建应用secret), AppId 留空, QyAesKey=EncodingAESKey,
+//   agentid 存 ConfigJson.qy_agentid)。以下闸与契约 (与桥侧/客户端已约定) 同口径:
+const GZH_KINDS = ["gzh", "qywx"];                        // 租户类型白名单 (缺省 gzh)
+const GZH_CORPID_RE = /^ww[A-Za-z0-9_-]{8,32}$/;          // corpid: ww 开头 + 8~32 位
+const GZH_AESKEY_RE = /^[A-Za-z0-9]{43}$/;                // EncodingAESKey: 恰好 43 位
+const GZH_AGENTID_RE = /^\d{1,12}$/;                      // agentid: 数字串 ≤12 位 (存 config.qy_agentid)
 
 // ---- AES-256-GCM (node:crypto 原生, 禁 shell) ----
 // 密文形状: base64(iv[12B]):base64(tag[16B]):base64(cipher)。AppSecret 只进不回:
@@ -1021,11 +1029,12 @@ function gzhHttpGet(origin, path, timeoutMs) {
 }
 
 // 8.1 GET /api/gzh/tenants —— 名下租户列表 (§3; secret_set 只回布尔, 永不回明文/密文)
+//   v5.9.50: 回显 kind (gzh|qywx) 供控制台区分企业微信/公众号卡片; corpid/original_id 原样回显 (非机密)
 app.get("/api/gzh/tenants", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
     const [rows] = await pool.query(
-      `SELECT t.Id, t.Code, t.Name, t.OriginalId, t.Status, t.ConfigJson, t.KbVersion,
+      `SELECT t.Id, t.Code, t.Name, t.OriginalId, t.Status, t.ConfigJson, t.KbVersion, t.Kind,
               (SELECT COUNT(*) FROM GzhKb k WHERE k.TenantId = t.Id) AS KbCount,
               (t.AppSecretCipher IS NOT NULL AND t.AppSecretCipher <> '') AS SecretSet
        FROM GzhTenants t WHERE t.UserId = ? ORDER BY t.Id ASC`,
@@ -1037,6 +1046,7 @@ app.get("/api/gzh/tenants", authMiddleware, async (req, res) => {
         const cfg = gzhParseConfig(r.ConfigJson);
         return {
           id: r.Id, code: r.Code, name: r.Name, original_id: r.OriginalId, status: r.Status,
+          kind: String(r.Kind) === "qywx" ? "qywx" : "gzh",
           industry: cfg.industry || "", kefu_picurl: cfg.kefu_picurl || "",
           config: cfg, kb_count: Number(r.KbCount), kb_version: r.KbVersion,
           secret_set: Number(r.SecretSet) === 1,
@@ -1052,6 +1062,9 @@ app.get("/api/gzh/tenants", authMiddleware, async (req, res) => {
 // 8.2 POST /api/gzh/tenant/save —— upsert (§3)
 //   id 有=改自己的; 无=新建(闸 ≤5 + 自动生成 8 位 csprng Code)
 //   appsecret 空串/缺省 = 保留旧值 (更新) / 留 NULL (新建); 非空才必需 GZH_SECRET_KEY
+//   v5.9.50: 新增 kind("gzh"|"qywx" 缺省"gzh") 与 qy_aes_key。qywx 校验: original_id=corpid、
+//   qy_aes_key 恰好 43 位、msg_token 规则同现有、appsecret 新建必填(编辑空=保留)、
+//   config.qy_agentid 若给须数字串≤12位。已建租户 kind 不可改; Kind 列永不进 UPDATE。
 const GZH_CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"; // 去易歧义字符 i/l/o/1/0 (同推荐码思路)
 function gzhGenCode() {
   let s = "";
@@ -1068,6 +1081,12 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
     const msgToken = String(b.msg_token == null ? "" : b.msg_token).trim();
     const appid = String(b.appid == null ? "" : b.appid).trim();
     const appsecret = String(b.appsecret == null ? "" : b.appsecret).trim();
+    // v5.9.50: kind / qy_aes_key (EncodingAESKey)。kind 非法值直接拒; 缺省 gzh。
+    const rawKind = b.kind == null ? "" : String(b.kind).trim().toLowerCase();
+    if (rawKind !== "" && !GZH_KINDS.includes(rawKind)) return gzhErr(res, 400, "kind 只能是 gzh 或 qywx");
+    const reqKind = rawKind || "gzh";
+    const qyAesKey = String(b.qy_aes_key == null ? "" : b.qy_aes_key).trim();
+
     if (!name || lenChar(name) > 64) return gzhErr(res, 400, "name 必填 (≤64)");
     if (!originalId || lenChar(originalId) > 64) return gzhErr(res, 400, "original_id 必填 (≤64)");
     // msg_token: 新建必填; 更新空=保留 (列表接口不回传 token=客户凭据, 编辑 config 时前端拿不到它;
@@ -1082,6 +1101,38 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
         return gzhErr(res, 400, "config 必须是对象 (§2 形状)");
       configJson = JSON.stringify(b.config);
     }
+
+    // 生效 kind: 新建=请求值; 更新=存量值 (kind 不可变, 只用于挑选校验规则)。
+    // 更新时先取存量行 (gzhOwnTenant 现含 Kind/QyAesKey), 顺带拒"显式改 kind"。
+    let effKind = reqKind;
+    let existing = null;
+    if (id > 0) {
+      existing = await gzhOwnTenant(userId, id);
+      if (!existing) return gzhErr(res, 404, "租户不存在或不属于你");
+      effKind = String(existing.Kind) === "qywx" ? "qywx" : "gzh";
+      if (rawKind !== "" && reqKind !== effKind) return gzhErr(res, 400, "已建租户不允许修改 kind");
+    }
+
+    // qywx 专属校验 (按 effKind; agentid 归 config, 只在给 config 时校验)
+    if (effKind === "qywx") {
+      if (!GZH_CORPID_RE.test(originalId))
+        return gzhErr(res, 400, "kind=qywx: original_id 必须是合法 corpid (ww 开头 8~32 位)");
+      if (id === 0) {
+        if (!GZH_AESKEY_RE.test(qyAesKey))
+          return gzhErr(res, 400, "kind=qywx 新建: qy_aes_key 必须是恰好 43 位 [A-Za-z0-9]");
+        if (!appsecret)
+          return gzhErr(res, 400, "kind=qywx 新建: appsecret 必填 (编辑时可留空=保留)");
+      } else if (qyAesKey !== "" && !GZH_AESKEY_RE.test(qyAesKey)) {
+        // 更新: 空=保留(不校验也不 SET); 非空才要求合法 43 位
+        return gzhErr(res, 400, "kind=qywx: qy_aes_key 非空时必须是恰好 43 位 [A-Za-z0-9]");
+      }
+      if (configJson != null) {
+        const ag = JSON.parse(configJson).qy_agentid;
+        if (ag != null && String(ag).trim() !== "" && !GZH_AGENTID_RE.test(String(ag).trim()))
+          return gzhErr(res, 400, "kind=qywx: config.qy_agentid 必须是数字串且 ≤12 位");
+      }
+    }
+
     let cipher = null;
     if (appsecret) {
       try { cipher = gzhEncrypt(appsecret); }
@@ -1089,8 +1140,6 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
     }
 
     if (id > 0) {
-      const t = await gzhOwnTenant(userId, id);
-      if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
       const sets = ["Name = ?", "OriginalId = ?"];
       const vals = [name, originalId];
       // token/appid 与 appsecret 同构「空=保留」(列表接口不回传这两个客户凭据字段, 无条件覆盖会抹掉存量值)
@@ -1098,6 +1147,8 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
       if (appid !== "") { sets.push("AppId = ?"); vals.push(appid); }
       if (configJson != null) { sets.push("ConfigJson = ?"); vals.push(configJson); }
       if (cipher) { sets.push("AppSecretCipher = ?"); vals.push(cipher); } // 空=保留旧值, 不碰该列
+      // v5.9.50: qy_aes_key 与 token/secret 同构「空=保留」; 仅 qywx 行才写; Kind 永不进 UPDATE (不可变)
+      if (effKind === "qywx" && qyAesKey !== "") { sets.push("QyAesKey = ?"); vals.push(qyAesKey); }
       vals.push(id, userId);
       try {
         const [r] = await pool.query(`UPDATE GzhTenants SET ${sets.join(", ")} WHERE Id = ? AND UserId = ?`, vals);
@@ -1107,8 +1158,8 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
           return gzhErr(res, 409, String(e.message).includes("OriginalId") ? "original_id 已被占用" : "唯一键冲突");
         throw e;
       }
-      console.log(`[GZH-SAVE] userId=${userId} tenant=${id} 更新 secretTouched=${!!cipher}`);
-      return res.json({ success: true, id, code: t.Code, callback_url: GZH_CALLBACK_BASE + t.Code });
+      console.log(`[GZH-SAVE] userId=${userId} tenant=${id} kind=${effKind} 更新 secretTouched=${!!cipher} aesTouched=${effKind === "qywx" && qyAesKey !== ""}`);
+      return res.json({ success: true, id, code: existing.Code, callback_url: GZH_CALLBACK_BASE + existing.Code });
     }
 
     // 新建: 租户数闸 (§1, 每用户 ≤5; 自营 UserId=0 不在用户名下, 天然不占闸)
@@ -1120,11 +1171,11 @@ app.post("/api/gzh/tenant/save", authMiddleware, async (req, res) => {
       const code = gzhGenCode();
       try {
         const [r] = await pool.query(
-          `INSERT INTO GzhTenants (UserId, OriginalId, Code, Name, AppId, AppSecretCipher, MsgToken, Status, ConfigJson, KbVersion)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1)`,
-          [userId, originalId, code, name, appid, cipher, msgToken, cfg]
+          `INSERT INTO GzhTenants (UserId, OriginalId, Code, Name, AppId, AppSecretCipher, MsgToken, Status, ConfigJson, KbVersion, Kind, QyAesKey)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?)`,
+          [userId, originalId, code, name, appid, cipher, msgToken, cfg, reqKind, reqKind === "qywx" ? qyAesKey : ""]
         );
-        console.log(`[GZH-SAVE] userId=${userId} tenant=${r.insertId} 新建 code=${code} original=${originalId}`);
+        console.log(`[GZH-SAVE] userId=${userId} tenant=${r.insertId} kind=${reqKind} 新建 code=${code} original=${originalId}`);
         return res.json({ success: true, id: r.insertId, code, callback_url: GZH_CALLBACK_BASE + code });
       } catch (e) {
         if (e && e.code === "ER_DUP_ENTRY") {
@@ -1321,6 +1372,8 @@ app.get("/api/gzh/industries", authMiddleware, async (req, res) => {
 });
 
 // 8.9 GET /internal/gzh/snapshot —— 桥快照 (三连环; 仅 Status=1; 不含 AppId/AppSecretCipher) (§4)
+//   v5.9.50: 每租户对象加 kind 与 aes_key (aes_key 仅 kind=qywx 有意义, gzh 行给 ""); 快照仍绝不下发 secret/cipher。
+//   (aes_key=EncodingAESKey, 桥解企业微信回调所需, 性质同已下发的 msg_token; appsecret 才是机密, 不外发。)
 // version 算法 (契约 §4 "MAX(KbVersion)×1e6+行数校验", 实现自由, 可比较新旧):
 //   version = MAX(活跃租户的 KbVersion) × 1_000_000 + SUM(活跃租户的 KB 条目行数)
 //   · publish 是 KbVersion 唯一写口 → ×1e6 主导, 发布必让版本严格变大;
@@ -1330,7 +1383,7 @@ app.get("/internal/gzh/snapshot", async (req, res) => {
   if (!gzhInternalGate(req, res)) return;
   try {
     const [trows] = await pool.query(
-      `SELECT Id, Code, OriginalId, UserId, MsgToken, ConfigJson, KbVersion
+      `SELECT Id, Code, OriginalId, UserId, MsgToken, ConfigJson, KbVersion, Kind, QyAesKey
        FROM GzhTenants WHERE Status = 1 ORDER BY Id ASC`
     );
     const [krows] = await pool.query(
@@ -1343,6 +1396,7 @@ app.get("/internal/gzh/snapshot", async (req, res) => {
         t.Id,
         {
           code: t.Code, original_id: t.OriginalId, user_id: t.UserId, msg_token: t.MsgToken,
+          kind: String(t.Kind) === "qywx" ? "qywx" : "gzh", aes_key: String(t.Kind) === "qywx" ? t.QyAesKey : "",
           config: gzhParseConfig(t.ConfigJson), kb: [],
         },
       ])
@@ -1379,6 +1433,79 @@ app.get("/internal/gzh/license/:user_id", async (req, res) => {
     });
   } catch (e) {
     console.error("[GZH-LICENSE] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.11 GET /internal/gzh/qy_token?code=<租户code>[&fresh=1] —— 企业微信 access_token (v5.9.50)
+//   三连环鉴权与 snapshot 同级 (gzhInternalGate)。桥调微信客服 API 前取 token。
+//   进程内缓存 Map<tenantId,{token,exp(绝对ms)}>; 命中且距计划过期>200s 直接回, 否则 (未命中/fresh=1/将过期) 回源。
+//   回源: corpid(OriginalId) + gzhDecrypt(AppSecretCipher) → core https GET qyapi gettoken (超时 8s)。
+//   绝不打日志 token/secret 明文; appsecret 明文只在函数栈内作 query 参数, 不进任何 log/响应。
+//   错误形状: 租户不存在/非 qywx → 404 {success:false,error}; qyapi 报错 → 502 {success:false,errcode,errmsg}。
+const _qyTokenCache = new Map(); // tenantId -> { token, exp }
+const QY_TOKEN_REFRESH_AHEAD_MS = 200 * 1000; // 距"计划过期点"不足 200s → 回源
+const QY_TOKEN_CACHE_MARGIN_MS = 300 * 1000; // 相对微信 expires_in 提前 300s 记为过期 (安全垫)
+function qyGetToken(corpid, secret) {
+  return new Promise((resolve, reject) => {
+    const path = `/cgi-bin/gettoken?corpid=${encodeURIComponent(corpid)}&corpsecret=${encodeURIComponent(secret)}`;
+    const rq = https.request({ host: "qyapi.weixin.qq.com", path, method: "GET", timeout: 8000 }, (r) => {
+      let body = "";
+      r.on("data", (c) => (body += c));
+      r.on("end", () => {
+        try { resolve(JSON.parse(body)); }
+        catch (e) { reject(new Error("qyapi 非 JSON 响应: " + String(body).slice(0, 80))); }
+      });
+    });
+    rq.on("timeout", () => rq.destroy(new Error("qyapi gettoken 超时 8s")));
+    rq.on("error", (e) => reject(new Error("qyapi 网络错误: " + e.message)));
+    rq.end();
+  });
+}
+app.get("/internal/gzh/qy_token", async (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  try {
+    const code = String(req.query.code || "").trim();
+    const fresh = String(req.query.fresh || "") === "1";
+    if (!code) return gzhErr(res, 400, "code 必填");
+    const [rows] = await pool.query(
+      "SELECT Id, Kind, Status, OriginalId, AppSecretCipher FROM GzhTenants WHERE Code = ? LIMIT 1", [code]
+    );
+    const t = rows[0];
+    // 不存在 / 非 qywx / 已停用 → 404 (停用租户不发企业微信 token)
+    if (!t || String(t.Kind) !== "qywx" || Number(t.Status) !== 1) return gzhErr(res, 404, "qywx 租户不存在");
+    const now = Date.now();
+    const ent = _qyTokenCache.get(t.Id);
+    if (!fresh && ent && ent.exp - now > QY_TOKEN_REFRESH_AHEAD_MS) {
+      console.log(`[QY-TOKEN] tenant=${t.Id} 命中缓存 (剩 ${Math.round((ent.exp - now) / 1000)}s)`);
+      return res.json({ success: true, access_token: ent.token, cached: true });
+    }
+    let secret;
+    try {
+      secret = gzhDecrypt(t.AppSecretCipher);
+    } catch (e) {
+      console.warn(`[QY-TOKEN] tenant=${t.Id} 解密 AppSecret 失败: ${e.message}`); // 只报错类型, 不打密文
+      return gzhErr(res, 500, "AppSecret 解密失败 (GZH_SECRET_KEY 不匹配或密文损坏)");
+    }
+    let data;
+    try {
+      data = await qyGetToken(t.OriginalId, secret);
+    } catch (e) {
+      console.warn(`[QY-TOKEN] tenant=${t.Id} gettoken 异常: ${e.message}`);
+      return res.status(502).json({ success: false, errcode: -1, errmsg: String(e.message || "gettoken 失败").slice(0, 200) });
+    }
+    if (!data || typeof data !== "object") return res.status(502).json({ success: false, errcode: -1, errmsg: "qyapi 响应形状异常" });
+    if (Number(data.errcode) !== 0 || !data.access_token) {
+      console.warn(`[QY-TOKEN] tenant=${t.Id} qyapi errcode=${data.errcode}`); // 不打 token/secret
+      return res.status(502).json({ success: false, errcode: data.errcode != null ? data.errcode : -1, errmsg: String(data.errmsg || "gettoken 失败").slice(0, 200) });
+    }
+    const expiresIn = Number(data.expires_in) || 7200;
+    const exp = now + Math.max(60000, expiresIn * 1000 - QY_TOKEN_CACHE_MARGIN_MS);
+    _qyTokenCache.set(t.Id, { token: data.access_token, exp });
+    console.log(`[QY-TOKEN] tenant=${t.Id} 回源成功 (expiresIn=${expiresIn}s, 缓存至 ${Math.round((exp - now) / 1000)}s 后)`);
+    return res.json({ success: true, access_token: data.access_token });
+  } catch (e) {
+    console.error("[QY-TOKEN] ERROR", e);
     gzhErr(res, 500, "服务异常: " + e.message);
   }
 });

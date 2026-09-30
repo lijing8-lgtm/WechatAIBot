@@ -313,20 +313,50 @@
   let gzhMsg = $state("");
   let gzhErr = $state("");
   let gzhIndustries = $state([]);
-  let gzhBind = $state({ name: "", original_id: "", msg_token: "", appid: "", appsecret: "" });
+  // v5.9.50 (老板 9/30 令「选填的不要显示」): AppID/AppSecret 全链零消费 (快照不下发, 桥不用) → 从表单删除;
+  //   Token 进场即自动生成, 用户实际只剩「名称(自己看) + gh_原始ID(桥的主路由键)」两项要填。
+  let gzhBind = $state({ name: "", original_id: "", msg_token: gzhTok32() });
   let gzhCfg = $state({ system_prompt: "", subscribe_text: "", human_keys_text: "", kefu_picurl: "", industry: "" });
   let gzhKwFilter = $state("");
   const gzhCur = $derived(gzhTenants.find((x) => x.id === gzhSel));
   const gzhCbUrl = $derived(gzhCur ? "https://dingdang.asia/wechatbot/gzh/callback/" + (gzhCur.code || "") : "");
+  // ── v5.9.50 企业微信-微信客服 接入 (路线A): 设置页第三 tab ──────────────────
+  //   租户分流: refreshGzh 拉一次 gzh_tenants_list, 按 kind 切 gzh/qywx 两组; 选中(gzhSel/qySel)、
+  //   已发布映射(gzhPubMap/qyPubMap)、勾选数组(gzhCheckedQ/qyCheckedQ) 各管各的, 互不串。
+  //   kind/qy_aes_key 搭 config 对象过 IPC (lib.rs 零改动), gzh.rs 出口摘出提升到 body 顶层。
+  //   加载/错误/成功提示复用 gzhLoading/gzhErr/gzhMsg 三个状态 (两 tab 同一次 refreshGzh 全刷)。
+  let qyTenants = $state([]);
+  let qySel = $state(0);
+  let qyPubMap = $state({}); // 同构 gzhPubMap: q -> {id, channels}
+  let qyCheckedQ = $state([]);
+  let qyShowGuide = $state(false); // 企微教程折叠卡展开态
+  let qyBind = $state({ name: "", corpid: "", agentid: "", secret: "", msg_token: gzhTok32(), aes_key: qyAes43() });
+  let qyCfg = $state({ system_prompt: "", subscribe_text: "", human_keys_text: "", kefu_picurl: "", industry: "" });
+  let qySec = $state({ secret: "", msg_token: "", aes_key: "" }); // 编辑态凭据三件套: 留空=保留 (凭据永不回显)
+  const qyCur = $derived(qyTenants.find((x) => x.id === qySel));
+  const qyCbUrl = $derived(qyCur ? "https://dingdang.asia/wechatbot/gzh/qy/callback/" + (qyCur.code || "") : "");
   function gzhTok32() {
     const a = new Uint8Array(16);
     crypto.getRandomValues(a);
     return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
   }
+  function qyAes43() {
+    // v5.9.50: EncodingAESKey 官方规格 = 43 位 [A-Za-z0-9] (Base64 32字节随机数掐头尾)
+    const CH = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const a = new Uint8Array(43);
+    crypto.getRandomValues(a);
+    let s = "";
+    for (let i = 0; i < 43; i++) s += CH[a[i] % 62];
+    return s;
+  }
   function gzhToggle(q) {
     gzhCheckedQ = gzhCheckedQ.includes(q) ? gzhCheckedQ.filter((x) => x !== q) : [...gzhCheckedQ, q];
   }
+  function qyToggle(q) {
+    qyCheckedQ = qyCheckedQ.includes(q) ? qyCheckedQ.filter((x) => x !== q) : [...qyCheckedQ, q];
+  }
   function refreshGzhSel(id) { gzhSel = id; refreshGzh(); }
+  function refreshQySel(id) { qySel = id; refreshGzh(); }
   function gzhParseCfg(t) {
     let cfg = (t && t.config) || {};
     if (typeof cfg === "string") { try { cfg = JSON.parse(cfg); } catch { cfg = {}; } }
@@ -335,7 +365,11 @@
   async function refreshGzh() {
     gzhLoading = true; gzhMsg = ""; gzhErr = "";
     try {
-      gzhTenants = await invoke("gzh_tenants_list");
+      const all = await invoke("gzh_tenants_list");
+      // v5.9.50: 云端租户行带 kind (旧云缺列视为 gzh — 公众号路径逐字节不变); 两类各选各的
+      gzhTenants = all.filter((t) => (t.kind || "gzh") === "gzh");
+      qyTenants = all.filter((t) => t.kind === "qywx");
+      try { kbGeneral = await invoke("kb_list"); } catch { /* 资料拿不到不挡绑定区 */ }
       if (gzhTenants.length) {
         if (!gzhTenants.some((t) => t.id === gzhSel)) gzhSel = gzhTenants[0].id;
         const t = gzhTenants.find((x) => x.id === gzhSel);
@@ -347,14 +381,31 @@
           kefu_picurl: cfg.kefu_picurl || "",
           industry: cfg.industry || "",
         };
-        try { kbGeneral = await invoke("kb_list"); } catch { /* 资料拿不到不挡绑定区 */ }
         const pub = await invoke("gzh_published", { tenantId: gzhSel });
         const m = {};
         (pub || []).forEach((r) => { if (r && r.q) m[r.q] = { id: r.id, channels: r.channels || "gzh" }; });
         gzhPubMap = m;
-        // 勾选态=云端 channels 含 gzh 的条目 (仅企微的条目存在但没发布, 不回填勾选)
+        // 勾选态=该租户已发布行 channels 含 gzh 的 (企微行在企微租户, 不串; 没发布的不回填勾选)
         gzhCheckedQ = Object.keys(m).filter((q) => String(m[q].channels).split(",").includes("gzh"));
-      }
+      } else { gzhPubMap = {}; gzhCheckedQ = []; }
+      if (qyTenants.length) {
+        if (!qyTenants.some((t) => t.id === qySel)) qySel = qyTenants[0].id;
+        const t = qyTenants.find((x) => x.id === qySel);
+        const cfg = gzhParseCfg(t);
+        qyCfg = {
+          system_prompt: cfg.system_prompt || "",
+          subscribe_text: cfg.subscribe_text || "",
+          human_keys_text: Array.isArray(cfg.human_keys) ? cfg.human_keys.join(",") : "",
+          kefu_picurl: cfg.kefu_picurl || "",
+          industry: cfg.industry || "",
+        };
+        qySec = { secret: "", msg_token: "", aes_key: "" }; // 凭据永不回显, 每次刷新清空
+        const pub = await invoke("gzh_published", { tenantId: qySel });
+        const mq = {};
+        (pub || []).forEach((r) => { if (r && r.q) mq[r.q] = { id: r.id, channels: r.channels || "qywx" }; });
+        qyPubMap = mq;
+        qyCheckedQ = Object.keys(mq).filter((q) => String(mq[q].channels).split(",").includes("qywx"));
+      } else { qyPubMap = {}; qyCheckedQ = []; }
       try { gzhIndustries = await invoke("gzh_industries"); } catch { gzhIndustries = []; }
     } catch (e) {
       gzhErr = String(e);
@@ -368,8 +419,8 @@
     if (!/^gh_[A-Za-z0-9_-]{6,64}$/.test(oid)) { gzhErr = "原始ID须为 gh_ 开头 (公众号后台「账号详情」可查)"; return; }
     if (tk.length < 8 || tk.length > 64 || /[\u4e00-\u9fff]/.test(tk)) { gzhErr = "消息 Token 须 8~64 位且不含中文 (开发者平台只接受 ASCII)"; return; }
     try {
-      await invoke("gzh_tenant_save", { id: null, name: n, originalId: oid, msgToken: tk, appid: gzhBind.appid.trim(), appsecret: gzhBind.appsecret.trim(), config: {} });
-      gzhBind = { name: "", original_id: "", msg_token: "", appid: "", appsecret: "" };
+      await invoke("gzh_tenant_save", { id: null, name: n, originalId: oid, msgToken: tk, appid: "", appsecret: "", config: {} });
+      gzhBind = { name: "", original_id: "", msg_token: gzhTok32() };
       await refreshGzh();
     } catch (e) { gzhErr = String(e); }
   }
@@ -392,21 +443,37 @@
     } catch (e) { gzhErr = String(e); }
   }
   async function gzhDoSync() {
-    if (!gzhCur) return;
     gzhErr = "";
-    const checked = new Set(gzhCheckedQ);
-    // channels 显式带 gzh; 云端覆盖语义=以本次为准。企微未上线, 本 diff 暂不产 qywx 位
-    //   (企微开放时在此扩: 保留云端既有 channels 里的 qywx 位, 只算 gzh 位增减)
-    const adds = (kbGeneral || [])
-      .filter((e) => checked.has(e.q))
-      .map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, channels: "gzh" }));
-    const removeIds = [];
-    for (const [q, row] of Object.entries(gzhPubMap)) if (!checked.has(q) && row && typeof row.id === "number") removeIds.push(row.id);
-    if (!adds.length && !removeIds.length) { gzhMsg = "没有需要发布的改动"; return; }
+    // v5.9.50 双列 diff: 每个已绑定租户各算各的 adds/removeIds, adds 带各自 channels;
+    //   同一条两边都勾 = 两个租户各推一份, 互不合并 (GzhKb 本就按租户分行)。
+    const jobs = [];
+    if (gzhCur) {
+      const checked = new Set(gzhCheckedQ);
+      const adds = (kbGeneral || [])
+        .filter((e) => checked.has(e.q))
+        .map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, channels: "gzh" }));
+      const removeIds = [];
+      for (const [q, row] of Object.entries(gzhPubMap)) if (!checked.has(q) && row && typeof row.id === "number") removeIds.push(row.id);
+      if (adds.length || removeIds.length) jobs.push({ tenantId: gzhSel, adds, removeIds });
+    }
+    if (qyCur) {
+      const checked = new Set(qyCheckedQ);
+      const adds = (kbGeneral || [])
+        .filter((e) => checked.has(e.q))
+        .map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, channels: "qywx" }));
+      const removeIds = [];
+      for (const [q, row] of Object.entries(qyPubMap)) if (!checked.has(q) && row && typeof row.id === "number") removeIds.push(row.id);
+      if (adds.length || removeIds.length) jobs.push({ tenantId: qySel, adds, removeIds });
+    }
+    if (!jobs.length) { gzhMsg = "没有需要发布的改动"; return; }
     gzhSyncing = true; gzhMsg = "";
+    let ins = 0, rep = 0, del = 0;
     try {
-      const r = await invoke("gzh_kb_sync", { tenantId: gzhSel, entries: adds, removeIds });
-      gzhMsg = `发布完成: 新增 ${r.inserted} · 更新 ${r.replaced} · 撤回 ${r.deleted} — 云端 ≤5 分钟生效`;
+      for (const j of jobs) {
+        const r = await invoke("gzh_kb_sync", { tenantId: j.tenantId, entries: j.adds, removeIds: j.removeIds });
+        ins += Number(r.inserted) || 0; rep += Number(r.replaced) || 0; del += Number(r.deleted) || 0;
+      }
+      gzhMsg = `发布完成: 新增 ${ins} · 更新 ${rep} · 撤回 ${del} — 云端 ≤5 分钟生效`;
       await refreshGzh();
     } catch (e) { gzhErr = String(e); }
     gzhSyncing = false;
@@ -414,6 +481,56 @@
   async function gzhDeleteTenant() {
     const t = gzhCur; if (!t) return;
     if (!confirm(`解绑公众号「${(t.name || "").replace(/"/g, "'")}」? 已发布到云端的知识条目将同时删除。`)) return;
+    try { await invoke("gzh_tenant_delete", { id: t.id }); await refreshGzh(); } catch (e) { gzhErr = String(e); }
+  }
+  // ── v5.9.50 企业微信 (路线A): 绑定/话术保存/解绑 ────────────────────────────
+  //   kind/qy_aes_key 放进 config = 契约路线A 的 IPC 搭车通道 (lib.rs 零改动);
+  //   gzh.rs build_save_body 会把这两个键摘出 config、提升到 body 顶层再发云端。
+  async function qyBindSave() {
+    gzhErr = "";
+    const n = qyBind.name.trim(), cid = qyBind.corpid.trim(), aid = qyBind.agentid.trim(),
+      sec = qyBind.secret.trim(), tk = qyBind.msg_token.trim(), ak = qyBind.aes_key.trim();
+    if (!n) { gzhErr = "请填写企业名称（自己看的）"; return; }
+    if (!/^ww[A-Za-z0-9_-]{8,32}$/.test(cid)) { gzhErr = "企业ID须为 ww 开头 (企业微信首页右上角可见)"; return; }
+    if (!/^\d{1,16}$/.test(aid)) { gzhErr = "应用 AgentId 须为数字（自建应用详情页可见）"; return; }
+    if (sec.length < 16) { gzhErr = "应用 Secret 太短 — 请从自建应用详情页复制完整串"; return; }
+    if (tk.length < 8 || tk.length > 64 || /[\u4e00-\u9fff]/.test(tk)) { gzhErr = "消息 Token 须 8~64 位且不含中文 (企微 API 接收只接受 ASCII)"; return; }
+    if (!/^[A-Za-z0-9]{43}$/.test(ak)) { gzhErr = "EncodingAESKey 须为 43 位字母数字（直接点「随机生成」即可）"; return; }
+    try {
+      await invoke("gzh_tenant_save", {
+        id: null, name: n, originalId: cid, msgToken: tk, appid: "", appsecret: sec,
+        config: { kind: "qywx", qy_agentid: aid, qy_aes_key: ak },
+      });
+      qyBind = { name: "", corpid: "", agentid: "", secret: "", msg_token: gzhTok32(), aes_key: qyAes43() };
+      await refreshGzh();
+    } catch (e) { gzhErr = String(e); }
+  }
+  async function qyCfgSave() {
+    const t = qyCur; if (!t) return;
+    gzhErr = "";
+    const aes = qySec.aes_key.trim(), tk = qySec.msg_token.trim(), sec = qySec.secret.trim();
+    if (aes && !/^[A-Za-z0-9]{43}$/.test(aes)) { gzhErr = "EncodingAESKey 须恰为 43 位字母数字（留空=保留原值）"; return; }
+    if (tk && (tk.length < 8 || tk.length > 64 || /[\u4e00-\u9fff]/.test(tk))) { gzhErr = "消息 Token 须 8~64 位且不含中文（留空=保留原值）"; return; }
+    const cfg = {
+      ...gzhParseCfg(t), // 保住云端既有键 (含 qy_agentid)
+      system_prompt: qyCfg.system_prompt,
+      subscribe_text: qyCfg.subscribe_text,
+      human_keys: qyCfg.human_keys_text.split(/[,，;；、\s]+/).filter(Boolean),
+      kefu_picurl: qyCfg.kefu_picurl.trim(),
+      industry: qyCfg.industry,
+      kind: "qywx", // 更新也必须带 kind, 免得云端把租户降级回公众号
+      qy_aes_key: aes, // 空=保留 (与 msg_token/appsecret「空=保留」同语义)
+    };
+    try {
+      // msg_token/appsecret 留空=保留云端原值 (客户端永不回显客户凭据)
+      await invoke("gzh_tenant_save", { id: t.id, name: t.name || "", originalId: t.original_id || "", msgToken: tk, appid: "", appsecret: sec, config: cfg });
+      gzhMsg = "企业微信话术配置已保存，云端 ≤5 分钟生效";
+      await refreshGzh();
+    } catch (e) { gzhErr = String(e); }
+  }
+  async function qyDeleteTenant() {
+    const t = qyCur; if (!t) return;
+    if (!confirm(`解绑企业微信「${(t.name || "").replace(/"/g, "'")}」? 已发布到云端的知识条目将同时删除。`)) return;
     try { await invoke("gzh_tenant_delete", { id: t.id }); await refreshGzh(); } catch (e) { gzhErr = String(e); }
   }
   // v5.9.30: 首页事件流里点过「让它自动回/不回复它」的会话 → 该行原地变回执, 不再悬着报错
@@ -5045,10 +5162,11 @@
   {:else if page === "settings"}
     <section>
       <div class="section-title">设置</div>
-      <!-- P2 公众号模块 (9/30): 设置页双 tab, 形态照资料页 kbTab 先例 -->
+      <!-- P2 公众号模块 (9/30): 设置页双 tab, 形态照资料页 kbTab 先例; v5.9.50 加「企业微信」成三 tab -->
       <div class="row" style="margin-bottom: 10px; gap: 6px;">
         <button class="btn btn-sm" class:btn-primary={settingsTab === "general"} onclick={() => (settingsTab = "general")}>常规设置</button>
         <button class="btn btn-sm" class:btn-primary={settingsTab === "gzh"} onclick={() => { settingsTab = "gzh"; refreshGzh(); }}>公众号</button>
+        <button class="btn btn-sm" class:btn-primary={settingsTab === "qywx"} onclick={() => { settingsTab = "qywx"; refreshGzh(); }}>企业微信</button>
       </div>
       {#if settingsTab === "general"}
 
@@ -5400,7 +5518,7 @@
               <ol style="margin: 10px 0 4px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
                 <li><b>找到你的「原始ID」</b>：手机或电脑登录公众号后台 mp.weixin.qq.com → 左侧「设置与开发 → 公众号设置」→「账号详情」，找到 <b>gh_ 开头</b>的那串复制。<br />
                   <img src="https://dingdang.asia/microai/assets/gzh-guide/step1-original-id.svg" alt="第1步示意图：公众号设置页中 gh_ 开头的原始ID" style="max-width: 100%; border: 1px solid #eef1f5; border-radius: 6px; margin: 6px 0;" /></li>
-                <li><b>在下方「绑定公众号」填三项</b>：名称随便起（自己看的）、粘贴 gh_ 原始ID、消息 Token 点「随机生成」<b>别改动</b> → 点「绑定公众号」。保存后页面会显示你的<b>专属回调地址</b>（点复制）。<br />
+                <li><b>在下方「绑定公众号」填两项</b>：名称随便起（自己看的）、粘贴 gh_ 原始ID；消息 Token 已<b>自动生成好了，别改动</b> → 点「绑定公众号」。保存后页面会显示你的<b>专属回调地址</b>（点复制）。<br />
                   <span class="hint">个人订阅号、未认证都能开通，无需认证、无需费用。</span></li>
                 <li><b>去微信开发者平台开启消息推送</b>：打开 developers.weixin.qq.com/platform → 你的公众号 →「开发接口管理 → 消息推送」：URL 粘贴第 2 步复制的回调地址，Token 粘贴软件里同一个，选<b>明文模式 + XML</b>，点「启用」。<br />
                   <img src="https://dingdang.asia/microai/assets/gzh-guide/step2-push-config.svg" alt="第2步示意图：消息推送配置页填 URL、Token、明文模式 XML" style="max-width: 100%; border: 1px solid #eef1f5; border-radius: 6px; margin: 6px 0;" />
@@ -5419,11 +5537,9 @@
             <input type="text" placeholder="公众号名称（自己看的，如：XX旗舰店）" bind:value={gzhBind.name} />
             <input type="text" placeholder="公众号原始ID（gh_ 开头，公众号后台「账号详情」可查）" bind:value={gzhBind.original_id} />
             <div class="row" style="gap: 6px;">
-              <input type="text" style="flex: 1;" placeholder="消息 Token（8~64 位英文数字，与开发者平台填同一个）" bind:value={gzhBind.msg_token} maxlength="64" />
+              <input type="text" style="flex: 1;" placeholder="消息 Token（已自动生成，去开发者平台填同一个即可）" bind:value={gzhBind.msg_token} maxlength="64" />
               <button class="btn btn-sm btn-secondary" onclick={() => (gzhBind.msg_token = gzhTok32())}>随机生成</button>
             </div>
-            <input type="text" placeholder="AppID（选填，暂用不到）" bind:value={gzhBind.appid} />
-            <input type="password" placeholder="AppSecret（选填，留空则以后也无需填）" bind:value={gzhBind.appsecret} autocomplete="off" />
             <div class="row" style="margin-top: 8px; gap: 6px;">
               <button class="btn btn-primary" onclick={gzhBindSave}>绑定公众号</button>
             </div>
@@ -5460,35 +5576,140 @@
               <button class="btn btn-sm btn-primary" onclick={gzhCfgSave}>保存话术配置</button>
             </div>
 
-            <div class="setting-row" style="margin-top: 14px;"><span>发布知识库到公众号</span></div>
-            <p class="hint">勾上要在公众号回答的<b>知识库条目</b>（聊天里学到的条目不出现在这里——那些不上云，是隐私保护的设计）。当前勾选 {gzhCheckedQ.length} / 手动库 {kbGeneral.length}，云端已发布 {Object.keys(gzhPubMap).length}。</p>
-            <input type="text" placeholder="筛选问题关键词…" bind:value={gzhKwFilter} />
-            <div style="max-height: 32vh; overflow-y: auto; margin-top: 6px;">
-              <div class="row" style="gap: 8px; padding: 2px 0 6px; color: var(--muted, #8895a7); font-size: 12px;">
-                <span style="width: 26px;"></span>
-                <span style="flex: 1;">问题（答案取自「资料 - 知识库」该条）</span>
-                <span style="width: 52px;">公众号</span>
-                <span style="width: 62px;">企业微信</span>
-                <span style="width: 52px;">状态</span>
-              </div>
-              {#each kbGeneral.filter((e) => !gzhKwFilter || String(e.q).includes(gzhKwFilter)) as e (e.q)}
-                {@const prow = gzhPubMap[e.q]}
-                {@const pInGzh = prow && String(prow.channels || "gzh").split(",").includes("gzh")}
-                <label class="row" style="gap: 8px; align-items: center; padding: 3px 0;">
-                  <span style="width: 26px;"></span>
-                  <span style="flex: 1;">{e.q}</span>
-                  <span style="width: 52px;"><input type="checkbox" checked={gzhCheckedQ.includes(e.q)} onchange={() => gzhToggle(e.q)} title="勾选=这条发布到公众号" /></span>
-                  <span style="width: 62px;"><input type="checkbox" disabled title="企业微信接入开发中，即将开放" /></span>
-                  <span class="hint" style="width: 52px;">{#if gzhCheckedQ.includes(e.q) && pInGzh}云端在{:else if gzhCheckedQ.includes(e.q)}待发布{:else if pInGzh}待撤回{:else}—{/if}</span>
-                </label>
-              {:else}
-                <p class="hint">手动知识库为空——先去「资料 - 知识库」录入或导入 Excel 条目。</p>
-              {/each}
+          {/if}
+        </div>
+      {/if}
+
+      <!-- v5.9.50 企业微信-微信客服 tab (路线A): 教程 / 绑定 / 回调+凭据+话术; 未绑定=表单, 已绑定=管理 -->
+      {#if settingsTab === "qywx"}
+        <div class="card">
+          <div class="setting-row">
+            <span>企业微信-微信客服 = 云端接待渠道</span>
+            <span class="hint">电脑关机企微客服也在自动回；只发布你勾选的条目，聊天记录不留存</span>
+          </div>
+          {#if gzhErr}<p class="hint" style="color: var(--warn);">{gzhErr}</p>{/if}
+          {#if gzhMsg}<p class="note">{gzhMsg}</p>{/if}
+          <!-- 文字步骤教程折叠卡 (编号列表①~⑦, 与公众号图文教程同款形态, 图未备先纯文字) -->
+          <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+            <button class="btn btn-sm btn-secondary" onclick={() => (qyShowGuide = !qyShowGuide)}>{qyShowGuide ? "收起开通教程 ▲" : "📖 第一次接入企业微信客服？七步教程（约 10 分钟，无需任何代码）"}</button>
+            {#if qyShowGuide}
+              <ol style="margin: 10px 0 4px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
+                <li><b>注册/登录企业微信</b>：打开 work.weixin.qq.com — 没有企业微信的先用手机号注册一个（免费）。</li>
+                <li><b>开通微信客服</b>：管理后台「管理工具 → 协作 → 微信客服」→ 开通并创建客服账号。</li>
+                <li><b>创建自建应用</b>：「应用管理 → 自建应用」创建（名字随意，如「AI客服」），拿到 <b>AgentId</b>；应用详情页「接收消息 → 设置API接收」：URL＝本软件绑定成功后显示的<b>专属回调地址</b>（见下方，点复制），Token＝本软件表单点「随机生成」后<b>原样粘贴同一串</b>，EncodingAESKey＝同样点「随机生成」再原样粘贴同一串。保存时微信侧<b>无需启用消息推送</b>——企微会自动验证回调 URL，本软件已就绪。</li>
+                <li><b>企业可信IP</b>：同页「企业可信IP」填入 <b>59.110.222.241</b>。</li>
+                <li><b>抄两串凭据</b>：应用详情页复制 <b>Secret</b>；<b>企业ID</b> 在企业微信首页右上角（ww 开头那串）。</li>
+                <li><b>回本软件填表绑定</b>：企业ID / AgentId / Secret / Token / EncodingAESKey 原样粘贴进下方表单 → 点「绑定企业微信」。</li>
+                <li><b>勾选知识条目发布</b>：下方列表把想让客服回答的条目勾上「企业微信」列 → 点发布按钮。约 5 分钟后从客服入口发一条相关问题验证。</li>
+              </ol>
+              <p class="hint">电脑关机企微客服也在自动回复（云端值守）；改话术/知识随时来这页。</p>
+            {/if}
+          </div>
+          {#if gzhLoading}
+            <p class="hint">加载中…</p>
+          {:else if !qyTenants.length}
+            <p class="hint">先按上方教程第 1~5 步备好 企业ID/AgentId/Secret；Token 与 EncodingAESKey 直接点表单里的「随机生成」，绑定成功后回到企微「设置API接收」页填软件显示的回调地址和这两串同值即可。</p>
+            <input type="text" placeholder="企业名称（自己看的，如：XX公司客服）" bind:value={qyBind.name} />
+            <input type="text" placeholder="企业ID（ww 开头，企业微信首页右上角可见）" bind:value={qyBind.corpid} maxlength="34" />
+            <input type="text" placeholder="应用 AgentId（纯数字，自建应用详情页可见）" bind:value={qyBind.agentid} maxlength="16" />
+            <input type="text" placeholder="应用 Secret（自建应用详情页复制）" bind:value={qyBind.secret} />
+            <div class="row" style="gap: 6px;">
+              <input type="text" style="flex: 1;" placeholder="消息 Token（点随机生成，去企微填同一个）" bind:value={qyBind.msg_token} maxlength="64" />
+              <button class="btn btn-sm btn-secondary" onclick={() => (qyBind.msg_token = gzhTok32())}>随机生成</button>
+            </div>
+            <div class="row" style="gap: 6px;">
+              <input type="text" style="flex: 1;" placeholder="EncodingAESKey（43 位，点随机生成，去企微填同一个）" bind:value={qyBind.aes_key} maxlength="43" />
+              <button class="btn btn-sm btn-secondary" onclick={() => (qyBind.aes_key = qyAes43())}>随机生成</button>
             </div>
             <div class="row" style="margin-top: 8px; gap: 6px;">
-              <button class="btn btn-primary" disabled={gzhSyncing} onclick={gzhDoSync}>{gzhSyncing ? "发布中…" : "把勾选发布到公众号"}</button>
+              <button class="btn btn-primary" onclick={qyBindSave}>绑定企业微信</button>
+            </div>
+          {:else}
+            {#if qyTenants.length > 1}
+              <div class="row" style="gap: 6px; margin-bottom: 8px;">
+                {#each qyTenants as t}
+                  <button class="btn btn-sm" class:btn-primary={t.id === qySel} onclick={() => refreshQySel(t.id)}>{t.name || t.original_id}</button>
+                {/each}
+              </div>
+            {/if}
+            <div class="setting-row">
+              <span>{qyCur.name || qyCur.original_id}</span>
+              <span class="hint">企业ID {qyCur.original_id}</span>
+            </div>
+            <p class="hint">回调地址：<code>{qyCbUrl}</code>（企微应用「接收消息 → 设置API接收」的 URL 填这个；Token/EncodingAESKey 与本软件保存的同值）</p>
+            <div class="row" style="gap: 6px; margin-bottom: 10px;">
+              <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyCbUrl)}>复制回调地址</button>
+              <button class="btn btn-sm btn-secondary" onclick={qyDeleteTenant}>解绑</button>
+            </div>
+
+            <div class="setting-row" style="margin-top: 10px;"><span>凭据更新（留空＝保留原值）</span></div>
+            <div class="row" style="gap: 6px;">
+              <input type="text" style="flex: 1;" placeholder="消息 Token（重新生成后去企微同步替换，留空=保留）" bind:value={qySec.msg_token} maxlength="64" />
+              <button class="btn btn-sm btn-secondary" onclick={() => (qySec.msg_token = gzhTok32())}>随机生成</button>
+            </div>
+            <input type="text" placeholder="应用 Secret（更换应用密钥时粘贴新值，留空=保留）" bind:value={qySec.secret} />
+            <div class="row" style="gap: 6px;">
+              <input type="text" style="flex: 1;" placeholder="EncodingAESKey（企微重置后粘贴新 43 位串，留空=保留）" bind:value={qySec.aes_key} maxlength="43" />
+              <button class="btn btn-sm btn-secondary" onclick={() => (qySec.aes_key = qyAes43())}>随机生成</button>
+            </div>
+
+            <div class="setting-row" style="margin-top: 10px;"><span>企业微信话术</span></div>
+            <textarea rows="4" placeholder="业务介绍/人设（发什么价格、怎么引导，写这里；留空=用出厂默认）" bind:value={qyCfg.system_prompt}></textarea>
+            <input type="text" placeholder="客服首句/欢迎语（留空=不主动发）" bind:value={qyCfg.subscribe_text} />
+            <input type="text" placeholder="转人工触发词，逗号分隔（如：人工,加微信）" bind:value={qyCfg.human_keys_text} />
+            <input type="text" placeholder="人工客服二维码图片直链（图文卡片封面，如 https://...）" bind:value={qyCfg.kefu_picurl} />
+            <div class="row" style="gap: 6px; margin-top: 6px;">
+              <select bind:value={qyCfg.industry}>
+                <option value="">行业包：不用（纯 AI 常识回答）</option>
+                {#each gzhIndustries.filter((x) => String(x.industry).startsWith("industry_")) as ind}
+                  <option value={String(ind.industry).replace(/^industry_/, "")}>{ind.name}（{ind.entries} 条）</option>
+                {/each}
+              </select>
+              <button class="btn btn-sm btn-primary" onclick={qyCfgSave}>保存话术配置</button>
             </div>
           {/if}
+        </div>
+      {/if}
+
+      <!-- v5.9.50 双列勾选发布卡 (两 tab 共用): 公众号列/企微列各管各的租户, diff 各推各的, 互不合并 -->
+      {#if (settingsTab === "gzh" || settingsTab === "qywx") && !gzhLoading && (gzhCur || qyCur)}
+        <div class="card">
+          <div class="setting-row" style="margin-top: 0;"><span>发布知识库到云端渠道</span></div>
+          <p class="hint">勾选＝发布：两列各管各的渠道（同一条勾两边＝两个渠道各推一份，互不合并）。勾上想让云端回答的<b>知识库条目</b>（聊天里学到的条目不出现在这里——那些不上云，是隐私保护的设计）。当前勾选：公众号 {gzhCheckedQ.length} · 企业微信 {qyCheckedQ.length} / 手动库 {kbGeneral.length}，云端已发布：公众号 {Object.keys(gzhPubMap).length} · 企业微信 {Object.keys(qyPubMap).length}。</p>
+          <input type="text" placeholder="筛选问题关键词…" bind:value={gzhKwFilter} />
+          <div style="max-height: 32vh; overflow-y: auto; margin-top: 6px;">
+            <div class="row" style="gap: 8px; padding: 2px 0 6px; color: var(--muted, #8895a7); font-size: 11px;">
+              <span style="width: 26px;"></span>
+              <span style="flex: 1;">问题（答案取自「资料 - 知识库」该条）</span>
+              <span style="width: 46px;">公众号</span>
+              <span style="width: 80px;">状态</span>
+              <span style="width: 46px;">企业微信</span>
+              <span style="width: 80px;">状态</span>
+            </div>
+            {#each kbGeneral.filter((e) => !gzhKwFilter || String(e.q).includes(gzhKwFilter)) as e (e.q)}
+              {@const gp = gzhPubMap[e.q]}
+              {@const gpIn = gp && String(gp.channels || "gzh").split(",").includes("gzh")}
+              {@const qp = qyPubMap[e.q]}
+              {@const qpIn = qp && String(qp.channels || "qywx").split(",").includes("qywx")}
+              <label class="row" style="gap: 8px; align-items: center; padding: 3px 0;">
+                <span style="width: 26px;"></span>
+                <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{e.q}</span>
+                <span style="width: 46px;">
+                  <input type="checkbox" disabled={!gzhCur} checked={gzhCheckedQ.includes(e.q)} onchange={() => gzhToggle(e.q)} title={gzhCur ? "勾选=这条发布到公众号" : "绑定公众号后可勾选"} />
+                </span>
+                <span class="hint" style="width: 80px; font-size: 11px;">{#if !gzhCur}未绑定{:else if gzhCheckedQ.includes(e.q) && gpIn}云端在{:else if gzhCheckedQ.includes(e.q)}待发布{:else if gpIn}待撤回{:else}—{/if}</span>
+                <span style="width: 46px;">
+                  <input type="checkbox" disabled={!qyCur} checked={qyCheckedQ.includes(e.q)} onchange={() => qyToggle(e.q)} title={qyCur ? "勾选=这条发布到企业微信客服" : "绑定企业微信后可勾选"} />
+                </span>
+                <span class="hint" style="width: 80px; font-size: 11px;">{#if !qyCur}绑定后可勾选{:else if qyCheckedQ.includes(e.q) && qpIn}云端在{:else if qyCheckedQ.includes(e.q)}待发布{:else if qpIn}待撤回{:else}—{/if}</span>
+              </label>
+            {:else}
+              <p class="hint">手动知识库为空——先去「资料 - 知识库」录入或导入 Excel 条目。</p>
+            {/each}
+          </div>
+          <div class="row" style="margin-top: 8px; gap: 6px;">
+            <button class="btn btn-primary" disabled={gzhSyncing} onclick={gzhDoSync}>{gzhSyncing ? "发布中…" : "把勾选发布到已绑定渠道"}</button>
+          </div>
         </div>
       {/if}
     </section>
@@ -6603,7 +6824,7 @@
           <h3 class="help-h2">十一、公众号自动回复（v5.9.49 新增）</h3>
           <p>把你的<strong>微信公众号</strong>接进微客AI:粉丝在公众号留言,AI 约 5 秒内自动回答——<strong>电脑关机也在值守</strong>,公众号成为你的第二个获客入口。与个人微信共用同一份额度,不加价。</p>
           <ul>
-            <li><strong>开通四步</strong>:「设置 → 公众号」页内有图文教程。①公众号后台「设置与开发→公众号设置」找到 <code>gh_</code> 开头的原始ID;②软件里填名称/原始ID/Token(点随机生成)完成绑定,拿到专属回调地址;③到微信开发者平台(developers.weixin.qq.com/platform)「开发接口管理→消息推送」粘贴地址与 Token,选<strong>明文模式+XML</strong> 点启用;④回软件勾选知识库条目点「把勾选发布到公众号」,约 5 分钟生效</li>
+            <li><strong>开通四步</strong>:「设置 → 公众号」页内有图文教程。①公众号后台「设置与开发→公众号设置」找到 <code>gh_</code> 开头的原始ID;②软件里填名称/原始ID(Token 已自动生成,不用管)完成绑定,拿到专属回调地址;③到微信开发者平台(developers.weixin.qq.com/platform)「开发接口管理→消息推送」粘贴地址与 Token,选<strong>明文模式+XML</strong> 点启用;④回软件勾选知识库条目点「把勾选发布到公众号」,约 5 分钟生效</li>
             <li><strong>个人订阅号也能用</strong>:无需微信认证、无需额外费用</li>
             <li><strong>知识库怎么管</strong>:公众号只回答你<strong>在「设置→公众号」里勾选发布</strong>的条目(来自「资料-知识库」);聊天里学到的内容不会自动上云。改答案=重新勾选发布一次</li>
             <li><strong>微信官方规则(启用前必读)</strong>:开启消息推送后,公众号后台自带的「自动回复」和「自定义菜单」将失效,接待全部交给本软件;停用即恢复原状。菜单里做过商城/官网导航的,先咨询客服再启用</li>

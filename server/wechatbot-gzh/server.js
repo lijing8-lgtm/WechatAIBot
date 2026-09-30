@@ -1,12 +1,15 @@
 // wechatbot-gzh P3 (2026-09-30): 公众号多租户云桥 —— 租户路由 + auth 快照热加载 + 三层知识(租户KB/行业包/纯AI) + 额度同池 + 送达退款
+// v5.9.50 (2026-09-29): +企业微信-微信客服(kf)回调通道 —— /qy/callback 验签解密(qy_crypt.js) + kf_msg_or_event 异步拉取/回复 + cursor 持久化。
 //   接口真值=docs/gzh-p1-contract-20260930.md §7; 判据移植=kb_engine.js (客户端 kb_matcher.rs 关键词路)
-//   脉络: P0 管道(d33fa09)→P1 AI直答(18a6dbd)→P2 转人工卡片(d16440a)→本 P3 产品化。
+//   脉络: P0 管道(d33fa09)→P1 AI直答(18a6dbd)→P2 转人工卡片(d16440a)→P3 产品化→企微kf(v5.9.50)。
 //   铁律沿用: 5s 窗口硬超时 4200ms·100%必回(超时/故障兜底话术)·XML 解析 indexOf 版(正则反斜杠会被传输链剥掉, 9/30 踩坑勿改回)·
-//   内网 HTTP 一律核心 http.request(全局 fetch 拦 6000 端口=bad port, 9/30 线上实锤)。
+//   内网 HTTP 一律核心 http.request(全局 fetch 拦 6000 端口=bad port, 9/30 线上实锤)·企微推送先回 "success" 再干活(连续10分钟不应答=配置被标异常)。
 const http = require("http");
+const https = require("https");
 const crypto = require("crypto");
 const fs = require("fs");
 const { searchKb } = require("./kb_engine");
+const qyc = require("./qy_crypt");
 
 const PORT = parseInt(process.env.GZH_PORT || "6010", 10);
 const LOG = process.env.GZH_LOG || "/var/log/wechatbot-gzh.log";
@@ -22,6 +25,10 @@ const SELF_ORIGINAL_ID = process.env.GZH_SELF_ORIGINAL_ID || "gh_bc28fb7dbe5b"; 
 const SELF_TOKEN = process.env.GZH_TOKEN || "";
 const SELF_KEFU_PICURL = process.env.GZH_KEFU_PICURL || "";
 const SELF_KEFU_URL = process.env.GZH_KEFU_URL || "";
+// v5.9.50 企微 kf 通道: qyapi 源(官方 https; 测试注入 http 源) / cursor 落盘文件(与 server.js 同目录)
+const QYAPI_ORIGIN = process.env.GZH_QYAPI_ORIGIN || "https://qyapi.weixin.qq.com";
+const QY_STATE_FILE = process.env.GZH_QY_STATE || __dirname + "/qy_state.json";
+const QY_TIMEOUT_MS = 8000; // qyapi 出站硬超时(本仓库规矩: 核心 http/https, 不用第三方库)
 
 function log(s) { fs.appendFileSync(LOG, new Date().toISOString() + " " + s + "\n"); }
 
@@ -93,7 +100,10 @@ function normalizeTenant(raw) {
   if (!Array.isArray(cfg.fallbacks) || !cfg.fallbacks.every((f) => f && Array.isArray(f.keys) && typeof f.reply === "string")) cfg.fallbacks = DEFAULT_FALLBACKS;
   if (typeof cfg.system_prompt !== "string") cfg.system_prompt = "";
   const kb = (raw.kb || []).map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, priority: (e.priority == null ? 10 : e.priority), channels: (e.channels == null ? "gzh" : String(e.channels)) }));
-  return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb };
+  // v5.9.50 企微行: kind=qywx 时 original_id=corpid、aes_key=EncodingAESKey(43位); msg_token 同字段=回调 Token
+  const kind = raw.kind === "qywx" ? "qywx" : "gzh";
+  const aes_key = typeof raw.aes_key === "string" ? raw.aes_key : "";
+  return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb, kind, aes_key };
 }
 
 function installSnapshot(j) {
@@ -249,13 +259,13 @@ function httpPostJson(url, headers, payload, timeoutMs) {
 }
 
 // ── AI 调用: 三层来源 = 租户KB ∪ 行业包 (同分池) → InPrompt → 纯AI ──────────────
-async function askAI(t, openid, text) {
+// channel(v5.9.50): KB 池渠道闸——条目 channels 须含本路由渠道; 未标 channels 历史默认仅 gzh(qywx 需显式打标)。
+async function askAI(t, openid, text, channel) {
+  const ch = channel || "gzh";
   const key = (t.code || t.original_id) + "|" + openid;
   const s = getSession(key);
   pushMsg(s, "user", text);
-  // 渠道维度: 本桥=公众号(gzh)渠道, 租户条目只取 channels 含 gzh 的; 行业包=全渠道可用, 不过滤。
-  // qywx(企业微信)桥未上线: 含 qywx 不含 gzh 的条目在此只存不发(快照保留, 组池时滤掉)。
-  const pool = t.kb.filter((e) => String(e.channels || "gzh").split(",").includes("gzh"))
+  const pool = t.kb.filter((e) => String(e.channels || "gzh").split(",").includes(ch))
     .concat(await packEntries("base_common"), t.cfg.industry ? await packEntries("industry_" + t.cfg.industry) : []);
   let sys = t.cfg.system_prompt;
   const hits = searchKb(pool, text, 3);
@@ -324,6 +334,128 @@ function bearerOk(req) {
   return auth === INTERNAL_TOKEN;
 }
 
+// ── v5.9.50 企微 kf: 游标持久化 / access_token / qyapi 出站 / 事件消费 ──────────
+let qyState = {}; // key=tenantCode+"|"+openKfId → cursor(重启丢cursor=重放历史, 必须落盘)
+try { qyState = JSON.parse(fs.readFileSync(QY_STATE_FILE, "utf8")) || {}; } catch {}
+let qySaveTimer = null;
+function qyStateSave() { // debounce 2s 合并写; 失败仅日志(下轮事件仍带旧cursor, msgid排重兜底)
+  if (qySaveTimer) return;
+  qySaveTimer = setTimeout(() => {
+    qySaveTimer = null;
+    try { fs.writeFileSync(QY_STATE_FILE, JSON.stringify(qyState)); } catch (e) { log("[qy] STATE_FAIL " + String(e.message).slice(0, 80)); }
+  }, 2000);
+  qySaveTimer.unref();
+}
+const qySeen = new Map(); // code → Set(msgid) 每租户500, 插入序淘汰(≈LRU): 防企微重试/多路 sync 重烧 AI
+function qyDup(code, msgid) {
+  let s = qySeen.get(code);
+  if (!s) { s = new Set(); qySeen.set(code, s); }
+  if (s.has(msgid)) return true;
+  s.add(msgid);
+  if (s.size > 500) s.delete(s.values().next().value);
+  return false;
+}
+const qyMedia = new Map(); // code|external_userid → ts: 非文字消息引导语每会话10分钟只发一次
+function qyMediaOnce(key) {
+  const now = Date.now();
+  for (const [k, v] of qyMedia) if (now - v > 10 * 60 * 1000) qyMedia.delete(k);
+  if (qyMedia.has(key)) return true;
+  qyMedia.set(key, now);
+  return false;
+}
+const qyTokens = new Map(); // code → {token, ts}; auth 侧本就缓存, 桥 100s 只防抖
+async function qyAccessToken(t, fresh) {
+  const c = qyTokens.get(t.code);
+  if (!fresh && c && Date.now() - c.ts < 100 * 1000) return c.token;
+  const r = await httpGetJson(AUTH_URL + "/internal/gzh/qy_token?code=" + encodeURIComponent(t.code) + (fresh ? "&fresh=1" : ""), { Authorization: "Bearer " + INTERNAL_TOKEN }, 3000);
+  let j = {}; try { j = JSON.parse(r.body); } catch {}
+  if (r.status !== 200 || !j.success || !j.access_token) throw new Error("qy_token_fail_" + r.status);
+  qyTokens.set(t.code, { token: j.access_token, ts: Date.now() });
+  return j.access_token;
+}
+function qyHttpJson(urlStr, payload, timeoutMs) { // qyapi 出站=核心 https(官方域); selftest 注入 http:// 同源走 http
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const lib = u.protocol === "https:" ? https : http;
+    const data = JSON.stringify(payload);
+    const req = lib.request(
+      { hostname: u.hostname, port: u.port || (u.protocol === "https:" ? 443 : 80), path: u.pathname + u.search, method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) }, timeout: timeoutMs },
+      (res) => { let body = ""; res.on("data", (c) => (body += c)); res.on("end", () => resolve({ status: res.statusCode, body })); }
+    );
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("qy_http_timeout")));
+    req.end(data);
+  });
+}
+async function qyApiPost(t, api, payload) {
+  for (let i = 0; i < 2; i++) { // 40001/42001=token 失效 → auth 强刷(fresh=1)只重试一次, 防抖动打转
+    const token = await qyAccessToken(t, i === 1);
+    const r = await qyHttpJson(QYAPI_ORIGIN + "/cgi-bin/kf/" + api + "?access_token=" + encodeURIComponent(token), payload, QY_TIMEOUT_MS);
+    let j = {}; try { j = JSON.parse(r.body); } catch {}
+    if (r.status !== 200) throw new Error("qy_" + api + "_http_" + r.status);
+    if ((j.errcode === 40001 || j.errcode === 42001) && i === 0) { log("[qy] TOK_STALE " + api + " → fresh"); continue; }
+    if (j.errcode !== 0) log(`[qy] API_FAIL ${api} t=${t.code} errcode=${j.errcode} ${String(j.errmsg || "").slice(0, 60)}`);
+    return j;
+  }
+  return { errcode: -1 };
+}
+async function qyReply(t, touser, openKfId, content) {
+  return qyApiPost(t, "send_msg", { touser, open_kfid: openKfId, msgtype: "text", text: { content: String(content).slice(0, 600) } });
+}
+async function handleKfEvent(t, evToken, openKfId) {
+  const skey = (t.code || t.original_id) + "|" + openKfId;
+  const cold = !qyState[skey]; // 冷启动(无持久游标): 只认5分钟内新消息, 忽略企微重放的陈旧历史
+  const nowSec = Math.floor(Date.now() / 1000);
+  let cursor = qyState[skey] || "";
+  for (let round = 0; round < 10 && cursor !== "END"; round++) { // "END" 哨兵=某轮没拿到 next_cursor, 防固定游标空转
+    const body = { token: evToken, limit: 1000, open_kfid: openKfId };
+    if (cursor) body.cursor = cursor;
+    const j = await qyApiPost(t, "sync_msg", body);
+    if (j.errcode !== 0) { log("[qy] SYNC_FAIL t=" + t.code); return; }
+    const msgs = j.msg_list || [];
+    for (const m of msgs) await qyHandleMsg(t, m, openKfId, cold && (m.send_time | 0) < nowSec - 300);
+    if (msgs.length) log(`[qy] SYNC t=${t.code} n=${msgs.length} more=${j.has_more ? 1 : 0}`);
+    cursor = j.next_cursor || "END";
+    if (j.next_cursor) { qyState[skey] = cursor; qyStateSave(); } // 每批落游标, 崩溃少重放
+    if (!j.has_more) break;
+  }
+}
+async function qyHandleMsg(t, m, openKfId, stale) {
+  const user = String(m.external_userid || "");
+  if (m.msgid && qyDup(t.code, m.msgid)) return;
+  if (stale) { log("[qy] STALE_SKIP t=" + t.code + " id=" + m.msgid); return; }
+  if (m.msgtype === "event") {
+    const ev = (m.event && m.event.eventtype) || "";
+    if (ev === "enter_session" && m.event.welcome_code && t.cfg.subscribe_text) {
+      const j = await qyApiPost(t, "send_msg_on_event", { code: m.event.welcome_code, msgtype: "text", text: { content: String(t.cfg.subscribe_text).slice(0, 600) } });
+      if (j.errcode === 0) log("[qy] WELCOME t=" + t.code + " user=" + user.slice(0, 6) + "***");
+    }
+    return;
+  }
+  if (m.origin !== 3) return; // 3=客户消息; 系统/接待员消息一律不接
+  if (m.msgtype !== "text") {
+    if (qyMediaOnce(t.code + "|" + user)) return;
+    await qyReply(t, user, openKfId, "请直接用文字描述您的问题~");
+    return;
+  }
+  const content = String((m.text && m.text.content) || "").slice(0, 500);
+  if (!content) return;
+  log("[qy] TEXT t=" + t.code + " " + user.slice(0, 6) + "***: " + content.slice(0, 60));
+  if (t.cfg.human_keys.some((k) => content.includes(k))) { // 人工不走 AI 不烧额度(与 gzh 路同铁律)
+    await qyReply(t, user, openKfId, t.cfg.human_reply || "正在为您转接人工客服，请稍候。");
+    return;
+  }
+  if (rlHit(t.code)) { log("[qy] RL_HIT " + t.code); await qyReply(t, user, openKfId, localAnswer(t, content) || t.cfg.default_fallback); return; }
+  const r = await askAI(t, user, content, "qywx"); // 复用现链: KB渠道闸+行业包+会话记忆+过期/额度话术
+  const answer = (r && r.reply) || localAnswer(t, content) || t.cfg.default_fallback;
+  let j;
+  try { j = await qyReply(t, user, openKfId, answer); }
+  catch (e) { if (r && r.quota_token) doRefund(r.quota_token, "qy_send_err"); log("[qy] SEND_ERR " + String(e.message).slice(0, 80)); return; }
+  if (j.errcode === 0) log(`[qy] SEND_OK t=${t.code} user=${user.slice(0, 6)}*** len=${String(answer).length}`);
+  else if (r && r.quota_token) doRefund(r.quota_token, "qy_send_" + j.errcode); // 扣量没送到=与 gzh 送达退款同判据
+}
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://gzh");
   const path = u.pathname;
@@ -332,15 +464,25 @@ const server = http.createServer((req, res) => {
     if (!bearerOk(req)) { res.statusCode = 401; res.end(); return; }
     snap.ts = 0; fetchSnapshot(); res.end("{\"ok\":true}"); return;
   }
-  let code = null;
-  if (path === "/callback") code = null;
-  else if (path.startsWith("/callback/")) code = decodeURIComponent(path.slice("/callback/".length));
+  let code = null; // v5.9.50: qy 通道与公众号同形, nginx 剥前缀转发 /qy/callback[/:code]
+  const isQy = path === "/qy/callback" || path.startsWith("/qy/callback/");
+  const prefix = isQy ? "/qy/callback" : "/callback";
+  if (path === prefix) code = null;
+  else if (path.startsWith(prefix + "/")) code = decodeURIComponent(path.slice((prefix + "/").length));
   else { res.statusCode = 404; res.end(); return; }
 
   if (req.method === "GET") { // 接入验证: GET 不带租户信息, 只能靠 path code; legacy /callback=自营
     const q = u.searchParams;
+    if (isQy) { // 企微: echostr=base64密文 → 验签解密对 corpid → 原样回明文(纯文本, 无引号无BOM)
+      const t = code ? snap.byCode.get(code) : null;
+      const plain = t && t.kind === "qywx" && t.aes_key
+        ? qyc.verifyGet(t.msg_token, t.aes_key, t.original_id, { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce"), echostr: q.get("echostr") })
+        : null;
+      if (plain == null) { log("[qy] CHECK_FAIL code=" + (code || "-")); res.statusCode = 403; res.end("forbidden"); return; }
+      log("[qy] CHECK_PASS " + t.code); res.end(plain); return;
+    }
     const t = code ? snap.byCode.get(code) : findTenant(SELF_ORIGINAL_ID, null);
-    if (!t) { log("CHECK_NO_TENANT code=" + (code || "self")); res.statusCode = 403; res.end("forbidden"); return; }
+    if (!t || t.kind === "qywx") { log("CHECK_NO_TENANT code=" + (code || "self")); res.statusCode = 403; res.end("forbidden"); return; }
     if (checkSig(t.msg_token, q.get("signature"), q.get("timestamp"), q.get("nonce"))) {
       log("CHECK_PASS " + (code || "self"));
       res.end(q.get("echostr") || "");
@@ -355,6 +497,20 @@ const server = http.createServer((req, res) => {
     let alive = true; // 断连旗必须在 askAI 之前挂(close 可能早于 token 存在, 见 finishReply 注释)
     res.on("close", () => { alive = false; });
     try {
+      if (isQy) { // v5.9.50 企微 kf 推送: 验签解密 → 永远先回 success 再异步(连续10分钟不响应=配置被标异常)
+        const to = pick(body, "ToUserName") || ""; // 外层明文自带 corpid, 租户权威同 gzh 路
+        const t = findTenant(to, code);
+        if (!t || t.kind !== "qywx") { log("[qy] NO_TENANT to=" + to + " code=" + (code || "-")); res.statusCode = 403; res.end("forbidden"); return; }
+        const dec = qyc.decryptPost(t.msg_token, t.aes_key, t.original_id, { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce") }, body);
+        if (!dec) { log("[qy] SIG_FAIL " + t.code); res.statusCode = 403; res.end("forbidden"); return; }
+        const ev = pick(dec.plainXml, "Event") || "";
+        const kfId = pick(dec.plainXml, "OpenKfId") || "";
+        const evToken = pick(dec.plainXml, "Token") || "";
+        log(`[qy] CB t=${t.code} ev=${ev} kf=${kfId}`);
+        res.end("success");
+        if (ev === "kf_msg_or_event" && evToken && kfId) handleKfEvent(t, evToken, kfId).catch((e) => log("[qy] EVT_ERR " + String(e.message).slice(0, 120)));
+        return;
+      }
       const msgType = pick(body, "MsgType");
       const msgId = pick(body, "MsgId") || "";
       const from = pick(body, "FromUserName") || "";
@@ -363,6 +519,7 @@ const server = http.createServer((req, res) => {
       // 租户权威=ToUserName(推送原文自带); path code 只作降级提示
       const t = findTenant(to, code);
       if (!t) { log("UNKNOWN_TENANT to=" + to + " code=" + (code || "-")); res.statusCode = 403; res.end("forbidden"); return; }
+      if (t.kind === "qywx") { log("CROSS_KIND gzh<-qywx " + t.code); res.statusCode = 403; res.end("forbidden"); return; } // 防串道
       if (!checkSig(t.msg_token, q.get("signature"), q.get("timestamp"), q.get("nonce"))) { log("POST_SIG_FAIL " + t.code); res.statusCode = 403; res.end("forbidden"); return; }
       const dupKey = (t.code || to) + "|" + msgId;
       if (msgId && seenDup(dupKey)) { log("DUP " + dupKey); res.end(""); return; } // 微信 3 次重试→第 2/3 次空串不处理
