@@ -37,7 +37,9 @@ function tenantBiz() {
     config: { system_prompt: "你是乙商家客服。", human_keys: ["店主"],
       fallbacks: [], default_fallback: "乙号兜底话术", subscribe_text: "欢迎来乙店",
       image_note: "乙图片回执", expired_reply: "乙到期话术", quota_reply: "乙额度话术", industry: "ecommerce" },
-    kb: [{ q: "乙店营业时间", a: "乙店9-18点", keywords: ["营业时间"] }] };
+    kb: [{ q: "乙店营业时间", a: "乙店9-18点", keywords: ["营业时间"] },
+      { q: "仅企微条目", a: "企微专用答案", keywords: ["企微"], channels: "qywx" },
+      { q: "双渠道条目", a: "两处都答", keywords: ["双渠道"], channels: "gzh,qywx" }] };
 }
 let snapshotV = 1;
 function snapshotBody() {
@@ -293,6 +295,19 @@ async function run() {
     ok("T15 超限→租户兜底话术", r15.content === "乙号兜底话术", r15.content);
     ok("T15b 超限轮不烧AI(3条入账)", dn === 3, "calls+" + dn);
     gzhRl.kill();
+
+    // T16 渠道维度(channels, 2026-09-29): gzh 桥只答含 gzh 的条目; qywx-only 只存不发
+    const before16 = fs.readFileSync(LOGF, "utf8").length;
+    await post(GZH_PORT, TOK_B, "gh_biz", textXml("双渠道 企微"), { from: "oCh1" });
+    const sys16 = chatCalls[chatCalls.length - 1].body.messages[0].content;
+    ok("T16 双渠道条目命中(prompt 含两处都答)", sys16.includes("知识库命中") && sys16.includes("两处都答"), sys16.slice(-120));
+    ok("T16b 仅企微条目不入 prompt", !sys16.includes("企微专用答案"), sys16.slice(-120));
+    // 不过滤时 "双渠道 企微" 会同击两条(n=2); n=1 钉死 qywx-only 条目没进池
+    const hit16 = fs.readFileSync(LOGF, "utf8").slice(before16).split("\n").find((l) => l.includes("KB_HIT b2")) || "";
+    ok("T16c KB_HIT n 不含仅企微条目(n=1)", hit16.includes(" n=1 "), hit16 || "无KB_HIT行");
+    const t16d = await post(GZH_PORT, TOK_B, "gh_biz", textXml("企微"), { from: "oCh2" });
+    const sys16d = chatCalls[chatCalls.length - 1].body.messages[0].content;
+    ok("T16d 纯企微消息永不命中(qywx-only 条目永不可见)", t16d.content.startsWith("AI应答") && !sys16d.includes("企微专用答案"), t16d.content);
   } finally {
     gzh.kill(); fakeAuth.close(); fakeAI.close();
     console.log(`\n==== ${pass} PASS / ${fail} FAIL ====`);

@@ -305,7 +305,8 @@
   let settingsTab = $state("general");
   let gzhTenants = $state([]);
   let gzhSel = $state(0);
-  let gzhPubMap = $state({}); // 云端已发布: q -> 云 id (取消勾选按 id 删)
+  let gzhPubMap = $state({}); // 云端已发布: q -> {id, channels}(取消勾选按 id 删; channels 供状态列显示)
+  let gzhShowGuide = $state(false); // 图文教程卡展开态(小白入口, 图=官网 CDN, 断网时文字步骤仍完整)
   let gzhCheckedQ = $state([]); // 数组重赋值触发渲染 (Svelte5 runes 对 Set mutate 不响应)
   let gzhLoading = $state(false);
   let gzhSyncing = $state(false);
@@ -349,9 +350,10 @@
         try { kbGeneral = await invoke("kb_list"); } catch { /* 资料拿不到不挡绑定区 */ }
         const pub = await invoke("gzh_published", { tenantId: gzhSel });
         const m = {};
-        (pub || []).forEach((r) => { if (r && r.q) m[r.q] = r.id; });
+        (pub || []).forEach((r) => { if (r && r.q) m[r.q] = { id: r.id, channels: r.channels || "gzh" }; });
         gzhPubMap = m;
-        gzhCheckedQ = Object.keys(m);
+        // 勾选态=云端 channels 含 gzh 的条目 (仅企微的条目存在但没发布, 不回填勾选)
+        gzhCheckedQ = Object.keys(m).filter((q) => String(m[q].channels).split(",").includes("gzh"));
       }
       try { gzhIndustries = await invoke("gzh_industries"); } catch { gzhIndustries = []; }
     } catch (e) {
@@ -393,11 +395,13 @@
     if (!gzhCur) return;
     gzhErr = "";
     const checked = new Set(gzhCheckedQ);
+    // channels 显式带 gzh; 云端覆盖语义=以本次为准。企微未上线, 本 diff 暂不产 qywx 位
+    //   (企微开放时在此扩: 保留云端既有 channels 里的 qywx 位, 只算 gzh 位增减)
     const adds = (kbGeneral || [])
       .filter((e) => checked.has(e.q))
-      .map((e) => ({ q: e.q, a: e.a, keywords: e.keywords }));
+      .map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, channels: "gzh" }));
     const removeIds = [];
-    for (const [q, id] of Object.entries(gzhPubMap)) if (!checked.has(q) && typeof id === "number") removeIds.push(id);
+    for (const [q, row] of Object.entries(gzhPubMap)) if (!checked.has(q) && row && typeof row.id === "number") removeIds.push(row.id);
     if (!adds.length && !removeIds.length) { gzhMsg = "没有需要发布的改动"; return; }
     gzhSyncing = true; gzhMsg = "";
     try {
@@ -5389,6 +5393,24 @@
           </div>
           {#if gzhErr}<p class="hint" style="color: var(--warn);">{gzhErr}</p>{/if}
           {#if gzhMsg}<p class="note">{gzhMsg}</p>{/if}
+          <!-- 内嵌图文教程 (9/30 老板令: 小白看不懂, 要配截图教程)。图=官网 CDN, 断网时文字步骤自成闭环 -->
+          <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+            <button class="btn btn-sm btn-secondary" onclick={() => (gzhShowGuide = !gzhShowGuide)}>{gzhShowGuide ? "收起开通教程 ▲" : "📖 第一次开通？四步图文教程（约 3 分钟，无需任何代码）"}</button>
+            {#if gzhShowGuide}
+              <ol style="margin: 10px 0 4px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
+                <li><b>找到你的「原始ID」</b>：手机或电脑登录公众号后台 mp.weixin.qq.com → 左侧「设置与开发 → 公众号设置」→「账号详情」，找到 <b>gh_ 开头</b>的那串复制。<br />
+                  <img src="https://dingdang.asia/microai/assets/gzh-guide/step1-original-id.svg" alt="第1步示意图：公众号设置页中 gh_ 开头的原始ID" style="max-width: 100%; border: 1px solid #eef1f5; border-radius: 6px; margin: 6px 0;" /></li>
+                <li><b>在下方「绑定公众号」填三项</b>：名称随便起（自己看的）、粘贴 gh_ 原始ID、消息 Token 点「随机生成」<b>别改动</b> → 点「绑定公众号」。保存后页面会显示你的<b>专属回调地址</b>（点复制）。<br />
+                  <span class="hint">个人订阅号、未认证都能开通，无需认证、无需费用。</span></li>
+                <li><b>去微信开发者平台开启消息推送</b>：打开 developers.weixin.qq.com/platform → 你的公众号 →「开发接口管理 → 消息推送」：URL 粘贴第 2 步复制的回调地址，Token 粘贴软件里同一个，选<b>明文模式 + XML</b>，点「启用」。<br />
+                  <img src="https://dingdang.asia/microai/assets/gzh-guide/step2-push-config.svg" alt="第2步示意图：消息推送配置页填 URL、Token、明文模式 XML" style="max-width: 100%; border: 1px solid #eef1f5; border-radius: 6px; margin: 6px 0;" />
+                  <span class="hint" style="color: var(--warn);">⚠ 点启用时微信会弹确认：「启用后…自动回复和自定义菜单将失效」——这是微信的官方规则，启用后公众号接待就交给本软件（后台原自动回复内容记得搬到这里重新配置；菜单有导航用途的先问客服）。</span><br />
+                  <img src="https://dingdang.asia/microai/assets/gzh-guide/step3-enable-warning.svg" alt="第3步示意图：微信官方启用确认弹窗" style="max-width: 100%; border: 1px solid #eef1f5; border-radius: 6px; margin: 6px 0;" /></li>
+                <li><b>勾选知识库并发布</b>：回到本页下方列表，把想让公众号回答的条目勾上「公众号」列 → 点「把勾选发布到公众号」。约 5 分钟后用手机给自己的公众号发一条相关问题验证。</li>
+              </ol>
+              <p class="hint">电脑关机公众号也在自动回复（云端值守）；改知识/话术随时来这页。不想用了：开发者平台同页点「停用」即恢复公众号后台自带功能。</p>
+            {/if}
+          </div>
           {#if gzhLoading}
             <p class="hint">加载中…</p>
           {:else if !gzhTenants.length}
@@ -5442,10 +5464,22 @@
             <p class="hint">勾上要在公众号回答的<b>知识库条目</b>（聊天里学到的条目不出现在这里——那些不上云，是隐私保护的设计）。当前勾选 {gzhCheckedQ.length} / 手动库 {kbGeneral.length}，云端已发布 {Object.keys(gzhPubMap).length}。</p>
             <input type="text" placeholder="筛选问题关键词…" bind:value={gzhKwFilter} />
             <div style="max-height: 32vh; overflow-y: auto; margin-top: 6px;">
+              <div class="row" style="gap: 8px; padding: 2px 0 6px; color: var(--muted, #8895a7); font-size: 12px;">
+                <span style="width: 26px;"></span>
+                <span style="flex: 1;">问题（答案取自「资料 - 知识库」该条）</span>
+                <span style="width: 52px;">公众号</span>
+                <span style="width: 62px;">企业微信</span>
+                <span style="width: 52px;">状态</span>
+              </div>
               {#each kbGeneral.filter((e) => !gzhKwFilter || String(e.q).includes(gzhKwFilter)) as e (e.q)}
-                <label class="row" style="gap: 8px; align-items: flex-start; padding: 3px 0;">
-                  <input type="checkbox" checked={gzhCheckedQ.includes(e.q)} onchange={() => gzhToggle(e.q)} />
-                  <span style="flex: 1;">{e.q}{#if gzhPubMap[e.q] != null}<span class="hint"> · 云端在</span>{/if}</span>
+                {@const prow = gzhPubMap[e.q]}
+                {@const pInGzh = prow && String(prow.channels || "gzh").split(",").includes("gzh")}
+                <label class="row" style="gap: 8px; align-items: center; padding: 3px 0;">
+                  <span style="width: 26px;"></span>
+                  <span style="flex: 1;">{e.q}</span>
+                  <span style="width: 52px;"><input type="checkbox" checked={gzhCheckedQ.includes(e.q)} onchange={() => gzhToggle(e.q)} title="勾选=这条发布到公众号" /></span>
+                  <span style="width: 62px;"><input type="checkbox" disabled title="企业微信接入开发中，即将开放" /></span>
+                  <span class="hint" style="width: 52px;">{#if gzhCheckedQ.includes(e.q) && pInGzh}云端在{:else if gzhCheckedQ.includes(e.q)}待发布{:else if pInGzh}待撤回{:else}—{/if}</span>
                 </label>
               {:else}
                 <p class="hint">手动知识库为空——先去「资料 - 知识库」录入或导入 Excel 条目。</p>
@@ -6564,6 +6598,17 @@
           <ul>
             <li><strong>《用户协议》《隐私政策》</strong>:在"设置"页可随时查看全文;注册时需勾选同意</li>
             <li><strong>问题反馈</strong>:设置页"收集日志"+"写邮件反馈",技术支持邮箱 22109906@qq.com</li>
+          </ul>
+          <hr class="help-hr" />
+          <h3 class="help-h2">十一、公众号自动回复（v5.9.49 新增）</h3>
+          <p>把你的<strong>微信公众号</strong>接进微客AI:粉丝在公众号留言,AI 约 5 秒内自动回答——<strong>电脑关机也在值守</strong>,公众号成为你的第二个获客入口。与个人微信共用同一份额度,不加价。</p>
+          <ul>
+            <li><strong>开通四步</strong>:「设置 → 公众号」页内有图文教程。①公众号后台「设置与开发→公众号设置」找到 <code>gh_</code> 开头的原始ID;②软件里填名称/原始ID/Token(点随机生成)完成绑定,拿到专属回调地址;③到微信开发者平台(developers.weixin.qq.com/platform)「开发接口管理→消息推送」粘贴地址与 Token,选<strong>明文模式+XML</strong> 点启用;④回软件勾选知识库条目点「把勾选发布到公众号」,约 5 分钟生效</li>
+            <li><strong>个人订阅号也能用</strong>:无需微信认证、无需额外费用</li>
+            <li><strong>知识库怎么管</strong>:公众号只回答你<strong>在「设置→公众号」里勾选发布</strong>的条目(来自「资料-知识库」);聊天里学到的内容不会自动上云。改答案=重新勾选发布一次</li>
+            <li><strong>微信官方规则(启用前必读)</strong>:开启消息推送后,公众号后台自带的「自动回复」和「自定义菜单」将失效,接待全部交给本软件;停用即恢复原状。菜单里做过商城/官网导航的,先咨询客服再启用</li>
+            <li><strong>转人工</strong>:话术配置里可填你的客服微信二维码图片地址,粉丝回复「人工」自动弹出;到期或额度用完,公众号自动切换提示话术,不会石沉大海</li>
+            <li><strong>网页管理入口</strong>:不开电脑也能改公众号知识库——官网 dingdang.asia/microai/gzh/ 登录后管理</li>
           </ul>
           <p>微客AI助手 {appVersion ? `v${appVersion}` : "（版本读取中）"} · 运营方: 上海由杉信息技术中心</p>
           <p class="help-foot">如有问题,联系软件卖家或客服,或发邮件至 22109906@qq.com。</p>

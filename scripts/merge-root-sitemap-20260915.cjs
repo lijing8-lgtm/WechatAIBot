@@ -14,7 +14,7 @@ const stale = rootBlocks.filter(b => (loc(b) || "").includes("/microai/"));
 const kept = rootBlocks.filter(b => !(loc(b) || "").includes("/microai/"));
 
 if (kept.length + stale.length !== rootBlocks.length) throw new Error("block parse loss");
-if (microBlocks.length !== 23) throw new Error("expect 23 microai blocks, got " + microBlocks.length);
+if (microBlocks.length !== 24) throw new Error("expect 24 microai blocks, got " + microBlocks.length);
 
 const all = kept.concat(microBlocks).map(loc);
 if (new Set(all).size !== all.length) throw new Error("duplicate loc in merged sitemap");

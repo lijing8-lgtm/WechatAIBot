@@ -17,6 +17,7 @@ const files = [
   "articles/weixin-faq-auto-answer/index.html",
   "articles/weixin-message-overload/index.html",
   "articles/weishang-auto-reply/index.html",
+  "articles/wechat-gzh-auto-reply-guide/index.html",
   "index.html",
   "features/index.html",
   "faq/index.html",
@@ -55,7 +56,7 @@ for (const f of files) {
 }
 // 5) sitemap: URL 全部可对应到已知文件且含新文章
 const x = fs.readFileSync("sitemap.xml", "utf8");
-const must = ["weixin-auto-reply-setup", "auto-reply-software-comparison", "weixin-voice-to-text", "weixin-faq-auto-answer", "weixin-message-overload", "weishang-auto-reply", "weixin-after-hours-reply", "free-wechat-auto-reply", "wecom-auto-reply-guide", "weixin-group-auto-reply", "taobao-seller-wechat-reply"];
+const must = ["weixin-auto-reply-setup", "auto-reply-software-comparison", "weixin-voice-to-text", "weixin-faq-auto-answer", "weixin-message-overload", "weishang-auto-reply", "weixin-after-hours-reply", "free-wechat-auto-reply", "wecom-auto-reply-guide", "weixin-group-auto-reply", "taobao-seller-wechat-reply", "wechat-gzh-auto-reply-guide"];
 for (const k of must) if (!x.includes(k)) { fail++; console.log("FAIL sitemap missing", k); }
 console.log(fail ? ("TOTAL FAIL=" + fail) : "ALL PASS");
 process.exit(fail ? 1 : 0);

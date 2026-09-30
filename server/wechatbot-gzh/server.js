@@ -92,7 +92,7 @@ function normalizeTenant(raw) {
   if (!Array.isArray(cfg.human_keys) || !cfg.human_keys.every((x) => typeof x === "string")) cfg.human_keys = DEFAULT_HUMAN_KEYS;
   if (!Array.isArray(cfg.fallbacks) || !cfg.fallbacks.every((f) => f && Array.isArray(f.keys) && typeof f.reply === "string")) cfg.fallbacks = DEFAULT_FALLBACKS;
   if (typeof cfg.system_prompt !== "string") cfg.system_prompt = "";
-  const kb = (raw.kb || []).map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, priority: (e.priority == null ? 10 : e.priority) }));
+  const kb = (raw.kb || []).map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, priority: (e.priority == null ? 10 : e.priority), channels: (e.channels == null ? "gzh" : String(e.channels)) }));
   return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb };
 }
 
@@ -253,7 +253,10 @@ async function askAI(t, openid, text) {
   const key = (t.code || t.original_id) + "|" + openid;
   const s = getSession(key);
   pushMsg(s, "user", text);
-  const pool = t.kb.concat(await packEntries("base_common"), t.cfg.industry ? await packEntries("industry_" + t.cfg.industry) : []);
+  // 渠道维度: 本桥=公众号(gzh)渠道, 租户条目只取 channels 含 gzh 的; 行业包=全渠道可用, 不过滤。
+  // qywx(企业微信)桥未上线: 含 qywx 不含 gzh 的条目在此只存不发(快照保留, 组池时滤掉)。
+  const pool = t.kb.filter((e) => String(e.channels || "gzh").split(",").includes("gzh"))
+    .concat(await packEntries("base_common"), t.cfg.industry ? await packEntries("industry_" + t.cfg.industry) : []);
   let sys = t.cfg.system_prompt;
   const hits = searchKb(pool, text, 3);
   if (hits.length) {

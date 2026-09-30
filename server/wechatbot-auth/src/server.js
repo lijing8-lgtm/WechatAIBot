@@ -888,6 +888,9 @@ const GZH_KB_BATCH_MAX = 50; // §3 kb/upsert ≤50 条/批
 const GZH_Q_MAX = 500;
 const GZH_A_MAX = 2000;
 const GZH_KW_MAX = 500;
+// 三端一脑·渠道维度: 条目按渠道发布 (gzh=公众号, qywx=企业微信 预留), 逗号分隔; Channels 列宽 varchar(32)
+const GZH_CHANNELS_MAX = 32;
+const GZH_CHANNELS_RE = /^(gzh|qywx)(,(gzh|qywx))*$/;
 
 // ---- AES-256-GCM (node:crypto 原生, 禁 shell) ----
 // 密文形状: base64(iv[12B]):base64(tag[16B]):base64(cipher)。AppSecret 只进不回:
@@ -944,6 +947,13 @@ function gzhInternalGate(req, res) {
 const gzhErr = (res, status, message) => res.status(status).json({ success: false, error: message });
 // 长度闸按"字符"数 (码点计, emoji 算 1 字, 对齐契约 A≤2000 字的语义)
 const lenChar = (s) => Array.from(String(s == null ? "" : s)).length;
+// channels 归一 (8.5 kb/upsert 与 gzh-admin.js kb-bulk 同形状同口径 —— 两处改动必须同步):
+// 缺省/null/'' → 默认 "gzh"; 去全部空格后校验; 非法(不合枚举正则或超列宽 ≤32)返回 null, 由调用方报 400/抛错
+function gzhChannelsOf(raw) {
+  const s = String(raw == null ? "" : raw).replace(/\s+/g, "") || "gzh";
+  if (s.length > GZH_CHANNELS_MAX || !GZH_CHANNELS_RE.test(s)) return null;
+  return s;
+}
 function gzhParseConfig(raw) {
   if (!raw) return {};
   try {
@@ -1171,14 +1181,14 @@ app.get("/api/gzh/kb", authMiddleware, async (req, res) => {
     }
     const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total FROM GzhKb WHERE ${where}`, vals);
     const [rows] = await pool.query(
-      `SELECT Id, Q, A, Keywords, UpdateTime FROM GzhKb WHERE ${where}
+      `SELECT Id, Q, A, Keywords, Channels AS channels, UpdateTime FROM GzhKb WHERE ${where}
        ORDER BY Priority DESC, Id DESC LIMIT ? OFFSET ?`,
       [...vals, limit, offset]
     );
     res.json({
       success: true,
       data: {
-        rows: rows.map((r) => ({ id: r.Id, q: r.Q, a: r.A, keywords: r.Keywords, updated_at: r.UpdateTime })),
+        rows: rows.map((r) => ({ id: r.Id, q: r.Q, a: r.A, keywords: r.Keywords, channels: r.channels, updated_at: r.UpdateTime })),
         total: Number(total),
       },
     });
@@ -1190,6 +1200,8 @@ app.get("/api/gzh/kb", authMiddleware, async (req, res) => {
 
 // 8.5 POST /api/gzh/kb/upsert —— ≤50 条/批; 逐条长度闸; 不自动 bump KbVersion (发布是显式动作) (§3)
 //   entry 带 id=定向更新 (必须属于该租户); 不带 id=按 Q upsert (UNIQUE(TenantId,Q(128)) 兜底覆盖)
+//   entry 可选 channels (gzh/qywx 逗号分隔, 缺省/null → 'gzh'): 同条重推时渠道以本次为准 = 整体覆盖语义
+//   (INSERT 列与 ODKU 都带 Channels; 定向 id 更新同样整体覆盖 —— 与 Q/A/Keywords 的"以本次为准"一致)
 app.post("/api/gzh/kb/upsert", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
@@ -1210,6 +1222,9 @@ app.post("/api/gzh/kb/upsert", authMiddleware, async (req, res) => {
       if (!q || lenChar(q) > GZH_Q_MAX) return gzhErr(res, 400, `第 ${i + 1} 条: q 必填 (≤${GZH_Q_MAX})`);
       if (!a || lenChar(a) > GZH_A_MAX) return gzhErr(res, 400, `第 ${i + 1} 条: a 必填 (≤${GZH_A_MAX} 字)`);
       if (lenChar(kws) > GZH_KW_MAX) return gzhErr(res, 400, `第 ${i + 1} 条: keywords ≤${GZH_KW_MAX}`);
+      // channels 闸: 去空格后枚举正则 + 长度 ≤32 (列宽); 缺省/null/'' → 默认 gzh (gzhChannelsOf 内归一)
+      if (gzhChannelsOf(e0.channels) == null)
+        return gzhErr(res, 400, `第 ${i + 1} 条: channels 非法 (允许 gzh,qywx 逗号分隔, ≤${GZH_CHANNELS_MAX})`);
     }
     // 条数闸 (§1 每租户 ≤2000; 同用户并发批之间为近似值, 属自助超限, 可接受)
     const [[{ cnt }]] = await pool.query("SELECT COUNT(*) AS cnt FROM GzhKb WHERE TenantId = ?", [tid]);
@@ -1218,19 +1233,21 @@ app.post("/api/gzh/kb/upsert", authMiddleware, async (req, res) => {
     let inserted = 0, replaced = 0, unchanged = 0;
     for (const e0 of entries) {
       const q = String(e0.q).trim(), a = String(e0.a).trim(), kws = String(e0.keywords == null ? "" : e0.keywords).trim();
+      const ch = gzhChannelsOf(e0.channels) || "gzh"; // 预检已保证合法, ||"gzh" 仅类型兜底
       if (e0.id != null && e0.id !== "") {
         const [r] = await pool.query(
-          "UPDATE GzhKb SET Q = ?, A = ?, Keywords = ? WHERE Id = ? AND TenantId = ?",
-          [q, a, kws, Number(e0.id), tid]
+          "UPDATE GzhKb SET Q = ?, A = ?, Keywords = ?, Channels = ? WHERE Id = ? AND TenantId = ?",
+          [q, a, kws, ch, Number(e0.id), tid]
         );
         if (!r.affectedRows) return gzhErr(res, 400, `条目 id=${e0.id} 不存在或不在该租户下`);
         replaced++;
         continue;
       }
+      // 整体覆盖语义: 同条重推时渠道以本次推送为准 (Channels 与 A/Keywords 一样进 ODKU, 不做增量合并)
       const [r] = await pool.query(
-        `INSERT INTO GzhKb (TenantId, Q, A, Keywords) VALUES (?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE A = VALUES(A), Keywords = VALUES(Keywords)`,
-        [tid, q, a, kws]
+        `INSERT INTO GzhKb (TenantId, Q, A, Keywords, Channels) VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE A = VALUES(A), Keywords = VALUES(Keywords), Channels = VALUES(Channels)`,
+        [tid, q, a, kws, ch]
       );
       // MySQL affectedRows 语义: 1=新插 2=撞 UNIQUE(TenantId,Q) 覆盖 0=内容完全没变
       if (r.affectedRows === 1) inserted++;
@@ -1317,7 +1334,7 @@ app.get("/internal/gzh/snapshot", async (req, res) => {
        FROM GzhTenants WHERE Status = 1 ORDER BY Id ASC`
     );
     const [krows] = await pool.query(
-      `SELECT k.TenantId, k.Q, k.A, k.Keywords FROM GzhKb k
+      `SELECT k.TenantId, k.Q, k.A, k.Keywords, k.Channels AS channels FROM GzhKb k
        JOIN GzhTenants t ON t.Id = k.TenantId WHERE t.Status = 1
        ORDER BY k.Priority DESC, k.Id ASC`
     );
@@ -1332,7 +1349,8 @@ app.get("/internal/gzh/snapshot", async (req, res) => {
     );
     for (const k of krows) {
       const tenant = byTenant.get(k.TenantId);
-      if (tenant) tenant.kb.push({ q: k.Q, a: k.A, keywords: k.Keywords });
+      // channels 原样字符串透传 (逗号分隔枚举, 解析归桥侧) —— 三端一脑第一步
+      if (tenant) tenant.kb.push({ q: k.Q, a: k.A, keywords: k.Keywords, channels: k.channels });
     }
     const maxVer = trows.reduce((m, t) => Math.max(m, t.KbVersion), 0);
     const version = maxVer * 1000000 + krows.length;

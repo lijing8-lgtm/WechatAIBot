@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="560" viewBox="0 0 820 560" font-family="Microsoft YaHei, PingFang SC, sans-serif">
+  <rect width="820" height="560" fill="#f2f4f7"/>
+  <text x="24" y="34" font-size="15" font-weight="600" fill="#33415a">第 4 步 · 回到微客AI：勾选知识库条目，点「把勾选发布到公众号」</text>
+  <g>
+    <rect x="40" y="54" width="740" height="480" rx="8" fill="#ffffff" stroke="#e5e9ef"/>
+    <text x="66" y="90" font-size="15" font-weight="600" fill="#222">设置 → 公众号 → 发布知识库到公众号</text>
+    <text x="66" y="116" font-size="12.5" fill="#8895a7">当前勾选 3 / 手动库 12，云端已发布 2。聊天里学到的条目不会出现在这里（它们不上云，是隐私保护设计）。</text>
+    <line x1="66" y1="132" x2="754" y2="132" stroke="#edf0f4"/>
+    <text x="108" y="158" font-size="12.5" fill="#8895a7">问题</text>
+    <text x="600" y="158" font-size="12.5" fill="#8895a7">公众号</text>
+    <text x="690" y="158" font-size="12.5" fill="#b8c2cf">企业微信</text>
+    <line x1="66" y1="168" x2="754" y2="168" stroke="#f0f3f7"/>
+
+    <rect x="72" y="180" width="18" height="18" rx="3" fill="#0f6fff"/>
+    <path d="M76 189 l4 4 l7 -8" stroke="#fff" stroke-width="2.5" fill="none"/>
+    <text x="108" y="195" font-size="13.5" fill="#222">包邮吗？</text>
+    <text x="608" y="195" font-size="13.5" fill="#07c160">✓ 云端在</text>
+    <text x="702" y="195" font-size="13.5" fill="#b8c2cf">即将开放</text>
+
+    <line x1="66" y1="212" x2="754" y2="212" stroke="#f7f9fb"/>
+    <rect x="72" y="224" width="18" height="18" rx="3" fill="#0f6fff"/>
+    <path d="M76 233 l4 4 l7 -8" stroke="#fff" stroke-width="2.5" fill="none"/>
+    <text x="108" y="239" font-size="13.5" fill="#222">发货时间是什么时候？</text>
+    <text x="608" y="239" font-size="13.5" fill="#07c160">✓ 云端在</text>
+    <text x="702" y="239" font-size="13.5" fill="#b8c2cf">即将开放</text>
+
+    <line x1="66" y1="256" x2="754" y2="256" stroke="#f7f9fb"/>
+    <rect x="56" y="264" width="712" height="38" rx="6" fill="none" stroke="#ff9f2e" stroke-width="3"/>
+    <rect x="72" y="272" width="18" height="18" rx="3" fill="#0f6fff"/>
+    <path d="M76 281 l4 4 l7 -8" stroke="#fff" stroke-width="2.5" fill="none"/>
+    <text x="108" y="287" font-size="13.5" fill="#222">支持退换货吗？　（新勾选的一条，点下方发布后 ≤5 分钟生效）</text>
+    <text x="608" y="287" font-size="13.5" fill="#b45309">待发布</text>
+    <text x="702" y="287" font-size="13.5" fill="#b8c2cf">即将开放</text>
+
+    <line x1="66" y1="314" x2="754" y2="314" stroke="#f7f9fb"/>
+    <rect x="72" y="326" width="18" height="18" rx="3" fill="none" stroke="#c3ccd8" stroke-width="2"/>
+    <text x="108" y="341" font-size="13.5" fill="#222">营业时间（未勾选 = 公众号不会这样回答）</text>
+    <text x="608" y="341" font-size="13.5" fill="#8895a7">—</text>
+    <text x="702" y="341" font-size="13.5" fill="#b8c2cf">即将开放</text>
+
+    <line x1="66" y1="358" x2="754" y2="358" stroke="#f7f9fb"/>
+    <text x="72" y="392" font-size="13" fill="#98a4b5">…</text>
+
+    <rect x="66" y="414" width="220" height="46" rx="6" fill="#0f6fff"/>
+    <text x="90" y="443" font-size="14.5" fill="#fff" font-weight="600">把勾选发布到公众号</text>
+    <text x="306" y="443" font-size="12.5" fill="#5a6b81">发布=只上传你勾选的这些问答；取消勾选再发布会从云端撤回</text>
+    <text x="66" y="502" font-size="12.5" fill="#07c160">✓ 发布成功后手机微信进你的公众号，问一句「包邮吗」试试——约 5 秒就能收到你知识库里的答案</text>
+  </g>
+</svg>

@@ -82,8 +82,22 @@ fn normalize_keywords(v: &Value) -> String {
     }
 }
 
+/// channels 归一 (渠道维度 2026-09-29): 合法 = 小写字母/数字 token 逗号分隔, 等价正则
+/// ^[a-z0-9]+(,[a-z0-9]+)*$ (如 "gzh" / "gzh,qywx"; 无 regex crate, 逐字符判)。
+/// 非法/缺省/非字符串 → "gzh" (与桥 normalizeTenant 缺省语义一致: 不带渠道=公众号可见)。
+fn normalize_channels(v: Option<&Value>) -> String {
+    if let Value::String(s) = v.unwrap_or(&Value::Null) {
+        if !s.is_empty()
+            && s.split(',').all(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+        {
+            return s.clone();
+        }
+    }
+    "gzh".to_string()
+}
+
 /// 上云条目清洗: q/a 必非空, q≤500/a≤2000 字 (云端也会再闸, 本地先滤免得整批被拒);
-/// 返回 payload 元素 [{q,a,keywords}] — id 不在本功能使用 (客户端按 q upsert)。
+/// 返回 payload 元素 [{q,a,keywords,channels}] — id 不在本功能使用 (客户端按 q upsert)。
 fn entries_payload(entries: &[Value]) -> Vec<Value> {
     entries
         .iter()
@@ -91,7 +105,7 @@ fn entries_payload(entries: &[Value]) -> Vec<Value> {
             let q = e.get("q").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
             let a = e.get("a").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
             if q.is_empty() || a.is_empty() { return None; }
-            Some(json!({ "q": q, "a": a, "keywords": normalize_keywords(e.get("keywords").unwrap_or(&Value::Null)) }))
+            Some(json!({ "q": q, "a": a, "keywords": normalize_keywords(e.get("keywords").unwrap_or(&Value::Null)), "channels": normalize_channels(e.get("channels")) }))
         })
         .collect()
 }
@@ -101,7 +115,13 @@ fn chunk<T: Clone>(v: &[T], n: usize) -> Vec<&[T]> {
     v.chunks(n.max(1)).collect()
 }
 
-/// 已发布集: 分页拉全 → [{id,q}]。UI 用 q 匹配勾选态, id 供取消勾选删除。
+/// 已发布行裁剪 (纯函数, published 用): UI 用 q 匹配勾选态, id 供取消勾选删除;
+/// channels 原样透传 (云旧行缺该列 → null, 不造假值)。
+fn published_row(r: &Value) -> Value {
+    json!({ "id": r.get("id"), "q": r.get("q"), "channels": r.get("channels") })
+}
+
+/// 已发布集: 分页拉全 → [{id,q,channels}]。UI 用 q 匹配勾选态, id 供取消勾选删除。
 pub fn published(tenant_id: i64) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     for page in 0..KB_MAX_PAGES as i64 {
@@ -110,7 +130,7 @@ pub fn published(tenant_id: i64) -> Result<Vec<Value>, String> {
         let rows = v.get("data").and_then(|d| d.get("rows")).and_then(|r| r.as_array()).cloned().unwrap_or_default();
         let total = v.get("data").and_then(|d| d.get("total")).and_then(|t| t.as_i64()).unwrap_or(0);
         for r in rows.iter() {
-            out.push(json!({ "id": r.get("id"), "q": r.get("q") }));
+            out.push(published_row(r));
         }
         if (page + 1) * KB_PAGE >= total || rows.is_empty() { return Ok(out); }
     }
@@ -197,5 +217,42 @@ mod tests {
         assert!(chunk(&Vec::<i64>::new(), 50).is_empty());
         // 单批内整批直通
         assert_eq!(chunk(&[1i64, 2, 3], 50).len(), 1);
+    }
+
+    #[test]
+    fn entries_payload_channels_passthrough_and_fallback() {
+        let in_ = vec![
+            json!({ "q": "双渠道问答", "a": "x", "keywords": ["k"], "channels": "gzh,qywx" }), // 合法: 逗号分隔小写token
+            json!({ "q": "企微专用", "a": "x", "keywords": ["k"], "channels": "qywx" }),       // 合法: 单 token
+            json!({ "q": "大写非法", "a": "x", "keywords": ["k"], "channels": "GZH" }),        // 非法 → gzh
+            json!({ "q": "空段非法", "a": "x", "keywords": ["k"], "channels": "gzh," }),       // 非法 → gzh
+            json!({ "q": "中文非法", "a": "x", "keywords": ["k"], "channels": "企业微信" }),    // 非法 → gzh
+            json!({ "q": "非串非法", "a": "x", "keywords": ["k"], "channels": 7 }),            // 非法 → gzh
+            json!({ "q": "缺省", "a": "x", "keywords": ["k"] }),                               // 缺省 → gzh
+        ];
+        let out = entries_payload(&in_);
+        assert_eq!(out.len(), 7);
+        assert_eq!(out[0]["channels"], "gzh,qywx");
+        assert_eq!(out[1]["channels"], "qywx");
+        for i in 2..7 {
+            assert_eq!(out[i]["channels"], "gzh", "idx {}", i);
+        }
+        // 既有三键形状不回归
+        assert_eq!(out[0]["keywords"], "k");
+        assert_eq!(out[0]["q"], "双渠道问答");
+    }
+
+    #[test]
+    fn published_row_shape_adds_channels_only() {
+        let row = published_row(&json!({ "id": 7, "q": "年卡多少钱", "channels": "gzh,qywx", "a": "488", "priority": 3 }));
+        assert_eq!(row["id"], 7);
+        assert_eq!(row["q"], "年卡多少钱");
+        assert_eq!(row["channels"], "gzh,qywx");
+        // 行仍只裁 id/q(/channels), 其余列不进 UI
+        assert!(row.get("a").is_none());
+        assert!(row.get("priority").is_none());
+        // 云旧行无 channels 列 → null 透传, 不造假值
+        let legacy = published_row(&json!({ "id": 1, "q": "旧行" }));
+        assert!(legacy.get("channels").unwrap().is_null());
     }
 }

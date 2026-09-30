@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="430" viewBox="0 0 820 430" font-family="Microsoft YaHei, PingFang SC, sans-serif">
+  <rect width="820" height="430" fill="#33415a"/>
+  <text x="24" y="34" font-size="15" font-weight="600" fill="#dbe4f2">第 3 步 · 点「启用」时微信官方会弹这个确认框（提示语为官方原文）</text>
+  <g>
+    <rect x="140" y="64" width="540" height="270" rx="10" fill="#ffffff"/>
+    <text x="170" y="106" font-size="16" font-weight="600" fill="#222">提示</text>
+    <text x="170" y="142" font-size="14" fill="#333">启用后，用户发送的消息将转发至该地址，网站中设置的<tspan font-weight="700">自动回复</tspan>和<tspan font-weight="700">自定义菜单</tspan>将失效。</text>
+    <rect x="164" y="118" width="492" height="40" rx="6" fill="none" stroke="#e64340" stroke-width="3"/>
+    <text x="170" y="196" font-size="12.5" fill="#8895a7">这是微信的规则，不是软件的限制。生效前请确认：</text>
+    <text x="170" y="222" font-size="13" fill="#445066">· 公众号后台原来的「自动回复」内容，之后改在微客AI里配置发布</text>
+    <text x="170" y="246" font-size="13" fill="#445066">· 若菜单做过「商城入口/官网链接」等导航，启用后将点不开（可咨询客服替代方案）</text>
+    <rect x="428" y="262" width="100" height="40" rx="5" fill="#ffffff" stroke="#d7dde5"/>
+    <text x="464" y="288" font-size="14" fill="#555">取消</text>
+    <rect x="548" y="262" width="100" height="40" rx="5" fill="#07c160"/>
+    <rect x="542" y="256" width="112" height="52" rx="8" fill="none" stroke="#ff9f2e" stroke-width="3"/>
+    <text x="584" y="288" font-size="14" fill="#ffffff" font-weight="600">启用</text>
+  </g>
+  <text x="140" y="376" font-size="13" fill="#9fb0c9">点「启用」→ 微信立刻向你的回调地址发起校验，通过即开通。</text>
+  <text x="140" y="402" font-size="13" fill="#9fb0c9">此后粉丝发的每条消息，约 5 秒内自动回复。想退出发达者平台同页「停用」即可恢复后台自带功能。</text>
+</svg>

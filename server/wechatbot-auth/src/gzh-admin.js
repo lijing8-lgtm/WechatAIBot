@@ -13,8 +13,9 @@
 //       upsert 语义: OriginalId 已存在 → 更新 (appsecret 缺省=保留旧值); 不存在 → 新建 (自动生成 8 位 Code,
 //       并套用与 API 相同的 ≤5 租户闸; UserId=0 自营不受闸)。输出 id/code/callback_url, msg_token 打码。
 //   node src/gzh-admin.js kb-bulk <tenant_id> <entries.json>
-//       entries.json = [{q,a,keywords?,id?}, ...] 或 {"entries":[...]} —— 无 50 条/批闸 (那是 API 面),
-//       但保留逐条长度闸 (Q≤500/A≤2000/Keywords≤500) 与每租户 ≤2000 条闸; 不 bump KbVersion (发布是显式动作)。
+//       entries.json = [{q,a,keywords?,channels?,id?}, ...] 或 {"entries":[...]} —— 无 50 条/批闸 (那是 API 面),
+//       但保留逐条闸 (Q≤500/A≤2000/Keywords≤500; channels=gzh,qywx 逗号分隔 ≤32, 缺省 gzh —— 与 server.js 8.5
+//       同口径, 两处改动必须同步) 与每租户 ≤2000 条闸; 不 bump KbVersion (发布是显式动作)。
 //   node src/gzh-admin.js snapshot-check
 //       GET 本机 auth /internal/gzh/snapshot (Bearer INTERNAL_TOKEN, 环回) → 打印 version/租户数/各租户条目数,
 //       绝不打印 msg_token/config 正文。
@@ -42,8 +43,17 @@ const GZH_KB_MAX_PER_TENANT = 2000;
 const GZH_Q_MAX = 500;
 const GZH_A_MAX = 2000;
 const GZH_KW_MAX = 500;
+const GZH_CHANNELS_MAX = 32; // 同 server.js: Channels 列宽 varchar(32)
+const GZH_CHANNELS_RE = /^(gzh|qywx)(,(gzh|qywx))*$/; // gzh=公众号 qywx=企业微信(预留), 逗号分隔 —— 两处改动必须同步
 const lenChar = (s) => Array.from(String(s == null ? "" : s)).length;
 const mask = (s) => (s ? String(s).slice(0, 3) + "****" + String(s).slice(-2) : "(空)");
+
+// 与 server.js gzhChannelsOf 同形状: 缺省/null/'' → "gzh"; 去全部空格后校验; 非法返回 null —— 两处改动必须同步
+function gzhChannelsOf(raw) {
+  const s = String(raw == null ? "" : raw).replace(/\s+/g, "") || "gzh";
+  if (s.length > GZH_CHANNELS_MAX || !GZH_CHANNELS_RE.test(s)) return null;
+  return s;
+}
 
 // 与 server.js 同形状: base64(iv):base64(tag):base64(cipher) —— 两处改动必须同步
 function gzhEncrypt(plain) {
@@ -176,6 +186,9 @@ async function cmdKbBulk(tenantIdRaw, jsonFile) {
     if (!q || lenChar(q) > GZH_Q_MAX) throw new Error(`第 ${i + 1} 条: q 必填 (≤${GZH_Q_MAX})`);
     if (!a || lenChar(a) > GZH_A_MAX) throw new Error(`第 ${i + 1} 条: a 必填 (≤${GZH_A_MAX} 字)`);
     if (lenChar(kws) > GZH_KW_MAX) throw new Error(`第 ${i + 1} 条: keywords ≤${GZH_KW_MAX}`);
+    // channels 闸 (同 server.js 8.5 口径: 去空格枚举正则 + ≤32; 缺省 gzh) —— 两处改动必须同步
+    if (gzhChannelsOf((e0 || {}).channels) == null)
+      throw new Error(`第 ${i + 1} 条: channels 非法 (允许 gzh,qywx 逗号分隔, ≤${GZH_CHANNELS_MAX})`);
   });
   const [[{ cnt }]] = await pool.query("SELECT COUNT(*) AS cnt FROM GzhKb WHERE TenantId = ?", [tid]);
   if (cnt + entries.length > GZH_KB_MAX_PER_TENANT)
@@ -183,16 +196,18 @@ async function cmdKbBulk(tenantIdRaw, jsonFile) {
   let inserted = 0, replaced = 0, unchanged = 0;
   for (const e0 of entries) {
     const q = String(e0.q).trim(), a = String(e0.a).trim(), kws = String(e0.keywords == null ? "" : e0.keywords).trim();
+    const ch = gzhChannelsOf(e0.channels) || "gzh"; // 预检已保证合法, ||"gzh" 仅类型兜底
     if (e0.id != null && e0.id !== "") {
-      const [r] = await pool.query("UPDATE GzhKb SET Q = ?, A = ?, Keywords = ? WHERE Id = ? AND TenantId = ?", [q, a, kws, Number(e0.id), tid]);
+      const [r] = await pool.query("UPDATE GzhKb SET Q = ?, A = ?, Keywords = ?, Channels = ? WHERE Id = ? AND TenantId = ?", [q, a, kws, ch, Number(e0.id), tid]);
       if (!r.affectedRows) throw new Error(`条目 id=${e0.id} 不存在或不在租户 ${tid} 下`);
       replaced++;
       continue;
     }
+    // 整体覆盖语义 (同 server.js 8.5): 同条重推时渠道以本次为准, Channels 与 A/Keywords 一样进 ODKU
     const [r] = await pool.query(
-      `INSERT INTO GzhKb (TenantId, Q, A, Keywords) VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE A = VALUES(A), Keywords = VALUES(Keywords)`,
-      [tid, q, a, kws]
+      `INSERT INTO GzhKb (TenantId, Q, A, Keywords, Channels) VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE A = VALUES(A), Keywords = VALUES(Keywords), Channels = VALUES(Channels)`,
+      [tid, q, a, kws, ch]
     );
     if (r.affectedRows === 1) inserted++;
     else if (r.affectedRows === 2) replaced++;

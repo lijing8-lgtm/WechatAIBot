@@ -19,6 +19,7 @@
 
 ## 指南文章
 
+- [微信公众号 AI 自动回复开通教程（四步图文）](https://dingdang.asia/microai/articles/wechat-gzh-auto-reply-guide/)：公众号=云端值守渠道，个人订阅号可开通；启用消息推送后公众号后台自动回复与自定义菜单失效（微信官方规则）；公众号只回答客户勾选发布的知识库条目，聊天记录不留存；企业微信接入即将开放
 - [五种自动回复方案对比](https://dingdang.asia/microai/articles/weixin-kefu-auto-reply/)
 - [微信自动回复怎么设置（分步教程）](https://dingdang.asia/microai/articles/weixin-auto-reply-setup/)
 - [自动回复软件哪个好：选购指南](https://dingdang.asia/microai/articles/auto-reply-software-comparison/)
