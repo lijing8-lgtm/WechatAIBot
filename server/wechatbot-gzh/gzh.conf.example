@@ -1,0 +1,6 @@
+# wechatbot-gzh 环境变量样例 (真实文件 /opt/wechatbot-gzh/gzh.conf, 600, 严禁入库)
+# GZH_TOKEN  = 消息推送配置里的 Token (与开发者平台后台一致, sha1 验签用)
+# GZH_AESKEY = EncodingAESKey (明文模式暂不使用, 切安全模式时解密用)
+GZH_TOKEN=<从 ECS /opt/wechatbot-gzh/gzh.conf 读, 打码>
+GZH_AESKEY=<同上>
+GZH_PORT=6010
