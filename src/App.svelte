@@ -5265,11 +5265,11 @@
   {:else if page === "settings"}
     <section>
       <div class="section-title">设置</div>
-      <!-- P2 公众号模块 (9/30): 设置页双 tab, 形态照资料页 kbTab 先例; v5.9.50 加「企业微信」成三 tab -->
+      <!-- P2 公众号模块 (9/30): 设置页双 tab; v5.9.50 加「企业微信」; v5.9.53 (老板 10/2 令) 两 tab 收敛为网页控制台入口, 软件不再显示任何设置内容 -->
       <div class="row" style="margin-bottom: 10px; gap: 6px;">
         <button class="btn btn-sm" class:btn-primary={settingsTab === "general"} onclick={() => (settingsTab = "general")}>常规设置</button>
-        <button class="btn btn-sm" class:btn-primary={settingsTab === "gzh"} onclick={() => { settingsTab = "gzh"; refreshGzh(); }}>公众号</button>
-        <button class="btn btn-sm" class:btn-primary={settingsTab === "qywx"} onclick={() => { settingsTab = "qywx"; refreshGzh(); }}>企业微信</button>
+        <button class="btn btn-sm" class:btn-primary={settingsTab === "gzh"} onclick={() => (settingsTab = "gzh")}>公众号</button>
+        <button class="btn btn-sm" class:btn-primary={settingsTab === "qywx"} onclick={() => (settingsTab = "qywx")}>企业微信</button>
       </div>
       {#if settingsTab === "general"}
 
@@ -5607,292 +5607,35 @@
       {/if}
 
       {#if settingsTab === "gzh"}
+        <!-- v5.9.53 (老板 10/2 令「所有设置的内容不要在软件上显示, 直接让用户登录网页端」):
+             绑定/话术/知识库发布/素材全部收进网页控制台, 软件里只留免登录跳转入口; tab 标题保持「公众号」。 -->
         <div class="card">
-          <div class="setting-row">
-            <span>公众号 = 云端接待渠道</span>
-            <span class="hint">电脑关机公众号也在自动回；只发布你勾选的条目，聊天记录不留存</span>
-          </div>
           {#if gzhErr}<p class="hint" style="color: var(--warn);">{gzhErr}</p>{/if}
           {#if gzhMsg}<p class="note">{gzhMsg}</p>{/if}
-          <!-- v5.9.52 免登录跳网页控制台 (老板批准收敛方案): 这里保留绑定, 日常配置去网页版 (功能更全: 素材库/文档学习/续费) -->
-          <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
-            <div class="setting-row" style="margin-top: 0;">
-              <span><b>网页版控制台</b>（推荐日常使用）</span>
-              <span class="hint">无需装软件 · 电脑关机也自动回复 · 功能更全（素材库 / 文档学习 / 会员续费）</span>
-            </div>
-            <div class="row" style="gap: 6px;">
-              <button class="btn btn-primary" disabled={gzhJumping} onclick={gzhOpenConsole}>{gzhJumping ? "正在打开浏览器…" : "打开网页控制台（免登录直达）"}</button>
-              <span class="hint">也可浏览器访问 dingdang.asia/microai/gzh</span>
-            </div>
+          <div class="setting-row" style="margin-top: 0;">
+            <span><b>公众号 · 网页版控制台</b></span>
+            <span class="hint">无需装软件 · 电脑关机公众号也在自动回复</span>
           </div>
-          <!-- 内嵌图文教程 (9/30 老板令: 小白看不懂, 要配截图教程)。图=官网 CDN, 断网时文字步骤自成闭环 -->
-          <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
-            <button class="btn btn-sm btn-secondary" onclick={() => (gzhShowGuide = !gzhShowGuide)}>{gzhShowGuide ? "收起开通教程 ▲" : "📖 第一次开通？四步图文教程（约 3 分钟，无需任何代码）"}</button>
-            {#if gzhShowGuide}
-              <ol style="margin: 10px 0 4px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
-                <li><b>找到你的「原始ID」</b>：手机或电脑登录公众号后台 mp.weixin.qq.com → 左侧「设置与开发 → 公众号设置」→「账号详情」，找到 <b>gh_ 开头</b>的那串复制。<br />
-                  <img src="https://dingdang.asia/microai/assets/gzh-guide/step1-original-id.svg" alt="第1步示意图：公众号设置页中 gh_ 开头的原始ID" style="max-width: 100%; border: 1px solid #eef1f5; border-radius: 6px; margin: 6px 0;" /></li>
-                <li><b>在下方「绑定公众号」填两项</b>：名称随便起（自己看的）、粘贴 gh_ 原始ID；消息 Token 已<b>自动生成好了，别改动</b> → 点「绑定公众号」。保存后页面会显示你的<b>专属回调地址</b>（点复制）。<br />
-                  <span class="hint">个人订阅号、未认证都能开通，无需认证、无需费用。</span></li>
-                <li><b>去微信开发者平台开启消息推送</b>：打开 developers.weixin.qq.com/platform → 你的公众号 →「开发接口管理 → 消息推送」：URL 粘贴第 2 步复制的回调地址，Token 粘贴软件里同一个，选<b>明文模式 + XML</b>，点「启用」。<br />
-                  <img src="https://dingdang.asia/microai/assets/gzh-guide/step2-push-config.svg" alt="第2步示意图：消息推送配置页填 URL、Token、明文模式 XML" style="max-width: 100%; border: 1px solid #eef1f5; border-radius: 6px; margin: 6px 0;" />
-                  <span class="hint" style="color: var(--warn);">⚠ 点启用时微信会弹确认：「启用后…自动回复和自定义菜单将失效」——这是微信的官方规则，启用后公众号接待就交给本软件（后台原自动回复内容记得搬到这里重新配置；菜单有导航用途的先问客服）。</span><br />
-                  <img src="https://dingdang.asia/microai/assets/gzh-guide/step3-enable-warning.svg" alt="第3步示意图：微信官方启用确认弹窗" style="max-width: 100%; border: 1px solid #eef1f5; border-radius: 6px; margin: 6px 0;" /></li>
-                <li><b>勾选知识库并发布</b>：回到本页下方列表，把想让公众号回答的条目勾上「公众号」列 → 点「把勾选发布到公众号」。约 5 分钟后用手机给自己的公众号发一条相关问题验证。</li>
-              </ol>
-              <p class="hint">电脑关机公众号也在自动回复（云端值守）；改知识/话术随时来这页。不想用了：开发者平台同页点「停用」即恢复公众号后台自带功能。</p>
-            {/if}
+          <p class="hint">绑定、话术、知识库发布、素材、续费全部在网页端配置；点下方按钮免登录直达，约 3 分钟完成接入（页内有图文教程）。</p>
+          <div class="row" style="gap: 6px;">
+            <button class="btn btn-primary" disabled={gzhJumping} onclick={gzhOpenConsole}>{gzhJumping ? "正在打开浏览器…" : "打开网页控制台（免登录直达）"}</button>
+            <span class="hint">也可浏览器访问 dingdang.asia/microai/gzh</span>
           </div>
-          {#if gzhLoading}
-            <p class="hint">加载中…</p>
-          {:else if !gzhTenants.length}
-            <p class="hint">① 手机绑定下方信息后，回到这里看你的<b>专属回调地址</b>；② 打开 mp.weixin.qq.com → 微信开发者平台（developers.weixin.qq.com/platform）→「开发接口管理 - 消息推送」，填入回调地址 + 下面的 Token；③ 选<b>明文模式、XML</b>，点启用。</p>
-            <p class="hint" style="color: var(--warn);">⚠ 微信官方规则：启用消息推送后，公众号后台自带的「自动回复」和「自定义菜单」会失效——以后所有接待都在这页和公众号后台配置的知识条目里出。</p>
-            <input type="text" placeholder="公众号名称（自己看的，如：XX旗舰店）" bind:value={gzhBind.name} />
-            <input type="text" placeholder="公众号原始ID（gh_ 开头，公众号后台「账号详情」可查）" bind:value={gzhBind.original_id} />
-            <div class="row" style="gap: 6px;">
-              <input type="text" style="flex: 1;" placeholder="消息 Token（已自动生成，去开发者平台填同一个即可）" bind:value={gzhBind.msg_token} maxlength="64" />
-              <button class="btn btn-sm btn-secondary" onclick={() => (gzhBind.msg_token = gzhTok32())}>随机生成</button>
-            </div>
-            <div class="row" style="margin-top: 8px; gap: 6px;">
-              <button class="btn btn-primary" onclick={gzhBindSave}>绑定公众号</button>
-            </div>
-          {:else}
-            {#if gzhTenants.length > 1}
-              <div class="row" style="gap: 6px; margin-bottom: 8px;">
-                {#each gzhTenants as t}
-                  <button class="btn btn-sm" class:btn-primary={t.id === gzhSel} onclick={() => refreshGzhSel(t.id)}>{t.name || t.original_id}</button>
-                {/each}
-              </div>
-            {/if}
-            <div class="setting-row">
-              <span>{gzhCur.name || gzhCur.original_id}</span>
-              <span class="hint">原始ID {gzhCur.original_id}</span>
-            </div>
-            <p class="hint">回调地址：<code>{gzhCbUrl}</code>（开发者平台「消息推送」填这个；Token 在公众号后台配置过就保持一致，忘了就重新绑定同值）</p>
-            <div class="row" style="gap: 6px; margin-bottom: 10px;">
-              <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(gzhCbUrl)}>复制回调地址</button>
-              <button class="btn btn-sm btn-secondary" onclick={gzhDeleteTenant}>解绑</button>
-            </div>
-
-            <div class="setting-row" style="margin-top: 10px;"><span>公众号话术</span></div>
-            <textarea rows="4" placeholder="业务介绍/人设（发什么价格、怎么引导，写这里；留空=用出厂默认）" bind:value={gzhCfg.system_prompt}></textarea>
-            <input type="text" placeholder="新粉丝关注欢迎语" bind:value={gzhCfg.subscribe_text} />
-            <input type="text" placeholder="转人工触发词，逗号分隔（如：人工,加微信）" bind:value={gzhCfg.human_keys_text} />
-            <input type="text" placeholder="人工客服二维码图片直链（图文卡片封面，如 https://...）" bind:value={gzhCfg.kefu_picurl} />
-            <div class="row" style="gap: 6px; margin-top: 6px;">
-              <select bind:value={gzhCfg.industry}>
-                <option value="">行业包：不用（纯 AI 常识回答）</option>
-                {#each gzhIndustries.filter((x) => String(x.industry).startsWith("industry_")) as ind}
-                  <option value={String(ind.industry).replace(/^industry_/, "")}>{ind.name}（{ind.entries} 条）</option>
-                {/each}
-              </select>
-              <button class="btn btn-sm btn-primary" onclick={gzhCfgSave}>保存话术配置</button>
-            </div>
-
-          {/if}
         </div>
       {/if}
-
-      <!-- v5.9.51 企业微信-微信客服 tab (两段式自动绑定): 教程 / 第一步建形 / 第二步等企微验证+补 Secret / 已绑定=管理 -->
+      <!-- v5.9.53 企微 tab 同步收敛 (老板 10/2 令): 设置全在网页端, 软件只留跳转入口; tab 标题保持「企业微信」。 -->
       {#if settingsTab === "qywx"}
         <div class="card">
-          <div class="setting-row">
-            <span>企业微信-微信客服 = 云端接待渠道</span>
-            <span class="hint">电脑关机企微客服也在自动回；只发布你勾选的条目，聊天记录不留存</span>
-          </div>
           {#if gzhErr}<p class="hint" style="color: var(--warn);">{gzhErr}</p>{/if}
           {#if gzhMsg}<p class="note">{gzhMsg}</p>{/if}
-          <!-- v5.9.52 免登录跳网页控制台 (老板批准收敛方案): 这里保留绑定, 日常配置去网页版 (功能更全: 素材库/文档学习/续费) -->
-          <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
-            <div class="setting-row" style="margin-top: 0;">
-              <span><b>网页版控制台</b>（推荐日常使用）</span>
-              <span class="hint">无需装软件 · 电脑关机也自动回复 · 功能更全（素材库 / 文档学习 / 会员续费）</span>
-            </div>
-            <div class="row" style="gap: 6px;">
-              <button class="btn btn-primary" disabled={gzhJumping} onclick={gzhOpenConsole}>{gzhJumping ? "正在打开浏览器…" : "打开网页控制台（免登录直达）"}</button>
-              <span class="hint">也可浏览器访问 dingdang.asia/microai/gzh</span>
-            </div>
+          <div class="setting-row" style="margin-top: 0;">
+            <span><b>企业微信客服 · 网页版控制台</b></span>
+            <span class="hint">无需装软件 · 电脑关机微信客服也在自动回复</span>
           </div>
-          <!-- 两段式教程折叠卡 (第一段=本软件建形, 第二段=企微贴串验证; 原「抄企业ID/AgentId」两步已删) -->
-          <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
-            <button class="btn btn-sm btn-secondary" onclick={() => (qyShowGuide = !qyShowGuide)}>{qyShowGuide ? "收起开通教程 ▲" : "📖 第一次接入企业微信客服？两步绑定教程（约 10 分钟，无需代码，不用抄企业ID）"}</button>
-            {#if qyShowGuide}
-              <p class="hint" style="margin: 10px 0 2px;"><b>准备（企业微信后台）</b></p>
-              <ol style="margin: 0 0 6px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
-                <li><b>注册/登录企业微信</b>：打开 work.weixin.qq.com — 没有企业微信的先用手机号注册一个（免费）。</li>
-                <li><b>开通微信客服</b>：管理后台「管理工具 → 协作 → 微信客服」→ 开通并创建客服账号。</li>
-                <li><b>创建自建应用</b>：「应用管理 → 自建应用」创建（名字随意，如「AI客服」）——<b>不需要抄任何 ID</b>，企业ID 由软件在企微验证时自动识别。</li>
-              </ol>
-              <p class="hint" style="margin: 6px 0 2px;"><b>第一段 · 在本软件生成回调配置</b></p>
-              <ol start="4" style="margin: 0 0 6px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
-                <li><b>点「生成回调配置」</b>：下方填个企业名称（自己看的），消息 Token 与 EncodingAESKey 各点一次「随机生成」，Secret 可留空稍后填 → 软件给出<b>专属回调地址</b>并进入等待验证。</li>
-              </ol>
-              <p class="hint" style="margin: 6px 0 2px;"><b>第二段 · 回企业微信后台贴三串</b></p>
-              <ol start="5" style="margin: 0 0 4px; padding-left: 20px; font-size: 13.5px; line-height: 1.8;">
-                <li><b>设置API接收</b>：应用详情页「接收消息 → 设置API接收」→ URL / Token / EncodingAESKey 三串用软件上的「复制」按钮逐条原样粘贴再保存——企微会自动验证回调，本软件随即显示「已识别企业」。企微侧<b>无需启用消息推送</b>。</li>
-                <li><b>企业可信IP</b>：同页「企业可信IP」填入 <b>59.110.222.241</b>。</li>
-                <li><b>补 Secret 完成绑定</b>：应用详情页复制 <b>Secret</b> → 贴回本软件点「完成绑定」。全程要手抄的只有 Secret 这一项。</li>
-                <li><b>勾选知识条目发布</b>：绑定完成后的管理卡下方，把想让客服回答的条目勾上「企业微信」列 → 点发布按钮。约 5 分钟后从客服入口发一条相关问题验证。</li>
-              </ol>
-              <p class="hint">电脑关机企微客服也在自动回复（云端值守）；改话术/知识随时来这页。</p>
-            {/if}
-          </div>
-          {#if qyStep === 2 && qyPend}
-            <!-- 第二步: 三串贴企微 + 5s 轮询等回填 (original_id 不再是 ww-pending- 前缀 = 验证已过) -->
-            <div class="setting-row" style="margin-top: 0;"><span>第二步 · 回调配置已生成：{qyPend.name}</span></div>
-            <p class="hint">到企微「自建应用 → 接收消息 → 设置API接收」，把下面三串逐条「复制」粘贴进去并保存；企微会自动来验证，验证一过这边立刻提示。</p>
-            <div class="row" style="gap: 6px; align-items: center;">
-              <span style="width: 96px;">回调 URL</span>
-              <code style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{qyPendCbUrl}</code>
-              <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyPendCbUrl)}>复制</button>
-            </div>
-            {#if qyPend.msg_token}
-              <div class="row" style="gap: 6px; align-items: center;">
-                <span style="width: 96px;">Token</span>
-                <code style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{qyPend.msg_token}</code>
-                <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyPend.msg_token)}>复制</button>
-              </div>
-            {/if}
-            {#if qyPend.aes_key}
-              <div class="row" style="gap: 6px; align-items: center;">
-                <span style="width: 96px;">AESKey</span>
-                <code style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{qyPend.aes_key}</code>
-                <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyPend.aes_key)}>复制</button>
-              </div>
-            {:else}
-              <p class="hint">Token / EncodingAESKey 以上次生成的值为准（软件出于安全不回显凭据）；如需换新，绑定完成后到管理卡「凭据更新」里重置。</p>
-            {/if}
-            <div class="setting-row" style="margin-top: 10px;"><span>企业微信后台清单（三步）</span></div>
-            <ol style="margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.8;">
-              <li>「设置API接收」：URL / Token / EncodingAESKey 三串原样粘贴 → 保存（无需启用消息推送，企微自动验证）。</li>
-              <li>「企业可信IP」：填入 <b>59.110.222.241</b>。</li>
-              <li>「微信客服」：管理工具 → 协作 → 微信客服 → 创建客服账号并接入本应用。</li>
-            </ol>
-            {#if qyPendCorpid}
-              <p class="note" style="color: var(--ok, #1a7f37);">已识别企业 {qyPendCorpid} ✓ 企业微信验证已通过 — 只差 Secret，补上即完成绑定。</p>
-              <div class="row" style="gap: 6px; margin-top: 6px;">
-                <input type="text" style="flex: 1;" placeholder={qyPendSecretSet ? "应用 Secret（第一步已填过，留空＝沿用）" : "应用 Secret（自建应用详情页「获取」后复制粘贴）"} bind:value={qyPendSec} />
-                <button class="btn btn-primary" onclick={qyFinishBind}>完成绑定</button>
-              </div>
-            {:else}
-              <p class="hint" style="margin-top: 10px;">⏳ 等待企业微信验证…（每 5 秒自查一次；三串贴好并保存后一般几秒内通过）</p>
-              {#if qyPendTicks >= 24}
-                <p class="hint" style="color: var(--warn);">已等 2 分钟仍未通过 — 逐条排查：① 三串是否原样粘贴（多一个空格都会验签失败）② 「企业可信IP」是否已填 59.110.222.241 ③ 回调在云端值守，本机可关机不影响验证。也可先「稍后再说」，验证通过后回到下方企业微信列表点该租户的「继续配置」。</p>
-              {/if}
-              <div class="row" style="gap: 6px; margin-top: 8px;">
-                <button class="btn btn-sm btn-secondary" onclick={qyAbortPend}>稍后再说</button>
-              </div>
-            {/if}
-          {:else if gzhLoading}
-            <p class="hint">加载中…</p>
-          {:else if !qyTenants.length}
-            <div class="setting-row" style="margin-top: 0;"><span>第一步 · 生成回调配置</span><span class="hint">只填名称；企业ID 由软件自动识别</span></div>
-            <p class="hint">绑定分两步：软件先给出<b>回调地址 + Token + EncodingAESKey</b>，你贴到企微后台保存（企微自动验证，无需手抄企业ID/AgentId）；验证通过后回来补一项 <b>Secret</b> 即完成。</p>
-            <input type="text" placeholder="企业名称（自己看的，如：XX公司客服）" bind:value={qyBind.name} />
-            <div class="row" style="gap: 6px;">
-              <input type="text" style="flex: 1;" placeholder="消息 Token（点随机生成，去企微填同一个）" bind:value={qyBind.msg_token} maxlength="64" />
-              <button class="btn btn-sm btn-secondary" onclick={() => (qyBind.msg_token = gzhTok32())}>随机生成</button>
-            </div>
-            <div class="row" style="gap: 6px;">
-              <input type="text" style="flex: 1;" placeholder="EncodingAESKey（43 位，点随机生成，去企微填同一个）" bind:value={qyBind.aes_key} maxlength="43" />
-              <button class="btn btn-sm btn-secondary" onclick={() => (qyBind.aes_key = qyAes43())}>随机生成</button>
-            </div>
-            <input type="text" placeholder="应用 Secret（自建应用详情页复制；可稍后填 — 验证通过后还能补）" bind:value={qyBind.secret} />
-            <div class="row" style="margin-top: 8px; gap: 6px;">
-              <button class="btn btn-primary" onclick={qyBindSave}>生成回调配置</button>
-            </div>
-          {:else}
-            {#if qyTenants.length > 1}
-              <div class="row" style="gap: 6px; margin-bottom: 8px;">
-                {#each qyTenants as t}
-                  <button class="btn btn-sm" class:btn-primary={t.id === qySel} onclick={() => refreshQySel(t.id)}>{t.name || t.original_id}{#if qyIsPending(t)}（待验证）{/if}</button>
-                {/each}
-              </div>
-            {/if}
-            <div class="setting-row">
-              <span>{qyCur.name || qyCur.original_id}{#if qyIsPending(qyCur)} <span style="color: var(--warn);">⏳ 待企业微信验证</span>{/if}</span>
-              <span class="hint">{qyIsPending(qyCur) ? "企业ID：验证通过后由软件自动识别" : "企业ID " + qyCur.original_id}</span>
-            </div>
-            <p class="hint">回调地址：<code>{qyCbUrl}</code>（企微应用「接收消息 → 设置API接收」的 URL 填这个；Token/EncodingAESKey 与本软件保存的同值）</p>
-            <div class="row" style="gap: 6px; margin-bottom: 10px;">
-              <button class="btn btn-sm btn-secondary" onclick={() => navigator.clipboard.writeText(qyCbUrl)}>复制回调地址</button>
-              {#if qyIsPending(qyCur)}
-                <button class="btn btn-sm btn-primary" onclick={() => qyResumePend(qyCur)}>继续配置（等验证 / 补 Secret）</button>
-              {/if}
-              <button class="btn btn-sm btn-secondary" onclick={qyDeleteTenant}>解绑</button>
-            </div>
-            {#if qyIsPending(qyCur)}
-              <p class="hint">话术配置与知识条目发布现在就能做（不依赖 Secret），验证通过后客服自动开始接待；期间企微侧消息由云端挂起不回复。</p>
-            {/if}
-
-            <div class="setting-row" style="margin-top: 10px;"><span>凭据更新（留空＝保留原值）</span></div>
-            <div class="row" style="gap: 6px;">
-              <input type="text" style="flex: 1;" placeholder="消息 Token（重新生成后去企微同步替换，留空=保留）" bind:value={qySec.msg_token} maxlength="64" />
-              <button class="btn btn-sm btn-secondary" onclick={() => (qySec.msg_token = gzhTok32())}>随机生成</button>
-            </div>
-            <input type="text" placeholder="应用 Secret（更换应用密钥时粘贴新值，留空=保留）" bind:value={qySec.secret} />
-            <div class="row" style="gap: 6px;">
-              <input type="text" style="flex: 1;" placeholder="EncodingAESKey（企微重置后粘贴新 43 位串，留空=保留）" bind:value={qySec.aes_key} maxlength="43" />
-              <button class="btn btn-sm btn-secondary" onclick={() => (qySec.aes_key = qyAes43())}>随机生成</button>
-            </div>
-
-            <div class="setting-row" style="margin-top: 10px;"><span>企业微信话术</span></div>
-            <textarea rows="4" placeholder="业务介绍/人设（发什么价格、怎么引导，写这里；留空=用出厂默认）" bind:value={qyCfg.system_prompt}></textarea>
-            <input type="text" placeholder="客服首句/欢迎语（留空=不主动发）" bind:value={qyCfg.subscribe_text} />
-            <input type="text" placeholder="转人工触发词，逗号分隔（如：人工,加微信）" bind:value={qyCfg.human_keys_text} />
-            <input type="text" placeholder="人工客服二维码图片直链（图文卡片封面，如 https://...）" bind:value={qyCfg.kefu_picurl} />
-            <div class="row" style="gap: 6px; margin-top: 6px;">
-              <select bind:value={qyCfg.industry}>
-                <option value="">行业包：不用（纯 AI 常识回答）</option>
-                {#each gzhIndustries.filter((x) => String(x.industry).startsWith("industry_")) as ind}
-                  <option value={String(ind.industry).replace(/^industry_/, "")}>{ind.name}（{ind.entries} 条）</option>
-                {/each}
-              </select>
-              <button class="btn btn-sm btn-primary" onclick={qyCfgSave}>保存话术配置</button>
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- v5.9.50 双列勾选发布卡 (两 tab 共用): 公众号列/企微列各管各的租户, diff 各推各的, 互不合并 -->
-      {#if (settingsTab === "gzh" || settingsTab === "qywx") && !gzhLoading && (gzhCur || qyCur)}
-        <div class="card">
-          <div class="setting-row" style="margin-top: 0;"><span>发布知识库到云端渠道</span></div>
-          <p class="hint">勾选＝发布：两列各管各的渠道（同一条勾两边＝两个渠道各推一份，互不合并）。勾上想让云端回答的<b>知识库条目</b>（聊天里学到的条目不出现在这里——那些不上云，是隐私保护的设计）。当前勾选：公众号 {gzhCheckedQ.length} · 企业微信 {qyCheckedQ.length} / 手动库 {kbGeneral.length}，云端已发布：公众号 {Object.keys(gzhPubMap).length} · 企业微信 {Object.keys(qyPubMap).length}。</p>
-          <input type="text" placeholder="筛选问题关键词…" bind:value={gzhKwFilter} />
-          <div style="max-height: 32vh; overflow-y: auto; margin-top: 6px;">
-            <div class="row" style="gap: 8px; padding: 2px 0 6px; color: var(--muted, #8895a7); font-size: 11px;">
-              <span style="width: 26px;"></span>
-              <span style="flex: 1;">问题（答案取自「资料 - 知识库」该条）</span>
-              <span style="width: 46px;">公众号</span>
-              <span style="width: 80px;">状态</span>
-              <span style="width: 46px;">企业微信</span>
-              <span style="width: 80px;">状态</span>
-            </div>
-            {#each kbGeneral.filter((e) => !gzhKwFilter || String(e.q).includes(gzhKwFilter)) as e (e.q)}
-              {@const gp = gzhPubMap[e.q]}
-              {@const gpIn = gp && String(gp.channels || "gzh").split(",").includes("gzh")}
-              {@const qp = qyPubMap[e.q]}
-              {@const qpIn = qp && String(qp.channels || "qywx").split(",").includes("qywx")}
-              <label class="row" style="gap: 8px; align-items: center; padding: 3px 0;">
-                <span style="width: 26px;"></span>
-                <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{e.q}</span>
-                <span style="width: 46px;">
-                  <input type="checkbox" disabled={!gzhCur} checked={gzhCheckedQ.includes(e.q)} onchange={() => gzhToggle(e.q)} title={gzhCur ? "勾选=这条发布到公众号" : "绑定公众号后可勾选"} />
-                </span>
-                <span class="hint" style="width: 80px; font-size: 11px;">{#if !gzhCur}未绑定{:else if gzhCheckedQ.includes(e.q) && gpIn}云端在{:else if gzhCheckedQ.includes(e.q)}待发布{:else if gpIn}待撤回{:else}—{/if}</span>
-                <span style="width: 46px;">
-                  <input type="checkbox" disabled={!qyCur} checked={qyCheckedQ.includes(e.q)} onchange={() => qyToggle(e.q)} title={qyCur ? "勾选=这条发布到企业微信客服" : "绑定企业微信后可勾选"} />
-                </span>
-                <span class="hint" style="width: 80px; font-size: 11px;">{#if !qyCur}绑定后可勾选{:else if qyCheckedQ.includes(e.q) && qpIn}云端在{:else if qyCheckedQ.includes(e.q)}待发布{:else if qpIn}待撤回{:else}—{/if}</span>
-              </label>
-            {:else}
-              <p class="hint">手动知识库为空——先去「资料 - 知识库」录入或导入 Excel 条目。</p>
-            {/each}
-          </div>
-          <div class="row" style="margin-top: 8px; gap: 6px;">
-            <button class="btn btn-primary" disabled={gzhSyncing} onclick={gzhDoSync}>{gzhSyncing ? "发布中…" : "把勾选发布到已绑定渠道"}</button>
+          <p class="hint">绑定（两步、只填一个 Secret）、话术、知识库发布、发送素材、续费全部在网页端配置；点下方按钮免登录直达。</p>
+          <div class="row" style="gap: 6px;">
+            <button class="btn btn-primary" disabled={gzhJumping} onclick={gzhOpenConsole}>{gzhJumping ? "正在打开浏览器…" : "打开网页控制台（免登录直达）"}</button>
+            <span class="hint">也可浏览器访问 dingdang.asia/microai/gzh</span>
           </div>
         </div>
       {/if}

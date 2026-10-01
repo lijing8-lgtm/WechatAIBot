@@ -52,7 +52,9 @@ const SELF_SYSTEM_PROMPT = [
   "- 涉及退款、投诉、故障、合作代理 → 引导回复「人工」。",
 ].join("\n");
 
-const DEFAULT_FALLBACKS = [
+// ── 自营专用报价/官网兜底 (10/2 老板令「我公司的人设、知识库不要预设给每个用户」):
+//    这套带微客AI报价/官网的内容只属于自营号 (SELF_ORIGINAL_ID 行), 客户租户一律走下方中性 DEFAULT_*。 ──────────
+const SELF_FALLBACKS = [
   { keys: ["投诉", "退款", "退货", "故障", "坏了", "用不了"],
     reply: "好的，已记录您的问题，客服会在工作时间跟进（官网 dingdang.asia 也可联系我们）。" },
   { keys: ["价格", "多少钱", "收费", "费用", "定价", "月卡", "季卡", "年卡"],
@@ -64,13 +66,22 @@ const DEFAULT_FALLBACKS = [
   { keys: ["代理", "加盟", "合作", "渠道"],
     reply: "渠道合作欢迎！回复「人工」留下联系方式，或直接到官网 dingdang.asia 洽谈。" },
 ];
+const SELF_DEFAULT_FALLBACK_TEXT = "收到！有问题直接描述就行，回复「人工」可转客服。产品信息见官网 dingdang.asia";
+
+// 客户租户通用兜底 (10/2 老板令): 全中性——零我司产品名/报价/官网; 商家自己的卖点由商家在控制台自配。
+const DEFAULT_FALLBACKS = [
+  { keys: ["投诉", "退款", "退货", "故障", "坏了", "用不了"],
+    reply: "好的，已记录您的问题，客服会尽快跟进处理；回复「人工」可更快对接。" },
+  { keys: ["价格", "多少钱", "收费", "费用"],
+    reply: "价格方面我帮您记录啦，客服会给您详细说明；回复「人工」可更快对接。" },
+];
 // 裸"客服"误杀教训(9/30): HUMAN_KEYS 只收明确意向词
 const DEFAULT_HUMAN_KEYS = ["人工", "转人工", "客服微信", "加微信", "找客服", "真人"];
 const DEFAULT_SUBSCRIBE = "您好，欢迎咨询～有什么问题直接发文字就行，回复「人工」可转人工客服。"; // 10/1 老板令: 空欢迎语默认中性化(旧=我们推广文案会发给客户的客户); 自租户自配不受影响
-const DEFAULT_FALLBACK_TEXT = "收到！有问题直接描述就行，回复「人工」可转客服。产品信息见官网 dingdang.asia";
+const DEFAULT_FALLBACK_TEXT = "收到！有问题直接描述就行，回复「人工」可转客服。";
 const DEFAULT_IMAGE_NOTE = "图片收到啦～目前先用文字把问题说清楚，我能更快帮到您（回复「人工」可转客服）。";
-const DEFAULT_EXPIRED_REPLY = "本号智能客服服务已到期暂停，有事留言客服会跟进；产品官网 dingdang.asia";
-const DEFAULT_QUOTA_REPLY = "今天的自动回复额度用完啦，明天恢复；急事回复「人工」或到官网 dingdang.asia 找客服。";
+const DEFAULT_EXPIRED_REPLY = "本号智能客服服务已到期暂停，有事留言客服会跟进。";
+const DEFAULT_QUOTA_REPLY = "今天的自动回复额度用完啦，明天恢复；急事回复「人工」。";
 // 通用客服人设 (2026-10-01 补实现): 控制台调教卡承诺「留空 = 用微客AI内置通用客服人设」,
 //   但桥此前 cfg.system_prompt 缺省 "" → 系统提示为空, 知识库未命中的问题直接暴露底层模型身份
 //   (真机实测: 客户问"你好" → AI 答"我是GLM/Z.ai训练的大语言模型"=穿帮)。人设包含:
@@ -94,8 +105,8 @@ function selfFallbackRow() {
   return {
     code: "self", original_id: SELF_ORIGINAL_ID, user_id: 0, msg_token: SELF_TOKEN,
     cfg: { system_prompt: SELF_SYSTEM_PROMPT, kefu_picurl: SELF_KEFU_PICURL, kefu_url: SELF_KEFU_URL,
-           subscribe_text: DEFAULT_SUBSCRIBE, human_keys: DEFAULT_HUMAN_KEYS, fallbacks: DEFAULT_FALLBACKS,
-           default_fallback: DEFAULT_FALLBACK_TEXT, image_note: DEFAULT_IMAGE_NOTE, industry: "",
+           subscribe_text: DEFAULT_SUBSCRIBE, human_keys: DEFAULT_HUMAN_KEYS, fallbacks: SELF_FALLBACKS,
+           default_fallback: SELF_DEFAULT_FALLBACK_TEXT, image_note: DEFAULT_IMAGE_NOTE, industry: "",
            expired_reply: DEFAULT_EXPIRED_REPLY, quota_reply: DEFAULT_QUOTA_REPLY },
     kb: [],
   };
@@ -145,6 +156,10 @@ function installSnapshot(j) {
     if (!self.cfg.system_prompt) self.cfg.system_prompt = SELF_SYSTEM_PROMPT;
     if (!self.cfg.kefu_picurl && SELF_KEFU_PICURL) self.cfg.kefu_picurl = SELF_KEFU_PICURL;
     if (!self.cfg.kefu_url && SELF_KEFU_URL) self.cfg.kefu_url = SELF_KEFU_URL;
+    // 自营号兜底补自营版 (10/2 老板令): normalizeTenant 对没写 fallbacks 的行注入中性 DEFAULT_*;
+    //   自营 config 没写这些键 —— 用引用相等识别"注入的中性默认"换回自营报价版; 自带自定义的不动。
+    if (self.cfg.fallbacks === DEFAULT_FALLBACKS) self.cfg.fallbacks = SELF_FALLBACKS;
+    if (self.cfg.default_fallback === DEFAULT_FALLBACK_TEXT) self.cfg.default_fallback = SELF_DEFAULT_FALLBACK_TEXT;
   }
   // |0 会把 >2^31 的快照版本截成负数 (auth 2026-10-01 起 = MAX(KbVersion)×1e9+行数×1000+素材数,
   //   KbVersion≥3 就溢出 int32) → 只做日志/health 用, 但截负数会掩盖"版本在涨"的判读。收敛为有限数校验:

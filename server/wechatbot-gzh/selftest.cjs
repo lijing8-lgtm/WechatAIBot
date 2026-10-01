@@ -92,7 +92,9 @@ function tenantBiz() {
 }
 let snapshotV = 1;
 function snapshotBody() {
-  const tenants = snapshotV === 2 ? [tenantBiz(), tenantQy(), tenantQyPending()] : [tenantSelf(), tenantBiz(), tenantQy(), tenantQyPending(), tenantNoPersona()]; // v5.9.51: 全版本带 pending 行(Q10); 10/1: +空人设租户(Q12)
+  const tenants = snapshotV === 2 ? [tenantBiz(), tenantQy(), tenantQyPending()]
+    : snapshotV === 4 ? [tenantSelfNoFallback(), tenantBiz(), tenantQy(), tenantQyPending(), tenantNoPersona()]
+    : [tenantSelf(), tenantBiz(), tenantQy(), tenantQyPending(), tenantNoPersona()]; // v5.9.51: 全版本带 pending 行(Q10); 10/1: +空人设租户(Q12); 10/2: v4=自营行无fallbacks键(Q13d)
   if (snapshotV === 3) tenants[0].kb = tenants[0].kb.concat([{ q: "新条目热加载问题", a: "新条目答案", keywords: ["热加载"] }]);
   return { success: true, version: snapshotV, tenants };
 }
@@ -116,6 +118,13 @@ function tenantQyPending() { // v5.9.51 两段式 pending 租户: original_id=�
 function tenantNoPersona() {
   return { code: "nop", original_id: "gh_nop", user_id: 8, msg_token: TOK_B,
     config: {}, kb: [{ q: "空人设店的营业时间", a: "9点到18点", keywords: ["空人设店"], channels: "gzh" }] };
+}
+// 2026-10-02 Q13d: 自营行不带 fallbacks 键 (= 线上租户1真实形状) → 自营分支须识别注入的中性默认并补 SELF_FALLBACKS
+function tenantSelfNoFallback() {
+  return { code: "selfnf", original_id: "gh_test", user_id: 0, msg_token: TOK_A,
+    config: { system_prompt: "你是甲家客服(无fallbacks版)。", human_keys: ["人工"],
+      default_fallback: "收到！有问题直接描述就行，回复「人工」可转客服。产品信息见官网 dingdang.asia",
+      subscribe_text: "甲欢迎语", industry: "" }, kb: [] };
 }
 // ── fake auth ─────────────────────────────────────────────────────────────────
 let invalidateHits = 0, badAuthHits = 0, qyTokenHits = 0, qyTokenFreshHits = 0;
@@ -686,6 +695,35 @@ async function run() {
       const r12e = await post(GZH_PORT, TOK_B, "gh_biz", textXml("乙店营业时间"), { from: "oBiz9" });
       const sys12e = chatCalls[chatCalls.length - 1].body.messages[0].content;
       ok("Q12e 有自配人设的租户不被默认人设覆盖", sys12e.includes("你是乙商家客服。") && !sys12e.includes("绝不提及自己是 AI"), sys12e.slice(0, 60));
+    }
+    // ══ Q13 段 (2026-10-02 老板令「我公司的人设、知识库不要预设给每个用户」): 客户租户默认零我司信息 ══
+    //   默认 fallbacks/默认兜底/过期/超额话术全中性; 自营报价兜底拆 SELF_* 只挂自营行。
+    {
+      fakeMode = "error500";
+      const r13a = await post(GZH_PORT, TOK_B, "gh_nop", textXml("价格"), { from: "oNop2" });
+      ok("Q13a 客户租户价格题=中性兜底(零我司报价/官网)",
+        r13a.content.includes("价格") && !r13a.content.includes("微客AI") && !r13a.content.includes("68") && !r13a.content.includes("dingdang"), r13a.content);
+      fakeMode = "empty";
+      const r13b = await post(GZH_PORT, TOK_B, "gh_nop", textXml("随便聊聊"), { from: "oNop3" });
+      ok("Q13b 客户租户默认兜底=中性(无官网引流)",
+        r13b.content.startsWith("收到！") && !r13b.content.includes("官网") && !r13b.content.includes("dingdang"), r13b.content);
+      // 自营行自带自定义兜底不被覆盖 (引用相等识别回归: 甲的 fallbacks/default_fallback 都是快照自带的)
+      fakeMode = "delay";
+      const r13c = await post(GZH_PORT, TOK_A, "gh_test", textXml("超时回归"), { from: "oT13" });
+      ok("Q13c 自营自带default_fallback不被自营版覆盖", r13c.content === "甲默认兜底", r13c.content);
+      // Q13d 线上租户1真实形状: 自营行 snapshot 不带 fallbacks 键 → normalizeTenant 注入中性默认,
+      //   自营分支须用引用相等识别并换回 SELF_FALLBACKS (否则自营号价格题不再报价=回归)。
+      snapshotV = 4;
+      await fetch(`http://127.0.0.1:${GZH_PORT}/internal/invalidate`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL } });
+      await wait(600);
+      fakeMode = "error500";
+      const r13d = await post(GZH_PORT, TOK_A, "gh_test", textXml("价格"), { from: "oSelf13" });
+      ok("Q13d 自营行无fallbacks键→自营分支补报价版(含微客AI价格+官网)",
+        r13d.content.includes("微客AI助手") && r13d.content.includes("68") && r13d.content.includes("dingdang"), r13d.content);
+      snapshotV = 1;
+      await fetch(`http://127.0.0.1:${GZH_PORT}/internal/invalidate`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL } });
+      await wait(400);
+      fakeMode = "ok";
     }
     console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits() + " upload=" + qyUploadCalls.length);
   } finally {
