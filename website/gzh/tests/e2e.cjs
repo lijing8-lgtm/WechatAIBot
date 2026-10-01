@@ -49,6 +49,7 @@ global.__tenants = [];
 const stub = `
 var req = async function (p, o) {
   calls.push({ p: p, o: o || {} });
+  if (p === "/api/auth/me") return { user: { Id: 1 }, account: globalThis.__PAY_STUB.me.account };
   if (p === "/api/gzh/tenants") return globalThis.__tenants;
   if (p === "/api/gzh/industries") return [];
   if (p === "/api/gzh/kb" ) return { rows: [], total: 0 };
@@ -58,8 +59,45 @@ var req = async function (p, o) {
   return { success: true };
 };
 `;
-const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant";
-js = js.replace("if (token) enter();", "if (token) enter();\nreturn {" + EXPORTS + ", setTenants: function (v) { tenants = v; }, setCurrentId: function (v) { currentId = v; } };");
+const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,loadOrders";
+
+/* ── 会员卡 fetch 桩 (payReq 走 fetch(PAY_BASE+path); 页面在 new Function 里, fetch 从 global 解析) ── */
+const PAY_CALLS = [];
+let PAY_MODE = "ok";
+const PAY_STUB = {
+  me: { user: { Id: 1, PhoneOrEmail: "13800000000" }, account: { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 231 * 86400000).toISOString(), days_left: 231, status: "active" } },
+  plans: { plans: [
+    { id: "std_monthly", tier: "标准版", price: 68, days: 30, quota: "2,800 条/月" },
+    { id: "std_quarterly", tier: "标准版", price: 168, days: 90, quota: "2,800 条/月" },
+    { id: "std_yearly", tier: "标准版", price: 408, days: 365, quota: "2,800 条/月" },
+    { id: "pro_monthly", tier: "专业版", price: 238, days: 30, quota: "12,000 条/月" },
+    { id: "pack700", tier: "加油包", price: 19.8, days: 30, quota: "+700 条" },
+  ] },
+  quote: { quote: { action: "renew", pay: 408, credit: 0, extendDays: 365, message: "原价¥408, 有效期顺延365天 (到期日基础上续, 一天不亏)" } },
+  order: { order: { HupijiaoTradeNo: "WAI-TEST-1", Plan: "std_yearly", Amount: 408, Status: "PENDING" } },
+  create: { trade_no: "WAI-TEST-1", pay_amount: 408, url_qrcode: "data:image/png;base64,AAAA", url: "https://x.hupijiao.com/pay/1", quote: { action: "renew", pay: 408, credit: 0, extendDays: 365, message: "顺延" } },
+  orders: { orders: [{ Id: 1, HupijiaoTradeNo: "WAI-TEST-0", Plan: "std_yearly", Amount: 408, Status: "PAID", CreatedAt: Date.now() - 86400000 }] },
+};
+globalThis.fetch = async function (url, opts) {
+  PAY_CALLS.push({ url: String(url), opts: opts || {} });
+  const path = String(url);
+  const mk = (body) => ({ ok: true, status: 200, json: async () => body });
+  if (path.endsWith("/plans")) return mk({ code: 0, data: PAY_STUB.plans });
+  if (path.indexOf("/quote?plan=") >= 0) {
+    if (PAY_MODE === "reject") return mk({ code: 0, data: { quote: { action: "reject", pay: 0, credit: 0, message: "不可降级 — 当前专业版订阅原样保留, 到期后可再购" } } });
+    return mk({ code: 0, data: PAY_STUB.quote });
+  }
+  if (path.endsWith("/create-order")) return mk({ code: 0, data: PAY_STUB.create });
+  if (path.indexOf("/order/") >= 0) {
+    if (PAY_MODE === "paid") return mk({ code: 0, data: { order: Object.assign({}, PAY_STUB.order.order, { Status: "PAID" }) } });
+    return mk({ code: 0, data: PAY_STUB.order });
+  }
+  if (path.endsWith("/orders")) return mk({ code: 0, data: PAY_STUB.orders });
+  return mk({ code: 0, data: {} });
+};
+globalThis.__PAY_STUB = PAY_STUB;
+globalThis.__setPayMode = (m) => { PAY_MODE = m; };
+js = js.replace("if (token) enter();", "if (token) enter();\nreturn {" + EXPORTS + ", setTenants: function (v) { tenants = v; }, setCurrentId: function (v) { currentId = v; }, setToken: function (v) { token = v; } };");
 const api = new Function("calls", '"use strict";' + stub + js)(calls);
 const g = global.document._els;
 let fail = 0;
@@ -198,6 +236,61 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   g["kb-body"].children.forEach((c) => { (function w(n) { if (n._text) kbTxt.push(n._text); (n.children || []).forEach(w); })(c); });
   const k = kbTxt.join(" ");
   ok(k.includes("知识库还是空的") && k.includes("发布"), "G1 空态文案含发布指引");
+
+  /* ── H. 会员卡与续费 (2026-10-01) ── */
+  await api.loadMember();
+  let mTxt = [];
+  g["m-status"].children.forEach((c) => { (function w(n) { if (n._text) mTxt.push(n._text); (n.children || []).forEach(w); })(c); });
+  ok(mTxt.join(" ").includes("标准版") && mTxt.join(" ").includes("231"), "H1 会员状态: 套餐名+剩余天数");
+  mTxt = [];
+  g["m-plans"].children.forEach((c) => { (function w(n) { if (n._text) mTxt.push(n._text); (n.children || []).forEach(w); })(c); });
+  const mj = mTxt.join(" ");
+  ok(mj.includes("标准版") && mj.includes("专业版") && mj.includes("加油包"), "H2 套餐按档分行");
+  ok(mj.includes("¥408") && mj.includes("¥19.8"), "H3 价格来自接口 (未写死)");
+
+  // 选一个周期 → 报价 (报价金额取自服务端)
+  await api.selectPlan("std_yearly");
+  ok(!g["m-quote-box"].classList.contains("hide"), "H4 报价框弹出");
+  ok(g["m-quote-pay"].textContent.indexOf("实付 ¥408") >= 0, "H5 报价显示服务端实付金额: " + g["m-quote-pay"].textContent);
+  ok(g["m-quote-msg"].textContent.indexOf("顺延") >= 0, "H6 报价文案来自服务端 message");
+
+  // 下单 → 支付弹窗 + 轮询 pending 不动作
+  api.setToken("mock-token");
+  PAY_CALLS.length = 0;
+  await api.buySelected();
+  ok(!g["pay-mask"].classList.contains("hide"), "H7 支付弹窗打开");
+  ok(g["pay-qr"].src === "data:image/png;base64,AAAA", "H8 二维码=服务端 data URL 直用");
+  ok(g["pay-h5"].href === "https://x.hupijiao.com/pay/1", "H9 H5 跳转链接同屏");
+  ok(g["pay-amt"].textContent.indexOf("¥408") >= 0, "H10 弹窗金额=pay_amount");
+  const co = PAY_CALLS.find((c) => c.url.endsWith("/create-order"));
+  ok(co && JSON.parse(co.opts.body).plan === "std_yearly" && co.opts.headers.Authorization === "Bearer mock-token", "H11 下单载荷 + Bearer 复用 gzh_token");
+  await api.payTick("WAI-TEST-1", 0);
+  ok(g["pay-status"].textContent.indexOf("等待支付中") >= 0, "H12 PENDING 不误报成功");
+
+  // 付成 → 状态翻转 + 重拉会员
+  globalThis.__setPayMode("paid");
+  PAY_CALLS.length = 0;
+  await api.payTick("WAI-TEST-1", 0);
+  ok(g["pay-status"].textContent.indexOf("支付成功") >= 0, "H13 PAID → 弹窗状态翻转");
+  await sleep(1000); // 等 900ms 后关窗+loadMember
+  ok(g["pay-mask"].classList.contains("hide"), "H14 成功后自动关弹窗");
+  ok(PAY_CALLS.some((c) => c.url.endsWith("/plans")), "H15 成功后重拉会员状态");
+  globalThis.__setPayMode("ok");
+
+  // 拒单套餐: 按钮隐藏 + 不给下单
+  globalThis.__setPayMode("reject");
+  await api.selectPlan("std_monthly");
+  ok(g["btn-m-buy"].style.display === "none" && g["m-quote-msg"].textContent.indexOf("不可降级") >= 0, "H16 拒单: 按钮隐藏+原因上屏");
+  PAY_CALLS.length = 0;
+  await api.buySelected();
+  ok(!PAY_CALLS.some((c) => c.url.endsWith("/create-order")), "H17 拒单时去支付不发请求");
+  globalThis.__setPayMode("ok");
+
+  // 订单列表
+  await api.loadOrders();
+  let oTxt = [];
+  g["m-orders"].children.forEach((c) => { (function w(n) { if (n._text) oTxt.push(n._text); (n.children || []).forEach(w); })(c); });
+  ok(oTxt.join(" ").includes("已支付") && oTxt.join(" ").includes("¥408"), "H18 订单列表: 状态+金额");
 
   console.log(fail === 0 ? "E2E ALL PASS" : "E2E FAILURES: " + fail);
   process.exit(fail ? 1 : 0);

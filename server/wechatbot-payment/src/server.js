@@ -860,6 +860,24 @@ app.get("/api/payment/orders", authMiddleware, async (req, res) => {
   }
 });
 
+// 单笔零售订单 (网页续费轮询用, 2026-10-01): 零售侧此前只有列表接口, 轮询列表既粗糙又每次
+//   触发全列表对账; 照渠道侧 /agent/order/:tradeNo 同形补一个。归权判据 = Hwid "uid:<userId>"
+//   (零售单落库时写入的用户指针), 防跨用户枚举。回调若丢, 轮询即顺手向网关查证补激活。
+app.get("/api/payment/order/:tradeNo", authMiddleware, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      "SELECT Id, HupijiaoTradeNo, Plan, Amount, Status, CreatedAt, PaidAt, CommissionUsed FROM Orders WHERE HupijiaoTradeNo = ? AND Hwid = ? LIMIT 1",
+      [String(req.params.tradeNo || ""), `uid:${req.user.user_id}`]
+    );
+    if (!rows.length) return res.status(404).json(err(404, "订单不存在"));
+    maybeTriggerReconcileTradeNo("retail", rows[0].HupijiaoTradeNo, rows[0].CreatedAt, rows[0].Status);
+    res.json(ok({ order: rows[0] }));
+  } catch (e) {
+    console.error("[ORDER-GET] ERROR", e);
+    res.status(500).json(err(500, "查询失败: " + e.message));
+  }
+});
+
 // ===========================================================================
 // 当前用户 LicenseKey (给桌面端拿去 wechat-ai-jwt 6001 签 RSA JWT)
 // ===========================================================================

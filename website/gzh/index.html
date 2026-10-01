@@ -125,6 +125,17 @@ details.csv .body{padding:2px 0 14px}
 .toast.show{opacity:1}
 footer{margin-top:34px;text-align:center;font-size:13px;color:var(--t3)}
 footer a{font-weight:600}
+/* 会员卡与续费 (2026-10-01): 状态色 + 套餐按钮行 + 报价框 */
+#m-status.m-ok{color:var(--c-accent);font-weight:600}
+#m-status.m-bad{color:#c0392b;font-weight:600}
+.m-tier{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 0;border-bottom:1px dashed var(--bd)}
+.m-tier:last-child{border-bottom:none}
+.m-tier .tn{font-weight:700;font-size:13px;color:var(--t);flex:none;min-width:52px}
+.m-sku{padding:7px 12px;font-size:12.5px}
+.m-sku.sel{background:var(--c-accent);color:#fff}
+#m-quote-box{margin-top:10px;padding:12px 14px;border:1px solid var(--bd);border-radius:10px;background:#f8fafc}
+#m-quote-msg{font-size:13px;color:var(--t2);line-height:1.7}
+#m-quote-pay{font-size:16px;font-weight:700;color:var(--c-bg);margin-top:4px}
 .sep{border:none;border-top:1px dashed var(--bd);margin:14px 0}
 </style>
 </head>
@@ -154,6 +165,29 @@ footer a{font-weight:600}
 
   <!-- ===== 控制台 ===== -->
   <div id="v-main" class="hide">
+
+    <!-- 会员与续费 (2026-10-01 老板令: 企微/公众号用户不需要桌面客户端, 网页端管理+续费.
+         事实源: /api/auth/me(plan/expires_at/days_left) + /api/payment/*(plans/quote/create-order).
+         费用体系 = 微客AI助手同一套 (标准/专业/无限 × 月季年 + 加油包), 价格一律从接口取, 前端不写死。 -->
+    <div class="card" id="m-card">
+      <h2>会员与续费 <span class="sub">网页端管理，不需要装电脑客户端</span></h2>
+      <div class="meta" id="m-status" style="font-size:14px;line-height:2">—</div>
+      <div id="m-plans" style="margin-top:6px"></div>
+      <div id="m-quote-box" class="hide">
+        <div id="m-quote-msg"></div>
+        <div id="m-quote-pay"></div>
+        <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn-main" id="btn-m-buy" style="padding:9px 18px">去支付</button>
+          <button class="btn-ghost" id="btn-m-cancel">收起</button>
+        </div>
+      </div>
+      <div class="msg" id="m-err-box"><span id="m-err"></span></div>
+      <p class="csv-note" style="margin-top:8px">续费后自动恢复/顺延，AI 回复最迟 1 分钟内生效。价格体系与微客AI助手一致，<a href="/microai/pricing.html" target="_blank">查看定价说明</a>。加油包只加消息条数、不动到期时间。</p>
+      <details id="m-orders-box" style="margin-top:8px">
+        <summary class="cnt" style="cursor:pointer">最近订单</summary>
+        <div id="m-orders" style="margin-top:8px"></div>
+      </details>
+    </div>
 
     <!-- 租户列表 -->
     <div class="card">
@@ -344,6 +378,19 @@ footer a{font-weight:600}
     <div class="acts"><button class="btn-ghost" id="confirm-no">取消</button><button class="btn-danger" id="confirm-yes">确认删除</button></div>
   </div>
 </div>
+<div class="mask hide" id="pay-mask">
+  <div class="dlg" style="max-width:360px;text-align:center">
+    <h2 style="font-size:15px;margin-bottom:6px">微信扫码支付</h2>
+    <div class="cnt" id="pay-amt" style="margin-bottom:8px"></div>
+    <img id="pay-qr" alt="支付二维码" style="width:220px;height:220px;display:block;margin:0 auto;border:1px solid var(--bd);border-radius:10px">
+    <div class="cnt" id="pay-status" style="margin:10px 0 4px">等待支付中…付完自动生效，别关闭</div>
+    <a class="btn-main" id="pay-h5" href="#" target="_blank" style="display:none;text-decoration:none;margin:6px auto 0;width:fit-content">在微信里打开支付页</a>
+    <p class="cnt" style="margin:8px 0 0;font-size:11px">扫不了二维码？把上面按钮的链接发到微信里打开即可</p>
+    <div style="display:flex;gap:10px;justify-content:center;margin-top:12px">
+      <button class="btn-ghost" id="pay-close">关闭（稍后可再点续费查看）</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -467,6 +514,7 @@ async function enter() {
   $("btn-logout").classList.remove("hide");
   $("btn-refresh").classList.remove("hide");
   loadIndustries();          // 不阻塞主流程
+  loadMember();              // 会员卡也不阻塞主流程 (标题行先出, 卡片数据到达再填)
   await loadTenants();
   if (!token) return;        // 期间已 401 回登录态，不再展示控制台
   $("v-main").classList.remove("hide");
@@ -478,6 +526,233 @@ async function loadIndustries() {
     industries = arr;
     fillIndustrySelect($("c-industry").value || "");
   } catch (e) { if (!e.auth) { industries = null; } }
+}
+
+/* =====================================================================
+ * 会员与续费 (2026-10-01 老板令: 企微/公众号用户不装桌面客户端, 网页端管理+续费)
+ * 事实源: 套餐/价格一律来自接口 (plans/quote/create-order), 前端零写死;
+ *   金额只显示服务端给的 quote.pay / pay_amount (佣金抵扣后实付), 绝不本地计算。
+ * 支付: create-order → 二维码 data URL 弹窗 + H5 链接同屏 → 轮询单笔订单 3s;
+ *   PAID → 刷新会员状态 (AI 侧缓存 60s 内生效)。
+ * ===================================================================== */
+var PAY_BASE = "/wechatbot/payment/api/payment";
+var mPlans = [];          // GET /plans 结果
+var mSel = null;          // 当前选中的套餐 id
+var mQuote = null;        // 当前报价 (服务端口径)
+var mAccount = null;      // /api/auth/me 的 account
+var payTimer = null;
+
+async function payReq(path, opts) {
+  opts = opts || {};
+  var r = await fetch(PAY_BASE + path, {
+    method: opts.method || "GET",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+    body: opts.body ? JSON.stringify(opts.body) : undefined
+  });
+  if (r.status === 401) { logout("登录已过期，请重新登录"); var e = new Error("unauthorized"); e.auth = true; throw e; }
+  var b = null; try { b = await r.json(); } catch (_) {}
+  if (!r.ok || !b || b.code !== 0) {
+    throw new Error((b && b.message) || ("请求失败 (" + r.status + ")"));
+  }
+  return (b.data !== undefined) ? b.data : b;
+}
+
+function fmtTs(s) {
+  if (!s) return "—";
+  var d = new Date(s);
+  if (isNaN(d.getTime())) return String(s).slice(0, 16).replace("T", " ");
+  var p = function (n) { return (n < 10 ? "0" : "") + n; };
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+function fmtDate(s) { return fmtTs(s).slice(0, 10); }
+
+var PLAN_TIER_ORDER = ["std", "pro", "unl", "pack"];
+function planTierKey(id) {
+  var p = String(id || "").toLowerCase();
+  for (var i = 0; i < PLAN_TIER_ORDER.length; i++) if (p.indexOf(PLAN_TIER_ORDER[i]) === 0) return PLAN_TIER_ORDER[i];
+  return "_";
+}
+function planPeriodName(id) {
+  var p = String(id || "").toLowerCase();
+  if (p.indexOf("year") >= 0) return "年付";
+  if (p.indexOf("quarter") >= 0) return "季付";
+  if (p.indexOf("pack") >= 0) return "加油包";
+  return "月付";
+}
+/* 持有中的套餐 id → 人话 (trial 不在 PLANS 里, 单独兜底) */
+function planName(id) {
+  if (!id) return "无";
+  if (String(id).indexOf("trial") >= 0) return "体验版";
+  for (var i = 0; i < mPlans.length; i++) if (mPlans[i].id === id) {
+    return mPlans[i].tier + " · " + planPeriodName(id);
+  }
+  return String(id);
+}
+
+async function loadMember() {
+  try {
+    var d = await req("/api/auth/me");
+    mAccount = d && d.account;
+  } catch (e) { if (e && e.auth) return; mAccount = null; }
+  try {
+    var pd = await payReq("/plans");
+    mPlans = (pd && pd.plans) || [];
+  } catch (e) { if (e && e.auth) return; mPlans = []; }
+  renderMember();
+  loadOrders();
+}
+
+function renderMember() {
+  var st = $("m-status");
+  clearNode(st);
+  if (!mAccount) {
+    st.appendChild(el("span", "cnt", "会员状态加载失败，点右上「刷新」重试"));
+  } else if (mAccount.active) {
+    st.appendChild(el("span", "", "当前套餐："));
+    st.appendChild(el("b", "", planName(mAccount.plan)));
+    st.appendChild(el("span", "cnt", " 到期 " + fmtDate(mAccount.expires_at) + (typeof mAccount.days_left === "number" ? "（剩 " + mAccount.days_left + " 天）" : "")));
+  } else if (mAccount.status === "none") {
+    st.appendChild(el("span", "cnt", "暂无生效套餐 — 选择下方套餐购买后即可开始自动回复"));
+  } else {
+    st.appendChild(el("span", "m-bad", "套餐已到期"));
+    if (mAccount.expires_at) st.appendChild(el("span", "cnt", "（到期于 " + fmtDate(mAccount.expires_at) + "，AI 回复已暂停）"));
+    st.appendChild(el("span", "cnt", "　购买后自动恢复，新周期从支付当天起算"));
+  }
+  renderPlanRows();
+}
+function renderPlanRows() {
+  var box = $("m-plans");
+  clearNode(box);
+  if (!mPlans.length) { box.appendChild(el("div", "cnt", "套餐列表加载失败，点右上「刷新」重试")); return; }
+  var tiers = {}, order = [];
+  for (var i = 0; i < mPlans.length; i++) {
+    var p = mPlans[i], k = planTierKey(p.id);
+    if (!tiers[k]) { tiers[k] = []; order.push(k); }
+    tiers[k].push(p);
+  }
+  order.sort(function (a, b) { return PLAN_TIER_ORDER.indexOf(a) - PLAN_TIER_ORDER.indexOf(b); });
+  for (var j = 0; j < order.length; j++) {
+    var list = tiers[order[j]];
+    var row = el("div", "m-tier");
+    row.appendChild(el("span", "tn", list[0].tier));
+    row.appendChild(el("span", "cnt", list[0].quota || ""));
+    var btns = el("div", ""); btns.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+    for (var k2 = 0; k2 < list.length; k2++) {
+      (function (p) {
+        var b = el("button", "btn-ghost m-sku" + (mSel === p.id ? " sel" : ""), planPeriodName(p.id) + " ¥" + p.price);
+        b.onclick = function () { selectPlan(p.id); };
+        btns.appendChild(b);
+      })(list[k2]);
+    }
+    row.appendChild(btns);
+    box.appendChild(row);
+  }
+}
+
+async function selectPlan(id) {
+  mSel = id; mQuote = null;
+  showErr("m-err", "m-err-box", "");
+  renderPlanRows();
+  var box = $("m-quote-box");
+  box.classList.remove("hide");
+  $("m-quote-msg").textContent = "正在获取报价…";
+  $("m-quote-pay").textContent = "";
+  $("btn-m-buy").disabled = true;
+  $("btn-m-buy").style.display = "";
+  try {
+    var d = await payReq("/quote?plan=" + encodeURIComponent(id));
+    if (mSel !== id) return;         // 期间换了选择, 丢弃过期回包
+    mQuote = d && d.quote;
+    var q = mQuote || {};
+    var msg = q.message || "";
+    if (q.action === "new") msg = "当前无生效套餐（或已到期），本次购买从支付当天起算，立即生效。";
+    if (q.action === "reject") {
+      $("m-quote-msg").textContent = msg || "该套餐不可购买";
+      $("m-quote-pay").textContent = "";
+      $("btn-m-buy").disabled = true;
+      $("btn-m-buy").style.display = "none";
+    } else {
+      $("m-quote-msg").textContent = msg;
+      $("m-quote-pay").textContent = "实付 ¥" + q.pay + (q.action === "upgrade" && q.credit > 0 ? "（已抵扣 ¥" + q.credit + "）" : "") + "　·　" + planName(id);
+      $("btn-m-buy").disabled = false;
+      $("btn-m-buy").style.display = "";
+    }
+  } catch (e) {
+    if (e && e.auth) return;
+    $("m-quote-msg").textContent = "报价失败：" + ((e && e.message) || "未知错误");
+    $("btn-m-buy").disabled = true;
+  }
+}
+
+async function buySelected() {
+  if (!mSel || !mQuote || mQuote.action === "reject") return;
+  showErr("m-err", "m-err-box", "");
+  $("btn-m-buy").disabled = true;
+  try {
+    var o = await payReq("/create-order", { method: "POST", body: { plan: mSel } });
+    $("pay-amt").textContent = "实付 ¥" + o.pay_amount + (o.commission_used ? "（佣金抵扣 ¥" + o.commission_used + "）" : "") + "　·　" + planName(mSel);
+    $("pay-qr").src = o.url_qrcode || "";
+    var h5 = $("pay-h5");
+    if (o.url) { h5.href = o.url; h5.style.display = "inline-block"; } else { h5.style.display = "none"; }
+    $("pay-status").textContent = "等待支付中…付完自动生效，别关闭";
+    $("pay-mask").classList.remove("hide");
+    payPoll(o.trade_no, 0);
+  } catch (e) {
+    if (e && e.auth) return;
+    showErr("m-err", "m-err-box", "下单失败：" + ((e && e.message) || "未知错误"));
+  }
+  $("btn-m-buy").disabled = false;
+}
+
+/* 轮询一次 (独立成函数: E2E 直调, 免等 3s 定时器) */
+async function payTick(tradeNo, n) {
+  if ($("pay-mask").classList.contains("hide")) { clearInterval(payTimer); return; }
+  try {
+    var d = await payReq("/order/" + encodeURIComponent(tradeNo));
+    var s = d && d.order && d.order.Status;
+    if (s === "PAID") {
+      clearInterval(payTimer);
+      $("pay-status").textContent = "支付成功！套餐已生效";
+      toast("支付成功，套餐已生效（AI 回复 1 分钟内恢复/顺延）");
+      setTimeout(function () { $("pay-mask").classList.add("hide"); loadMember(); }, 900);
+    } else if (s === "FAILED") {
+      clearInterval(payTimer);
+      $("pay-status").textContent = "订单失败，钱没扣请重试；已扣请联系客服";
+    } else if (s === "REFUND_PENDING") {
+      clearInterval(payTimer);
+      $("pay-status").textContent = "订单待人工处理，请联系客服";
+    } else if (n > 100) {
+      clearInterval(payTimer);
+      $("pay-status").textContent = "等待较久 — 可关闭此窗，付款后 1 分钟内也会自动生效";
+    }
+  } catch (e) { if (e && e.auth) { clearInterval(payTimer); } }
+}
+function payPoll(tradeNo, n) {
+  clearInterval(payTimer);
+  var i = n || 0;
+  payTimer = setInterval(function () { payTick(tradeNo, i++); }, 3000);
+}
+
+var ORDER_STATUS_TXT = { PAID: "已支付", PENDING: "待支付", FAILED: "已失败", REFUND_PENDING: "待退款处理" };
+async function loadOrders() {
+  var box = $("m-orders");
+  clearNode(box);
+  try {
+    var d = await payReq("/orders");
+    var list = (d && d.orders) || [];
+    if (!list.length) { box.appendChild(el("div", "cnt", "暂无订单")); return; }
+    for (var i = 0; i < Math.min(list.length, 10); i++) {
+      var o = list[i];
+      var row = el("div", "cnt");
+      row.style.cssText = "display:flex;gap:10px;flex-wrap:wrap;padding:5px 0;border-bottom:1px dashed var(--bd)";
+      row.appendChild(el("span", "", fmtTs(o.CreatedAt)));
+      row.appendChild(el("b", "", planName(o.Plan)));
+      row.appendChild(el("span", "", "¥" + o.Amount));
+      row.appendChild(el("span", o.Status === "PAID" ? "m-ok" : "", ORDER_STATUS_TXT[o.Status] || o.Status));
+      row.appendChild(el("span", "", o.HupijiaoTradeNo || ""));
+      box.appendChild(row);
+    }
+  } catch (e) { if (!(e && e.auth)) box.appendChild(el("div", "cnt", "订单加载失败")); }
 }
 
 /* ---------- 租户列表 ---------- */
@@ -1329,8 +1604,17 @@ $("btn-logout").onclick = function () { logout(); toast("已退出"); };
 $("btn-refresh").onclick = function () {
   if (!token) return;
   loadIndustries();
+  loadMember();
   loadTenants(true).then(function () { if (currentId != null) loadKb(); toast("已刷新"); });
 };
+/* 会员卡: 去支付 / 收起报价 / 关支付弹窗 */
+$("btn-m-buy").onclick = buySelected;
+$("btn-m-cancel").onclick = function () {
+  mSel = null; mQuote = null;
+  $("m-quote-box").classList.add("hide");
+  renderPlanRows();
+};
+$("pay-close").onclick = function () { $("pay-mask").classList.add("hide"); clearInterval(payTimer); loadOrders(); };
 $("btn-new-tenant").onclick = function () { openForm("new", null); };
 $("btn-gen-token").onclick = function () { $("f-token").value = genToken32(); };
 $("btn-save").onclick = saveTenant;

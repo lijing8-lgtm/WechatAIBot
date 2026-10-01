@@ -39,6 +39,9 @@ function runQuery(sql, params) {
   // SELECT ... FROM T [WHERE ...] [ORDER BY ...] [LIMIT n]
   if ((m = s.match(/^SELECT (.+) FROM (\w+)(?: WHERE (.*?))?(?: ORDER BY .*?)?(?: LIMIT (\d+))?$/i))) {
     const [, cols, table, where, limit] = m;
+    // 佣金余额三连 (referral-common.js referralAvailableBalance, 2026-09-29 起 quote/create-order 必调):
+    //   测试场景无佣金/无提现 → 余额恒 0。必须排在通用 WHERE 解析之前 (IN/IS NOT NULL/OR 它解析不了)
+    if (/AS amt FROM (Commissions|PayoutRequests)/.test(s) || /SUM\(CommissionUsed\)/.test(s)) return [[{ amt: 0 }]];
     // 每行用独立参数索引 (filter 会逐行跑 every, 不能 shift 消费外层 params)
     const rows = (DB[table] || []).filter((r) => {
       if (!where) return true;
@@ -61,6 +64,8 @@ function runQuery(sql, params) {
     if (/ORDER BY Id DESC/i.test(s) && out.length) out = out.slice().sort((a, b) => b.Id - a.Id);
     if (limit) out = out.slice(0, Number(limit));
     if (/SUM\(Amount\)/i.test(s)) return [[{ amt: out.reduce((x, r) => x + (r.Amount || 0), 0) }]];
+    // 零售单笔订单接口 (2026-10-01): 全字段返回 — 必须排在 Hwid 投影规则之前, 否则行被削成 {Hwid}
+    if (/PaidAt, CommissionUsed FROM Orders/.test(s)) return [out];
     if (/\bHwid\b/.test(cols) && /FROM Orders/i.test(s)) return [out.map((r) => ({ Hwid: r.Hwid }))];
     if (/Id, Plan, Status FROM Orders/i.test(s)) return [out.map((r) => ({ Id: r.Id, Plan: r.Plan, Status: r.Status }))];
     return [out];
@@ -444,6 +449,26 @@ setTimeout(async () => {
       gatewayQueryState = "OD";
     }
     assert.strictEqual(DB.Orders.find((o) => o.HupijiaoTradeNo === tn).Status, "PAID", "降级放行后订单应照常标 PAID");
+  });
+
+  // 15) 零售单笔订单接口 (2026-10-01 网页续费轮询用): 本人可查 / 他人或不存在 404
+  //     自包含: 自己推一笔单, 不依赖前面用例的共享变量 (曾因变量 undefined 请求过 /order/undefined)
+  await t("GET /order/:tradeNo: 本人订单可查, 不存在的单 404", async () => {
+    const tn = "WAI-GET-1";
+    DB.Orders.push({
+      Id: ++AUTOID, HupijiaoTradeNo: tn, LocalTradeNo: tn, LicenseId: null,
+      Plan: "pack700", Amount: 19.8, Status: "PENDING",
+      CreatedAt: Date.now(), PaidAt: null, Hwid: "uid:1", CommissionUsed: null,
+    });
+    const r = await req("GET", "/api/payment/order/" + tn, null, TOKEN);
+    assert.strictEqual(r.status, 200, r.text.slice(0, 120));
+    const j = JSON.parse(r.text);
+    assert.strictEqual(j.data.order.HupijiaoTradeNo, tn, "应返回所查那笔单");
+    assert.strictEqual(j.data.order.Status, "PENDING", "状态应原样落库");
+    assert.strictEqual(j.data.order.Plan, "pack700", "Plan/金额等字段应完整");
+    assert.strictEqual(j.data.order.Hwid, "uid:1", "本人单 Hwid=uid:1");
+    const r2 = await req("GET", "/api/payment/order/WAI-NOPE-0000", null, TOKEN);
+    assert.strictEqual(r2.status, 404, "不存在的单必须 404");
   });
 
   console.log(`\n${passed} 项通过${process.exitCode ? " (有失败)" : ", 全绿"}`);

@@ -22,6 +22,7 @@ const srv = http.createServer((req, res) => {
   const done = (obj) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(obj)); };
   if (u.pathname === "/") { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.end(HTML); return; }
   if (u.pathname === "/wechatbot/auth/api/auth/login") return done({ code: 0, token: "mock-token", message: "ok" });
+  if (u.pathname === "/wechatbot/auth/api/auth/me") return done({ code: 0, data: { user: { Id: 1, PhoneOrEmail: "138****0000" }, account: { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 231 * 86400000).toISOString(), days_left: 231, status: "active" } } });
   if (u.pathname === "/wechatbot/auth/api/gzh/tenants") return done({ success: true, data: TENANTS });
   if (u.pathname === "/wechatbot/auth/api/gzh/industries") return done({ success: true, data: [{ industry: "canyin", name: "餐饮美食", entries: 120 }, { industry: "lingshou", name: "零售电商", entries: 96 }] });
   if (u.pathname === "/wechatbot/auth/api/gzh/kb") return done({ success: true, rows: KB, total: KB.length });
@@ -29,6 +30,25 @@ const srv = http.createServer((req, res) => {
   if (u.pathname.endsWith("/kb/delete")) return done({ success: true, deleted: 1 });
   if (u.pathname.endsWith("/tenant/publish")) return done({ success: true, kb_version: 5 });
   if (u.pathname.endsWith("/tenant/save")) return done({ success: true, id: 2, code: "b2shop12" });
+  /* 会员卡 (2026-10-01): payment 侧桩 — 价格/报价一律照真接口形状给 */
+  if (u.pathname === "/wechatbot/payment/api/payment/plans") return done({ code: 0, data: { plans: [
+    { id: "std_monthly", tier: "标准版", price: 68, days: 30, quota: "2,800 条/月" },
+    { id: "std_quarterly", tier: "标准版", price: 168, days: 90, quota: "2,800 条/月" },
+    { id: "std_yearly", tier: "标准版", price: 408, days: 365, quota: "2,800 条/月" },
+    { id: "pro_monthly", tier: "专业版", price: 238, days: 30, quota: "12,000 条/月" },
+    { id: "pro_quarterly", tier: "专业版", price: 588, days: 90, quota: "12,000 条/月" },
+    { id: "pro_yearly", tier: "专业版", price: 1428, days: 365, quota: "12,000 条/月" },
+    { id: "unl_monthly", tier: "无限版", price: 488, days: 30, quota: "不限量" },
+    { id: "unl_yearly", tier: "无限版", price: 2980, days: 365, quota: "不限量" },
+    { id: "pack700", tier: "加油包", price: 19.8, days: 30, quota: "+700 条" },
+  ] } });
+  if (u.pathname === "/wechatbot/payment/api/payment/quote") return done({ code: 0, data: { quote: { action: "renew", pay: 408, credit: 0, extendDays: 365, message: "原价¥408, 有效期顺延365天 (到期日基础上续, 一天不亏)" }, target: { id: "std_yearly", list_price: 408 }, current: { plan: "std_yearly", expires_at: new Date(Date.now() + 231 * 86400000).toISOString(), price_paid: 408 } } });
+  if (u.pathname === "/wechatbot/payment/api/payment/create-order") return done({ code: 0, data: { trade_no: "WAI-VISUAL-1", pay_amount: 408, url_qrcode: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><rect width='220' height='220' fill='%23eef3f0'/><text x='110' y='115' font-size='13' text-anchor='middle' fill='%235a6070'>示例二维码</text></svg>", url: "https://x.hupijiao.com/pay/1", quote: { action: "renew", pay: 408, credit: 0, extendDays: 365, message: "顺延" } } });
+  if (u.pathname.indexOf("/wechatbot/payment/api/payment/order/") === 0) return done({ code: 0, data: { order: { HupijiaoTradeNo: "WAI-VISUAL-1", Plan: "std_yearly", Amount: 408, Status: "PENDING" } } });
+  if (u.pathname === "/wechatbot/payment/api/payment/orders") return done({ code: 0, data: { orders: [
+    { Id: 2, HupijiaoTradeNo: "WAI-20260930-abc123", Plan: "std_yearly", Amount: 408, Status: "PAID", CreatedAt: Date.now() - 2 * 86400000 },
+    { Id: 1, HupijiaoTradeNo: "WAI-20260915-def456", Plan: "std_monthly", Amount: 68, Status: "PAID", CreatedAt: Date.now() - 17 * 86400000 },
+  ] } });
   done({ success: true });
 });
 
@@ -56,6 +76,22 @@ const srv = http.createServer((req, res) => {
   await pg.goto("http://127.0.0.1:8123/", { waitUntil: "networkidle0" });
   await new Promise((r) => setTimeout(r, 600));
   await shot("s1-list");
+
+  // 会员卡报价态 (2026-10-01): 点一个周期 → 报价框
+  await pg.evaluate(() => {
+    const btns = [...document.querySelectorAll("#m-plans button")];
+    const b = btns.find((x) => x.textContent.indexOf("¥408") >= 0);
+    if (b) b.click();
+  });
+  await new Promise((r) => setTimeout(r, 700));
+  await shot("m1-member-quote");
+  // 去支付 → 支付弹窗 (PENDING 轮询, 3s 后会自动再探一次, 截图在首探前)
+  await pg.evaluate(() => { document.getElementById("btn-m-buy").click(); });
+  await new Promise((r) => setTimeout(r, 800));
+  await shot("m2-pay-dialog");
+  await pg.evaluate(() => { document.getElementById("pay-close").click(); });
+  await pg.evaluate(() => { document.getElementById("btn-m-cancel").click(); });
+  await new Promise((r) => setTimeout(r, 300));
 
   // 进工作区 (某某小铺)
   await pg.evaluate(() => {
