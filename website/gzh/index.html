@@ -584,6 +584,7 @@ function planName(id) {
   if (!id) return "无";
   if (String(id).indexOf("trial") >= 0) return "体验版";
   for (var i = 0; i < mPlans.length; i++) if (mPlans[i].id === id) {
+    if (mPlans[i].tier === "加油包") return "加油包";
     return mPlans[i].tier + " · " + planPeriodName(id);
   }
   return String(id);
@@ -666,6 +667,7 @@ async function selectPlan(id) {
     var q = mQuote || {};
     var msg = q.message || "";
     if (q.action === "new") msg = "当前无生效套餐（或已到期），本次购买从支付当天起算，立即生效。";
+    if (q.action === "pack") msg = q.message || "加油包只加消息条数，不改到期时间；购买后立即到账。";
     if (q.action === "reject") {
       $("m-quote-msg").textContent = msg || "该套餐不可购买";
       $("m-quote-pay").textContent = "";

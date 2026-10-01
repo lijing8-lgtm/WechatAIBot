@@ -576,6 +576,8 @@ app.get("/api/payment/plans", (req, res) => {
 // M3 升级报价 (需要 JWT): GET /api/payment/quote?plan=xxx
 //   返回 { action, pay, credit, extendDays, message } — 客户端套餐页据此显示
 //   "立即续费/补差价升级/抵扣换购", rejected 时 pay=0 + reason
+//   pack700 特例 (2026-10-01): 加油包不动订阅 (notify 第 4 段同口径), 走订阅档位逻辑会
+//   把「年卡客户加量」算成"改购更短周期"直接拒单 → 必须原价直购, 与 create-order 特例对齐。
 // ===========================================================================
 app.get("/api/payment/quote", authMiddleware, async (req, res) => {
   try {
@@ -594,7 +596,10 @@ app.get("/api/payment/quote", authMiddleware, async (req, res) => {
     } finally {
       conn.release();
     }
-    const q = computeUpgradeQuote(current, planObj);
+    // 加油包 = 加量包, 不参与升级/顺延计算: 原价直购, 有效期线不动
+    const q = plan === "pack700"
+      ? { action: "pack", pay: planObj.price, credit: 0, extendDays: 0, message: `加油包 +700 条 · 原价直购 ¥${planObj.price}，不动套餐到期时间` }
+      : computeUpgradeQuote(current, planObj);
     res.json(ok({
       quote: q.rejected
         ? { action: "reject", pay: 0, credit: 0, message: q.message }

@@ -74,6 +74,7 @@ const PAY_STUB = {
     { id: "pack700", tier: "加油包", price: 19.8, days: 30, quota: "+700 条" },
   ] },
   quote: { quote: { action: "renew", pay: 408, credit: 0, extendDays: 365, message: "原价¥408, 有效期顺延365天 (到期日基础上续, 一天不亏)" } },
+  packQuote: { quote: { action: "pack", pay: 19.8, credit: 0, extendDays: 0, message: "加油包 +700 条 · 原价直购 ¥19.8，不动套餐到期时间" } },
   order: { order: { HupijiaoTradeNo: "WAI-TEST-1", Plan: "std_yearly", Amount: 408, Status: "PENDING" } },
   create: { trade_no: "WAI-TEST-1", pay_amount: 408, url_qrcode: "data:image/png;base64,AAAA", url: "https://x.hupijiao.com/pay/1", quote: { action: "renew", pay: 408, credit: 0, extendDays: 365, message: "顺延" } },
   orders: { orders: [{ Id: 1, HupijiaoTradeNo: "WAI-TEST-0", Plan: "std_yearly", Amount: 408, Status: "PAID", CreatedAt: Date.now() - 86400000 }] },
@@ -84,6 +85,7 @@ globalThis.fetch = async function (url, opts) {
   const mk = (body) => ({ ok: true, status: 200, json: async () => body });
   if (path.endsWith("/plans")) return mk({ code: 0, data: PAY_STUB.plans });
   if (path.indexOf("/quote?plan=") >= 0) {
+    if (path.indexOf("pack700") >= 0) return mk({ code: 0, data: PAY_STUB.packQuote });
     if (PAY_MODE === "reject") return mk({ code: 0, data: { quote: { action: "reject", pay: 0, credit: 0, message: "不可降级 — 当前专业版订阅原样保留, 到期后可再购" } } });
     return mk({ code: 0, data: PAY_STUB.quote });
   }
@@ -285,6 +287,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await api.buySelected();
   ok(!PAY_CALLS.some((c) => c.url.endsWith("/create-order")), "H17 拒单时去支付不发请求");
   globalThis.__setPayMode("ok");
+
+  // 加油包: 加量包原价直购 + 文案说明不动到期时间 (年卡客户加量场景)
+  await api.selectPlan("pack700");
+  ok(g["m-quote-pay"].textContent.indexOf("实付 ¥19.8") >= 0 && g["m-quote-msg"].textContent.indexOf("不动套餐到期时间") >= 0, "H19 加油包: 原价直购+不提顺延");
+  ok(!g["btn-m-buy"].disabled && g["btn-m-buy"].style.display !== "none", "H20 加油包可下单");
 
   // 订单列表
   await api.loadOrders();

@@ -363,6 +363,17 @@ setTimeout(async () => {
     assert.ok(r.text.includes("std_yearly") || r.text.includes('"plan":"std_yearly"'), r.text.slice(0, 150));
   });
 
+  // 10b) 加油包报价特例 (2026-10-01): 加量包不动订阅 — 年卡持有者必须能原价买,
+  //      走订阅档位逻辑会被算成"改购更短周期"拒单 (网页续费卡实测踩到)
+  await t("quote pack700: 加量包原价直购, 任何档位都不拒", async () => {
+    const r = await req("GET", "/api/payment/quote?plan=pack700", null, TOKEN);
+    assert.strictEqual(r.status, 200, r.text.slice(0, 120));
+    const j = JSON.parse(r.text);
+    assert.strictEqual(j.data.quote.action, "pack", JSON.stringify(j.data.quote));
+    assert.strictEqual(j.data.quote.pay, 19.8, "加油包实付=原价");
+    assert.strictEqual(j.data.quote.extendDays, 0, "加量包不得动到期时间");
+  });
+
   // 11) 加油包: 回调必须把 +700 真正记进云端账本, 且重试只入账一次
   //     旧码只把订单标 PAID 就完事(注释写"客户端轮询自行入账") → 客户端本地 +700,
   //     真正砍流的云端仍在 2800 处拦断 = 客户花了 ¥19.8 却依旧被限流。
