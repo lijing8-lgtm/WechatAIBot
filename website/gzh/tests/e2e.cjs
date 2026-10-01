@@ -44,7 +44,8 @@ global.localStorage = {
   removeItem: (k) => { delete _ls[k]; },
 };
 Object.defineProperty(globalThis, "navigator", { value: { clipboard: null }, configurable: true });
-Object.defineProperty(globalThis, "location", { value: { reload() {} }, configurable: true });
+Object.defineProperty(globalThis, "location", { value: { reload() {}, hash: "", pathname: "/", search: "" }, configurable: true });
+global.history = { replaceState() {} };
 /* 文档解析: FileReader 桩 (读文件→base64 的 data URL), 内容固定 */
 globalThis.FileReader = function () {
   this.readAsDataURL = () => { this.result = "data:application/vnd.ms-excel;base64,UEsDBBQ="; if (this.onload) this.onload(); };
@@ -72,7 +73,7 @@ var req = async function (p, o) {
   return { success: true };
 };
 `;
-const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,renderMemberChip,openMember,closeMember,loadOrders,parseDoc,importDocEntries,renderDocPreview,loadMedia,uploadMedia,renderMedia,isMediaTenant,buyablePreview";
+const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,renderMemberChip,openMember,closeMember,loadOrders,parseDoc,importDocEntries,renderDocPreview,loadMedia,uploadMedia,renderMedia,isMediaTenant,buyablePreview,bootConsole,redeemTicket";
 
 /* ── 会员卡 fetch 桩 (payReq 走 fetch(PAY_BASE+path); 页面在 new Function 里, fetch 从 global 解析) ── */
 const PAY_CALLS = [];
@@ -108,11 +109,16 @@ globalThis.fetch = async function (url, opts) {
     return mk({ code: 0, data: PAY_STUB.order });
   }
   if (path.endsWith("/orders")) return mk({ code: 0, data: PAY_STUB.orders });
+  if (path.indexOf("/web-ticket/redeem") >= 0) {
+    if (globalThis.__ticketMode === "expired") return { ok: false, status: 401, json: async () => ({ success: false, error: "跳转已过期，请回软件重新打开" }) };
+    if (globalThis.__ticketMode === "netfail") throw new Error("ECONNREFUSED");
+    return mk({ success: true, token: "tk-" + JSON.parse((opts || {}).body || "{}").ticket.slice(0, 8) });
+  }
   return mk({ code: 0, data: {} });
 };
 globalThis.__PAY_STUB = PAY_STUB;
 globalThis.__setPayMode = (m) => { PAY_MODE = m; };
-js = js.replace("if (token) enter();", "if (token) enter();\nreturn {" + EXPORTS + ", setTenants: function (v) { tenants = v; }, setCurrentId: function (v) { currentId = v; }, setToken: function (v) { token = v; } };");
+js = js.replace("bootConsole();", "bootConsole();\nreturn {" + EXPORTS + ", setTenants: function (v) { tenants = v; }, setCurrentId: function (v) { currentId = v; }, setToken: function (v) { token = v; } };");
 const api = new Function("calls", '"use strict";' + stub + js)(calls);
 const g = global.document._els;
 let fail = 0;
@@ -462,6 +468,48 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await api.loadMedia();
   ok(document.getElementById("media-box").classList.contains("hide"), "J7 公众号租户隐藏素材卡 (微信客服通道专属)");
   ok(api.isMediaTenant({ kind: "qywx" }) === true && api.isMediaTenant({ kind: "gzh" }) === false, "J8 isMediaTenant 判据");
+
+  /* ── L. 免登录跳转 (2026-10-01): #t= 一次性票兑换换正式 JWT ── */
+  localStorage.removeItem("gzh_token"); api.setToken("");
+  globalThis.location.hash = "";
+  globalThis.__ticketMode = "ok";
+  PAY_CALLS.length = 0;
+  await api.bootConsole();
+  ok(!PAY_CALLS.some((c) => c.url.indexOf("/web-ticket/redeem") >= 0), "L1 无 #t= 不发兑换请求");
+
+  // 过期票 + 本地无登录态 → 登录页红字提示回软件重开 (enter 不运行: loadTenants 不发)
+  globalThis.location.hash = "#t=" + "b".repeat(64);
+  globalThis.__ticketMode = "expired";
+  calls.length = 0;
+  await api.bootConsole();
+  ok(!calls.some((c) => c.p === "/api/gzh/tenants") && document.getElementById("login-err").textContent.indexOf("跳转已过期") >= 0,
+    "L2 过期票+无登录态: 留在登录页并提示回软件重开: " + document.getElementById("login-err").textContent);
+
+  // 过期票 + 本地已有登录态 → 照常进控制台 + toast 一句 (不把人挡在门外)
+  api.setToken("mock-token"); localStorage.setItem("gzh_token", "mock-token");
+  await api.bootConsole();
+  ok(!document.getElementById("v-main").classList.contains("hide") && document.getElementById("toast").textContent.indexOf("跳转已过期") >= 0,
+    "L3 票废但有本地登录态: 照常进控制台+toast");
+
+  // 好票 → 兑换成功: 请求带票 / token 落地 localStorage / 进控制台
+  globalThis.location.hash = "#t=" + "c".repeat(64);
+  globalThis.__ticketMode = "ok";
+  PAY_CALLS.length = 0;
+  await api.bootConsole();
+  const rd = PAY_CALLS.find((c) => c.url.indexOf("/web-ticket/redeem") >= 0);
+  ok(!!rd && JSON.parse(rd.opts.body).ticket === "c".repeat(64), "L4 兑换请求带 64hex 票");
+  ok(localStorage.getItem("gzh_token") === "tk-cccccccc" && !document.getElementById("v-main").classList.contains("hide"),
+    "L5 兑换成功: token 写入 localStorage + 进控制台: " + localStorage.getItem("gzh_token"));
+
+  // 坏格式票 (非 64hex) → 不发请求, 直接判无效
+  globalThis.location.hash = "#t=short";
+  PAY_CALLS.length = 0;
+  localStorage.removeItem("gzh_token"); api.setToken("");
+  await api.bootConsole();
+  ok(!PAY_CALLS.some((c) => c.url.indexOf("/web-ticket/redeem") >= 0) && document.getElementById("login-err").textContent.indexOf("无效") >= 0,
+    "L6 坏格式票本地拦截, 不发请求");
+  globalThis.__ticketMode = null;
+  globalThis.location.hash = "";
 
   console.log(fail === 0 ? "E2E ALL PASS" : "E2E FAILURES: " + fail);
   process.exit(fail ? 1 : 0);

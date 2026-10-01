@@ -1805,6 +1805,63 @@ app.post("/internal/gzh/qy_bind", async (req, res) => {
   }
 });
 
+// ===========================================================================
+// 网页控制台免登录跳转 (v5.9.52, 老板批准方案: 桌面客户端「公众号/企业微信」tab 收敛为入口,
+//   配置统一网页端; tab 标题保持「公众号/企业微信」便于用户理解 — 老板 10/1 令)。
+//   流程: 客户端带 JWT 调 POST /api/gzh/web-ticket → 一次性 ticket (90s/单用/内存表) +
+//   完整控制台 URL → 客户端用系统浏览器打开 → 控制台读 #t= 调 redeem 换正式 JWT。
+//   安全: ticket = 32 字节随机 hex (2^256, 90s 窗口内不可枚举); 单用先焚后签; 票即凭据,
+//   所以 redeem 不挂 authMiddleware; 每用户同时最多 3 张未消费票 (防积压)。
+//   控制台 URL 服务端说了算 (env 可覆盖), 客户端零硬编码。
+// ===========================================================================
+const WEB_CONSOLE_URL = process.env.GZH_WEB_CONSOLE_URL || "https://dingdang.asia/microai/gzh/";
+const WEB_TICKETS = new Map(); // ticket -> {uid, phone, exp}
+const WEB_TICKET_TTL_MS = 90 * 1000;
+
+function sweepWebTickets() {
+  const now = Date.now();
+  for (const [k, v] of WEB_TICKETS) if (v.exp <= now) WEB_TICKETS.delete(k);
+}
+
+app.post("/api/gzh/web-ticket", authMiddleware, (req, res) => {
+  try {
+    const uid = req.user.user_id;
+    if (!Number.isInteger(uid) || uid <= 0) return gzhErr(res, 400, "user_id 非法");
+    sweepWebTickets();
+    let mine = 0;
+    for (const [, v] of WEB_TICKETS) if (v.uid === uid) mine++;
+    if (mine >= 3) return gzhErr(res, 429, "跳转票据过多, 请稍后再试");
+    const ticket = crypto.randomBytes(32).toString("hex");
+    WEB_TICKETS.set(ticket, { uid, phone: String(req.user.phone || ""), exp: Date.now() + WEB_TICKET_TTL_MS });
+    console.log(`[WEB-TICKET] uid=${uid} 签发 (有效 ${WEB_TICKET_TTL_MS / 1000}s)`);
+    res.json({ success: true, ticket, url: WEB_CONSOLE_URL + "#t=" + ticket, ttl: WEB_TICKET_TTL_MS / 1000 });
+  } catch (e) {
+    console.error("[WEB-TICKET] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+app.post("/api/gzh/web-ticket/redeem", (req, res) => {
+  try {
+    const ticket = String((req.body || {}).ticket || "").trim();
+    if (!/^[0-9a-f]{64}$/.test(ticket)) return gzhErr(res, 400, "票据无效");
+    sweepWebTickets();
+    const rec = WEB_TICKETS.get(ticket);
+    if (!rec || rec.exp <= Date.now()) return gzhErr(res, 401, "跳转已过期，请回软件重新打开");
+    WEB_TICKETS.delete(ticket); // 单用: 先焚后签, 重放必 401
+    const token = jwt.sign(
+      { user_id: rec.uid, sub: String(rec.uid), phone: rec.phone },
+      JWT_SECRET,
+      { expiresIn: JWT_EXPIRES_IN }
+    );
+    console.log(`[WEB-TICKET] uid=${rec.uid} 兑换成功`);
+    res.json({ success: true, token });
+  } catch (e) {
+    console.error("[WEB-TICKET-REDEEM] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
 // 全局错误处理
 // v5.8.10: 参数名不能叫 err —— 它会把模块级的响应助手 `err()` 遮蔽掉,
 //   于是 err(500, ...) 变成"把 Error 对象当函数调用" → TypeError,

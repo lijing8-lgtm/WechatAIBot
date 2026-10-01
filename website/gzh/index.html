@@ -2045,8 +2045,41 @@ $("confirm-yes").onclick = function () {
   if (cb) cb();
 };
 
+/* ---------- 免登录跳转 (2026-10-01): 软件签发一次性票 #t= 跳入, 兑换正式 JWT ----------
+   票即凭据 (90s/单用), 只放 URL hash —— 浏览器不把 hash 发给服务器; 进页先 replaceState
+   抹掉, 防刷新重放已焚票、防浏览器历史残留。失败话术与 auth redeem 端返回一致。 */
+var ticketErr = "";
+async function redeemTicket() {
+  var hash = location.hash || "";
+  if (hash.indexOf("#t=") !== 0) return false;
+  history.replaceState(null, "", location.pathname + location.search);
+  var ticket = hash.slice(3);
+  if (!/^[0-9a-f]{64}$/.test(ticket)) { ticketErr = "跳转链接无效，请回软件重新打开"; return false; }
+  try {
+    var r = await fetch(BASE + "/api/gzh/web-ticket/redeem", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticket: ticket })
+    });
+    var b = null; try { b = await r.json(); } catch (_) {}
+    if (r.ok && b && b.success && b.token) {
+      token = b.token;
+      localStorage.setItem("gzh_token", token);
+      return true;
+    }
+    ticketErr = (b && b.error) || "跳转已过期，请回软件重新打开";
+  } catch (e) { ticketErr = "跳转失败，请检查网络后回软件重试"; }
+  return false;
+}
+
 /* ---------- 启动 ---------- */
-if (token) enter();
+bootConsole();
+async function bootConsole() {
+  ticketErr = "";
+  var viaTicket = await redeemTicket();
+  if (viaTicket) { await enter(); return; }
+  if (token) await enter();
+  if (ticketErr) { if (token) toast(ticketErr); else showLoginErr(ticketErr); }
+}
 </script>
 </body>
 </html>
