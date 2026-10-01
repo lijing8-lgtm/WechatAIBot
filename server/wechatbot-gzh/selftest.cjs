@@ -92,7 +92,7 @@ function tenantBiz() {
 }
 let snapshotV = 1;
 function snapshotBody() {
-  const tenants = snapshotV === 2 ? [tenantBiz(), tenantQy(), tenantQyPending()] : [tenantSelf(), tenantBiz(), tenantQy(), tenantQyPending()]; // v5.9.51: 全版本带 pending 行(Q10)
+  const tenants = snapshotV === 2 ? [tenantBiz(), tenantQy(), tenantQyPending()] : [tenantSelf(), tenantBiz(), tenantQy(), tenantQyPending(), tenantNoPersona()]; // v5.9.51: 全版本带 pending 行(Q10); 10/1: +空人设租户(Q12)
   if (snapshotV === 3) tenants[0].kb = tenants[0].kb.concat([{ q: "新条目热加载问题", a: "新条目答案", keywords: ["热加载"] }]);
   return { success: true, version: snapshotV, tenants };
 }
@@ -110,7 +110,13 @@ function tenantQyPending() { // v5.9.51 两段式 pending 租户: original_id=�
     config: { system_prompt: "你是 pending 企微客服。", human_keys: ["人工"], subscribe_text: "pending 欢迎语", default_fallback: "pending 兜底", fallbacks: [], industry: "" },
     kb: [] };
 }
-
+// 2026-10-01: 空人设租户 —— 真机事故复现盘 (租户7 config={} → 底层模型在知识库未命中时
+//   对客户自称"我是GLM/Z.ai训练的大语言模型"= 穿帮)。断言: 桥必须回落通用客服人设, 且人设含
+//   "绝不提及自己是 AI/大语言模型/机器人" 约束, 并明令未命中的问题不得编造。
+function tenantNoPersona() {
+  return { code: "nop", original_id: "gh_nop", user_id: 8, msg_token: TOK_B,
+    config: {}, kb: [{ q: "空人设店的营业时间", a: "9点到18点", keywords: ["空人设店"], channels: "gzh" }] };
+}
 // ── fake auth ─────────────────────────────────────────────────────────────────
 let invalidateHits = 0, badAuthHits = 0, qyTokenHits = 0, qyTokenFreshHits = 0;
 let mediaFetchCalls = []; // 2026-10-01 素材内容取用计数
@@ -271,7 +277,7 @@ async function run() {
   await wait(900);
   try {
     // T0 fake 自证
-    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 4); // v5.9.51 +qy9 pending 行
+    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 5); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行
 
     // T1 验签分租户
     const ts = "1759219000";
@@ -664,6 +670,22 @@ async function run() {
       await qyFireEvent(GZH_PORT, "ETK17", KF_ID);
       await wait(700);
       ok("Q11j 普通消息不带标记: 只发文字", qySendCalls.length === nS6 + 3 && qySendCalls[qySendCalls.length - 1].msgtype === "text", "");
+    }
+    // ══ Q12 段 (2026-10-01 空人设穿帮事故: 租户7 config={} → AI 对客户自称"我是GLM/Z.ai训练的大语言模型") ══
+    //   桥必须回落通用客服人设 (含"绝不提及自己是 AI/大语言模型/机器人"), 而不是把空系统提示发给模型。
+    {
+      const r12 = await post(GZH_PORT, TOK_B, "gh_nop", textXml("空人设店 几点营业"), { from: "oNop1" });
+      const sys12 = chatCalls[chatCalls.length - 1].body.messages[0].content;
+      ok("Q12a 空人设租户仍能答(KB 命中)", r12.content.startsWith("AI应答"), r12.content.slice(0, 60));
+      ok("Q12b 空人设回落通用客服人设(非空系统提示)", sys12.length > 30 && sys12.includes("在线客服"), sys12.slice(0, 100));
+      ok("Q12c 人设含身份保密约束(绝不提及AI/大语言模型/机器人)",
+        sys12.includes("绝不提及自己是 AI") && sys12.includes("大语言模型") && sys12.includes("机器人"), sys12.slice(0, 200));
+      ok("Q12d 人设含不准编造+转人工指路",
+        sys12.includes("只依据提供的知识库回答") && sys12.includes("人工"), sys12.slice(0, 200));
+      // 自配人设的租户不被覆盖 (回归: 只有空/全空白才回落)
+      const r12e = await post(GZH_PORT, TOK_B, "gh_biz", textXml("乙店营业时间"), { from: "oBiz9" });
+      const sys12e = chatCalls[chatCalls.length - 1].body.messages[0].content;
+      ok("Q12e 有自配人设的租户不被默认人设覆盖", sys12e.includes("你是乙商家客服。") && !sys12e.includes("绝不提及自己是 AI"), sys12e.slice(0, 60));
     }
     console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits() + " upload=" + qyUploadCalls.length);
   } finally {

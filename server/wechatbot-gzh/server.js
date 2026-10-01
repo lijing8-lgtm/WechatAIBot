@@ -72,6 +72,18 @@ const DEFAULT_FALLBACK_TEXT = "收到！有问题直接描述就行，回复「�
 const DEFAULT_IMAGE_NOTE = "图片收到啦～目前先用文字把问题说清楚，我能更快帮到您（回复「人工」可转客服）。";
 const DEFAULT_EXPIRED_REPLY = "本号智能客服服务已到期暂停，有事留言客服会跟进；产品官网 dingdang.asia";
 const DEFAULT_QUOTA_REPLY = "今天的自动回复额度用完啦，明天恢复；急事回复「人工」或到官网 dingdang.asia 找客服。";
+// 通用客服人设 (2026-10-01 补实现): 控制台调教卡承诺「留空 = 用微客AI内置通用客服人设」,
+//   但桥此前 cfg.system_prompt 缺省 "" → 系统提示为空, 知识库未命中的问题直接暴露底层模型身份
+//   (真机实测: 客户问"你好" → AI 答"我是GLM/Z.ai训练的大语言模型"=穿帮)。人设包含:
+//   身份(商家客服, 绝不自称 AI/模型)、只依据知识库回答、不确定转人工 — 与"绝不提机器人"公司铁律一致。
+const DEFAULT_SYSTEM_PROMPT = [
+  "你是本店的在线客服助手，代表店铺接待客户咨询。",
+  "回答规则：",
+  "- 礼貌、口语化、简洁，一般不超过 120 字，先给结论。",
+  "- 只依据提供的知识库回答；知识库没有的一律不编，回复「这个我帮您确认一下，回复\"人工\"可以转人工客服」。",
+  "- 绝不提及自己是 AI、大语言模型、机器人或任何模型名称；你就是本店客服。",
+  "- 投诉、故障、退款、合作加盟 → 引导客户回复「人工」。",
+].join("\n");
 
 // ── 租户快照 (auth /internal/gzh/snapshot) ─────────────────────────────────────
 let snap = { version: -1, ts: 0, byOriginal: new Map(), byCode: new Map(), count: 0 };
@@ -103,6 +115,9 @@ function normalizeTenant(raw) {
   if (!Array.isArray(cfg.human_keys) || !cfg.human_keys.every((x) => typeof x === "string")) cfg.human_keys = DEFAULT_HUMAN_KEYS;
   if (!Array.isArray(cfg.fallbacks) || !cfg.fallbacks.every((f) => f && Array.isArray(f.keys) && typeof f.reply === "string")) cfg.fallbacks = DEFAULT_FALLBACKS;
   if (typeof cfg.system_prompt !== "string") cfg.system_prompt = "";
+  // 空人设回落通用客服人设 (2026-10-01): 空系统提示会让模型暴露身份 (真机: "我是GLM...").
+  //   仍走 cfg.system_prompt 同一字段 — askAI 消费点零改动。
+  if (!cfg.system_prompt.trim()) cfg.system_prompt = DEFAULT_SYSTEM_PROMPT;
   const kb = (raw.kb || []).map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, priority: (e.priority == null ? 10 : e.priority), channels: (e.channels == null ? "gzh" : String(e.channels)) }));
   // 发送素材 (2026-10-01 老板令对齐桌面端): 快照只下元数据 (内容走 /internal/gzh/media/:id 单取);
   //   条数与 auth 侧闸同量级 (≤10), 这里再截一刀防快照被塞超。
