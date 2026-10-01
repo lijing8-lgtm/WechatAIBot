@@ -350,6 +350,24 @@ footer a{font-weight:600}
         </span>
       </div>
 
+      <details class="csv" id="doc-box">
+        <summary>📄 上传文档学习（Excel / Word / PPT / PDF / txt）<span class="cnt">解析 1 个文件扣 5 条额度，AI 自动整理成问答，核对后入库</span></summary>
+        <div class="body">
+          <p class="csv-note">把价目表、产品手册、常见问题丢进来即可 — 云端自动读文字并整理成「客户怎么问 + 按你资料口径回答」，你核对无误再入库（不核对不会生效）。支持 .xlsx / .docx / .pptx / .pdf / .txt / .md / .csv，单文件 ≤3MB；纯图片扫描件读不出文字，请用文字版或另存 txt。</p>
+          <div class="bar">
+            <input type="file" id="doc-file" accept=".xlsx,.docx,.pptx,.pdf,.txt,.md,.csv" style="flex:1;min-width:200px;padding:8px">
+            <button class="btn-main" id="btn-doc-parse" style="padding:8px 16px">上传并解析（扣 5 条）</button>
+          </div>
+          <div id="doc-info" class="cnt" style="margin-top:8px"></div>
+          <div class="msg" id="doc-err-box"><span id="doc-err"></span></div>
+          <div id="doc-preview" class="hide" style="margin-top:10px">
+            <p class="csv-note" style="margin-bottom:6px">核对以下条目（可取消勾选不需要的），确认后点「入知识库」，再点顶部「发布」即生效：</p>
+            <div id="doc-rows"></div>
+            <div class="bar"><button class="btn-main" id="btn-doc-import" style="padding:8px 16px">入知识库</button><button class="btn-ghost" id="btn-doc-discard">放弃</button></div>
+          </div>
+        </div>
+      </details>
+
       <details class="csv" id="csv-box">
         <summary>📥 CSV 粘贴导入 / 模板下载</summary>
         <div class="body">
@@ -1592,6 +1610,120 @@ async function csvImport() {
   if (csvParsed) $("btn-csv-import").disabled = false;
 }
 
+/* =====================================================================
+ * 上传文档学习 (2026-10-01 老板令「知识库与文档解析对齐微客AI助手」)
+ * 链路: 选文件 → base64 → POST /api/gzh/kb/parse-doc (auth 转 ai: 抽文本+LLM 提炼,
+ *   每个文件扣 5 条额度; 解析失败不扣) → 条目预览勾选 → 走既有 /api/gzh/kb/upsert 入库。
+ * 费用提示必须显式: 上传前按钮与文案都写明「扣 5 条」, 解析结果里回显本次扣除。
+ * ===================================================================== */
+var docParsed = null;      // 解析出来的待入库条目 (勾选状态在行上)
+var DOC_MAX_BYTES = 3 * 1024 * 1024;
+
+function fileToB64(file) {
+  return new Promise(function (resolve, reject) {
+    var fr = new FileReader();
+    fr.onload = function () {
+      // "data:...;base64,XXXX" → 截逗号后段
+      var s = String(fr.result || "");
+      var i = s.indexOf(",");
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    fr.onerror = function () { reject(new Error("读文件失败")); };
+    fr.readAsDataURL(file);
+  });
+}
+
+async function parseDoc() {
+  showErr("doc-err", "doc-err-box", "");
+  var t = currentTenant();
+  if (!t) return showErr("doc-err", "doc-err-box", "先选中一个接待账号");
+  var inp = $("doc-file");
+  var f = inp.files && inp.files[0];
+  if (!f) return showErr("doc-err", "doc-err-box", "先选一个文件（.xlsx / .docx / .pptx / .pdf / .txt / .md / .csv）");
+  if (f.size > DOC_MAX_BYTES) return showErr("doc-err", "doc-err-box", "文件超过 3MB，请拆分或压缩后再传");
+  $("doc-preview").classList.add("hide");
+  docParsed = null;
+  $("btn-doc-parse").disabled = true;
+  $("doc-info").textContent = "正在上传解析… 大文件可能需要十几秒（解析 1 个文件扣 5 条额度）";
+  try {
+    var b64 = await fileToB64(f);
+    var d = await req("/api/gzh/kb/parse-doc", {
+      method: "POST",
+      body: { tenant_id: t.id, filename: f.name, content_b64: b64, max_entries: 20 }
+    });
+    var entries = (d && d.entries) || [];
+    if (!entries.length) throw new Error("没解析出条目 — 可能文件里没有可提取的问答内容");
+    docParsed = entries.map(function (e) { return { q: e.q, a: e.a, keywords: e.keywords || "", on: true }; });
+    renderDocPreview();
+    $("doc-preview").classList.remove("hide");
+    $("doc-info").textContent = "解析完成：共 " + entries.length + " 条" +
+      (d && d.parsed ? "（文件 " + d.parsed.kind + "，" + d.parsed.chars + " 字" + (d.parsed.truncated ? "，内容较长只取了前 12000 字" : "") + "）" : "") +
+      "；本次已扣 " + ((d && d.deducted) || 5) + " 条额度。核对后点「入知识库」。";
+  } catch (e) {
+    if (e && e.auth) return;
+    showErr("doc-err", "doc-err-box", (e && e.message) || "解析失败");
+    $("doc-info").textContent = "解析失败不扣额度，可换文件重试。";
+  }
+  $("btn-doc-parse").disabled = false;
+}
+
+function renderDocPreview() {
+  var box = $("doc-rows");
+  clearNode(box);
+  if (!docParsed) return;
+  docParsed.forEach(function (it, i) {
+    var row = el("div", "");
+    row.style.cssText = "display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;margin-bottom:6px";
+    var cb = document.createElement("input");
+    cb.type = "checkbox"; cb.checked = it.on; cb.style.cssText = "width:16px;margin:3px 0 0";
+    cb.addEventListener("change", function () { it.on = cb.checked; updDocImportBtn(); });
+    var mid = el("div", ""); mid.style.cssText = "flex:1;min-width:0";
+    var q = el("div", "", "Q: " + it.q); q.style.cssText = "font-weight:600;font-size:13px;color:var(--t);word-break:break-word";
+    var a = el("div", "", "A: " + it.a); a.style.cssText = "font-size:13px;color:var(--t2);margin-top:2px;word-break:break-word";
+    mid.appendChild(q); mid.appendChild(a);
+    if (it.keywords) { var k = el("div", "cnt", "关键词: " + it.keywords); mid.appendChild(k); }
+    row.appendChild(cb); row.appendChild(mid);
+    box.appendChild(row);
+  });
+  updDocImportBtn();
+}
+function updDocImportBtn() {
+  var n = docParsed ? docParsed.filter(function (x) { return x.on; }).length : 0;
+  $("btn-doc-import").textContent = docParsed ? ("入知识库（" + n + " 条）") : "入知识库";
+  $("btn-doc-import").disabled = !n;
+}
+
+async function importDocEntries() {
+  var t = currentTenant();
+  if (!t || !docParsed) return;
+  var entries = docParsed.filter(function (x) { return x.on; }).map(function (x) {
+    return { q: x.q, a: x.a, keywords: x.keywords, channels: kbChannelsFor(t) };
+  });
+  if (!entries.length) return;
+  $("btn-doc-import").disabled = true;
+  var done = 0;
+  try {
+    for (var i = 0; i < entries.length; i += kbLimit) {
+      var batch = entries.slice(i, i + kbLimit);
+      await req("/api/gzh/kb/upsert", { method: "POST", body: { tenant_id: t.id, entries: batch } });
+      done += batch.length;
+      $("doc-info").textContent = "入库中… " + done + "/" + entries.length;
+    }
+    toast("已入知识库 " + done + " 条 — 点上方「发布」立即生效");
+    dirtyAdd(t.id, done);
+    docParsed = null;
+    $("doc-preview").classList.add("hide");
+    $("doc-file").value = "";
+    $("doc-info").textContent = "";
+    await reloadAfterKbChange();
+  } catch (e) {
+    if (e && e.auth) return;
+    $("doc-info").textContent = "入库中断于 " + done + "/" + entries.length + "（前序批次已入库）";
+    fail(e);
+  }
+  $("btn-doc-import").disabled = false;
+}
+
 function downloadTemplate() {
   var tpl = "q,a,keywords\n" +
     '"你们的营业时间？","9:00-18:00，周末不休","营业,时间,几点"\n' +
@@ -1676,6 +1808,14 @@ $("btn-nf-save").onclick = async function () {
 $("btn-csv-preview").onclick = csvPreview;
 $("btn-csv-import").onclick = csvImport;
 $("btn-csv-tpl").onclick = downloadTemplate;
+/* 上传文档学习 (2026-10-01) */
+$("btn-doc-parse").onclick = parseDoc;
+$("btn-doc-import").onclick = importDocEntries;
+$("btn-doc-discard").onclick = function () {
+  docParsed = null;
+  $("doc-preview").classList.add("hide");
+  $("doc-info").textContent = "已放弃本次解析结果（额度已扣，不退还；重新解析会再扣 5 条）";
+};
 
 $("confirm-no").onclick = function () { $("confirm-mask").classList.add("hide"); confirmCb = null; };
 $("confirm-yes").onclick = function () {

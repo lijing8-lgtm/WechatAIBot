@@ -297,7 +297,9 @@ async function referralBalances(userId, conn) {
 // 路由
 // ========================================================================
 const app = express();
-app.use(express.json({ limit: "1mb" }));
+// v5.9.52 (2026-10-01): 4mb —— 知识文档解析要上传文件 (xlsx 3MB → base64 ≈4MB), 由
+//   /api/gzh/kb/parse-doc 单点消费, 其余端点体积情不变 (逐类型上限在 ai doc_parse 里收)。
+app.use(express.json({ limit: "4mb" }));
 
 // CORS
 app.use((req, res, next) => {
@@ -880,7 +882,8 @@ if (process.env.GZH_SECRET_KEY) {
     throw new Error("GZH_SECRET_KEY 必须 base64 解出 32 字节 (生成: openssl rand -base64 32)");
 }
 const GZH_BRIDGE = { host: "127.0.0.1", port: 6010 }; // §0 桥
-const GZH_AI = { host: "127.0.0.1", port: 6000 };     // §0 ai
+// v5.9.52: port 加 env 覆盖 (仅测试桩用, 生产不设 = 6000 不变)
+const GZH_AI = { host: "127.0.0.1", port: Number(process.env.GZH_AI_PORT) || 6000 };     // §0 ai
 const GZH_CALLBACK_BASE = "https://dingdang.asia/wechatbot/gzh/callback/"; // §3 callback_url
 // §1 闸: 每用户 ≤5 租户(自营除外) / 每租户 ≤2000 条 / Q≤500 / A≤2000 / Keywords≤500
 const GZH_TENANT_MAX = 5;
@@ -1028,6 +1031,38 @@ function gzhHttpGet(origin, path, timeoutMs) {
     req.on("timeout", () => req.destroy(new Error(`timeout ${timeoutMs}ms`)));
     req.on("error", reject);
     req.end();
+  });
+}
+
+// v5.9.52 (10/1 文档解析): 带 body 的 POST 变体 —— 解析要传 base64 文件与 user_id。
+//   与 gzhHttpGet 同纪律: 环回 + INTERNAL_TOKEN, 非 2xx 也把 body 片段带进错误 (ai 会给可读 message)。
+function gzhHttpJson(origin, method, path, timeoutMs, bodyObj) {
+  return new Promise((resolve, reject) => {
+    const payload = Buffer.from(JSON.stringify(bodyObj || {}), "utf8");
+    const req = http.request(
+      {
+        ...origin, method, path,
+        headers: {
+          "Authorization": "Bearer " + INTERNAL_TOKEN,
+          "Content-Type": "application/json",
+          "Content-Length": payload.length,
+        },
+        timeout: timeoutMs,
+      },
+      (r) => {
+        let body = "";
+        r.on("data", (c) => (body += c));
+        r.on("end", () => {
+          let parsed = null;
+          try { parsed = JSON.parse(body); } catch (_) {}
+          if (parsed) return resolve(parsed);   // 4xx/5xx 的 JSON 结构由调用方判 success
+          reject(new Error(`HTTP ${r.statusCode}: ${String(body).slice(0, 120)}`));
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error(`timeout ${timeoutMs}ms`)));
+    req.on("error", reject);
+    req.end(payload);
   });
 }
 
@@ -1376,6 +1411,42 @@ app.post("/api/gzh/kb/delete", authMiddleware, async (req, res) => {
   } catch (e) {
     console.error("[GZH-KB-DEL] ERROR", e);
     gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// 8.6b POST /api/gzh/kb/parse-doc —— 知识文档解析 (2026-10-01 老板令「对齐微客AI助手」)
+//   网页端没有桌面端的 Rust 本地解析器 → 云端转一道: auth 只管鉴权/归权/转发, 解析与
+//   LLM 提炼在 ai /internal/gzh/parse-doc (§额度: 每文件扣 5 条, ai 侧先闸后扣/失败即退)。
+//   客户端拿回条目数组后走既有 /api/gzh/kb/upsert 入库 → 发布 (与手工/CSV 同一条路)。
+//   ⚠ 消耗公司 AI key 池与客户额度, 必须有 tenant_id (证明是本人租户) 防白嫖。
+app.post("/api/gzh/kb/parse-doc", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const b = req.body || {};
+    const tid = Number(b.tenant_id);
+    if (!(tid > 0)) return gzhErr(res, 400, "tenant_id 必填");
+    const t = await gzhOwnTenant(userId, tid);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    const filename = String(b.filename || "").trim();
+    if (!filename) return gzhErr(res, 400, "filename 必填");
+    const contentB64 = String(b.content_b64 || "");
+    if (!contentB64) return gzhErr(res, 400, "content_b64 必填");
+    if (contentB64.length > 6 * 1024 * 1024) return gzhErr(res, 413, "文件过大 (≤4MB)");
+    if (!INTERNAL_TOKEN) return gzhErr(res, 503, "INTERNAL_TOKEN not configured");
+    const data = await gzhHttpJson(GZH_AI, "POST", "/internal/gzh/parse-doc", 120000, {
+      user_id: userId, filename, content_b64: contentB64,
+      max_entries: Number(b.max_entries) || 20,
+    });
+    if (!data || data.success !== true) {
+      const msg = (data && data.message) || "解析服务返回异常";
+      console.warn(`[GZH-PARSE] userId=${userId} tenant=${tid} file=${filename} ai 拒绝: ${msg}`);
+      return gzhErr(res, 502, msg);
+    }
+    console.log(`[GZH-PARSE] userId=${userId} tenant=${tid} file=${filename} → ${data.entries.length} 条 (扣 ${data.quota?.deducted ?? 0} 条)`);
+    res.json({ success: true, entries: data.entries, parsed: data.parsed, quota: data.quota, deducted: data.quota ? data.quota.deducted : 0 });
+  } catch (e) {
+    console.error("[GZH-PARSE] ERROR", e);
+    gzhErr(res, 502, "解析失败 (可能超时或文件格式异常): " + e.message);
   }
 });
 

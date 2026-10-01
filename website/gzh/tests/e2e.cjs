@@ -17,7 +17,7 @@ function makeNode(tag) {
     scrollIntoView() {}, click() { if (this.onclick) this.onclick(); },
     addEventListener(nm, h) { (this._h = this._h || {})[nm] = h; },
     fire(nm) { if (this._h && this._h[nm]) this._h[nm]({ key: "Enter" }); },
-    focus() {}, onclick: null, placeholder: "", disabled: false, selected: false, open: false, colSpan: 0, type: "", readOnly: false,
+    focus() {}, onclick: null, placeholder: "", disabled: false, selected: false, open: false, colSpan: 0, type: "", readOnly: false, files: [],
   };
   n.classList = {
     add: (c) => n._cls.add(c), remove: (c) => n._cls.delete(c), contains: (c) => n._cls.has(c),
@@ -43,6 +43,10 @@ global.localStorage = {
 };
 Object.defineProperty(globalThis, "navigator", { value: { clipboard: null }, configurable: true });
 Object.defineProperty(globalThis, "location", { value: { reload() {} }, configurable: true });
+/* 文档解析: FileReader 桩 (读文件→base64 的 data URL), 内容固定 */
+globalThis.FileReader = function () {
+  this.readAsDataURL = () => { this.result = "data:application/vnd.ms-excel;base64,UEsDBBQ="; if (this.onload) this.onload(); };
+};
 _els["g-title"] = makeNode("h2"); _els["g-title"].children.push({ textContent: "接下来：" });
 
 global.__tenants = [];
@@ -52,14 +56,18 @@ var req = async function (p, o) {
   if (p === "/api/auth/me") return { user: { Id: 1 }, account: globalThis.__PAY_STUB.me.account };
   if (p === "/api/gzh/tenants") return globalThis.__tenants;
   if (p === "/api/gzh/industries") return [];
-  if (p === "/api/gzh/kb" ) return { rows: [], total: 0 };
+  if (p === "/api/gzh/kb") return { rows: [], total: 0 };
+  if (p === "/api/gzh/kb/parse-doc") {
+    if (globalThis.__docMode === "fail") { var e2 = new Error("解析知识文件需要 5 条额度, 当前余额不足 — 请在「会员与续费」购买套餐或加油包后重试"); throw e2; }
+    return { entries: [{ q: "怎么收费", a: "标准版 68 元/月", keywords: "价格,收费" }, { q: "能退货吗", a: "7 天无理由", keywords: "退货" }], parsed: { chars: 120, kind: "xlsx", truncated: false }, deducted: 5 };
+  }
   if (p.indexOf("/api/gzh/kb/") === 0) return { deleted: 1 };
   if (p === "/api/gzh/tenant/publish") return { success: true, kb_version: 5 };
   if (p === "/api/gzh/tenant/save") return { id: 77, code: "ab12cd34", callback_url: "https://dingdang.asia/wechatbot/gzh/callback/ab12cd34" };
   return { success: true };
 };
 `;
-const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,loadOrders";
+const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,loadOrders,parseDoc,importDocEntries,renderDocPreview";
 
 /* ── 会员卡 fetch 桩 (payReq 走 fetch(PAY_BASE+path); 页面在 new Function 里, fetch 从 global 解析) ── */
 const PAY_CALLS = [];
@@ -298,6 +306,50 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let oTxt = [];
   g["m-orders"].children.forEach((c) => { (function w(n) { if (n._text) oTxt.push(n._text); (n.children || []).forEach(w); })(c); });
   ok(oTxt.join(" ").includes("已支付") && oTxt.join(" ").includes("¥408"), "H18 订单列表: 状态+金额");
+
+  /* ── I. 上传文档学习 (2026-10-01 对齐桌面端) ── */
+  // 准备好工作区: 选中企微租户 2 (调教用例里已 setTenants)
+  global.__tenants = [{ id: 2, code: "b2", name: "已绑定", original_id: "ww1234567890abcdef", kind: "qywx", status: 1, pending: false, config: {}, kb_count: 0, kb_version: 4 }];
+  api.setTenants(global.__tenants);
+  api.setCurrentId(2);
+  // 选好文件 (桩 input: files 数组 + size)
+  document.getElementById("doc-file").files = [{ name: "价目表.xlsx", size: 1024 }];
+
+  calls.length = 0;
+  await api.parseDoc();
+  const pd = calls.find((c) => c.p === "/api/gzh/kb/parse-doc");
+  ok(pd && pd.o.body.tenant_id === 2 && pd.o.body.filename === "价目表.xlsx" && pd.o.body.content_b64 === "UEsDBBQ=", "I1 解析请求: 租户+文件名+base64 载荷");
+  ok(document.getElementById("doc-info").textContent.indexOf("本次已扣 5 条") >= 0, "I2 结果区显式回显扣 5 条: " + document.getElementById("doc-info").textContent);
+  ok(!g["doc-preview"].classList.contains("hide"), "I3 预览区展开");
+  ok(g["btn-doc-import"].textContent.indexOf("2 条") >= 0, "I4 导入钮显示勾选条数");
+
+  // 取消勾选一条 → 按钮数变化
+  const rowCb = (function find(n) { if (n.type === "checkbox") return n; for (const c of n.children || []) { const r = find(c); if (r) return r; } return null; })(g["doc-rows"]);
+  ok(!!rowCb, "I5 预览行有勾选框");
+  rowCb.checked = false; rowCb._h.change();
+  ok(g["btn-doc-import"].textContent.indexOf("1 条") >= 0, "I6 取消勾选后剩 1 条");
+
+  // 入库: 走既有 kb/upsert, 渠道随租户类型
+  calls.length = 0;
+  await api.importDocEntries();
+  const up2 = calls.find((c) => c.p === "/api/gzh/kb/upsert");
+  ok(up2 && up2.o.body.entries.length === 1 && up2.o.body.entries[0].q === "能退货吗" && up2.o.body.entries[0].channels === "qywx", "I7 入库: 只提交勾选行(第一条已取消)+打企微渠道标: " + JSON.stringify(up2 && up2.o.body.entries));
+  ok(g["doc-preview"].classList.contains("hide"), "I8 入库后预览收起");
+
+  // 失败路径: 额度不足 → 文案上屏 + 不扣提示
+  globalThis.__docMode = "fail";
+  document.getElementById("doc-file").files = [{ name: "大表.xlsx", size: 2048 }];
+  calls.length = 0;
+  await api.parseDoc();
+  ok(document.getElementById("doc-err").textContent.indexOf("5 条额度") >= 0, "I9 额度不足文案上屏: " + document.getElementById("doc-err").textContent);
+  ok(document.getElementById("doc-info").textContent.indexOf("不扣额度") >= 0, "I10 失败提示不扣额度");
+  globalThis.__docMode = "ok";
+
+  // 超大文件前置拦截 (不耗额度)
+  document.getElementById("doc-file").files = [{ name: "huge.xlsx", size: 4 * 1024 * 1024 }];
+  calls.length = 0;
+  await api.parseDoc();
+  ok(calls.filter((c) => c.p === "/api/gzh/kb/parse-doc").length === 0 && document.getElementById("doc-err").textContent.indexOf("3MB") >= 0, "I11 超大文件本地拦截, 不发请求");
 
   console.log(fail === 0 ? "E2E ALL PASS" : "E2E FAILURES: " + fail);
   process.exit(fail ? 1 : 0);

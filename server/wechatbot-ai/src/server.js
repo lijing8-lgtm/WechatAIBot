@@ -53,6 +53,7 @@ const express = require("express");
 const axios = require("axios");
 const jwt = require("jsonwebtoken");
 const quota = require('./quota');
+const docParse = require('./doc_parse');
 const crypto = require("crypto");
 
 const PORT = parseInt(process.env.PORT || "6000");
@@ -1338,6 +1339,150 @@ app.post("/internal/quota-bonus", (req, res) => {
   console.log(`[INTERNAL] quota-bonus amount=${amount} users=[${user_ids.join(",")}]`);
   res.json({ success: true, results });
 });
+
+// ============================================================================
+// POST /internal/gzh/parse-doc (2026-10-01 老板令「知识库文档解析对齐微客AI助手」)
+//   网页端控制台没有本地解析能力 (桌面端是 Rust media.rs 本地抽文本), 云端补这条链路:
+//   上传文件 → 本端点抽文本 (doc_parse.js) → LLM 提炼 Q&A 条目 → 返回给控制台核对入库。
+//   账: **每解析 1 个文件扣 5 条额度** (与桌面端 limits.rs LEARN_COST_MSGS=5 同价,
+//   桌面扣本地台账/这里扣云端账 —— 云端才是硬闸, 客户在网页端也享受同一规则)。
+//   时序铁律 (同 /api/gzh/chat): 先闸后扣, 生成失败当场退 —— 解析没产出不得白扣。
+//   body: { user_id, filename, content_b64, max_entries? } → { success, entries[], parsed:{chars,kind}, quota:{deducted,month_used,monthly} }
+// ============================================================================
+const PARSE_COST = 5;             // 条/文件 (老板拍板 10/1)
+const PARSE_MAX_ENTRIES = 30;     // 单文件最多提炼条数 (控制 LLM 成本; 大表可分成多个文件传)
+app.post("/internal/gzh/parse-doc", async (req, res) => {
+  if (!loopbackOnly(req, res)) return;
+  if (!INTERNAL_TOKEN) {
+    return res.status(503).json({ success: false, error: "INTERNAL_TOKEN not configured" });
+  }
+  const authHeader = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  if (authHeader !== INTERNAL_TOKEN) {
+    return res.status(401).json({ success: false, error: "unauthorized" });
+  }
+  const b = req.body || {};
+  const uid = (b.user_id === null || b.user_id === undefined) ? NaN : Number(b.user_id);
+  if (!Number.isInteger(uid) || uid < 0) {
+    return res.status(400).json({ success: false, error: "user_id 必填 (非负整数, 0=自营)" });
+  }
+  const filename = String(b.filename || "").trim();
+  if (!filename || filename.length > 200) {
+    return res.status(400).json({ success: false, error: "filename 必填 (≤200 字)" });
+  }
+  if (typeof b.content_b64 !== "string" || !b.content_b64) {
+    return res.status(400).json({ success: false, error: "content_b64 必填 (base64 文件内容)" });
+  }
+  let buf;
+  try {
+    buf = Buffer.from(b.content_b64, "base64");
+  } catch (_) {
+    return res.status(400).json({ success: false, error: "content_b64 不是合法 base64" });
+  }
+  if (!buf.length) return res.status(400).json({ success: false, error: "文件内容为空" });
+
+  // ===== 1) 先抽文本 (本地纯函数, 失败不扣费) =====
+  let doc;
+  try {
+    doc = docParse.extractDocText(filename, buf);
+  } catch (e) {
+    return res.status(400).json({ success: false, error: String(e.message).slice(0, 200) });
+  }
+  if (!doc.text || doc.text.trim().length < 4) {
+    return res.status(400).json({
+      success: false,
+      error: "未能从文件中提取到文字 (可能是纯图片扫描件 — 请改用文字版, 或把票据内容整理成 txt 上传)",
+    });
+  }
+  const text = doc.text.slice(0, 12000);   // 上限: 控制 LLM 输入与费用 (超大文件请拆分)
+
+  // ===== 2) 到期闸 + 扣 5 条 (先闸后扣, 同 /api/gzh/chat 口径) =====
+  let quotaTaken = false;
+  let planActive = null;
+  if (uid !== 0) {
+    planActive = await getUserPlanActiveByUid(uid);
+    if (licenseBlocked(res, planActive)) {
+      console.warn(`[PARSE-DOC] uid=${uid} 硬停 (reason=${planActive.reason || "inactive"})`);
+      return;
+    }
+    const qr = quota.deduct(uid, planActive.plan, planActive.active, planActive.activatedAt, PARSE_COST);
+    if (!qr.ok) {
+      console.warn(`[PARSE-DOC] uid=${uid} REJECT ${qr.reason} (tier=${qr.quota_info?.tier} month=${qr.quota_info?.month_used}/${qr.quota_info?.monthly})`);
+      return res.status(429).json({
+        success: false,
+        error: qr.reason,
+        message: `解析知识文件需要 ${PARSE_COST} 条额度, 当前余额不足 — 请在「会员与续费」购买套餐或加油包后重试`,
+        quota: qr.quota_info || null,
+      });
+    }
+    quotaTaken = true;
+  }
+
+  // ===== 3) LLM 提炼 Q&A (失败当场退还 5 条) =====
+  const maxEntries = Math.min(Math.max(parseInt(b.max_entries, 10) || 20, 1), PARSE_MAX_ENTRIES);
+  const prompt = [
+    {
+      role: "system",
+      content: "你是知识库整理助手。把用户提供的资料提取成客服问答条目, 严格输出 JSON 数组, 不要任何解释文字。",
+    },
+    {
+      role: "user",
+      content:
+        `下面是文件《${filename}》的内容。请提取≤${maxEntries}条最可能被客户问到的问答, 输出 JSON 数组:\n` +
+        `[{"q":"客户会怎么问","a":"按资料原文口径回答(≤300字)","keywords":"逗号分隔的触发词,可空"}]\n` +
+        `要求: q 用客户口吻(如“怎么收费”“能退货吗”); a 忠实于资料, 资料没有的信息绝不编造; 价格/数字必须与资料一致。\n\n=== 文件内容 ===\n` +
+        text,
+    },
+  ];
+  try {
+    const upstream = await callUpstreamAI(prompt, {
+      model: UPSTREAM_MODEL,
+      max_tokens: 2048,
+      temperature: 0.2,
+    });
+    const content =
+      upstream?.choices?.[0]?.message?.content?.toString() ||
+      upstream?.text ||
+      upstream?.content || "";
+    if (!content) throw new Error("empty_content");
+    // 宽容解析: 剥 markdown 围栏 → 取第一个 JSON 数组
+    let jsonStr = String(content).trim();
+    jsonStr = jsonStr.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+    const m = jsonStr.match(/\[[\s\S]*\]/);
+    if (!m) throw new Error("模型未输出 JSON 数组: " + jsonStr.slice(0, 120));
+    let arr;
+    try { arr = JSON.parse(m[0]); } catch (e) { throw new Error("JSON 解析失败: " + String(e.message).slice(0, 80)); }
+    if (!Array.isArray(arr)) throw new Error("JSON 不是数组");
+    const entries = [];
+    for (const it of arr.slice(0, PARSE_MAX_ENTRIES)) {
+      const q = String((it && (it.q || it.question)) || "").trim().slice(0, 500);
+      const a = String((it && (it.a || it.answer)) || "").trim().slice(0, 2000);
+      const keywords = String((it && (it.keywords !== undefined ? it.keywords : it.kw)) || "").trim().slice(0, 500);
+      if (q && a) entries.push({ q, a, keywords });
+    }
+    if (!entries.length) throw new Error("模型未产出有效条目");
+    const qInfo = quotaTaken ? quota.peek(uid, planActive.plan, planActive.active, planActive.activatedAt) : null;
+    console.log(`[PARSE-DOC] uid=${uid} file=${filename} kind=${doc.kind} chars=${doc.text.length} entries=${entries.length} cost=${PARSE_COST}`);
+    res.json({
+      success: true,
+      entries,
+      parsed: { chars: doc.text.length, kind: doc.kind, truncated: doc.text.length > 12000 },
+      quota: quotaTaken ? { deducted: PARSE_COST, plan: qInfo } : { deducted: 0 },
+    });
+  } catch (e) {
+    // 解析没产出 = 客户没拿到知识 → 5 条必须退回 (与 /api/gzh/chat 失败退款同纪律)
+    if (quotaTaken) {
+      for (let i = 0; i < PARSE_COST; i++) { try { quota.refund(uid); } catch (_) {} }
+      console.warn(`[PARSE-DOC] uid=${uid} 失败退款 ${PARSE_COST} 条: ${String(e.message).slice(0, 120)}`);
+    }
+    console.error(`[PARSE-DOC] uid=${uid} ERROR: ${String(e.message).slice(0, 140)}`);
+    res.status(502).json({
+      success: false,
+      error: "parse_failed",
+      message: "文档提炼失败, 本次未消耗额度, 请重试: " + String(e.message).slice(0, 120),
+    });
+  }
+});
+
 
 // 内部端点 (公众号桥 wechatbot-gzh, P1 9/30): 复用模型池+fallback, 不走 JWT/额度/到期闸。
 //   公众号未认证号只有 5 秒被动回复窗口, "先应答后补发"的客服消息接口无权限 →

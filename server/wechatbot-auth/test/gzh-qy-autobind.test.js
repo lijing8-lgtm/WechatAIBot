@@ -390,6 +390,60 @@ setTimeout(async () => {
     assert.ok(/最多 5 个租户/.test(r6.j.error), r6.j.error);
   });
 
+  // ===== 知识文档解析转发 (2026-10-01 老板令) =====
+  //   桩 ai: 起真 HTTP 6000 端口扮演 ai /internal/gzh/parse-doc, 断言 auth 的转发形状与归权闸。
+  const aiSrv = http.createServer((areq, ares) => {
+    let ab = "";
+    areq.on("data", (d) => (ab += d));
+    areq.on("end", () => {
+      const j = (() => { try { return JSON.parse(ab); } catch (_) { return {}; } })();
+      ares.setHeader("Content-Type", "application/json");
+      if (areq.headers.authorization !== "Bearer " + ITOK) {
+        ares.statusCode = 401; return ares.end(JSON.stringify({ success: false, error: "unauthorized" }));
+      }
+      if (j.filename === "bad.xlsx" || (j.content_b64 || "").length > 6 * 1024 * 1024) {
+        ares.statusCode = 400;
+        return ares.end(JSON.stringify({ success: false, error: "文件超过 3MB 上限" }));
+      }
+      if (j.filename === "lowquota.xlsx") {
+        ares.statusCode = 429;
+        return ares.end(JSON.stringify({ success: false, error: "quota_monthly", message: "解析知识文件需要 5 条额度, 当前余额不足" }));
+      }
+      ares.end(JSON.stringify({
+        success: true,
+        entries: [{ q: "怎么收费", a: "标准版 68 元/月", keywords: "价格" }],
+        parsed: { chars: 42, kind: "xlsx" },
+        quota: { deducted: 5 },
+      }));
+    });
+  });
+  await new Promise((r) => aiSrv.listen(6000, "127.0.0.1", r));
+
+  await t("19 parse-doc 转发: 归权通过 → 透传 ai 结果 (entries/deducted)", async () => {
+    const r = await req("POST", "/api/gzh/kb/parse-doc", { tenant_id: p1.id, filename: "价目表.xlsx", content_b64: "UEsDBBQ=" }, TK_A);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.success, true);
+    assert.strictEqual(r.j.entries.length, 1);
+    assert.strictEqual(r.j.entries[0].q, "怎么收费");
+    assert.strictEqual(r.j.deducted, 5, "扣 5 条要透传给前端");
+  });
+
+  await t("20 parse-doc 归权: 他人租户 404 / 无 tenant_id 400 / 无 token 401", async () => {
+    const r1 = await req("POST", "/api/gzh/kb/parse-doc", { tenant_id: p1.id, filename: "a.xlsx", content_b64: "UEsDBBQ=" }, TK_B);
+    assert.strictEqual(r1.status, 404, "乙不能借甲租户解析: " + r1.text);
+    const r2 = await req("POST", "/api/gzh/kb/parse-doc", { filename: "a.xlsx", content_b64: "UEsDBBQ=" }, TK_A);
+    assert.strictEqual(r2.status, 400, r2.text);
+    const r3 = await req("POST", "/api/gzh/kb/parse-doc", { tenant_id: p1.id, filename: "a.xlsx", content_b64: "UEsDBBQ=" }, null);
+    assert.strictEqual(r3.status, 401, r3.text);
+  });
+
+  await t("21 parse-doc 错误透传: ai 429 (额度不足) 的文案原样上屏", async () => {
+    const r = await req("POST", "/api/gzh/kb/parse-doc", { tenant_id: p1.id, filename: "lowquota.xlsx", content_b64: "UEsDBBQ=" }, TK_A);
+    assert.strictEqual(r.status, 502, r.text);
+    assert.ok(/5 条额度/.test(r.j.error), "客户要看到'需要 5 条'而不是裸 429: " + r.j.error);
+  });
+
   console.log(`\n${passed} 项通过${process.exitCode ? " (有失败)" : ", 全绿"}`);
+  aiSrv.close();
   process.exit(process.exitCode || 0);
 }, 250);

@@ -434,6 +434,50 @@ function addBonus(userId, amount) {
   return entry.bonus_left;
 }
 
+// 批量扣减 (2026-10-01 老板令「解析一个知识文件扣除5条信息额度」): 知识文档解析等
+//   "非对话型消耗"走这里; 对话链路仍走 consume (逐条、含日闸)。
+//   口径与 consume 一致: 先扣套餐月池、用满后再扣加油包 (对客户有利方向); 日池同样累加
+//   (解析也是用户的实际消耗, 不占日池会与"日上限"口径打架)。
+//   余量不足 = 整笔拒绝 (ok:false), 绝不部分扣 —— 否则解析失败客户既没拿到知识又被扣残条数。
+//   返回 {ok, reason, deducted, quota_info}: deducted=实际扣除条数 (无限版仍记 month_used)。
+function deduct(userId, plan, active, anchorMs, amount) {
+  const n = Math.floor(Number(amount));
+  if (userId === undefined || userId === null || !Number.isFinite(n) || n <= 0) {
+    return { ok: false, reason: 'bad_amount', deducted: 0 };
+  }
+  const uid = String(userId);
+  const effectivePlan = (active === false) ? 'none' : normalize(plan);
+  const tier = TIER_QUOTAS[effectivePlan] || TIER_QUOTAS.none;
+  const now = new Date();
+  let entry = state.get(uid);
+  if (!entry) {
+    entry = buildEntry(effectivePlan, active, now);
+    const ck = cycleKey(anchorMs, now.getTime());
+    if (ck) entry.month_key = ck;
+    state.set(uid, entry);
+  } else {
+    rollover(entry, effectivePlan, active, now, anchorMs);
+  }
+  const cap = tier.monthly;
+  const monthlyLeft = cap === Infinity ? Infinity : Math.max(0, cap - entry.month_used);
+  const bonusLeft = entry.bonus_left || 0;
+  // 余量判定: 无限版永放行; 否则月池+加油包之和必须 >= n
+  if (cap !== Infinity && monthlyLeft + bonusLeft < n) {
+    return { ok: false, reason: 'quota_monthly', deducted: 0, quota_info: quotaInfo(tier, entry) };
+  }
+  // 先月池后加油包 (与 consume 同向); 无限版只记 used, 不必碰桶
+  let rest = n;
+  const fromMonth = monthlyLeft === Infinity ? n : Math.min(monthlyLeft, rest);
+  entry.month_used += fromMonth;
+  rest -= fromMonth;
+  if (rest > 0) entry.bonus_left = bonusLeft - rest;
+  entry.day_used += n;
+  entry.updated_at = now.getTime();
+  scheduleSave();
+  console.log(`[QUOTA] deduct uid=${uid} -${n} (月池-${fromMonth}${rest > 0 ? ` 加油包-${rest}` : ''}) → month_used=${entry.month_used} bonus_left=${entry.bonus_left || 0}`);
+  return { ok: true, reason: null, deducted: n, quota_info: quotaInfo(tier, entry) };
+}
+
 // 检查 (不消耗) — 用于前端 GET /quota 状态展示
 //   anchorMs (v5.8.17): 购买/激活时刻。返回 month_reset_ts(下一次刷新, unix 秒) 与
 //   month_anchor(是否按购买日锚定), 客户端据此显示"本月额度刷新" —— 权威值来自服务端,
@@ -507,6 +551,7 @@ module.exports = {
   normalize,
   refund,
   addBonus,
+  deduct,
   isDegraded,
   degradedReason,
   TIER_QUOTAS,
