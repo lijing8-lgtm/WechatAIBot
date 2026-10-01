@@ -132,7 +132,11 @@ function installSnapshot(j) {
     if (!self.cfg.kefu_picurl && SELF_KEFU_PICURL) self.cfg.kefu_picurl = SELF_KEFU_PICURL;
     if (!self.cfg.kefu_url && SELF_KEFU_URL) self.cfg.kefu_url = SELF_KEFU_URL;
   }
-  snap = { version: j.version | 0, ts: Date.now(), byOriginal, byCode, count: byOriginal.size };
+  // |0 会把 >2^31 的快照版本截成负数 (auth 2026-10-01 起 = MAX(KbVersion)×1e9+行数×1000+素材数,
+  //   KbVersion≥3 就溢出 int32) → 只做日志/health 用, 但截负数会掩盖"版本在涨"的判读。收敛为有限数校验:
+  //   非有限数才回落 0, 其余原样保留 (JS number 安全整数范围内足够)。
+  const snapVer = Number.isFinite(Number(j.version)) ? Number(j.version) : 0;
+  snap = { version: snapVer, ts: Date.now(), byOriginal, byCode, count: byOriginal.size };
   log(`SNAP_OK v=${snap.version} tenants=${snap.count}`);
 }
 
