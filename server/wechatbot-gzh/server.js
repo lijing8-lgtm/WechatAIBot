@@ -104,10 +104,16 @@ function normalizeTenant(raw) {
   if (!Array.isArray(cfg.fallbacks) || !cfg.fallbacks.every((f) => f && Array.isArray(f.keys) && typeof f.reply === "string")) cfg.fallbacks = DEFAULT_FALLBACKS;
   if (typeof cfg.system_prompt !== "string") cfg.system_prompt = "";
   const kb = (raw.kb || []).map((e) => ({ q: e.q, a: e.a, keywords: e.keywords, priority: (e.priority == null ? 10 : e.priority), channels: (e.channels == null ? "gzh" : String(e.channels)) }));
+  // 发送素材 (2026-10-01 老板令对齐桌面端): 快照只下元数据 (内容走 /internal/gzh/media/:id 单取);
+  //   条数与 auth 侧闸同量级 (≤10), 这里再截一刀防快照被塞超。
+  const media = (raw.media || [])
+    .filter((m) => m && m.filename && m.id)
+    .slice(0, 10)
+    .map((m) => ({ id: m.id | 0, filename: String(m.filename), kind: m.kind === "image" ? "image" : "file", kb_q: String(m.kb_q || "") }));
   // v5.9.50 企微行: kind=qywx 时 original_id=corpid、aes_key=EncodingAESKey(43位); msg_token 同字段=回调 Token
   const kind = raw.kind === "qywx" ? "qywx" : "gzh";
   const aes_key = typeof raw.aes_key === "string" ? raw.aes_key : "";
-  return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb, kind, aes_key };
+  return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb, media, kind, aes_key };
 }
 
 function installSnapshot(j) {
@@ -277,6 +283,23 @@ async function askAI(t, openid, text, channel) {
     sys += "\n\n【知识库命中，优先据此回答（与提问无关的条目忽略）】\n" + hits.map((h) => "Q: " + h.q + "\nA: " + h.a).join("\n");
     log(`KB_HIT ${t.code} n=${hits.length} top=${hits[0].score.toFixed(2)}`);
   }
+  // 发送素材清单 + 判定规则 (2026-10-01 老板令「发送文件对齐桌面端」)。
+  //   模板与桌面端 ai.rs media_hint / 云端 brain.js mediaRulesBlock 同语义 (只发清单内文件、
+  //   只在明确索要时发、标记单独占一行原样照抄)。⚠ 三处模板改动必须同步 (铁律: 模板两边一致)。
+  if (Array.isArray(t.media) && t.media.length && channel === "qywx") {
+    const ex = t.media[0];
+    sys += "\n\n[可发送资料库, 客户索要资料时按需发送, 只允许发送下面列出的文件]:\n" +
+      t.media.map((m) => "- " + m.filename + (m.kb_q ? ": " + m.kb_q : "") + " → [SEND_FILE:" + m.filename + "]").join("\n") +
+      "\n[发送判定 — 每条客户消息都必须先过这一步, 与回复长短无关]:\n" +
+      "第一步: 客户有没有开口要资料? 算「要」的: 提到资料名/文件名 (如\"报价单\"), 或说\"发我一份\"\"发个XX\"\"把XX发来\"\"给我一份\"。\n" +
+      "不算「要」的: 只是问价格、问产品、问功能、闲聊 → 只用文字回复, 绝不追加任何标记 (防骚扰铁律, 不能违反)。\n" +
+      "第二步: 判定=「要」→ 回复末尾必须追加对应标记: 先换行, 标记单独占一行, 把清单里那个方括号串原样照抄 (一字不改)。\n" +
+      "只说\"好嘞这就发你\"却不带标记 = 任务失败 = 骗客户, 绝不允许。标记是回复的一部分, 不是可选项。\n" +
+      "判定只看上面清单的文件名: 客户要的与任一文件名相同或明显指同一份 → 直接发, 不要反问, 不要被知识库内容带偏。\n" +
+      "客户要的资料清单里没有 → 回复: 目前没有这份资料, 我让人补上。不追加标记, 绝不编造文件名。\n" +
+      "示例: 客户说\"把" + ex.filename + "发我一份\" → 你的回复形如 (第一行说法可以自然变化, 第二行标记必须原样照抄):\n好嘞 这就发你\n[SEND_FILE:" + ex.filename + "]";
+    log(`MEDIA_HINT ${t.code} n=${t.media.length}`);
+  }
   const messages = [{ role: "system", content: sys }].concat(s.msgs);
   const t0 = Date.now();
   try {
@@ -284,9 +307,15 @@ async function askAI(t, openid, text, channel) {
     const cost = Date.now() - t0;
     let j = {}; try { j = JSON.parse(r.body); } catch {}
     if (r.status === 200 && j.success && j.content) {
-      log(`AI_OK uid=${t.user_id} cost=${cost}ms len=${j.content.length}`);
-      pushMsg(s, "assistant", j.content);
-      return { reply: j.content, quota_token: j.quota_token || null };
+      // 素材标记: 从回复剥离 [SEND_FILE:xxx] → 文字发完后再发文件 (剥离后的文字进会话记忆,
+      //   否则模型下轮会看到自己的标记并模仿成"文字里的乱码")。
+      const parsed = splitMediaRefs(j.content, t.media);
+      if (parsed.stripped !== j.content) log(`MEDIA_REF ${t.code} n=${parsed.refs.length} ${parsed.refs.map((x) => x.filename).join(",")}`);
+      log(`AI_OK uid=${t.user_id} cost=${cost}ms len=${parsed.stripped.length}`);
+      pushMsg(s, "assistant", parsed.stripped);
+      const resp = { reply: parsed.stripped, quota_token: j.quota_token || null };
+      if (parsed.refs.length) resp.mediaRefs = parsed.refs;
+      return resp;
     }
     s.msgs.pop(); // 失败轮不进记忆
     if (r.status === 402 && j.error === "license_expired") return { reply: t.cfg.expired_reply };
@@ -300,8 +329,82 @@ async function askAI(t, openid, text, channel) {
   }
 }
 
-// 送达退款: 被动回复拿不到微信送达回执——回写帧在 end 完成前被掐(5s 超时断连)=「扣了条没回复」, 退还那次消费。
-// ai 台账一次性+60s TTL, 重复退只会 refunded:false, 桥端无需记账。
+// 素材标记提取 + 白名单校验 (2026-10-01; 对应桌面端 ai.rs extract_media_refs / 云端 brain.js
+//   extractAndValidateMedia)。安全铁律: 只在**清单内的文件名**才允许发 —— 模型幻觉出的文件名
+//   一律剥掉标记不发送 (防把不存在/越权的文件发出去)。剥离后的文本才是给客户看的正文。
+function splitMediaRefs(raw, media) {
+  const allow = new Map((media || []).map((m) => [m.filename, m]));
+  const refs = [];
+  const stripped = String(raw || "").replace(/\[SEND_FILE:([^\]\n]+)\]/g, (_all, name) => {
+    const key = String(name).trim();
+    const hit = allow.get(key);
+    if (hit && refs.every((r) => r.filename !== hit.filename)) refs.push(hit);
+    return "";
+  }).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { stripped: stripped || String(raw || "").trim(), refs };
+}
+
+// 微信客服媒体消息 (2026-10-01): 上传临时素材 (media/upload, 3 天有效) → send_msg image/file。
+//   素材内容从 auth /internal/gzh/media/:id 现取 (快照只带元数据); media_id 按 tenant+id+md5 缓存,
+//   避免每条消息重复上传 (企微上传有频次限制)。任何失败只记日志 —— 文字回复已送达, 不能因附件砸掉主链。
+const qyMediaCache = new Map();  // tenantCode|mediaId|md5 → {media_id, ts}
+async function qyFetchMedia(t, mediaId) {
+  const r = await httpGetJson(AUTH_URL + "/internal/gzh/media/" + encodeURIComponent(mediaId), { Authorization: "Bearer " + INTERNAL_TOKEN }, 6000);
+  if (r.status !== 200) throw new Error("media_fetch_" + r.status);
+  const j = JSON.parse(r.body);
+  if (!j.success || !j.content_b64) throw new Error("media_fetch_bad");
+  return j;
+}
+async function qyUploadMedia(t, item) {
+  // item: {id, filename, kind, md5?} 内容现取
+  const m = await qyFetchMedia(t, item.id);
+  const md5 = crypto.createHash("md5").update(Buffer.from(m.content_b64, "base64")).digest("hex");
+  const ck = t.code + "|" + item.id + "|" + md5;
+  const c = qyMediaCache.get(ck);
+  if (c && Date.now() - c.ts < 2 * 24 * 3600 * 1000) return c.media_id;  // 官方 3 天有效, 留 1 天安全边
+  const type = item.kind === "image" ? "image" : "file";
+  const buf = Buffer.from(m.content_b64, "base64");
+  const boundary = "----WAI" + crypto.randomBytes(12).toString("hex");
+  const head = Buffer.from(
+    "--" + boundary + "\r\n" +
+    'Content-Disposition: form-data; name="media"; filename="' + String(m.filename).replace(/"/g, "") + '"\r\n' +
+    "Content-Type: application/octet-stream\r\n\r\n");
+  const tail = Buffer.from("\r\n--" + boundary + "--\r\n");
+  const body = Buffer.concat([head, buf, tail]);
+  const token = await qyAccessToken(t, false);
+  const res = await new Promise((resolve, reject) => {
+    const u = new URL(QYAPI_ORIGIN + "/cgi-bin/media/upload?access_token=" + encodeURIComponent(token) + "&type=" + type);
+    const lib = u.protocol === "https:" ? https : http;
+    const req = lib.request(
+      { hostname: u.hostname, port: u.port || (u.protocol === "https:" ? 443 : 80), path: u.pathname + u.search, method: "POST",
+        headers: { "Content-Type": "multipart/form-data; boundary=" + boundary, "Content-Length": body.length },
+        timeout: 20000 },
+      (rs) => { let b = ""; rs.on("data", (c2) => (b += c2)); rs.on("end", () => resolve({ status: rs.statusCode, body: b })); });
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("qy_media_upload_timeout")));
+    req.end(body);
+  });
+  let j = {}; try { j = JSON.parse(res.body); } catch {}
+  if (res.status !== 200 || j.errcode !== 0 || !j.media_id) throw new Error("media_upload_fail_" + res.status + "_" + (j.errcode ?? "?"));
+  qyMediaCache.set(ck, { media_id: j.media_id, ts: Date.now() });
+  return j.media_id;
+}
+async function qySendMedia(t, touser, openKfId, refs) {
+  for (const item of refs) {
+    try {
+      const media_id = await qyUploadMedia(t, item);
+      const msgtype = item.kind === "image" ? "image" : "file";
+      const payload = msgtype === "image" ? { media_id } : { media_id };
+      const j = await qyApiPost(t, "send_msg", { touser, open_kfid: openKfId, msgtype, [msgtype]: payload });
+      if (j.errcode === 0) log(`[qy] MEDIA_OK ${msgtype} ${item.filename} → ${touser.slice(0, 6)}***`);
+      else log(`[qy] MEDIA_FAIL ${msgtype} ${item.filename} errcode=${j.errcode} ${String(j.errmsg || "").slice(0, 60)}`);
+    } catch (e) {
+      log(`[qy] MEDIA_ERR ${item.filename}: ${String(e.message).slice(0, 100)}`);  // 文字已送达, 附件失败不砸主链
+    }
+  }
+}
+
+// 送达退款: 被动回复拿不到微信送达回执——回写帧在 end 完成前被掐(5s 超时断连)=「扣了条没回复」, 退还那次消费。// ai 台账一次性+60s TTL, 重复退只会 refunded:false, 桥端无需记账。
 // 两种掐连形态都要盖住(T11 血案): ①AI 已回、end 半途断 → close 监听+!writableFinished
 // ②AI 还在路上连接就断(close 先于 token 存在发生, 事后挂监听收不到) → 入口注册 alive 旗, AI 回来时判旗。
 function doRefund(quotaToken, why) {
@@ -458,6 +561,10 @@ async function qyHandleMsg(t, m, openKfId, stale) {
   catch (e) { if (r && r.quota_token) doRefund(r.quota_token, "qy_send_err"); log("[qy] SEND_ERR " + String(e.message).slice(0, 80)); return; }
   if (j.errcode === 0) log(`[qy] SEND_OK t=${t.code} user=${user.slice(0, 6)}*** len=${String(answer).length}`);
   else if (r && r.quota_token) doRefund(r.quota_token, "qy_send_" + j.errcode); // 扣量没送到=与 gzh 送达退款同判据
+  // 文字送达后再发附件 (2026-10-01): 只有文字成功才发, 失败不重试 (客户已收到说明文字, 附件丢了比骚扰轻)
+  if (j.errcode === 0 && r && Array.isArray(r.mediaRefs) && r.mediaRefs.length) {
+    await qySendMedia(t, user, openKfId, r.mediaRefs);
+  }
 }
 
 const server = http.createServer(async (req, res) => {

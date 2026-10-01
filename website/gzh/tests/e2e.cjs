@@ -62,12 +62,15 @@ var req = async function (p, o) {
     return { entries: [{ q: "怎么收费", a: "标准版 68 元/月", keywords: "价格,收费" }, { q: "能退货吗", a: "7 天无理由", keywords: "退货" }], parsed: { chars: 120, kind: "xlsx", truncated: false }, deducted: 5 };
   }
   if (p.indexOf("/api/gzh/kb/") === 0) return { deleted: 1 };
+  if (p.indexOf("/api/gzh/media?") === 0) return { media: globalThis.__mediaList || [], max: 10 };
+  if (p === "/api/gzh/media/upload") { if (globalThis.__mediaMode === "fail") throw new Error("文件超过 3MB 上限"); return { success: true, filename: (o.body || {}).filename }; }
+  if (p === "/api/gzh/media/delete") return { success: true, deleted: 1 };
   if (p === "/api/gzh/tenant/publish") return { success: true, kb_version: 5 };
   if (p === "/api/gzh/tenant/save") return { id: 77, code: "ab12cd34", callback_url: "https://dingdang.asia/wechatbot/gzh/callback/ab12cd34" };
   return { success: true };
 };
 `;
-const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,loadOrders,parseDoc,importDocEntries,renderDocPreview";
+const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,loadOrders,parseDoc,importDocEntries,renderDocPreview,loadMedia,uploadMedia,renderMedia,isMediaTenant";
 
 /* ── 会员卡 fetch 桩 (payReq 走 fetch(PAY_BASE+path); 页面在 new Function 里, fetch 从 global 解析) ── */
 const PAY_CALLS = [];
@@ -350,6 +353,45 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   calls.length = 0;
   await api.parseDoc();
   ok(calls.filter((c) => c.p === "/api/gzh/kb/parse-doc").length === 0 && document.getElementById("doc-err").textContent.indexOf("3MB") >= 0, "I11 超大文件本地拦截, 不发请求");
+
+  /* ── J. 发送素材 (2026-10-01, 仅企微) ── */
+  global.__tenants = [{ id: 2, code: "b2", name: "已绑定", original_id: "ww1234567890abcdef", kind: "qywx", status: 1, pending: false, config: {}, kb_count: 0, kb_version: 4 }];
+  api.setTenants(global.__tenants); api.setCurrentId(2);
+  globalThis.__mediaList = [{ id: 501, filename: "报价单.pdf", kind: "file", kb_q: "问价格时发", size_bytes: 2048, created_at: new Date().toISOString() }];
+  await api.loadMedia();
+  ok(!document.getElementById("media-box").classList.contains("hide"), "J1 企微租户显示素材卡");
+  let jTxt = [];
+  document.getElementById("media-list").children.forEach((c) => { (function w(n) { if (n._text) jTxt.push(n._text); (n.children || []).forEach(w); })(c); });
+  ok(jTxt.join(" ").includes("报价单.pdf") && jTxt.join(" ").includes("问价格时发") && jTxt.join(" ").includes("2KB"), "J2 素材行: 文件名+场景+大小");
+
+  // 上传: 字段齐 + 成功后清空输入
+  document.getElementById("media-file").files = [{ name: "门店照.jpg", size: 1024 }];
+  document.getElementById("media-kbq").value = "客户要门店实拍时发";
+  calls.length = 0;
+  await api.uploadMedia();
+  const mu = calls.find((c) => c.p === "/api/gzh/media/upload");
+  ok(mu && mu.o.body.tenant_id === 2 && mu.o.body.filename === "门店照.jpg" && mu.o.body.kb_q === "客户要门店实拍时发" && mu.o.body.content_b64 === "UEsDBBQ=", "J3 上传载荷: 租户/文件名/场景/base64");
+  ok(document.getElementById("media-file").value === "" && document.getElementById("media-kbq").value === "", "J4 上传后清空输入");
+
+  // 超大文件本地拦截 (不耗上传)
+  document.getElementById("media-file").files = [{ name: "huge.pdf", size: 4 * 1024 * 1024 }];
+  calls.length = 0;
+  await api.uploadMedia();
+  ok(calls.filter((c) => c.p === "/api/gzh/media/upload").length === 0 && document.getElementById("media-err").textContent.indexOf("3MB") >= 0, "J5 超 3MB 本地拦截, 不发请求");
+
+  // 服务端拒 (个数闸/类型) 文案上屏
+  globalThis.__mediaMode = "fail";
+  document.getElementById("media-file").files = [{ name: "x.pdf", size: 1024 }];
+  await api.uploadMedia();
+  ok(document.getElementById("media-err").textContent.indexOf("3MB 上限") >= 0, "J6 服务端错误文案上屏");
+  globalThis.__mediaMode = "ok";
+
+  // 公众号租户: 卡片隐藏
+  global.__tenants = [{ id: 3, code: "g3", name: "公众号", original_id: "gh_abc123", kind: "gzh", status: 1, config: {} }];
+  api.setTenants(global.__tenants); api.setCurrentId(3);
+  await api.loadMedia();
+  ok(document.getElementById("media-box").classList.contains("hide"), "J7 公众号租户隐藏素材卡 (微信客服通道专属)");
+  ok(api.isMediaTenant({ kind: "qywx" }) === true && api.isMediaTenant({ kind: "gzh" }) === false, "J8 isMediaTenant 判据");
 
   console.log(fail === 0 ? "E2E ALL PASS" : "E2E FAILURES: " + fail);
   process.exit(fail ? 1 : 0);

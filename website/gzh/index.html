@@ -383,6 +383,23 @@ footer a{font-weight:600}
         </div>
       </details>
       <p class="csv-note">导入后点上方「发布」立即生效（不发布也会在几分钟内自动生效）。同一问题重复导入会自动覆盖旧答案。</p>
+
+      <!-- 发送素材 (2026-10-01 对齐微客AI助手): 仅企微客服通道 (微信客服支持图片/文件消息);
+           客户索要时 AI 自动发, 也可配场景说明让 AI 判断该发哪份。 -->
+      <details class="csv hide" id="media-box">
+        <summary>📎 发送素材（客户索要时 AI 自动发文件/图片）<span class="cnt">最多 10 个 · 单个 ≤3MB</span></summary>
+        <div class="body">
+          <p class="csv-note">把报价单、产品手册、门店照片等放进这里。AI 在客户明确索要资料时会把对应文件发给客户（微信客服通道支持图片/文件）；客户没要就不会发，绝不骚扰。<b>知识库里学到的资料不会自动外发</b>——只有放进这里、你点头过的文件才会发出去。</p>
+          <div class="bar">
+            <input type="file" id="media-file" style="flex:1;min-width:200px;padding:8px">
+            <input id="media-kbq" maxlength="60" placeholder="场景说明（选填，如：客户问价格/要报价时发）" style="flex:1;min-width:180px">
+            <button class="btn-main" id="btn-media-upload" style="padding:8px 16px">加入素材库</button>
+          </div>
+          <div id="media-info" class="cnt" style="margin-top:8px"></div>
+          <div class="msg" id="media-err-box"><span id="media-err"></span></div>
+          <div id="media-list" style="margin-top:10px"></div>
+        </div>
+      </details>
     </div>
   </div>
 
@@ -882,6 +899,7 @@ function selectTenant(id) {
   refreshWorkspaceBar();
   loadTuning(currentTenant()); // 只在切租户时灌值, 刷新不回灌(免覆盖未保存编辑)
   loadKb();
+  loadMedia();  // 发送素材 (仅企微租户显示)
   $("w-card").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -1737,6 +1755,87 @@ function downloadTemplate() {
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
 
+/* =====================================================================
+ * 发送素材 (2026-10-01 老板令「发送文件功能对齐微客AI助手」)
+ * 仅企微客服通道 (微信客服 send_msg 支持 image/file; 公众号被动回复只能发文本/图文)。
+ * 链路: 选文件+场景说明 → base64 → /api/gzh/media/upload → 列表; AI 侧由快照清单驱动,
+ *   客户明确索要时追加 [SEND_FILE:文件名] → 桥上传企微临时素材后发出。
+ * ===================================================================== */
+var mediaList = [];
+var MEDIA_MAX_BYTES = 3 * 1024 * 1024;
+function isMediaTenant(t) { return !!(t && (t.kind === "qywx" || (t.original_id || "").indexOf("ww") === 0)); }
+
+async function loadMedia() {
+  var t = currentTenant();
+  var box = $("media-box");
+  if (!isMediaTenant(t)) { box.classList.add("hide"); return; }
+  box.classList.remove("hide");
+  try {
+    var d = await req("/api/gzh/media?tenant_id=" + t.id);
+    mediaList = (d && d.media) || [];
+    renderMedia(d && d.max);
+  } catch (e) { if (!(e && e.auth)) showErr("media-err", "media-err-box", "素材列表加载失败"); }
+}
+function fmtBytes(n) {
+  var v = Number(n) || 0;
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + "MB";
+  if (v >= 1024) return Math.round(v / 1024) + "KB";
+  return v + "B";
+}
+function renderMedia(max) {
+  var box = $("media-list");
+  clearNode(box);
+  $("media-info").textContent = mediaList.length ? ("已 " + mediaList.length + "/" + (max || 10) + " 个素材（发布后 AI 即可看到）") : "还没有素材 — 加进来客户索要时 AI 才会发。";
+  if (!mediaList.length) return;
+  mediaList.forEach(function (m) {
+    var row = el("div", "");
+    row.style.cssText = "display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;margin-bottom:6px";
+    var icon = el("span", "", m.kind === "image" ? "🖼" : "📄"); icon.style.cssText = "flex:none;font-size:16px";
+    var mid = el("div", ""); mid.style.cssText = "flex:1;min-width:0";
+    var nm = el("div", "", m.filename); nm.style.cssText = "font-weight:600;font-size:13px;color:var(--t);word-break:break-all";
+    var sub = el("div", "cnt", (m.kb_q ? "场景: " + m.kb_q + " · " : "") + fmtBytes(m.size_bytes));
+    mid.appendChild(nm); mid.appendChild(sub);
+    var del = el("button", "btn-mini", "删除");
+    del.onclick = function () { delMedia(m); };
+    row.appendChild(icon); row.appendChild(mid); row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+async function uploadMedia() {
+  showErr("media-err", "media-err-box", "");
+  var t = currentTenant();
+  if (!isMediaTenant(t)) return;
+  var f = $("media-file").files && $("media-file").files[0];
+  if (!f) return showErr("media-err", "media-err-box", "先选一个文件（pdf / word / excel / txt / 图片 / zip）");
+  if (f.size > MEDIA_MAX_BYTES) return showErr("media-err", "media-err-box", "文件超过 3MB 上限");
+  $("btn-media-upload").disabled = true;
+  $("media-info").textContent = "上传中…";
+  try {
+    var b64 = await fileToB64(f);
+    await req("/api/gzh/media/upload", {
+      method: "POST",
+      body: { tenant_id: t.id, filename: f.name, content_b64: b64, kb_q: $("media-kbq").value.trim() },
+    });
+    $("media-file").value = ""; $("media-kbq").value = "";
+    toast("已加入素材库");
+    await loadMedia();
+  } catch (e) {
+    if (e && e.auth) return;
+    showErr("media-err", "media-err-box", "上传失败：" + ((e && e.message) || "未知错误"));
+    $("media-info").textContent = "";
+  }
+  $("btn-media-upload").disabled = false;
+}
+function delMedia(m) {
+  askConfirm("删除素材「" + m.filename + "」？删除后 AI 不会再发它。", async function () {
+    try {
+      await req("/api/gzh/media/delete", { method: "POST", body: { tenant_id: currentTenant().id, id: m.id } });
+      toast("已删除");
+      await loadMedia();
+    } catch (e) { if (!(e && e.auth)) fail(e); }
+  });
+}
+
 /* ---------- 事件绑定 ---------- */
 $("btn-login").onclick = doLogin;
 $("in-pass").addEventListener("keydown", function (e) { if (e.key === "Enter") doLogin(); });
@@ -1816,6 +1915,8 @@ $("btn-doc-discard").onclick = function () {
   $("doc-preview").classList.add("hide");
   $("doc-info").textContent = "已放弃本次解析结果（额度已扣，不退还；重新解析会再扣 5 条）";
 };
+/* 发送素材 (2026-10-01) */
+$("btn-media-upload").onclick = uploadMedia;
 
 $("confirm-no").onclick = function () { $("confirm-mask").classList.add("hide"); confirmCb = null; };
 $("confirm-yes").onclick = function () {

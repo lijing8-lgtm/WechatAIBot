@@ -1451,6 +1451,119 @@ app.post("/api/gzh/kb/parse-doc", authMiddleware, async (req, res) => {
   }
 });
 
+// 8.6c 发送素材库 (2026-10-01 老板令「发送文件功能对齐微客AI助手」)
+//   桌面端语义: 每租户素材库 ≤10 个/≤10MB, 场景说明 ≤60 字; AI 系统提示注入清单,
+//   客户索要时 AI 追加 [SEND_FILE:文件名] → 桥上传企微临时素材后以 file/image 消息发出。
+//   物理隔绝: 本库只收显式加入的文件; 知识库解析(parse-doc)产物永不入此表。
+const GZH_MEDIA_MAX = 10;
+const GZH_MEDIA_MAX_BYTES = 3 * 1024 * 1024;  // ⚠ 三处联动: 本值 / auth json limit(4mb, base64 膨胀4/3→实收≈3MB) / nginx client_max_body_size(5m); 调大必须三处同改
+const GZH_MEDIA_KINDS = ["file", "image"];
+const GZH_MEDIA_EXT_RE = /\.(pdf|docx?|xlsx?|pptx?|txt|md|csv|png|jpe?g|webp|bmp|gif|zip)$/i;
+
+// GET /api/gzh/media?tenant_id=N → { media:[{id,filename,kind,kb_q,size_bytes,created_at}] } (不含内容)
+app.get("/api/gzh/media", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const tid = Number(req.query.tenant_id);
+    if (!(tid > 0)) return gzhErr(res, 400, "tenant_id 必填");
+    const t = await gzhOwnTenant(userId, tid);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    const [rows] = await pool.query(
+      "SELECT Id, Filename, Kind, KbQ, MimeType, SizeBytes, CreatedAt FROM GzhMedia WHERE TenantId = ? ORDER BY Id ASC",
+      [tid]
+    );
+    res.json({
+      success: true,
+      max: GZH_MEDIA_MAX,
+      max_bytes: GZH_MEDIA_MAX_BYTES,
+      media: rows.map((r) => ({ id: r.Id, filename: r.Filename, kind: r.Kind, kb_q: r.KbQ, mime_type: r.MimeType, size_bytes: r.SizeBytes, created_at: r.CreatedAt })),
+    });
+  } catch (e) {
+    console.error("[GZH-MEDIA-LIST] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// POST /api/gzh/media/upload —— {tenant_id, filename, content_b64, kb_q?, kind?}
+//   kind 缺省按扩展名推断 (图片→image, 其余→file); 同名覆盖 (uniq key 决定)。
+app.post("/api/gzh/media/upload", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const b = req.body || {};
+    const tid = Number(b.tenant_id);
+    if (!(tid > 0)) return gzhErr(res, 400, "tenant_id 必填");
+    const t = await gzhOwnTenant(userId, tid);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    const filename = String(b.filename || "").trim();
+    if (!filename || filename.length > 200) return gzhErr(res, 400, "filename 必填 (≤200 字)");
+    if (!GZH_MEDIA_EXT_RE.test(filename)) return gzhErr(res, 400, "不支持的文件类型 (" + filename.slice(filename.lastIndexOf(".")) + "); 支持 pdf/doc/docx/xls/xlsx/ppt/pptx/txt/md/csv/zip/图片");
+    const kbQ = String(b.kb_q || "").trim().slice(0, 60);
+    const contentB64 = String(b.content_b64 || "");
+    if (!contentB64) return gzhErr(res, 400, "content_b64 必填");
+    const buf = Buffer.from(contentB64, "base64");
+    if (!buf.length) return gzhErr(res, 400, "文件内容为空");
+    if (buf.length > GZH_MEDIA_MAX_BYTES) return gzhErr(res, 413, "文件超过 3MB 上限");
+    let kind = String(b.kind || "").trim().toLowerCase();
+    if (!GZH_MEDIA_KINDS.includes(kind)) kind = /\.(png|jpe?g|webp|bmp|gif)$/i.test(filename) ? "image" : "file";
+    // 个数闸: 同名覆盖不占新坑
+    const [[cnt]] = await pool.query("SELECT COUNT(*) AS cnt FROM GzhMedia WHERE TenantId = ? AND Filename <> ?", [tid, filename]);
+    if ((cnt.cnt | 0) >= GZH_MEDIA_MAX) return gzhErr(res, 400, `素材库最多 ${GZH_MEDIA_MAX} 个文件, 请先删除不用的`);
+    const md5 = crypto.createHash("md5").update(buf).digest("hex");
+    const mime = String(b.mime_type || "").slice(0, 100);
+    await pool.query(
+      `INSERT INTO GzhMedia (TenantId, Filename, Kind, KbQ, MimeType, SizeBytes, ContentMd5, ContentB64)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE Kind=VALUES(Kind), KbQ=VALUES(KbQ), MimeType=VALUES(MimeType), SizeBytes=VALUES(SizeBytes), ContentMd5=VALUES(ContentMd5), ContentB64=VALUES(ContentB64)`,
+      [tid, filename, kind, kbQ, mime, buf.length, md5, contentB64]
+    );
+    console.log(`[GZH-MEDIA-UP] userId=${userId} tenant=${tid} file=${filename} kind=${kind} bytes=${buf.length}`);
+    gzhInvalidateBridge();   // 素材清单进快照 → 立即通知桥重拉 (AI 才能看到新素材)
+    res.json({ success: true, filename, kind, size_bytes: buf.length });
+  } catch (e) {
+    console.error("[GZH-MEDIA-UP] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// POST /api/gzh/media/delete —— {tenant_id, id}
+app.post("/api/gzh/media/delete", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const b = req.body || {};
+    const tid = Number(b.tenant_id);
+    const mid = Number(b.id);
+    if (!(tid > 0) || !(mid > 0)) return gzhErr(res, 400, "tenant_id 与 id 必填");
+    const t = await gzhOwnTenant(userId, tid);
+    if (!t) return gzhErr(res, 404, "租户不存在或不属于你");
+    const [r] = await pool.query("DELETE FROM GzhMedia WHERE Id = ? AND TenantId = ?", [mid, tid]);
+    console.log(`[GZH-MEDIA-DEL] userId=${userId} tenant=${tid} media=${mid} deleted=${r.affectedRows}`);
+    gzhInvalidateBridge();
+    res.json({ success: true, deleted: r.affectedRows });
+  } catch (e) {
+    console.error("[GZH-MEDIA-DEL] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
+// GET /internal/gzh/media/:id —— 桥取素材内容 (三连环; 只回 base64+元数据, 供上传企微临时素材)
+app.get("/internal/gzh/media/:id", async (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  try {
+    const mid = Number(req.params.id);
+    if (!(mid > 0)) return gzhErr(res, 400, "id 非法");
+    const [rows] = await pool.query(
+      "SELECT Id, TenantId, Filename, Kind, MimeType, SizeBytes, ContentB64 FROM GzhMedia WHERE Id = ? LIMIT 1",
+      [mid]
+    );
+    if (!rows.length) return gzhErr(res, 404, "素材不存在");
+    const r = rows[0];
+    res.json({ success: true, id: r.Id, tenant_id: r.TenantId, filename: r.Filename, kind: r.Kind, mime_type: r.MimeType, size_bytes: r.SizeBytes, content_b64: r.ContentB64 });
+  } catch (e) {
+    console.error("[GZH-MEDIA-GET] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
 // 8.7 POST /api/gzh/tenant/publish —— KbVersion+1, fire-and-forget 通知桥重拉 (§3, 失败忽略 TTL 兜底)
 app.post("/api/gzh/tenant/publish", authMiddleware, async (req, res) => {
   try {
@@ -1509,13 +1622,19 @@ app.get("/internal/gzh/snapshot", async (req, res) => {
        JOIN GzhTenants t ON t.Id = k.TenantId WHERE t.Status = 1
        ORDER BY k.Priority DESC, k.Id ASC`
     );
+    // 发送素材元数据 (2026-10-01): 只下 id/filename/kind/kb_q —— 内容走 /internal/gzh/media/:id 单取,
+    //   避免快照里塞 base64 (10 个 × 10MB 会把每次快照变成几十 MB)。media 进 version 低位。
+    const [mrows] = await pool.query(
+      `SELECT m.Id, m.TenantId, m.Filename, m.Kind, m.KbQ FROM GzhMedia m
+       JOIN GzhTenants t ON t.Id = m.TenantId WHERE t.Status = 1 ORDER BY m.Id ASC`
+    );
     const byTenant = new Map(
       trows.map((t) => [
         t.Id,
         {
           code: t.Code, original_id: t.OriginalId, user_id: t.UserId, msg_token: t.MsgToken,
           kind: String(t.Kind) === "qywx" ? "qywx" : "gzh", aes_key: String(t.Kind) === "qywx" ? t.QyAesKey : "",
-          config: gzhParseConfig(t.ConfigJson), kb: [],
+          config: gzhParseConfig(t.ConfigJson), kb: [], media: [],
         },
       ])
     );
@@ -1524,9 +1643,16 @@ app.get("/internal/gzh/snapshot", async (req, res) => {
       // channels 原样字符串透传 (逗号分隔枚举, 解析归桥侧) —— 三端一脑第一步
       if (tenant) tenant.kb.push({ q: k.Q, a: k.A, keywords: k.Keywords, channels: k.channels });
     }
+    for (const m of mrows) {
+      const tenant = byTenant.get(m.TenantId);
+      if (tenant) tenant.media.push({ id: m.Id, filename: m.Filename, kind: m.Kind, kb_q: m.KbQ });
+    }
     const maxVer = trows.reduce((m, t) => Math.max(m, t.KbVersion), 0);
-    const version = maxVer * 1000000 + krows.length;
-    console.log(`[GZH-SNAPSHOT] tenants=${trows.length} kb=${krows.length} maxVer=${maxVer} version=${version}`);
+    // version (2026-10-01 起): MAX(KbVersion)×1e9 + KB行数×1000 + 素材数 —— 三类变化都能体现,
+    //   量级余量充足 (KB 行数需 100 万才进位)。桥只在日志/health 观测它, 重拉靠 TTL+invalidate,
+    //   故此处只需单调可比, 不承担正确性。
+    const version = maxVer * 1000000000 + krows.length * 1000 + Math.min(mrows.length, 999);
+    console.log(`[GZH-SNAPSHOT] tenants=${trows.length} kb=${krows.length} media=${mrows.length} maxVer=${maxVer} version=${version}`);
     res.json({ version, tenants: trows.map((t) => byTenant.get(t.Id)) });
   } catch (e) {
     console.error("[GZH-SNAPSHOT] ERROR", e);

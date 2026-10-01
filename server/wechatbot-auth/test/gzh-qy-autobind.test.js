@@ -40,7 +40,7 @@ Module._load = function (request, ...rest) {
 };
 
 // ---------- mock mysql2/promise (server.js 顶层 createPool 即拿这份) ----------
-const DB = { GzhTenants: [], GzhKb: [] };
+const DB = { GzhTenants: [], GzhKb: [], GzhMedia: [] };
 let AUTOID = 10;
 function dupErr(key, val) {
   const e = new Error(`Duplicate entry '${val}' for key '${key}'`);
@@ -62,6 +62,7 @@ function evalWhere(where, p, row) {
     let m;
     if ((m = cond.match(/^(\w+)\s*=\s*\?$/))) return row[m[1]] == p[pi++];
     if ((m = cond.match(/^(\w+)\s*=\s*'([^']*)'$/))) return String(row[m[1]]) === m[2];
+    if ((m = cond.match(/^(\w+)\s*=\s*(-?\d+)$/))) return Number(row[m[1]]) === Number(m[2]);
     if ((m = cond.match(/^(\w+)\s+LIKE\s+'([^']*)'$/i))) return likeToRe(m[2]).test(String(row[m[1]] == null ? "" : row[m[1]]));
     throw new Error("mock 不支持的 WHERE 子句: " + cond);
   });
@@ -120,14 +121,40 @@ function fakeQuery(sql, params) {
     });
     return [{ affectedRows: n }];
   }
-  // E) 通用 SELECT (* 或 裸列投影, WHERE =?/=lit/LIKE, 可选 LIMIT)
-  if ((m = s.match(/^SELECT (.+?) FROM GzhTenants(?: WHERE (.*?))?(?: LIMIT (\d+))?$/i))) {
+  // E) 通用 SELECT (* 或 裸列投影, WHERE =?/=lit/LIKE, 可选 ORDER BY Id ASC / LIMIT)
+  if ((m = s.match(/^SELECT (.+?) FROM GzhTenants(?: WHERE (.*?))?(?: ORDER BY Id ASC)?(?: LIMIT (\d+))?$/i))) {
     let rows = DB.GzhTenants.filter((r) => (m[2] ? evalWhere(m[2], p, r) : true));
+    if (/ORDER BY Id ASC/i.test(s)) rows = rows.slice().sort((a, b) => a.Id - b.Id);
     if (m[3]) rows = rows.slice(0, Number(m[3]));
     if (m[1].trim() === "*") return [rows.map((r) => Object.assign({}, r))];
     const names = m[1].split(",").map((x) => x.trim());
     return [rows.map((r) => Object.fromEntries(names.map((n) => [n, r[n]])))];
   }
+  // F) GzhMedia (2026-10-01 发送素材库): 只覆盖本测试用到的形状
+  if (/^SELECT k\.TenantId, k\.Q, k\.A, k\.Keywords, k\.Channels AS channels FROM GzhKb k JOIN GzhTenants t ON t\.Id = k\.TenantId WHERE t\.Status = 1 ORDER BY k\.Priority DESC, k\.Id ASC$/i.test(s))
+    return [DB.GzhKb.filter((r) => DB.GzhTenants.some((t) => t.Id == r.TenantId && t.Status == 1)).map((r) => ({ TenantId: r.TenantId, Q: r.Q, A: r.A, Keywords: r.Keywords, channels: r.Channels }))];
+  if (/^SELECT COUNT\(\*\) AS cnt FROM GzhMedia WHERE TenantId = \? AND Filename <> \?$/i.test(s))
+    return [[{ cnt: DB.GzhMedia.filter((r) => String(r.TenantId) === String(p[0]) && String(r.Filename) !== String(p[1])).length }]];
+  if (/^SELECT Id, Filename, Kind, KbQ, MimeType, SizeBytes, CreatedAt FROM GzhMedia WHERE TenantId = \? ORDER BY Id ASC$/i.test(s))
+    return [DB.GzhMedia.filter((r) => String(r.TenantId) === String(p[0])).map((r) => ({ Id: r.Id, Filename: r.Filename, Kind: r.Kind, KbQ: r.KbQ, MimeType: r.MimeType, SizeBytes: r.SizeBytes, CreatedAt: r.CreatedAt }))];
+  if (/^SELECT Id, TenantId, Filename, Kind, MimeType, SizeBytes, ContentB64 FROM GzhMedia WHERE Id = \? LIMIT 1$/i.test(s))
+    return [DB.GzhMedia.filter((r) => String(r.Id) === String(p[0])).map((r) => Object.assign({}, r))];
+  if (/^INSERT INTO GzhMedia \(([^)]+)\) VALUES \(([^)]+)\) ON DUPLICATE KEY UPDATE/i.test(s)) {
+    const cols = s.match(/^INSERT INTO GzhMedia \(([^)]+)\)/i)[1].split(",").map((x) => x.trim());
+    const row = { Id: ++AUTOID, CreatedAt: new Date() };
+    cols.forEach((c) => (row[c] = p.shift()));
+    const hit = DB.GzhMedia.find((r) => String(r.TenantId) === String(row.TenantId) && String(r.Filename) === String(row.Filename));
+    if (hit) Object.assign(hit, row, { Id: hit.Id });  // uniq(TenantId,Filename) 覆盖
+    else DB.GzhMedia.push(row);
+    return [{ affectedRows: 1, insertId: hit ? hit.Id : row.Id }];
+  }
+  if ((m = s.match(/^DELETE FROM GzhMedia WHERE Id = \? AND TenantId = \?$/i))) {
+    const before = DB.GzhMedia.length;
+    DB.GzhMedia = DB.GzhMedia.filter((r) => !(String(r.Id) === String(p[0]) && String(r.TenantId) === String(p[1])));
+    return [{ affectedRows: before - DB.GzhMedia.length }];
+  }
+  if (/^SELECT m\.Id, m\.TenantId, m\.Filename, m\.Kind, m\.KbQ FROM GzhMedia m JOIN GzhTenants t ON t\.Id = m\.TenantId WHERE t\.Status = 1 ORDER BY m\.Id ASC$/i.test(s))
+    return [DB.GzhMedia.filter((r) => DB.GzhTenants.some((t) => t.Id == r.TenantId && t.Status == 1)).map((r) => ({ Id: r.Id, TenantId: r.TenantId, Filename: r.Filename, Kind: r.Kind, KbQ: r.KbQ }))];
   throw new Error("mock 不支持的 SQL: " + s.slice(0, 140));
 }
 const conn = {
@@ -447,6 +474,64 @@ setTimeout(async () => {
     const r = await req("POST", "/api/gzh/kb/parse-doc", { tenant_id: p1.id, filename: "bad.xlsx", content_b64: "UEsDBBQ=" }, TK_A);
     assert.strictEqual(r.status, 502, r.text);
     assert.ok(/3MB 上限/.test(r.j.error), "应透传 ai 的 error 字段 (否则客户只看到'返回异常'): " + r.j.error);
+  });
+
+  // ===== 发送素材库 (2026-10-01 对齐桌面端) =====
+  await t("23 media 上传/列表/取内容: 全链 + 归权 + 快照带元数据", async () => {
+    const b64 = Buffer.from("%PDF-1.4 fake").toString("base64");
+    const r1 = await req("POST", "/api/gzh/media/upload", { tenant_id: p1.id, filename: "报价单.pdf", content_b64: b64, kb_q: "客户要报价时发" }, TK_A);
+    assert.strictEqual(r1.status, 200, r1.text);
+    assert.strictEqual(r1.j.success, true);
+    assert.strictEqual(r1.j.kind, "file", "pdf → file");
+    const r2 = await req("GET", "/api/gzh/media?tenant_id=" + p1.id, null, TK_A);
+    assert.strictEqual(r2.status, 200, r2.text);
+    assert.strictEqual(r2.j.media.length, 1);
+    assert.strictEqual(r2.j.media[0].filename, "报价单.pdf");
+    assert.ok(r2.j.media[0].size_bytes === Buffer.from("%PDF-1.4 fake").length, "字节数落库: " + r2.j.media[0].size_bytes);
+    // 内部取内容 (桥用): 三连环 + 内容回原样
+    const r3 = await req("GET", "/internal/gzh/media/" + DB.GzhMedia[0].Id, null, ITOK);
+    assert.strictEqual(r3.status, 200, r3.text);
+    assert.strictEqual(r3.j.content_b64, b64, "内容 base64 往返一致");
+    const r4 = await req("GET", "/internal/gzh/media/" + DB.GzhMedia[0].Id, null, null);
+    assert.strictEqual(r4.status, 401, "无 token → 401");
+    // 快照带 media 元数据 (不含 content_b64)
+    const r5 = await req("GET", "/internal/gzh/snapshot", null, ITOK);
+    assert.strictEqual(r5.status, 200);
+    const t = r5.j.tenants.find((x) => x.code === p1.code);
+    assert.ok(t && Array.isArray(t.media) && t.media.length === 1 && t.media[0].filename === "报价单.pdf", "快照 media: " + JSON.stringify(t && t.media));
+    assert.ok(!("content_b64" in t.media[0]) && !("ContentB64" in t.media[0]), "快照绝不下发内容");
+  });
+
+  await t("24 media 闸: 越权 404 / 坏类型 400 / 图片自动判 kind=image", async () => {
+    const r1 = await req("POST", "/api/gzh/media/upload", { tenant_id: p1.id, filename: "x.pdf", content_b64: "aGk=" }, TK_B);
+    assert.strictEqual(r1.status, 404, "乙不能往甲租户上传: " + r1.text);
+    const r2 = await req("POST", "/api/gzh/media/upload", { tenant_id: p1.id, filename: "evil.exe", content_b64: "aGk=" }, TK_A);
+    assert.strictEqual(r2.status, 400, r2.text);
+    assert.ok(/不支持的文件类型/.test(r2.j.error), r2.j.error);
+    const img = Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64");
+    const r3 = await req("POST", "/api/gzh/media/upload", { tenant_id: p1.id, filename: "门店照.jpg", content_b64: img }, TK_A);
+    assert.strictEqual(r3.status, 200, r3.text);
+    assert.strictEqual(r3.j.kind, "image", "jpg 自动判 image");
+  });
+
+  await t("25 media 删除 + 个数闸 (≤10)", async () => {
+    // 补到 10 个 (已有 2 个: 报价单.pdf/门店照.jpg)
+    for (let i = 0; i < 8; i++) {
+      const r = await req("POST", "/api/gzh/media/upload", { tenant_id: p1.id, filename: `f${i}.txt`, content_b64: "aGk=" }, TK_A);
+      assert.strictEqual(r.status, 200, `第 ${i + 1} 个: ` + r.text);
+    }
+    const over = await req("POST", "/api/gzh/media/upload", { tenant_id: p1.id, filename: "f9.txt", content_b64: "aGk=" }, TK_A);
+    assert.strictEqual(over.status, 400, "第 11 个必须拒: " + over.text);
+    assert.ok(/最多 10 个/.test(over.j.error), over.j.error);
+    // 同名覆盖不占新坑
+    const same = await req("POST", "/api/gzh/media/upload", { tenant_id: p1.id, filename: "f0.txt", content_b64: "aGk=", kb_q: "改说明" }, TK_A);
+    assert.strictEqual(same.status, 200, "同名覆盖应放行: " + same.text);
+    const mid = DB.GzhMedia.find((r) => r.Filename === "f0.txt").Id;
+    const del = await req("POST", "/api/gzh/media/delete", { tenant_id: p1.id, id: mid }, TK_A);
+    assert.strictEqual(del.status, 200, del.text);
+    assert.strictEqual(del.j.deleted, 1);
+    const delOther = await req("POST", "/api/gzh/media/delete", { tenant_id: p1.id, id: mid }, TK_B);
+    assert.strictEqual(delOther.status, 404, "别人的租户删不了");
   });
 
   console.log(`\n${passed} 项通过${process.exitCode ? " (有失败)" : ", 全绿"}`);

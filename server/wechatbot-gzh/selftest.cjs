@@ -100,7 +100,10 @@ function tenantQy() { // v5.9.50 企微 kf 租户: 快照多 kind/aes_key 两字
   return { code: "qy1", original_id: QY_CORPID, user_id: 9, msg_token: QY_MSG_TOKEN, kind: "qywx", aes_key: QY_AES,
     config: { system_prompt: "你是企微客服。", human_keys: ["人工"], subscribe_text: "企微欢迎语", default_fallback: "企微默认兜底", fallbacks: [], industry: "" },
     kb: [{ q: "qy专属问题", a: "qy库答案", keywords: ["qy专属"], channels: "qywx" },
-      { q: "gzh专属问题", a: "gzh库答案", keywords: ["gzh专属"], channels: "gzh" }] };
+      { q: "gzh专属问题", a: "gzh库答案", keywords: ["gzh专属"], channels: "gzh" }],
+    // 2026-10-01 发送素材: 元数据进快照 (内容走 /internal/gzh/media/:id)
+    media: [{ id: 501, filename: "产品报价单.pdf", kind: "file", kb_q: "客户问价格/要报价时发" },
+            { id: 502, filename: "门店照片.jpg", kind: "image", kb_q: "客户要门店实拍时发" }] };
 }
 function tenantQyPending() { // v5.9.51 两段式 pending 租户: original_id=闭包可变(fake auth qy_bind 回填即改), GET 校验走 verifyGetAny+bind 路
   return { code: PEND_CODE, original_id: pendOriginal, user_id: 10, msg_token: QY_MSG_TOKEN, kind: "qywx", aes_key: QY_AES,
@@ -110,6 +113,8 @@ function tenantQyPending() { // v5.9.51 两段式 pending 租户: original_id=�
 
 // ── fake auth ─────────────────────────────────────────────────────────────────
 let invalidateHits = 0, badAuthHits = 0, qyTokenHits = 0, qyTokenFreshHits = 0;
+let mediaFetchCalls = []; // 2026-10-01 素材内容取用计数
+let mediaVariant = "v1";  // 素材内容变体: 换内容=换 md5=桥侧 media_id 缓存必 miss (测上传失败路用)
 const fakeAuth = http.createServer((req, res) => {
   let b = ""; req.on("data", (c) => (b += c));
   req.on("end", () => {
@@ -139,6 +144,14 @@ const fakeAuth = http.createServer((req, res) => {
       return res.end(JSON.stringify({ success: true, id: 91, already: false }));
     }
     if (req.url === "/internal/invalidate-nope") { res.statusCode = 404; return res.end(); }
+    if ((req.url || "").startsWith("/internal/gzh/media/")) { // 2026-10-01 素材内容单取 (桥发附件时调)
+      if ((req.headers.authorization || "") !== "Bearer " + INTERNAL) { badAuthHits++; res.statusCode = 401; return res.end("{}"); }
+      const id = Number((req.url || "").split("/").pop());
+      mediaFetchCalls.push(id);
+      if (id === 501) return res.end(JSON.stringify({ success: true, id: 501, filename: "产品报价单.pdf", kind: "file", size_bytes: 11, content_b64: Buffer.from("%PDF-1.4 " + mediaVariant).toString("base64") }));
+      if (id === 502) return res.end(JSON.stringify({ success: true, id: 502, filename: "门店照片.jpg", kind: "image", size_bytes: 8, content_b64: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]).toString("base64") }));
+      res.statusCode = 404; return res.end(JSON.stringify({ success: false, error: "not_found" }));
+    }
     res.statusCode = 404; res.end();
   });
 });
@@ -167,7 +180,13 @@ const fakeAI = http.createServer((req, res) => {
       if (fakeMode === "empty") { res.statusCode = 200; return res.end('{"success":true,"content":""}'); }
       if (fakeMode === "delay") await wait(300);
       const users = body.messages.filter((m) => m.role === "user").length;
-      const last = body.messages[body.messages.length - 1].content.slice(0, 12);
+      const lastMsg = body.messages[body.messages.length - 1].content;
+      const last = lastMsg.slice(0, 12);
+      // 2026-10-01 素材标记: 客户文本里出现「要文件」→ 回带标记 (含真名/幻觉名/无标记三种, 供白名单闸断言)
+      if (/要文件/.test(lastMsg)) return res.end(JSON.stringify({ success: true, content: `好嘞 这就发你\n[SEND_FILE:产品报价单.pdf]`, quota_token: "tokQ" + chatCalls.length }));
+      if (/要照片/.test(lastMsg)) return res.end(JSON.stringify({ success: true, content: `这是门店照片\n[SEND_FILE:门店照片.jpg]`, quota_token: "tokQ" + chatCalls.length }));
+      if (/要瞎编/.test(lastMsg)) return res.end(JSON.stringify({ success: true, content: `好的\n[SEND_FILE:不存在的文件.pdf]`, quota_token: "tokQ" + chatCalls.length }));
+      if (/要两个/.test(lastMsg)) return res.end(JSON.stringify({ success: true, content: `都发你\n[SEND_FILE:产品报价单.pdf]\n[SEND_FILE:门店照片.jpg]\n[SEND_FILE:不存在的.png]`, quota_token: "tokQ" + chatCalls.length }));
       return res.end(JSON.stringify({ success: true, content: `AI应答[轮${users}] ${last}`, quota_token: body.user_id > 0 ? "tokQ" + chatCalls.length : null }));
     }
     if (url === "/api/gzh/refund") {
@@ -180,9 +199,13 @@ const fakeAI = http.createServer((req, res) => {
 
 // ── v5.9.50 fake qyapi: 企微 kf 四口(sync 游标=消息池切片, send 可注入失败测退款) ──
 let qySyncCalls = [], qySendCalls = [], qyEvCalls = [], qyMsgPool = [], qySendFail = false;
+let qyUploadCalls = [];   // 2026-10-01 media/upload (multipart)
+let qyUploadFail = false;
 const fakeQyApi = http.createServer((req, res) => {
-  let b = ""; req.on("data", (c) => (b += c));
+  const chunks = []; req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
+    const rawBuf = Buffer.concat(chunks);
+    const b = rawBuf.toString("utf8");   // JSON 口用 (multipart 口另用 rawBuf)
     res.setHeader("Content-Type", "application/json");
     const url = (req.url || "").split("?")[0];
     if (url === "/cgi-bin/kf/sync_msg") {
@@ -198,6 +221,13 @@ const fakeQyApi = http.createServer((req, res) => {
     if (url === "/cgi-bin/kf/send_msg_on_event") {
       const body = JSON.parse(b); qyEvCalls.push(body);
       return res.end(JSON.stringify({ errcode: 0, msgid: "ev_" + qyEvCalls.length }));
+    }
+    if (url === "/cgi-bin/media/upload") { // 2026-10-01: 临时素材上传 (桥发附件时调; 记 type 与表单字段名)
+      const type = (String(req.url).match(/[?&]type=([a-z]+)/) || [])[1] || "";
+      const sb = rawBuf.toString("binary");
+      qyUploadCalls.push({ type, hasFormFieldMedia: /name="media"/.test(sb), filename: (sb.match(/filename="([^"]*)"/) || [])[1] || "", size: rawBuf.length });
+      if (qyUploadFail) return res.end(JSON.stringify({ errcode: 40004, errmsg: "mock_upload_fail" }));
+      return res.end(JSON.stringify({ errcode: 0, media_id: "MID_" + qyUploadCalls.length, type, created_at: Math.floor(Date.now() / 1000) }));
     }
     if (url === "/cgi-bin/kf/gettoken") return res.end(JSON.stringify({ errcode: 0, access_token: "unused-on-bridge-side" })); // 桥不直连 gettoken(走 auth), 备而不用
     res.statusCode = 404; res.end("{}");
@@ -581,7 +611,61 @@ async function run() {
       const badId = await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/qy_bind`, { method: "POST", headers: { Authorization: "Bearer " + INTERNAL, "Content-Type": "application/json" }, body: JSON.stringify({ code: PEND_CODE, corpid: "notAcorpid" }) });
       ok("Q10id corpid 形状闸→400", badId.status === 400);
     }
-    console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits());
+    // ══ Q11 段 (2026-10-01 发送素材: 标记解析→白名单→上传→file/image 消息) ══
+    {
+      // Q11a 素材清单必须进系统提示 (AI 才能照抄文件名)
+      const lastSys = chatCalls[chatCalls.length - 1].body.messages[0].content;
+      ok("Q11a 素材清单进 prompt(文件名+标记格式+判定规则)", lastSys.includes("可发送资料库") && lastSys.includes("产品报价单.pdf") && lastSys.includes("[SEND_FILE:产品报价单.pdf]"), lastSys.slice(-180));
+      // Q11b 要文件 → 上传 type=file + send_msg msgtype=file + 正文已剥离标记
+      const nS = qySendCalls.length, nU = qyUploadCalls.length;
+      qyMsgPool.push(qyTextMsg("m_media1", "wm_ext_M", "要文件"));
+      await qyFireEvent(GZH_PORT, "ETK11", KF_ID);
+      await wait(900);
+      ok("Q11b 上传 media/upload type=file 含表单字段 media", qyUploadCalls.length === nU + 1 && qyUploadCalls[nU].type === "file" && qyUploadCalls[nU].hasFormFieldMedia, JSON.stringify(qyUploadCalls[nU] || {}));
+      ok("Q11c 正文发文字(标记已剥离) + 随后发 file 消息带 media_id", qySendCalls.length === nS + 2 && qySendCalls[nS].msgtype === "text" && qySendCalls[nS].text.content === "好嘞 这就发你" && !qySendCalls[nS].text.content.includes("SEND_FILE") && qySendCalls[nS + 1].msgtype === "file" && qySendCalls[nS + 1].file.media_id === "MID_1", JSON.stringify(qySendCalls.slice(nS)));
+      ok("Q11d 内容从 auth /internal/gzh/media/501 现取", mediaFetchCalls.includes(501));
+      // Q11e 图片标记 → type=image + msgtype=image
+      const nS2 = qySendCalls.length;
+      qyMsgPool.push(qyTextMsg("m_media2", "wm_ext_M", "要照片"));
+      await qyFireEvent(GZH_PORT, "ETK12", KF_ID);
+      await wait(900);
+      ok("Q11e 图片: 上传 type=image + send_msg image", qyUploadCalls[qyUploadCalls.length - 1].type === "image" && qySendCalls.length === nS2 + 2 && qySendCalls[nS2 + 1].msgtype === "image" && qySendCalls[nS2 + 1].image.media_id, JSON.stringify(qySendCalls.slice(nS2)));
+      // Q11f 幻觉文件名 → 白名单剥掉: 不传不发, 正文只留文字
+      const nS3 = qySendCalls.length, nU3 = qyUploadCalls.length;
+      qyMsgPool.push(qyTextMsg("m_media3", "wm_ext_M", "要瞎编"));
+      await qyFireEvent(GZH_PORT, "ETK13", KF_ID);
+      await wait(900);
+      ok("Q11f 幻觉文件名被剥: 只发一条文字, 零上传零附件", qySendCalls.length === nS3 + 1 && qySendCalls[nS3].msgtype === "text" && qySendCalls[nS3].text.content === "好的" && qyUploadCalls.length === nU3, `send+${qySendCalls.length - nS3} up+${qyUploadCalls.length - nU3}`);
+      // Q11g 三标记(2 真 1 假) → 真两个都发, 假的剥掉, 顺序保持
+      const nS4 = qySendCalls.length;
+      qyMsgPool.push(qyTextMsg("m_media4", "wm_ext_M", "要两个"));
+      await qyFireEvent(GZH_PORT, "ETK14", KF_ID);
+      await wait(1200);
+      ok("Q11g 多标记: 文字1条+附件2条(假名剔除)", qySendCalls.length === nS4 + 3 && qySendCalls[nS4].msgtype === "text" && qySendCalls[nS4 + 1].msgtype === "file" && qySendCalls[nS4 + 2].msgtype === "image", JSON.stringify(qySendCalls.slice(nS4).map((x) => x.msgtype)));
+      // Q11h 上传失败 → 主链不受影响 (文字已送达, 附件静默丢)
+      //   缓存键含内容 md5 → 换内容即 cache miss, 保证这条真的走上传口再注入失败
+      const nS5 = qySendCalls.length;
+      mediaVariant = "v2";
+      qyUploadFail = true;
+      qyMsgPool.push(qyTextMsg("m_media5", "wm_ext_M2", "要文件"));
+      await qyFireEvent(GZH_PORT, "ETK15", KF_ID);
+      await wait(900);
+      ok("Q11h 上传失败不砸主链: 文字照发, 无附件", qySendCalls.length === nS5 + 1 && qySendCalls[nS5].msgtype === "text" && qySendCalls[nS5].text.content === "好嘞 这就发你", `send+${qySendCalls.length - nS5}`);
+      qyUploadFail = false;
+      mediaVariant = "v1";
+      // Q11i media_id 缓存: 同素材二次发送不重复上传
+      const nU9 = qyUploadCalls.length, nS6 = qySendCalls.length;
+      qyMsgPool.push(qyTextMsg("m_media6", "wm_ext_M", "要文件"));
+      await qyFireEvent(GZH_PORT, "ETK16", KF_ID);
+      await wait(900);
+      ok("Q11i media_id 缓存命中: 二次发送零新上传", qyUploadCalls.length === nU9 && qySendCalls.length === nS6 + 2 && qySendCalls[nS6 + 1].file.media_id === "MID_1", `up+${qyUploadCalls.length - nU9}`);
+      // Q11j 公众号路不带素材 (channel !== qywx 不注入) — 用 gzh 客户回归验证系统提示无素材段
+      qyMsgPool.push(qyTextMsg("m_media7", "wm_ext_M3", "普通问题"));
+      await qyFireEvent(GZH_PORT, "ETK17", KF_ID);
+      await wait(700);
+      ok("Q11j 普通消息不带标记: 只发文字", qySendCalls.length === nS6 + 3 && qySendCalls[qySendCalls.length - 1].msgtype === "text", "");
+    }
+    console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits() + " upload=" + qyUploadCalls.length);
   } finally {
     gzh.kill(); fakeAuth.close(); fakeAI.close(); fakeQyApi.close();
     console.log(`\n==== ${pass} PASS / ${fail} FAIL ====`);
