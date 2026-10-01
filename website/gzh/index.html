@@ -662,6 +662,23 @@ function renderMember() {
   }
   renderPlanRows();
 }
+/* 前端预判可购性 (2026-10-01 老板「点了没支付按钮」批): 仅做视觉灰化提示, 避免客户白点;
+   权威判据仍是服务端 quote (金额/规则唯一事实源)。灰化按钮仍可点击 → 点了会显示具体原因。 */
+var PRE_TIER_LEVEL = { std: 1, pro: 2, unl: 3 };
+function buyablePreview(id) {
+  if (planTierKey(id) === "pack") return true;           // 加油包任何时候都能买 (只加条数)
+  if (!mAccount || !mAccount.active) return true;        // 无生效套餐/已到期 → 全可买
+  var curTier = planTierKey(mAccount.plan || "");
+  var curLevel = PRE_TIER_LEVEL[curTier] || 0;           // trial/未知 → 0 = 都能升
+  var tgtLevel = PRE_TIER_LEVEL[planTierKey(id)] || 1;
+  if (tgtLevel < curLevel) return false;                 // 降级: 服务端必拒
+  if (tgtLevel > curLevel) return true;                  // 升级: 可买 (抵扣换购)
+  var p = String(mAccount.plan || "").toLowerCase();
+  var curRank = p.indexOf("year") >= 0 ? 3 : p.indexOf("quarter") >= 0 ? 2 : 1;
+  var tgtRank = planPeriodName(id) === "年付" ? 3 : planPeriodName(id) === "季付" ? 2 : 1;
+  return tgtRank >= curRank;                             // 同档: 缩周期必拒
+}
+
 function renderPlanRows() {
   var box = $("m-plans");
   clearNode(box);
@@ -681,7 +698,9 @@ function renderPlanRows() {
     var btns = el("div", ""); btns.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
     for (var k2 = 0; k2 < list.length; k2++) {
       (function (p) {
+        var ok = buyablePreview(p.id);
         var b = el("button", "btn-ghost m-sku" + (mSel === p.id ? " sel" : ""), planPeriodName(p.id) + " ¥" + p.price);
+        if (!ok && mSel !== p.id) { b.style.opacity = ".5"; b.title = "当前套餐不支持买这一档（点了会说明原因）"; }
         b.onclick = function () { selectPlan(p.id); };
         btns.appendChild(b);
       })(list[k2]);
@@ -710,20 +729,31 @@ async function selectPlan(id) {
     if (q.action === "new") msg = "当前无生效套餐（或已到期），本次购买从支付当天起算，立即生效。";
     if (q.action === "pack") msg = q.message || "加油包只加消息条数，不改到期时间；购买后立即到账。";
     if (q.action === "reject") {
-      $("m-quote-msg").textContent = msg || "该套餐不可购买";
+      // 2026-10-01 老板实测「点了没支付按钮」: 旧版把按钮 display:none 藏掉 = 客户以为系统坏了。
+      //   铁律: 按钮永不消失 —— 禁用 + 文案说清为什么不能买 + 指路能买的档。
+      var hint = "";
+      if (mAccount && mAccount.active) {
+        var curTier = planTierKey(mAccount.plan || "");
+        var tierLabel = { std: "标准版", pro: "专业版", unl: "无限版", pack: "加油包" }[curTier] || "当前档位";
+        hint = "　👉 你当前是【" + tierLabel + "】：可续费当前档位、升级到更高档位，或购买加油包加条数；低于当前档位的不支持购买（防止重复花钱）。";
+      }
+      $("m-quote-msg").textContent = (msg || "该套餐当前不可购买") + hint;
       $("m-quote-pay").textContent = "";
       $("btn-m-buy").disabled = true;
-      $("btn-m-buy").style.display = "none";
+      $("btn-m-buy").style.display = "";
+      $("btn-m-buy").textContent = "暂不可购买";
     } else {
       $("m-quote-msg").textContent = msg;
       $("m-quote-pay").textContent = "实付 ¥" + fmtMoney(q.pay) + (q.action === "upgrade" && q.credit > 0 ? "（已抵扣 ¥" + fmtMoney(q.credit) + "）" : "") + "　·　" + planName(id);
       $("btn-m-buy").disabled = false;
       $("btn-m-buy").style.display = "";
+      $("btn-m-buy").textContent = "去支付";
     }
   } catch (e) {
     if (e && e.auth) return;
     $("m-quote-msg").textContent = "报价失败：" + ((e && e.message) || "未知错误");
     $("btn-m-buy").disabled = true;
+    $("btn-m-buy").textContent = "暂不可购买";
   }
 }
 

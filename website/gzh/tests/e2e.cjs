@@ -70,7 +70,7 @@ var req = async function (p, o) {
   return { success: true };
 };
 `;
-const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,loadOrders,parseDoc,importDocEntries,renderDocPreview,loadMedia,uploadMedia,renderMedia,isMediaTenant";
+const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,loadOrders,parseDoc,importDocEntries,renderDocPreview,loadMedia,uploadMedia,renderMedia,isMediaTenant,buyablePreview";
 
 /* ── 会员卡 fetch 桩 (payReq 走 fetch(PAY_BASE+path); 页面在 new Function 里, fetch 从 global 解析) ── */
 const PAY_CALLS = [];
@@ -290,10 +290,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(PAY_CALLS.some((c) => c.url.endsWith("/plans")), "H15 成功后重拉会员状态");
   globalThis.__setPayMode("ok");
 
-  // 拒单套餐: 按钮隐藏 + 不给下单
+  // 拒单套餐: 按钮**永不消失**(老板实测「点了没支付按钮」→ 旧版 display:none 被当成系统坏了) →
+  //   禁用 + 文案说原因 + 指路可买档位
   globalThis.__setPayMode("reject");
   await api.selectPlan("std_monthly");
-  ok(g["btn-m-buy"].style.display === "none" && g["m-quote-msg"].textContent.indexOf("不可降级") >= 0, "H16 拒单: 按钮隐藏+原因上屏");
+  ok(g["btn-m-buy"].style.display !== "none" && g["btn-m-buy"].disabled && g["btn-m-buy"].textContent.indexOf("暂不可购买") >= 0,
+    "H16 拒单: 按钮保留但禁用+改文案 (绝不 display:none)");
+  ok(g["m-quote-msg"].textContent.indexOf("不可降级") >= 0 && g["m-quote-msg"].textContent.indexOf("你当前是") >= 0,
+    "H16b 拒单: 原因+当前档位指路文案: " + g["m-quote-msg"].textContent.slice(0, 80));
   PAY_CALLS.length = 0;
   await api.buySelected();
   ok(!PAY_CALLS.some((c) => c.url.endsWith("/create-order")), "H17 拒单时去支付不发请求");
@@ -302,7 +306,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 加油包: 加量包原价直购 + 文案说明不动到期时间 (年卡客户加量场景)
   await api.selectPlan("pack700");
   ok(g["m-quote-pay"].textContent.indexOf("实付 ¥19.8") >= 0 && g["m-quote-msg"].textContent.indexOf("不动套餐到期时间") >= 0, "H19 加油包: 原价直购+不提顺延");
-  ok(!g["btn-m-buy"].disabled && g["btn-m-buy"].style.display !== "none", "H20 加油包可下单");
+  ok(!g["btn-m-buy"].disabled && g["btn-m-buy"].style.display !== "none" && g["btn-m-buy"].textContent === "去支付", "H20 加油包可下单");
+  // 前端预判灰化 (不改变可点击, 只是视觉提示; 权威判据仍是服务端报价)
+  ok(api.buyablePreview("pack700") === true, "H21a 加油包预判可买");
+  ok(api.buyablePreview("std_monthly") === false, "H21b 持年卡时标月版预判不可买 (灰化提示)");
 
   // 订单列表
   await api.loadOrders();
