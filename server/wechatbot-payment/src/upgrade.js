@@ -14,7 +14,15 @@
 // 加油包 pack700 不走此逻辑 (只加条数不动 License, server.js notify 特例)。
 
 const TIER_LEVEL = { trial: 0, std: 1, pro: 2, unl: 3 };
+const TIER_NAMES = { trial: "体验版", std: "标准版", pro: "专业版", unl: "无限版" }; // 客户可见文案用 (禁漏内部代号)
 const CYCLE_DAYS = { monthly: 30, quarterly: 90, yearly: 365 };
+// 套餐 id → 客户可见名 ("pro_yearly" → "专业版年付")。所有 message 里禁止直接插 id。
+function planDisplayName(id) {
+  const tier = TIER_NAMES[planToTier(id)] || "套餐";
+  const p = String(id || "").toLowerCase();
+  const cycle = p.includes("year") ? "年付" : p.includes("quarter") ? "季付" : p.includes("month") ? "月付" : "";
+  return cycle ? tier + cycle : tier;
+}
 const CYCLE_RANK = { monthly: 1, quarterly: 2, yearly: 3 };
 const UPGRADE_MIN_CHARGE = 1; // 元, 升级单最低实付
 
@@ -74,7 +82,8 @@ function computeSubscriptionAction(current, target, nowMs = Date.now()) {
       return {
         action: "reject",
         reason: "downgrade",
-        message: `不可降级到${tgtTier === "trial" ? "体验版" : "更低档位"} — 当前${curTier}订阅原样保留, 到期后可再购`,
+        // 2026-10-01 visual-judge 实锤: 旧文案漏内部代号 ("当前unl订阅原样保留") 客户看不懂 → 一律中文档位名
+        message: `不可降级到${tgtTier === "trial" ? "体验版" : "更低档位"} — 当前${TIER_NAMES[curTier] || curTier}订阅原样保留, 到期后可再购`,
       };
     }
     // 升级: 剩余价值抵扣 (旧订阅立即失效, 价值折进抵扣, 不作废)
@@ -117,7 +126,8 @@ function computeSubscriptionAction(current, target, nowMs = Date.now()) {
       credit: paid,
       extendDays: target.days,
       immediate: false, // 顺延: 从当前到期日往后加整周期, 月卡剩余天数不丢
-      message: `补差¥${pay} 升级${target.id} (已付¥${paid}全额抵本金), 顺延${target.days}天`,
+      // 2026-10-01: 客户可见文案一律中文 (旧版 `升级${target.id}` 会甩出 pro_yearly 这种内部代号)
+      message: `补差¥${pay} 升级到${planDisplayName(target.id)} (已付¥${paid}全额抵本金), 顺延${target.days}天`,
     };
   }
   if (tgtRank < curRank) {

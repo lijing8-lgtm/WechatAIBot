@@ -145,4 +145,33 @@ t("bad target → reject bad_plan", () => {
   assert.strictEqual(q.action, "reject");
 });
 
+// ============ 客户可见文案: 禁漏内部代号 (2026-10-01 visual-judge 实锤 "当前unl订阅原样保留") ============
+//   文案直接上屏给客户 (控制台报价框/桌面客户端账号页), 出现 std_/pro_/unl_/_yearly/pack700
+//   这类代号 = 客户看到乱码。任何新增 message 都必须过这道闸。
+t("所有 quote message 不得含内部套餐代号 (std_/pro_/unl_/_yearly/pack700)", () => {
+  const proY2 = { id: "pro_yearly", price: 1428, days: 365 };
+  const unlM2 = { id: "unl_monthly", price: 488, days: 30 };
+  const pack2 = { id: "pack700", price: 19.8, days: 30 };
+  const cases = [
+    U.computeSubscriptionAction(cur("unl_yearly", NOW + 100 * DAY, 2980, 365), std_yearly, NOW), // 降级拒
+    U.computeSubscriptionAction(cur("unl_yearly", NOW + 100 * DAY, 2980, 365), unlM2, NOW),      // 缩周期拒
+    U.computeSubscriptionAction(cur("std_monthly", NOW + 10 * DAY, 68, 30), std_yearly, NOW),   // 升周期补差
+    U.computeSubscriptionAction(cur("std_yearly", NOW + 300 * DAY, 408, 365), proY2, NOW),      // 跨档升级
+    U.computeSubscriptionAction(cur("std_yearly", NOW + 100 * DAY, 408, 365), std_yearly, NOW), // 续费
+    U.computeSubscriptionAction(cur("std_yearly", NOW + 100 * DAY, 408, 365), unl_yearly, NOW), // 跨档升级(无限)
+    U.computeSubscriptionAction(cur("std_yearly", NOW + 100 * DAY, 408, 365), pack2, NOW),      // 加油包(调用方另有特例, 此处只验文案)
+  ];
+  const bad = ["std_", "pro_", "unl_", "yearly", "monthly", "quarterly", "pack700", "trial_"];
+  for (const q of cases) {
+    const m = String(q.message || "");
+    for (const b of bad) {
+      assert.ok(!m.includes(b), `文案漏内部代号 [${b}]: ${m} (action=${q.action})`);
+    }
+  }
+  const downgrade = U.computeSubscriptionAction(cur("unl_yearly", NOW + 100 * DAY, 2980, 365), std_yearly, NOW);
+  assert.ok(downgrade.message.includes("无限版"), "降级文案应含 无限版: " + downgrade.message);
+  const buyup = U.computeSubscriptionAction(cur("std_monthly", NOW + 10 * DAY, 68, 30), std_yearly, NOW);
+  assert.ok(buyup.message.includes("标准版年付"), "补差文案应含 标准版年付: " + buyup.message);
+});
+
 console.log(`\n${passed} 项通过${process.exitCode ? " (有失败)" : ", 全绿"}`);
