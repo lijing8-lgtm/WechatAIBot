@@ -1438,7 +1438,8 @@ app.post("/api/gzh/kb/parse-doc", authMiddleware, async (req, res) => {
       max_entries: Number(b.max_entries) || 20,
     });
     if (!data || data.success !== true) {
-      const msg = (data && data.message) || "解析服务返回异常";
+      // ai 侧失败分两类文案: message (429 额度/可读说明) 与 error (400 拒收原因, 如"不支持的类型")
+      const msg = (data && (data.message || data.error)) || "解析服务返回异常";
       console.warn(`[GZH-PARSE] userId=${userId} tenant=${tid} file=${filename} ai 拒绝: ${msg}`);
       return gzhErr(res, 502, msg);
     }

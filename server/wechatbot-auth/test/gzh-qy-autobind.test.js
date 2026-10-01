@@ -443,6 +443,12 @@ setTimeout(async () => {
     assert.ok(/5 条额度/.test(r.j.error), "客户要看到'需要 5 条'而不是裸 429: " + r.j.error);
   });
 
+  await t("22 parse-doc 错误透传: ai 400 (坏文件) 的 error 字段也要上屏", async () => {
+    const r = await req("POST", "/api/gzh/kb/parse-doc", { tenant_id: p1.id, filename: "bad.xlsx", content_b64: "UEsDBBQ=" }, TK_A);
+    assert.strictEqual(r.status, 502, r.text);
+    assert.ok(/3MB 上限/.test(r.j.error), "应透传 ai 的 error 字段 (否则客户只看到'返回异常'): " + r.j.error);
+  });
+
   console.log(`\n${passed} 项通过${process.exitCode ? " (有失败)" : ", 全绿"}`);
   aiSrv.close();
   process.exit(process.exitCode || 0);
