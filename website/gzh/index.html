@@ -682,6 +682,8 @@ function renderMember() {
   clearNode(st);
   if (!mAccount) {
     st.appendChild(el("span", "cnt", "会员状态加载失败，点右上「刷新」重试"));
+  } else if (mAccount.status === "unknown") {
+    st.appendChild(el("span", "cnt", "会员状态暂时查询失败 — 稍后点「刷新」重试（不代表掉线或到期）"));
   } else if (mAccount.active) {
     st.appendChild(el("span", "", "当前套餐："));
     st.appendChild(el("b", "", planName(mAccount.plan)));
@@ -704,6 +706,8 @@ function renderMemberChip() {
   alert.classList.add("hide");
   alert.classList.remove("bad");
   if (!mAccount) { txt.textContent = "会员"; return; }
+  /* status=unknown = 服务端查库抖动 (active 也是 false 但并非真到期) → 中性显示, 不报红吓客户 */
+  if (mAccount.status === "unknown") { txt.textContent = "会员"; return; }
   if (mAccount.status === "none") {
     txt.textContent = "未开通套餐";
     btn.classList.add("bad");

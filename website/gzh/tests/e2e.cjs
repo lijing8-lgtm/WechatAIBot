@@ -364,6 +364,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(g["btn-member-txt"].textContent.indexOf("长期有效") >= 0 && g["btn-member-txt"].textContent.indexOf("37000") < 0,
     "K11b 长期套餐: 显示「长期有效」而非 37000 天");
 
+  // 6c) 查询抖动 (status=unknown, active=false 但非真到期) → 中性显示不报红
+  globalThis.__PAY_STUB.me.account = { active: false, status: "unknown", reason: "query_failed" };
+  await api.loadMember();
+  ok(g["btn-member-txt"].textContent === "会员" && !g["btn-member"].classList.contains("bad") && g["m-alert"].classList.contains("hide"),
+    "K11c 服务端查库抖动: 中性 chip 不误报到期");
+
   // 7) 弹层开合 + 打开即刷新
   globalThis.__PAY_STUB.me.account = { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 231 * 86400000).toISOString(), days_left: 231, status: "active" };
   api.openMember();
