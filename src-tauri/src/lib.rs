@@ -2284,6 +2284,14 @@ async fn gzh_tenant_delete(id: i64) -> Result<serde_json::Value, String> {
         .map_err(|e| format!("join: {e}"))?
 }
 
+/// v5.9.52 网页控制台免登录跳转: 签发一次性票, 前端拿返回的 url 开系统浏览器
+#[tauri::command]
+async fn gzh_web_ticket() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::gzh::web_ticket)
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
 /// 删除素材
 #[tauri::command]
 fn media_delete(source_ref: String) -> Result<(), String> {
@@ -3224,6 +3232,7 @@ pub fn run() {
             gzh_kb_sync,
             gzh_tenant_save,
             gzh_tenant_delete,
+            gzh_web_ticket,
             limits_ack,
             media_delete,
             media_set_default,

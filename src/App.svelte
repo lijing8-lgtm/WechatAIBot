@@ -430,6 +430,24 @@
     }
     gzhLoading = false;
   }
+  // v5.9.52 免登录跳网页控制台 (老板批准: 公众号/企业微信配置收敛网页端, 软件这两页保留绑定 + 一键跳):
+  //   auth 签发一次性票 (90s/单用) → 系统浏览器打开服务端下发的完整 URL (#t= 票走 hash, 不发给服务器)。
+  //   票拿不到 (云端旧版/断网) 就开不带票的控制台 —— 网页端有完整账密登录, 不把人挡在门外。
+  let gzhJumping = $state(false);
+  async function gzhOpenConsole() {
+    gzhJumping = true;
+    const webUrl = "https://dingdang.asia/microai/gzh/";
+    try {
+      const r = await invoke("gzh_web_ticket");
+      await invoke("open_update_download_url", { url: r.url || webUrl });
+    } catch {
+      try {
+        await invoke("open_update_download_url", { url: webUrl });
+        gzhMsg = "已打开网页控制台 — 免登录跳转暂不可用，请用手机号 + 密码登录";
+      } catch (e) { gzhErr = String(e); }
+    }
+    gzhJumping = false;
+  }
   async function gzhBindSave() {
     gzhErr = "";
     const n = gzhBind.name.trim(), oid = gzhBind.original_id.trim(), tk = gzhBind.msg_token.trim();
@@ -5596,6 +5614,17 @@
           </div>
           {#if gzhErr}<p class="hint" style="color: var(--warn);">{gzhErr}</p>{/if}
           {#if gzhMsg}<p class="note">{gzhMsg}</p>{/if}
+          <!-- v5.9.52 免登录跳网页控制台 (老板批准收敛方案): 这里保留绑定, 日常配置去网页版 (功能更全: 素材库/文档学习/续费) -->
+          <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+            <div class="setting-row" style="margin-top: 0;">
+              <span><b>网页版控制台</b>（推荐日常使用）</span>
+              <span class="hint">无需装软件 · 电脑关机也自动回复 · 功能更全（素材库 / 文档学习 / 会员续费）</span>
+            </div>
+            <div class="row" style="gap: 6px;">
+              <button class="btn btn-primary" disabled={gzhJumping} onclick={gzhOpenConsole}>{gzhJumping ? "正在打开浏览器…" : "打开网页控制台（免登录直达）"}</button>
+              <span class="hint">也可浏览器访问 dingdang.asia/microai/gzh</span>
+            </div>
+          </div>
           <!-- 内嵌图文教程 (9/30 老板令: 小白看不懂, 要配截图教程)。图=官网 CDN, 断网时文字步骤自成闭环 -->
           <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
             <button class="btn btn-sm btn-secondary" onclick={() => (gzhShowGuide = !gzhShowGuide)}>{gzhShowGuide ? "收起开通教程 ▲" : "📖 第一次开通？四步图文教程（约 3 分钟，无需任何代码）"}</button>
@@ -5674,6 +5703,17 @@
           </div>
           {#if gzhErr}<p class="hint" style="color: var(--warn);">{gzhErr}</p>{/if}
           {#if gzhMsg}<p class="note">{gzhMsg}</p>{/if}
+          <!-- v5.9.52 免登录跳网页控制台 (老板批准收敛方案): 这里保留绑定, 日常配置去网页版 (功能更全: 素材库/文档学习/续费) -->
+          <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+            <div class="setting-row" style="margin-top: 0;">
+              <span><b>网页版控制台</b>（推荐日常使用）</span>
+              <span class="hint">无需装软件 · 电脑关机也自动回复 · 功能更全（素材库 / 文档学习 / 会员续费）</span>
+            </div>
+            <div class="row" style="gap: 6px;">
+              <button class="btn btn-primary" disabled={gzhJumping} onclick={gzhOpenConsole}>{gzhJumping ? "正在打开浏览器…" : "打开网页控制台（免登录直达）"}</button>
+              <span class="hint">也可浏览器访问 dingdang.asia/microai/gzh</span>
+            </div>
+          </div>
           <!-- 两段式教程折叠卡 (第一段=本软件建形, 第二段=企微贴串验证; 原「抄企业ID/AgentId」两步已删) -->
           <div style="border: 1px solid #e5e9ef; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
             <button class="btn btn-sm btn-secondary" onclick={() => (qyShowGuide = !qyShowGuide)}>{qyShowGuide ? "收起开通教程 ▲" : "📖 第一次接入企业微信客服？两步绑定教程（约 10 分钟，无需代码，不用抄企业ID）"}</button>

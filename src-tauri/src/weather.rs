@@ -257,6 +257,10 @@ mod tests {
     #[test]
     fn city_len_bounds_enforced() {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // 测试环境自举: 测试二进制的 data 目录 (target/debug/deps/data) 全新 target 里没有
+        //   config.json, K9 读败拒写守卫 (R2-P1-K9) 会让下面第一行就 Err。
+        //   调应用首启同款种子 (幂等, 已存在绝不动) —— 2026-10-01 全新环境实测必炸后补。
+        crate::ai::ensure_config_seed();
         // 空串允许 (= 不启用), 1 字与 21 字拒绝
         assert!(set_configured_city("").is_ok());
         assert!(set_configured_city("北").is_err());
@@ -270,6 +274,7 @@ mod tests {
     #[test]
     fn offset_range_checked() {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ai::ensure_config_seed(); // 同上: 本测试可能先于 city_len 被调度
         // 未设城市时先报"未设置城市" (门禁顺序: 城市 → 档位 → offset)
         let _ = set_configured_city("杭州");
         let e = query(9).unwrap_err();

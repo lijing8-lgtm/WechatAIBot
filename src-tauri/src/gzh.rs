@@ -270,6 +270,13 @@ pub fn tenant_delete(id: i64) -> Result<Value, String> {
     call("POST", "/api/gzh/tenant/delete", Some(&json!({ "id": id })))
 }
 
+/// v5.9.52 网页控制台免登录跳转: 用登录态换一次性票 (云端 90s/单用/每人≤3张未消费)。
+///   返回 {success,ticket,url,ttl}; URL 由服务端下发 (GZH_WEB_CONSOLE_URL), 客户端零硬编码。
+///   前端拿 url 走 open_update_download_url 系统浏览器打开 (那条命令自带 https+域名白名单)。
+pub fn web_ticket() -> Result<Value, String> {
+    call("POST", "/api/gzh/web-ticket", None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
