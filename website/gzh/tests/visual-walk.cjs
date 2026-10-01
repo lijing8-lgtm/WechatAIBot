@@ -22,7 +22,11 @@ const srv = http.createServer((req, res) => {
   const done = (obj) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(obj)); };
   if (u.pathname === "/") { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.end(HTML); return; }
   if (u.pathname === "/wechatbot/auth/api/auth/login") return done({ code: 0, token: "mock-token", message: "ok" });
-  if (u.pathname === "/wechatbot/auth/api/auth/me") return done({ code: 0, data: { user: { Id: 1, PhoneOrEmail: "138****0000" }, account: { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 231 * 86400000).toISOString(), days_left: 231, status: "active" } } });
+  if (u.pathname === "/wechatbot/auth/api/auth/me") {
+    /* 账户态可切换 (走查末尾拍「将到期」对照): SOON=true 时按剩 5 天出账 */
+    if (globalThis.SOON) return done({ code: 0, data: { user: { Id: 1, PhoneOrEmail: "138****0000" }, account: { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 5 * 86400000).toISOString(), days_left: 5, status: "active" } } });
+    return done({ code: 0, data: { user: { Id: 1, PhoneOrEmail: "138****0000" }, account: { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 231 * 86400000).toISOString(), days_left: 231, status: "active" } } });
+  }
   if (u.pathname === "/wechatbot/auth/api/gzh/tenants") return done({ success: true, data: TENANTS });
   if (u.pathname === "/wechatbot/auth/api/gzh/industries") return done({ success: true, data: [{ industry: "canyin", name: "餐饮美食", entries: 120 }, { industry: "lingshou", name: "零售电商", entries: 96 }] });
   if (u.pathname === "/wechatbot/auth/api/gzh/kb") return done({ success: true, rows: KB, total: KB.length });
@@ -77,7 +81,10 @@ const srv = http.createServer((req, res) => {
   await new Promise((r) => setTimeout(r, 600));
   await shot("s1-list");
 
-  // 会员卡报价态 (2026-10-01): 点一个周期 → 报价框
+  // 会员弹层 (2026-10-01 老板令: 套餐墙收进右上角「会员」chip) — 先开弹层再报价
+  await pg.evaluate(() => { document.getElementById("btn-member").click(); });
+  await new Promise((r) => setTimeout(r, 700));
+  await shot("m0-member-open");
   await pg.evaluate(() => {
     const btns = [...document.querySelectorAll("#m-plans button")];
     const b = btns.find((x) => x.textContent.indexOf("¥408") >= 0);
@@ -90,7 +97,7 @@ const srv = http.createServer((req, res) => {
   await new Promise((r) => setTimeout(r, 800));
   await shot("m2-pay-dialog");
   await pg.evaluate(() => { document.getElementById("pay-close").click(); });
-  await pg.evaluate(() => { document.getElementById("btn-m-cancel").click(); });
+  await pg.evaluate(() => { document.getElementById("btn-m-close").click(); });
   await new Promise((r) => setTimeout(r, 300));
 
   // 进工作区 (某某小铺)
@@ -136,6 +143,21 @@ const srv = http.createServer((req, res) => {
   await pg.setViewport({ width: 390, height: 844 });
   await new Promise((r) => setTimeout(r, 400));
   await shot("s7-mobile-workspace");
+
+  // 移动端会员弹层 (套餐墙在手机上的可用性: 可滚动弹层, 不糊边不漏钮)
+  await pg.evaluate(() => { document.getElementById("btn-member").click(); });
+  await new Promise((r) => setTimeout(r, 700));
+  await shot("s7b-mobile-member");
+  await pg.evaluate(() => { document.getElementById("btn-m-close").click(); });
+  await new Promise((r) => setTimeout(r, 200));
+
+  // 将到期提醒条对照 (剩 5 天 → 琥珀 chip + 条上屏): 切账户态后重载
+  globalThis.SOON = true;
+  await pg.setViewport({ width: 1024, height: 950 });
+  await pg.reload({ waitUntil: "networkidle0" });
+  await new Promise((r) => setTimeout(r, 700));
+  await shot("s8-member-soon");
+  globalThis.SOON = false;
 
   console.log("console errors:", errors.length ? errors : "0");
   await b.close();

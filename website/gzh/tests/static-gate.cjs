@@ -61,6 +61,25 @@ if (!html.includes('id="fe-token"')) throw new Error("凭据折叠区 fe-token �
 if (!js.includes("pending 占位串")) throw new Error("pending original_id 载体修复注释缺失 (回归防线)");
 console.log("结构断言 OK: 拆卡/调教卡/发布条/脏标记/凭据折叠/pending 载体");
 
+// 6) 会员入口布局 (2026-10-01 老板令: 套餐墙不占首屏, 收进右上角「会员」弹层)
+//    判据: 首屏静态骨架(v-main 直下)不得出现 m-plans/m-status — 它们必须在 m-mask 弹层内;
+//    且必须存在 chip(btn-member) 与提醒条(m-alert) 两个入口, 钱相关动作不能藏死。
+const mCardIdx = html.indexOf('id="m-card"');
+if (mCardIdx >= 0) throw new Error("首屏仍有会员大卡 m-card (应已收进弹层)");
+const mMaskIdx = html.indexOf('id="m-mask"');
+const mPlansIdx = html.indexOf('id="m-plans"');
+const mStatusIdx = html.indexOf('id="m-status"');
+if (mMaskIdx < 0 || mPlansIdx < mMaskIdx || mStatusIdx < mMaskIdx)
+  throw new Error("套餐墙 m-plans/m-status 不在 m-mask 弹层内");
+for (const k of ['id="btn-member"', 'id="btn-member-txt"', 'id="m-alert"', 'id="m-alert-txt"', 'id="m-alert-go"', 'id="btn-m-close"', "openMember", "closeMember", "renderMemberChip", "MEMBER_SOON_DAYS"])
+  if (!html.includes(k) && !js.includes(k)) throw new Error("missing member-entry: " + k);
+// 提醒条只在需要动作时出现 — 静态骨架必须是 hide, 由 renderMemberChip 按状态摘掉
+const alertTag = html.slice(html.indexOf('id="m-alert"') - 40, html.indexOf('id="m-alert"') + 60);
+if (!/class="m-alert hide"/.test(alertTag)) throw new Error("m-alert 静态骨架必须 hide (常态不打扰)");
+if ((!js.includes("会员弹层") && !html.includes("会员弹层")) || (!js.includes("套餐墙不占首屏") && !html.includes("套餐墙不占首屏")))
+  throw new Error("会员入口布局意图注释缺失");
+console.log("结构断言 OK: 会员弹层化 (chip+提醒条+弹层内套餐墙)");
+
 const leaks = [...html.matchAll(/(?:msg_token|appsecret|qy_aes_key|access_token|secret)\s*[:=]\s*["'][A-Za-z0-9_-]{16,}["']/gi)];
 if (leaks.length) throw new Error("LEAK: " + leaks[0][0]);
 console.log("credential-literal leaks: 0");

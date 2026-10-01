@@ -20,7 +20,9 @@ function makeNode(tag) {
     focus() {}, onclick: null, placeholder: "", disabled: false, selected: false, open: false, colSpan: 0, type: "", readOnly: false, files: [],
   };
   n.classList = {
-    add: (c) => n._cls.add(c), remove: (c) => n._cls.delete(c), contains: (c) => n._cls.has(c),
+    /* 真 DOMTokenList 的 add/remove 是变参 — 桩必须同语义, 否则 remove("a","b") 只删一个=假红 */
+    add: (...cs) => { cs.forEach((c) => n._cls.add(c)); },
+    remove: (...cs) => { cs.forEach((c) => n._cls.delete(c)); }, contains: (c) => n._cls.has(c),
     toggle: (c, force) => { if (force === undefined) { n._cls.has(c) ? n._cls.delete(c) : n._cls.add(c); } else { force ? n._cls.add(c) : n._cls.delete(c); } return !!force; },
   };
   Object.defineProperty(n, "textContent", { get() { return n._text; }, set(v) { n._text = String(v); n.children = []; } });
@@ -70,7 +72,7 @@ var req = async function (p, o) {
   return { success: true };
 };
 `;
-const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,loadOrders,parseDoc,importDocEntries,renderDocPreview,loadMedia,uploadMedia,renderMedia,isMediaTenant,buyablePreview";
+const EXPORTS = "openForm,saveTenant,showGuide,callbackUrl,genAes43,genToken32,renderTenants,isQy,isPending,s2Show,s2Poll,s2Done,resumePending,refreshWorkspaceBar,refreshPubBar,selectTenant,loadTenants,loadTuning,saveTuning,saveEntry,publishTenant,dirtyGet,csvPreview,csvImport,renderKb,loadKb,delTenant,loadMember,selectPlan,buySelected,payTick,renderMember,renderMemberChip,openMember,closeMember,loadOrders,parseDoc,importDocEntries,renderDocPreview,loadMedia,uploadMedia,renderMedia,isMediaTenant,buyablePreview";
 
 /* ── 会员卡 fetch 桩 (payReq 走 fetch(PAY_BASE+path); 页面在 new Function 里, fetch 从 global 解析) ── */
 const PAY_CALLS = [];
@@ -316,6 +318,61 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let oTxt = [];
   g["m-orders"].children.forEach((c) => { (function w(n) { if (n._text) oTxt.push(n._text); (n.children || []).forEach(w); })(c); });
   ok(oTxt.join(" ").includes("已支付") && oTxt.join(" ").includes("¥408"), "H18 订单列表: 状态+金额");
+
+  /* ── K. 会员入口重排 (2026-10-01 老板令: 套餐墙不占首屏, 收进右上角「会员」) ── */
+  // 1) 套餐墙整体不在首屏静态骨架里 — m-plans 已移进 #m-mask 弹层
+  const htmlSrc = require("fs").readFileSync("D:/minimax_backup/workspace/WechatAIBot-Rust/website/gzh/index.html", "utf8");
+  const maskIdx = htmlSrc.indexOf('id="m-mask"');
+  const plansIdx = htmlSrc.indexOf('id="m-plans"');
+  ok(maskIdx >= 0 && plansIdx > maskIdx, "K1 套餐墙收进会员弹层 (m-plans 在 m-mask 内)");
+  ok(htmlSrc.indexOf('id="m-card"') < 0, "K2 首屏不再有会员大卡 (m-card 已移除)");
+
+  // 2) chip 常态: 生效中年卡 → 显示「会员 · 剩 N 天」, 不挂提醒条
+  globalThis.__PAY_STUB.me.account = { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 231 * 86400000).toISOString(), days_left: 231, status: "active" };
+  await api.loadMember();
+  ok(g["btn-member-txt"].textContent.indexOf("剩 231 天") >= 0, "K3 chip 常态显示剩余天数: " + g["btn-member-txt"].textContent);
+  ok(g["m-alert"].classList.contains("hide") && !g["btn-member"].classList.contains("warn") && !g["btn-member"].classList.contains("bad"),
+    "K4 常态不挂提醒条 (不打扰)");
+
+  // 3) ≤7 天到期 → 琥珀 chip + 提醒条上屏 (续费窗口提示)
+  globalThis.__PAY_STUB.me.account = { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 5 * 86400000).toISOString(), days_left: 5, status: "active" };
+  await api.loadMember();
+  ok(g["btn-member"].classList.contains("warn") && !g["m-alert"].classList.contains("hide"), "K5 ≤7 天: chip 转琥珀+提醒条出现");
+  ok(g["m-alert-txt"].textContent.indexOf("5 天") >= 0, "K6 提醒条写明剩余天数");
+  ok(g["m-alert"].classList.contains("bad") === false, "K7 将到期=琥珀非红 (还没断)");
+
+  // 4) 已到期 → 红 chip + 红条 (AI 已停, 必须醒目)
+  globalThis.__PAY_STUB.me.account = { active: false, plan: "std_yearly", expires_at: new Date(Date.now() - 86400000).toISOString(), days_left: 0, status: "expired" };
+  await api.loadMember();
+  ok(g["btn-member"].classList.contains("bad") && g["m-alert"].classList.contains("bad"), "K8 已到期: chip/条双红");
+  ok(g["m-alert-txt"].textContent.indexOf("暂停") >= 0, "K9 到期条写明 AI 已暂停");
+
+  // 5) 未开通 → 引导开通
+  globalThis.__PAY_STUB.me.account = { active: false, plan: null, expires_at: null, status: "none" };
+  await api.loadMember();
+  ok(g["btn-member-txt"].textContent.indexOf("未开通") >= 0 && g["m-alert-txt"].textContent.indexOf("先开通") >= 0, "K10 未开通: 引导开通文案");
+
+  // 6) 状态加载失败 → 中性 chip, 不挂条 (不拿网络故障吓人)
+  globalThis.__PAY_STUB.me.account = null;   // account=null → mAccount=null
+  await api.loadMember();
+  ok(g["btn-member-txt"].textContent === "会员" && g["m-alert"].classList.contains("hide") && !g["btn-member"].classList.contains("bad"),
+    "K11 加载失败: 中性 chip 不挂条");
+
+  // 6b) 无限年卡 (到 2125, 剩几万天) → 显示「长期有效」, 不显示荒唐天数
+  globalThis.__PAY_STUB.me.account = { active: true, plan: "unl_yearly", expires_at: "2125-01-01T00:00:00.000Z", days_left: 37000, status: "active" };
+  await api.loadMember();
+  ok(g["btn-member-txt"].textContent.indexOf("长期有效") >= 0 && g["btn-member-txt"].textContent.indexOf("37000") < 0,
+    "K11b 长期套餐: 显示「长期有效」而非 37000 天");
+
+  // 7) 弹层开合 + 打开即刷新
+  globalThis.__PAY_STUB.me.account = { active: true, plan: "std_yearly", expires_at: new Date(Date.now() + 231 * 86400000).toISOString(), days_left: 231, status: "active" };
+  api.openMember();
+  ok(!g["m-mask"].classList.contains("hide"), "K12 点会员打开弹层");
+  await sleep(30);                                  // 等 openMember 内的 loadMember
+  ok(g["m-status"].children.length > 0, "K13 打开即刷新会员状态");
+  api.selectPlan("std_yearly"); await sleep(20);
+  api.closeMember();
+  ok(g["m-mask"].classList.contains("hide") && g["m-quote-box"].classList.contains("hide"), "K14 关闭弹层并复位报价选择");
 
   /* ── I. 上传文档学习 (2026-10-01 对齐桌面端) ── */
   // 准备好工作区: 选中企微租户 2 (调教用例里已 setTenants)

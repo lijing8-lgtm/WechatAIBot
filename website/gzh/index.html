@@ -136,6 +136,17 @@ footer a{font-weight:600}
 #m-quote-box{margin-top:10px;padding:12px 14px;border:1px solid var(--bd);border-radius:10px;background:#f8fafc}
 #m-quote-msg{font-size:13px;color:var(--t2);line-height:1.7}
 #m-quote-pay{font-size:16px;font-weight:700;color:var(--c-bg);margin-top:4px}
+/* 会员入口 chip + 到期提醒条 (2026-10-01 老板令: 套餐墙不占首屏, 收进右上角「会员」;
+   只在真正需要动作时(未开通/已到期/≤7天)首屏才出现提醒条 — 钱相关的事不能藏) */
+#btn-member{background:rgba(255,255,255,.12);color:#fff;font-weight:600;display:inline-flex;align-items:center;gap:6px;padding:6px 10px;white-space:nowrap}
+#btn-member .m-dot{width:8px;height:8px;border-radius:50%;background:var(--c-accent2);flex:none}
+#btn-member.warn .m-dot{background:var(--c-amber)}
+#btn-member.bad .m-dot{background:#ff8a80}
+.m-alert{display:flex;align-items:center;gap:10px;margin-top:16px;padding:12px 14px;border-radius:12px;font-size:13.5px;line-height:1.6;cursor:pointer;border:1px solid #f5d9a8;background:#fff8ec;color:#8a5b00}
+.m-alert .go{margin-left:auto;font-weight:700;white-space:nowrap;color:var(--c-bg)}
+.m-alert.bad{border-color:#f3c1bd;background:#fdf0ef;color:#a5342a}
+/* 会员弹层 (套餐+报价+订单比确认弹窗高, 可滚动) */
+#m-dlg{max-width:560px;max-height:86vh;overflow:auto}
 .sep{border:none;border-top:1px dashed var(--bd);margin:14px 0}
 </style>
 </head>
@@ -144,6 +155,7 @@ footer a{font-weight:600}
   <div class="hd-in">
     <div class="brand"><span class="brand-logo">微</span>微客AI · 公众号 / 企业微信客服 自动回复控制台</div>
     <div class="hd-act">
+      <button class="btn-mini hide" id="btn-member"><span class="m-dot"></span><span id="btn-member-txt">会员</span></button>
       <button class="btn-mini hide" id="btn-refresh" style="background:rgba(255,255,255,.12);color:#fff">刷新</button>
       <button class="btn-mini hide" id="btn-logout" style="background:rgba(255,255,255,.12);color:#fff">退出登录</button>
     </div>
@@ -166,27 +178,11 @@ footer a{font-weight:600}
   <!-- ===== 控制台 ===== -->
   <div id="v-main" class="hide">
 
-    <!-- 会员与续费 (2026-10-01 老板令: 企微/公众号用户不需要桌面客户端, 网页端管理+续费.
-         事实源: /api/auth/me(plan/expires_at/days_left) + /api/payment/*(plans/quote/create-order).
-         费用体系 = 微客AI助手同一套 (标准/专业/无限 × 月季年 + 加油包), 价格一律从接口取, 前端不写死。 -->
-    <div class="card" id="m-card">
-      <h2>会员与续费 <span class="sub">网页端管理，不需要装电脑客户端</span></h2>
-      <div class="meta" id="m-status" style="font-size:14px;line-height:2">—</div>
-      <div id="m-plans" style="margin-top:6px"></div>
-      <div id="m-quote-box" class="hide">
-        <div id="m-quote-msg"></div>
-        <div id="m-quote-pay"></div>
-        <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
-          <button class="btn-main" id="btn-m-buy" style="padding:9px 18px">去支付</button>
-          <button class="btn-ghost" id="btn-m-cancel">收起</button>
-        </div>
-      </div>
-      <div class="msg" id="m-err-box"><span id="m-err"></span></div>
-      <p class="csv-note" style="margin-top:8px">续费后自动恢复/顺延，AI 回复最迟 1 分钟内生效。价格体系与微客AI助手一致，<a href="/microai/pricing.html" target="_blank">查看定价说明</a>。加油包只加消息条数、不动到期时间。</p>
-      <details id="m-orders-box" style="margin-top:8px">
-        <summary class="cnt" style="cursor:pointer">最近订单</summary>
-        <div id="m-orders" style="margin-top:8px"></div>
-      </details>
+    <!-- 到期提醒条 (2026-10-01 老板令: 套餐墙不占首屏, 收进右上角「会员」chip)。
+         只在真正需要动作时出现: 未开通 / 已到期 / ≤7 天到期 — 钱相关的事不能藏。 -->
+    <div class="m-alert hide" id="m-alert" role="button" tabindex="0">
+      <span id="m-alert-txt">—</span>
+      <span class="go" id="m-alert-go">去续费 →</span>
     </div>
 
     <!-- 租户列表 -->
@@ -413,6 +409,30 @@ footer a{font-weight:600}
     <div class="acts"><button class="btn-ghost" id="confirm-no">取消</button><button class="btn-danger" id="confirm-yes">确认删除</button></div>
   </div>
 </div>
+<div class="mask hide" id="m-mask">
+  <div class="dlg" id="m-dlg">
+    <h2 style="font-size:16px;margin-bottom:10px">会员与续费 <span class="sub">网页端管理，不需要装电脑客户端</span></h2>
+    <div class="meta" id="m-status" style="font-size:14px;line-height:2">—</div>
+    <div id="m-plans" style="margin-top:6px"></div>
+    <div id="m-quote-box" class="hide">
+      <div id="m-quote-msg"></div>
+      <div id="m-quote-pay"></div>
+      <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
+        <button class="btn-main" id="btn-m-buy" style="padding:9px 18px">去支付</button>
+        <button class="btn-ghost" id="btn-m-cancel">收起</button>
+      </div>
+    </div>
+    <div class="msg" id="m-err-box"><span id="m-err"></span></div>
+    <p class="csv-note" style="margin-top:8px">续费后自动恢复/顺延，AI 回复最迟 1 分钟内生效。价格体系与微客AI助手一致，<a href="/microai/pricing.html" target="_blank">查看定价说明</a>。加油包只加消息条数、不动到期时间。</p>
+    <details id="m-orders-box" style="margin-top:8px">
+      <summary class="cnt" style="cursor:pointer">最近订单</summary>
+      <div id="m-orders" style="margin-top:8px"></div>
+    </details>
+    <div style="display:flex;justify-content:flex-end;margin-top:14px">
+      <button class="btn-ghost" id="btn-m-close">关闭</button>
+    </div>
+  </div>
+</div>
 <div class="mask hide" id="pay-mask">
   <div class="dlg" style="max-width:360px;text-align:center">
     <h2 style="font-size:15px;margin-bottom:6px">微信扫码支付</h2>
@@ -471,6 +491,10 @@ function logout(msg) {
   $("v-login").classList.remove("hide");
   $("btn-logout").classList.add("hide");
   $("btn-refresh").classList.add("hide");
+  $("btn-member").classList.add("hide");
+  $("m-mask").classList.add("hide");
+  $("pay-mask").classList.add("hide");
+  clearInterval(payTimer);
   if (msg) { $("login-err").textContent = msg; $("login-err-box").classList.add("err"); }
 }
 
@@ -548,8 +572,9 @@ async function enter() {
   $("v-login").classList.add("hide");
   $("btn-logout").classList.remove("hide");
   $("btn-refresh").classList.remove("hide");
+  $("btn-member").classList.remove("hide");
   loadIndustries();          // 不阻塞主流程
-  loadMember();              // 会员卡也不阻塞主流程 (标题行先出, 卡片数据到达再填)
+  loadMember();              // 会员状态不阻塞主流程 (chip/提醒条数据到达再填)
   await loadTenants();
   if (!token) return;        // 期间已 401 回登录态，不再展示控制台
   $("v-main").classList.remove("hide");
@@ -576,6 +601,14 @@ var mSel = null;          // 当前选中的套餐 id
 var mQuote = null;        // 当前报价 (服务端口径)
 var mAccount = null;      // /api/auth/me 的 account
 var payTimer = null;
+/* 会员入口 (2026-10-01): 套餐墙收进右上角 chip; 首屏仅当"钱的事需要动作"才挂提醒条。
+   7 天阈值 = 给老板留出续费窗口, 不至于接待中断当天才发现。 */
+var MEMBER_SOON_DAYS = 7;
+var LONG_ACTIVE_DAYS = 3650;   // >10 年一律「长期有效」(无限年卡到 2125, 显示几万天没意义)
+function memberDaysText(d) {
+  if (typeof d !== "number") return "";
+  return d > LONG_ACTIVE_DAYS ? "长期有效" : "剩 " + d + " 天";
+}
 
 async function payReq(path, opts) {
   opts = opts || {};
@@ -652,7 +685,7 @@ function renderMember() {
   } else if (mAccount.active) {
     st.appendChild(el("span", "", "当前套餐："));
     st.appendChild(el("b", "", planName(mAccount.plan)));
-    st.appendChild(el("span", "cnt", " 到期 " + fmtDate(mAccount.expires_at) + (typeof mAccount.days_left === "number" ? "（剩 " + mAccount.days_left + " 天）" : "")));
+    st.appendChild(el("span", "cnt", " 到期 " + fmtDate(mAccount.expires_at) + (memberDaysText(mAccount.days_left) ? "（" + memberDaysText(mAccount.days_left) + "）" : "")));
   } else if (mAccount.status === "none") {
     st.appendChild(el("span", "cnt", "暂无生效套餐 — 选择下方套餐购买后即可开始自动回复"));
   } else {
@@ -660,6 +693,53 @@ function renderMember() {
     if (mAccount.expires_at) st.appendChild(el("span", "cnt", "（到期于 " + fmtDate(mAccount.expires_at) + "，AI 回复已暂停）"));
     st.appendChild(el("span", "cnt", "　购买后自动恢复，新周期从支付当天起算"));
   }
+  renderPlanRows();
+  renderMemberChip();
+}
+/* 右上角会员 chip + 首屏提醒条: 常态只显示「会员 · 剩余天数」, 需要动作才亮色/挂条。
+   加载失败(mAccount=null 且非 401)时 chip 保持中性、不挂条 — 不拿网络故障吓唬客户。 */
+function renderMemberChip() {
+  var btn = $("btn-member"), txt = $("btn-member-txt"), alert = $("m-alert");
+  btn.classList.remove("warn", "bad");
+  alert.classList.add("hide");
+  alert.classList.remove("bad");
+  if (!mAccount) { txt.textContent = "会员"; return; }
+  if (mAccount.status === "none") {
+    txt.textContent = "未开通套餐";
+    btn.classList.add("bad");
+    alert.classList.remove("hide");
+    alert.classList.add("bad");
+    $("m-alert-txt").textContent = "还没有生效套餐 — 绑定账号后也不会自动回复，先开通即可开始接待。";
+    $("m-alert-go").textContent = "去开通 →";
+    return;
+  }
+  if (!mAccount.active) {
+    txt.textContent = "套餐已到期";
+    btn.classList.add("bad");
+    alert.classList.remove("hide");
+    alert.classList.add("bad");
+    $("m-alert-txt").textContent = "套餐已到期" + (mAccount.expires_at ? "（" + fmtDate(mAccount.expires_at) + "）" : "") + " — AI 回复已暂停，续费后自动恢复。";
+    $("m-alert-go").textContent = "去续费 →";
+    return;
+  }
+  var d = mAccount.days_left;
+  txt.textContent = "会员 · " + (memberDaysText(d) || planName(mAccount.plan));
+  if (typeof d === "number" && d <= MEMBER_SOON_DAYS) {
+    btn.classList.add("warn");
+    $("m-alert-txt").textContent = "套餐还有 " + d + " 天到期（" + fmtDate(mAccount.expires_at) + "）— 现在续费立即顺延，不中断。";
+    $("m-alert-go").textContent = "去续费 →";
+    alert.classList.remove("hide");
+  }
+}
+/* 会员弹层开合 (入口 = 右上角 chip 或提醒条) */
+function openMember() {
+  $("m-mask").classList.remove("hide");
+  loadMember();               // 打开时刷新一次, 保证天数/订单最新
+}
+function closeMember() {
+  $("m-mask").classList.add("hide");
+  mSel = null; mQuote = null;
+  $("m-quote-box").classList.add("hide");
   renderPlanRows();
 }
 /* 前端预判可购性 (2026-10-01 老板「点了没支付按钮」批): 仅做视觉灰化提示, 避免客户白点;
@@ -1876,6 +1956,12 @@ $("btn-refresh").onclick = function () {
   loadMember();
   loadTenants(true).then(function () { if (currentId != null) loadKb(); toast("已刷新"); });
 };
+/* 会员弹层: 右上角 chip / 首屏提醒条 打开; 关闭=收起弹层(报价选择一并复位) */
+$("btn-member").onclick = openMember;
+$("m-alert").onclick = openMember;
+$("m-alert").addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") openMember(); });
+$("btn-m-close").onclick = closeMember;
+$("m-mask").addEventListener("click", function (e) { if (e.target === $("m-mask")) closeMember(); });
 /* 会员卡: 去支付 / 收起报价 / 关支付弹窗 */
 $("btn-m-buy").onclick = buySelected;
 $("btn-m-cancel").onclick = function () {
