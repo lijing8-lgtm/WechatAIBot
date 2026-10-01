@@ -565,6 +565,12 @@ function fmtTs(s) {
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
 }
 function fmtDate(s) { return fmtTs(s).slice(0, 10); }
+/* MySQL DECIMAL 经 JSON 回来是 "19.800000000000000000000000000000" 形态 → 显示前归一到两位 */
+function fmtMoney(v) {
+  var n = Number(v);
+  if (!isFinite(n)) return String(v == null ? "" : v);
+  return (Math.round(n * 100) / 100).toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
+}
 
 var PLAN_TIER_ORDER = ["std", "pro", "unl", "pack"];
 function planTierKey(id) {
@@ -675,7 +681,7 @@ async function selectPlan(id) {
       $("btn-m-buy").style.display = "none";
     } else {
       $("m-quote-msg").textContent = msg;
-      $("m-quote-pay").textContent = "实付 ¥" + q.pay + (q.action === "upgrade" && q.credit > 0 ? "（已抵扣 ¥" + q.credit + "）" : "") + "　·　" + planName(id);
+      $("m-quote-pay").textContent = "实付 ¥" + fmtMoney(q.pay) + (q.action === "upgrade" && q.credit > 0 ? "（已抵扣 ¥" + fmtMoney(q.credit) + "）" : "") + "　·　" + planName(id);
       $("btn-m-buy").disabled = false;
       $("btn-m-buy").style.display = "";
     }
@@ -692,7 +698,7 @@ async function buySelected() {
   $("btn-m-buy").disabled = true;
   try {
     var o = await payReq("/create-order", { method: "POST", body: { plan: mSel } });
-    $("pay-amt").textContent = "实付 ¥" + o.pay_amount + (o.commission_used ? "（佣金抵扣 ¥" + o.commission_used + "）" : "") + "　·　" + planName(mSel);
+    $("pay-amt").textContent = "实付 ¥" + fmtMoney(o.pay_amount) + (o.commission_used ? "（佣金抵扣 ¥" + fmtMoney(o.commission_used) + "）" : "") + "　·　" + planName(mSel);
     $("pay-qr").src = o.url_qrcode || "";
     var h5 = $("pay-h5");
     if (o.url) { h5.href = o.url; h5.style.display = "inline-block"; } else { h5.style.display = "none"; }
@@ -749,7 +755,7 @@ async function loadOrders() {
       row.style.cssText = "display:flex;gap:10px;flex-wrap:wrap;padding:5px 0;border-bottom:1px dashed var(--bd)";
       row.appendChild(el("span", "", fmtTs(o.CreatedAt)));
       row.appendChild(el("b", "", planName(o.Plan)));
-      row.appendChild(el("span", "", "¥" + o.Amount));
+      row.appendChild(el("span", "", "¥" + fmtMoney(o.Amount)));
       row.appendChild(el("span", o.Status === "PAID" ? "m-ok" : "", ORDER_STATUS_TXT[o.Status] || o.Status));
       row.appendChild(el("span", "", o.HupijiaoTradeNo || ""));
       box.appendChild(row);
