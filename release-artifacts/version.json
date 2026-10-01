@@ -1,7 +1,7 @@
 {
-    "version": "5.9.47",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.47-setup.zip",
-    "sha256": "d60a24e8ea051948e2c19ed1f734e446c9ffd344064a1c70b2dc4790e490f070",
-    "sig": "qrxCFY3wTNQlTxVFm68klLlRDJgttChdCy/XMdamVRuX6q6PlGJ3nQEnmjl6O4cEWctToSMK/bxmhmOA3wvEDA==",
-    "changelog": "v5.9.47 更新：修复高分屏下连续未读会话漏回复；知识库参考答案自动补全，升级后旧词条自动愈合，无需手动重存。"
+    "version": "5.9.52",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.52-setup.zip",
+    "sha256": "a0729b99048173a8789e84bb09a9bc23df5522c3e4211a9e5e6c21a707c3a75f",
+    "sig": "yYH/DwTUVt5JFPebawnahNHWlHE2r4LqY1u26wf31o52TEyKUndUbRiWewQq9GqwP12ZezDLVUGAgdGcrjApCQ==",
+    "changelog": "v5.9.52 更新：新增网页版控制台——公众号、企业微信页一键免登录直达，换电脑、不装软件也能配置管理；新增企业微信客服接入，两步绑定、只需填一个密钥，电脑关机也自动接待；知识库支持按渠道勾选发布，并附图文开通教程。"
 }
