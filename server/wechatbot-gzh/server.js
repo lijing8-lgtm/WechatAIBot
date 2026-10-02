@@ -409,16 +409,21 @@ async function qyFetchMedia(t, mediaId) {
 async function qyUploadMedia(t, item) {
   // item: {id, filename, kind, md5?} 内容现取
   const m = await qyFetchMedia(t, item.id);
-  const md5 = crypto.createHash("md5").update(Buffer.from(m.content_b64, "base64")).digest("hex");
+  const buf = Buffer.from(m.content_b64, "base64");
+  const md5 = crypto.createHash("md5").update(buf).digest("hex");
   const ck = t.code + "|" + item.id + "|" + md5;
   const c = qyMediaCache.get(ck);
   if (c && Date.now() - c.ts < 2 * 24 * 3600 * 1000) return c.media_id;  // 官方 3 天有效, 留 1 天安全边
   const type = item.kind === "image" ? "image" : "file";
-  const buf = Buffer.from(m.content_b64, "base64");
+  const media_id = await qyUploadBuf(t, buf, m.filename, type);
+  qyMediaCache.set(ck, { media_id, ts: Date.now() });
+  return media_id;
+}
+async function qyUploadBuf(t, buf, filename, type) { // multipart 上传核心 (内容已是字节; 素材库/人工二维码共用)
   const boundary = "----WAI" + crypto.randomBytes(12).toString("hex");
   const head = Buffer.from(
     "--" + boundary + "\r\n" +
-    'Content-Disposition: form-data; name="media"; filename="' + String(m.filename).replace(/"/g, "") + '"\r\n' +
+    'Content-Disposition: form-data; name="media"; filename="' + String(filename).replace(/"/g, "") + '"\r\n' +
     "Content-Type: application/octet-stream\r\n\r\n");
   const tail = Buffer.from("\r\n--" + boundary + "--\r\n");
   const body = Buffer.concat([head, buf, tail]);
@@ -437,8 +442,44 @@ async function qyUploadMedia(t, item) {
   });
   let j = {}; try { j = JSON.parse(res.body); } catch {}
   if (res.status !== 200 || j.errcode !== 0 || !j.media_id) throw new Error("media_upload_fail_" + res.status + "_" + (j.errcode ?? "?"));
-  qyMediaCache.set(ck, { media_id: j.media_id, ts: Date.now() });
   return j.media_id;
+}
+// 人工二维码 (2026-10-02 老板实令「人工必发微信二维码」, 与 gzh humanReply/kefu_picurl 对齐):
+//   kefu_picurl 外链现下现传, media_id 复用 qyMediaCache (键=tenant|kefu|md5); 失败不砸主链 (话术已送达)。
+function httpGetBin(url, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const lib = u.protocol === "https:" ? https : http;
+    const req = lib.get(u, { timeout: timeoutMs || 8000, headers: { "User-Agent": "Mozilla/5.0" } }, (rs) => {
+      if (rs.statusCode !== 200) { rs.resume(); return reject(new Error("pic_get_" + rs.statusCode)); }
+      const chunks = [];
+      rs.on("data", (c) => chunks.push(c));
+      rs.on("end", () => resolve(Buffer.concat(chunks)));
+    });
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("pic_get_timeout")));
+  });
+}
+async function qySendKefuPic(t, touser, openKfId) {
+  const url = String(t.cfg.kefu_picurl || "");
+  if (!url) return;
+  try {
+    const buf = await httpGetBin(url);
+    const md5 = crypto.createHash("md5").update(buf).digest("hex");
+    const ck = t.code + "|kefu|" + md5;
+    let media_id;
+    const c = qyMediaCache.get(ck);
+    if (c && Date.now() - c.ts < 2 * 24 * 3600 * 1000) media_id = c.media_id;
+    else {
+      media_id = await qyUploadBuf(t, buf, "kefu_qr.png", "image");
+      qyMediaCache.set(ck, { media_id, ts: Date.now() });
+    }
+    const j = await qyApiPost(t, "send_msg", { touser, open_kfid: openKfId, msgtype: "image", image: { media_id } });
+    if (j.errcode === 0) log(`[qy] KEFU_PIC_OK → ${touser.slice(0, 6)}***`);
+    else log(`[qy] KEFU_PIC_FAIL errcode=${j.errcode} ${String(j.errmsg || "").slice(0, 60)}`);
+  } catch (e) {
+    log(`[qy] KEFU_PIC_ERR ${String(e.message).slice(0, 100)}`);
+  }
 }
 async function qySendMedia(t, touser, openKfId, refs) {
   for (const item of refs) {
@@ -601,7 +642,9 @@ async function qyHandleMsg(t, m, openKfId, stale) {
   if (!content) return;
   log("[qy] TEXT t=" + t.code + " " + user.slice(0, 6) + "***: " + content.slice(0, 60));
   if (t.cfg.human_keys.some((k) => content.includes(k))) { // 人工不走 AI 不烧额度(与 gzh 路同铁律)
-    await qyReply(t, user, openKfId, t.cfg.human_reply || "正在为您转接人工客服，请稍候。");
+    const hr = t.cfg.human_reply || (t.cfg.kefu_picurl ? "长按识别二维码，加客服微信直接聊～" : "正在为您转接人工客服，请稍候。");
+    await qyReply(t, user, openKfId, hr);
+    await qySendKefuPic(t, user, openKfId); // 10/2 老板实令: 人工必发微信二维码 (与 gzh humanReply 对齐)
     return;
   }
   if (rlHit(t.code)) { log("[qy] RL_HIT " + t.code); await qyReply(t, user, openKfId, localAnswer(t, content) || t.cfg.default_fallback); return; }
