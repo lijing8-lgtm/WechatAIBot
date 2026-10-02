@@ -4333,7 +4333,7 @@ async function suiteOpen() {
     $("su-wait").textContent = "等待授权完成…（本页自动检测）";
     $("suite-mask").classList.remove("hide");
     suBefore = {};
-    tenants.forEach(function (t) { suBefore[t.id] = 1; });
+    tenants.forEach(function (t) { suBefore[t.id] = (t.kind === "qywx" ? (t.auth_mode || "self") : "x"); });
     if (suTimer) clearInterval(suTimer);
     suTimer = setInterval(suitePoll, 5000);
   } catch (e) { fail(e); }
@@ -4345,7 +4345,13 @@ async function suitePoll() {
   if (!Array.isArray(arr)) return;
   for (var i = 0; i < arr.length; i++) {
     var t = arr[i];
-    if (!suBefore[t.id] && t.kind === "qywx" && !t.pending) {
+    if (t.kind !== "qywx" || t.pending) continue;
+    var prev = suBefore[t.id];
+    var mode = t.auth_mode || "self";
+    // 新行 = 首次授权; 老行 self→suite/tpl = 就地升级 (10/2 实锤: 已绑定客户扫码授权不新增行)
+    var isNew = !prev;
+    var isUpgrade = prev === "self" && (mode === "suite" || mode === "tpl");
+    if (isNew || isUpgrade) {
       clearInterval(suTimer); suTimer = null;
       $("suite-mask").classList.add("hide");
       toast("企业微信开通成功 ✓ " + (t.name || "") + " 已加入接待账号，进工作台配知识库即可");

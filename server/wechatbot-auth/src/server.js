@@ -1735,22 +1735,10 @@ app.get("/internal/gzh/qy_token", async (req, res) => {
         return res.status(e.httpStatus || 502).json({ success: false, errcode: -1, errmsg: String(e.message || "get_corp_token 失败").slice(0, 200) });
       }
     } else {
-      // self 自建 + tpl 代开发 (10/2 深夜文档实锤: 代开发 access_token 获取"与自建应用完全一致",
-      //   secret=permanent_code; 文档原文"这与第三方应用的 access_token 获取方式不一样")
-      // 10/2 深夜过渡: tpl 行若备份了 qy_prev_cipher (自建凭据) 且代开发应用尚未上线(kf API 48002)
-      //   → 优先用自建 token 保客户消息不断; 代开发应用上线+kf 真枪验证通过后移除此分支。
-      let useSecret = secret, modeNote = qyMode || "self";
-      if (qyMode === "tpl") {
-        let cfgT = {};
-        try { cfgT = JSON.parse(t.ConfigJson || "{}"); } catch {}
-        if (cfgT.qy_prev_cipher) {
-          try { useSecret = gzhDecrypt(cfgT.qy_prev_cipher); modeNote = "tpl→self(qy_prev_cipher 过渡)"; }
-          catch (e) { console.warn(`[QY-TOKEN] tenant=${t.Id} prev 解密失败, 用 permCode`); }
-        }
-      }
+      // self 自建 + tpl 代开发: gettoken (10/2 深夜终局实锤: 代开发 secret=permanent_code,
+      //   微信客服权限企业确认后 kf/account/list errcode:0 真枪通过 → 过渡路(qy_prev_cipher 优先)已移除)
       try {
-        data = await qyGetToken(t.OriginalId, useSecret);
-        if (modeNote !== (qyMode || "self")) console.log(`[QY-TOKEN] tenant=${t.Id} gettoken 过渡路 mode=${modeNote}`);
+        data = await qyGetToken(t.OriginalId, secret);
       } catch (e) {
         console.warn(`[QY-TOKEN] tenant=${t.Id} gettoken 异常: ${e.message}`);
         return res.status(502).json({ success: false, errcode: -1, errmsg: String(e.message || "gettoken 失败").slice(0, 200) });
