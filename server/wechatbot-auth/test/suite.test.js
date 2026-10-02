@@ -32,9 +32,11 @@ process.env.QY_PROVIDER_CORPID = "wwProviderCorpIt";
 process.env.QY_PROVIDER_SECRET = "provider-secret-xx";
 process.env.QY_SUITE_ID = "wwSuiteIdIt";
 process.env.QY_SUITE_SECRET = "suite-secret-xx";
+process.env.QY_TPL_ID = "wwTplIdIt"; // 10/2 代开发模板凭据组
+process.env.QY_TPL_SECRET = "tpl-secret-xx";
 process.env.QYAPI_ORIGIN = "http://127.0.0.1:" + QYAPI_PORT; // 假 qyapi 注入 (核心 http 分支)
 process.env.QY_SUITE_STATE_FILE = SUITE_STATE_F;
-process.env.QY_SUITE_TEST_CORPIDS = "wwSuiteTestCo1"; // 测试企业白名单 (安装测试页无 state)
+process.env.QY_SUITE_TEST_CORPIDS = "wwSuiteTestCo1,wwTplCorp99"; // 测试企业白名单 (安装测试页无 state; 18 号用例 tpl 路)
 process.env.QY_SUITE_TEST_UID = "7777";
 
 const _origLoad = Module._load;
@@ -124,11 +126,11 @@ const qySrv = http.createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (u === "/cgi-bin/service/get_suite_token") {
       if (suiteTokErr) return res.end(JSON.stringify({ errcode: 40013, errmsg: "mock invalid secret" }));
-      return res.end(JSON.stringify({ suite_access_token: "SATK_1", expires_in: 7200 })); // 真形状: service 系成功响应不带 errcode (10/2 真枪踩出的判据 bug)
+      return res.end(JSON.stringify({ suite_access_token: bj.suite_id === "wwTplIdIt" ? "TPLTK_1" : "SATK_1", expires_in: 7200 })); // 10/2 代开发: 按凭据组发不同 token
     }
-    if (u === "/cgi-bin/service/get_pre_auth_code") return res.end(JSON.stringify({ pre_auth_code: "PAC_1", expires_in: 1200 }));
+    if (u === "/cgi-bin/service/get_pre_auth_code") return res.end(JSON.stringify({ pre_auth_code: /TPLTK/.test(req.url || "") ? "PAC_TPL" : "PAC_1", expires_in: 1200 }));
     if (u === "/cgi-bin/service/get_permanent_code") return res.end(JSON.stringify(exchangeResp));
-    if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ access_token: "CTK_1", expires_in: 7200 }));
+    if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ access_token: /TPLTK/.test(req.url || "") ? "CTK_TPL" : "CTK_1", expires_in: 7200 }));
     res.statusCode = 404; res.end("{}");
   });
 });
@@ -355,6 +357,38 @@ setTimeout(async () => {
     assert.strictEqual(row.OriginalId, "wwSuiteTestCo1");
     assert.strictEqual(row.UserId, 7777, "TEST_BIND 白名单路");
     assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite");
+  });
+
+  await t("18 代开发(tpl)全链: ticket→auth-link→create_auth→bind tpl→qy_token get_corp_token", async () => {
+    // ① tpl ticket 独立存储
+    let r = await ev({ source: "tpl", info_type: "suite_ticket", ticket: "TPL_TICKET_A" });
+    assert.strictEqual(r.status, 200, r.text);
+    await new Promise((x) => setTimeout(x, 2600));
+    const s = JSON.parse(fs.readFileSync(SUITE_STATE_F, "utf8"));
+    assert.strictEqual(s.tplTicket, "TPL_TICKET_A", "tpl 票据独立落盘");
+    // ② tpl auth-link: suite_id=template_id + tpl token
+    qyCalls = [];
+    r = await req("POST", "/api/gzh/suite/auth-link", { source: "tpl", name: "代开发号" }, TK_A);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.ok(r.j.url.includes("suite_id=wwTplIdIt"), "tpl install 链接: " + r.j.url);
+    const tokCall = qyCalls.find((c) => c.path === "/cgi-bin/service/get_suite_token" && c.body.suite_id === "wwTplIdIt");
+    assert.ok(tokCall && tokCall.body.suite_ticket === "TPL_TICKET_A", "tpl token 用 tpl 票据");
+    // ③ tpl create_auth (测试企业白名单路, mode=tpl)
+    exchangeResp = { auth_corp_info: { auth_corpid: "wwTplCorp99", auth_corp_name: "代开发企业" }, permanent_code: "PERM_TPL", auth_info: { agent: [] } };
+    r = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A18", state: "" });
+    assert.strictEqual(r.status, 200, r.text);
+    const row = rowOf(r.j.tenant_id);
+    assert.strictEqual(row.OriginalId, "wwTplCorp99");
+    assert.strictEqual(row.UserId, 7777, "TEST_BIND 白名单路");
+    assert.strictEqual(JSON.parse(row.ConfigJson).qy_mode, "tpl", "mode=tpl 落库");
+    assert.ok(!String(row.AppSecretCipher).includes("PERM_TPL"), "永久码只进密文");
+    // ④ qy_token: tpl 行 → get_corp_token 带 tpl token
+    qyCalls = [];
+    const tk = await req("GET", "/internal/gzh/qy_token?code=" + row.Code + "&fresh=1", null, ITOK);
+    assert.strictEqual(tk.status, 200, tk.text);
+    assert.strictEqual(tk.j.access_token, "CTK_TPL", "tpl 企业凭证");
+    const corpCall = qyCalls.find((c) => c.path === "/cgi-bin/service/get_corp_token");
+    assert.ok(corpCall && /suite_access_token=TPLTK_1/.test(corpCall.qs), "get_corp_token 用 tpl token: " + (corpCall || {}).qs);
   });
 
   console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);

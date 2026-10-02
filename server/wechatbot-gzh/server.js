@@ -41,6 +41,14 @@ const SUITE_AESKEY = process.env.GZH_SUITE_AESKEY || "";
 const SUITE_ID = process.env.GZH_SUITE_ID || "";
 const SUITE_PROVIDER_CORPID = process.env.GZH_PROVIDER_CORPID || "";
 const SUITE_ON = !!(SUITE_TOKEN && SUITE_AESKEY);
+// v5.9.53 代开发应用模板(tpl)回调: 企业应用代开发通道的授权事件/票据回调 (单条 URL, 无数据回调 ——
+//   代开发应用=企业自建应用形态, 消息回调仍走各租户自建回调)。解密用 tpl 级 Token/AESKey。
+const TPL_TOKEN = process.env.GZH_TPL_TOKEN || "";
+const TPL_AESKEY = process.env.GZH_TPL_AESKEY || "";
+const TPL_ON = !!(TPL_TOKEN && TPL_AESKEY);
+function suiteRidOk(rid) {
+  return rid === SUITE_ID || rid === SUITE_PROVIDER_CORPID || rid === (process.env.GZH_TPL_ID || "");
+}
 
 function log(s) { fs.appendFileSync(LOG, new Date().toISOString() + " " + s + "\n"); }
 
@@ -621,8 +629,11 @@ const server = http.createServer(async (req, res) => {
   let code = null; // v5.9.50: qy 通道与公众号同形, nginx 剥前缀转发 /qy/callback[/:code]
   const isSuiteCmd = path === "/qy/suite"; // v5.9.53 suite 指令回调 (票据+授权事件)
   const isSuiteData = path === "/qy/suite/data"; // v5.9.53 suite 数据回调 (授权企业 kf 消息)
-  const isQy = !isSuiteCmd && !isSuiteData && (path === "/qy/callback" || path.startsWith("/qy/callback/"));
-  if (isSuiteCmd || isSuiteData) {
+  const isTpl = path === "/qy/tpl"; // v5.9.53 代开发模板回调 (票据+授权事件, 单 URL)
+  const isQy = !isSuiteCmd && !isSuiteData && !isTpl && (path === "/qy/callback" || path.startsWith("/qy/callback/"));
+  if (isTpl) {
+    if (!TPL_ON) { res.statusCode = 404; res.end(); return; }
+  } else if (isSuiteCmd || isSuiteData) {
     if (!SUITE_ON) { res.statusCode = 404; res.end(); return; } // suite 未配置 = 路由不存在
   } else {
     const prefix = isQy ? "/qy/callback" : "/callback";
@@ -633,6 +644,13 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET") { // 接入验证: GET 不带租户信息, 只能靠 path code; legacy /callback=自营
     const q = u.searchParams;
+    if (isTpl) { // v5.9.53 代开发模板回调配置验证: tpl 级 Token/AESKey 解 echostr
+      const qq = { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce"), echostr: q.get("echostr") };
+      const r = qyc.verifyGetAny(TPL_TOKEN, TPL_AESKEY, qq);
+      if (!r) { log("[tpl] CHECK_FAIL"); res.statusCode = 403; res.end("forbidden"); return; }
+      log("[tpl] CHECK_PASS rid=" + String(r.receiveid).slice(0, 12));
+      res.end(r.plain); return;
+    }
     if (isSuiteCmd || isSuiteData) { // v5.9.53 suite 回调配置保存验证: suite 级 Token/AESKey 解 echostr
       const qq = { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce"), echostr: q.get("echostr") };
       const r = qyc.verifyGetAny(SUITE_TOKEN, SUITE_AESKEY, qq);
@@ -687,20 +705,24 @@ const server = http.createServer(async (req, res) => {
     let alive = true; // 断连旗必须在 askAI 之前挂(close 可能早于 token 存在, 见 finishReply 注释)
     res.on("close", () => { alive = false; });
     try {
-      if (isSuiteCmd) { // v5.9.53 指令回调: suite_ticket/授权事件 → 解密转 auth /internal/gzh/suite_event, 按结果回帧
+      if (isTpl || isSuiteCmd) { // v5.9.53 指令回调 (suite/tpl 同构, 密钥与 source 不同): 解密转 auth /internal/gzh/suite_event
+        const tk = isTpl ? TPL_TOKEN : SUITE_TOKEN;
+        const ak = isTpl ? TPL_AESKEY : SUITE_AESKEY;
+        const tag = isTpl ? "tpl" : "suite";
         const qq = { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce") };
-        const dec = qyc.decryptPostAny(SUITE_TOKEN, SUITE_AESKEY, qq, body);
-        if (!dec) { log("[suite] CMD_SIG_FAIL"); res.statusCode = 403; res.end("forbidden"); return; }
-        if (SUITE_ID && dec.receiveid !== SUITE_ID && dec.receiveid !== SUITE_PROVIDER_CORPID) {
+        const dec = qyc.decryptPostAny(tk, ak, qq, body);
+        if (!dec) { log("[" + tag + "] CMD_SIG_FAIL"); res.statusCode = 403; res.end("forbidden"); return; }
+        if (!isTpl && SUITE_ID && !suiteRidOk(dec.receiveid)) {
           log("[suite] CMD_RID_REJECT rid=" + String(dec.receiveid).slice(0, 12));
           res.statusCode = 403; res.end("forbidden"); return;
         }
         const it = pick(dec.plainXml, "InfoType") || "";
         if (it === "create_auth" || it === "reset_permanent_code" || it === "change_auth" || it === "cancel_auth") {
           // 10/2 调试: 测试授权事件字段形态与正式不同 (AuthCorpId 400), 只记标签名不记值 (数据纪律)
-          log("[suite] EVT_KEYS " + (dec.plainXml.match(/<(\w+)>/g) || []).join(","));
+          log("[" + tag + "] EVT_KEYS " + (dec.plainXml.match(/<(\w+)>/g) || []).join(","));
         }
         const fwd = {
+          source: isTpl ? "tpl" : "suite",
           info_type: it,
           ticket: pick(dec.plainXml, "SuiteTicket") || "",
           auth_corpid: pick(dec.plainXml, "AuthCorpId") || "",
@@ -708,12 +730,12 @@ const server = http.createServer(async (req, res) => {
           auth_code: pick(dec.plainXml, "AuthCode") || "",
           state: pick(dec.plainXml, "State") || "",
         };
-        log("[suite] CMD " + (it || "-") + (fwd.auth_corpid ? " corpid=" + fwd.auth_corpid.slice(0, 8) + "***" : ""));
+        log("[" + tag + "] CMD " + (it || "-") + (fwd.auth_corpid ? " corpid=" + fwd.auth_corpid.slice(0, 8) + "***" : ""));
         try {
           const r = await httpPostJson(AUTH_URL + "/internal/gzh/suite_event", { Authorization: "Bearer " + INTERNAL_TOKEN }, fwd, 9000);
           if (r.status >= 200 && r.status < 300) res.end("success");
-          else { log("[suite] CMD_FWD_" + r.status + " " + String(r.body).slice(0, 120)); res.statusCode = 502; res.end("retry"); }
-        } catch (e) { log("[suite] CMD_FWD_ERR " + String(e.message).slice(0, 80)); res.statusCode = 502; res.end("retry"); }
+          else { log("[" + tag + "] CMD_FWD_" + r.status + " " + String(r.body).slice(0, 120)); res.statusCode = 502; res.end("retry"); }
+        } catch (e) { log("[" + tag + "] CMD_FWD_ERR " + String(e.message).slice(0, 80)); res.statusCode = 502; res.end("retry"); }
         return;
       }
       if (isSuiteData) { // v5.9.53 数据回调: 外层 ToUserName=授权corpid → suite 模式租户 → suite key 解密 → 复用 kf 链

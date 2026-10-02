@@ -1634,7 +1634,7 @@ app.get("/internal/gzh/snapshot", async (req, res) => {
         {
           code: t.Code, original_id: t.OriginalId, user_id: t.UserId, msg_token: t.MsgToken,
           kind: String(t.Kind) === "qywx" ? "qywx" : "gzh", aes_key: String(t.Kind) === "qywx" ? t.QyAesKey : "",
-          auth_mode: String(t.Kind) === "qywx" && gzhParseConfig(t.ConfigJson).qy_mode === "suite" ? "suite" : "self",
+          auth_mode: String(t.Kind) === "qywx" && ["suite", "tpl"].includes(gzhParseConfig(t.ConfigJson).qy_mode) ? gzhParseConfig(t.ConfigJson).qy_mode : "self",
           config: gzhParseConfig(t.ConfigJson), kb: [], media: [],
         },
       ])
@@ -1733,10 +1733,10 @@ app.get("/internal/gzh/qy_token", async (req, res) => {
       return gzhErr(res, 500, "AppSecret 解密失败 (GZH_SECRET_KEY 不匹配或密文损坏)");
     }
     let data;
-    if (gzhParseConfig(t.ConfigJson).qy_mode === "suite") {
-      // 第三方应用租户: AppSecretCipher 存的是 permanent_code → get_corp_token (100635=码失效/已取消授权 → 404 防桥打转)
+    if (gzhParseConfig(t.ConfigJson).qy_mode === "suite" || gzhParseConfig(t.ConfigJson).qy_mode === "tpl") {
+      // 第三方应用/代开发租户: AppSecretCipher 存的是 permanent_code → get_corp_token (100635=码失效/已取消授权 → 404 防桥打转)
       try {
-        const tok = await suiteAccessToken(fresh);
+        const tok = await suiteAccessToken(gzhParseConfig(t.ConfigJson).qy_mode, fresh);
         data = await qyPostJson("/cgi-bin/service/get_corp_token?suite_access_token=" + encodeURIComponent(tok), { auth_corpid: t.OriginalId, permanent_code: secret });
         if (data && Number(data.errcode) === 100635) {
           console.warn(`[QY-TOKEN] tenant=${t.Id} permanent_code 失效 (授权已取消?)`);
@@ -1898,12 +1898,20 @@ const QYAPI_ORIGIN = process.env.QYAPI_ORIGIN || "https://qyapi.weixin.qq.com";
 // 闸=SUITE_ID+SUITE_SECRET 即可: get_suite_token/get_corp_token 只吃这两样;
 //   provider_secret 仅服务商级 API(get_provider_token)用, 本通道用不上 → 不设为闸 (10/2 应用创建后实查)。
 const SUITE_ENABLED = !!(QY_SUITE_ID && QY_SUITE_SECRET);
+// v5.9.53 代开发应用模板(tpl): 为企业生成等效自建应用(含微信客服收发消息权限),
+//   授权/换码/企业凭证接口与 suite 完全同构, 只是凭据组不同 (template_id + template_secret)。
+const QY_TPL_ID = process.env.QY_TPL_ID || "";
+const QY_TPL_SECRET = process.env.QY_TPL_SECRET || "";
+const TPL_ENABLED = !!(QY_TPL_ID && QY_TPL_SECRET);
+function suiteCreds(source) {
+  return source === "tpl" ? { id: QY_TPL_ID, secret: QY_TPL_SECRET, enabled: TPL_ENABLED } : { id: QY_SUITE_ID, secret: QY_SUITE_SECRET, enabled: SUITE_ENABLED };
+}
 const SUITE_STATE_FILE = process.env.QY_SUITE_STATE_FILE || require("path").join(__dirname, "suite_state.json");
 
-let suiteState = { ticket: "", ticketTs: 0 };
+let suiteState = { ticket: "", ticketTs: 0, tplTicket: "", tplTicketTs: 0 };
 try {
   const s = JSON.parse(fs.readFileSync(SUITE_STATE_FILE, "utf8"));
-  if (s && typeof s.ticket === "string") suiteState = { ticket: String(s.ticket).slice(0, 512), ticketTs: Number(s.ticketTs) || 0 };
+  if (s && typeof s.ticket === "string") suiteState = { ticket: String(s.ticket).slice(0, 512), ticketTs: Number(s.ticketTs) || 0, tplTicket: typeof s.tplTicket === "string" ? String(s.tplTicket).slice(0, 512) : "", tplTicketTs: Number(s.tplTicketTs) || 0 };
 } catch {}
 let suiteSaveTimer = null;
 function suiteStateSave() { // debounce 2s 合并写; 失败仅日志 (票据 10 分钟一推, 丢了自愈)
@@ -1974,18 +1982,20 @@ function qyGetJson(apiPath, timeoutMs) {
 //   与 gettoken 恒有 errcode:0 形态不同 → 判成功必须宽容 undefined, 否则成功被误拒 (auth-link 502)。
 function qyOk(j) { return !!j && typeof j === "object" && (j.errcode === undefined || Number(j.errcode) === 0); }
 
-let suiteTok = { token: "", exp: 0 };
-async function suiteAccessToken(fresh) {
+const suiteTok = { suite: { token: "", exp: 0 }, tpl: { token: "", exp: 0 } }; // 10/2 代开发接入: 按凭据组分别缓存
+async function suiteAccessToken(source, fresh) {
+  const c = suiteCreds(source);
   const now = Date.now();
-  if (!fresh && suiteTok.token && suiteTok.exp - now > 200 * 1000) return suiteTok.token;
-  if (!suiteState.ticket) { const e = new Error("尚未收到企业微信 suite_ticket 推送 (≤10 分钟自愈)"); e.httpStatus = 503; throw e; }
-  const j = await qyPostJson("/cgi-bin/service/get_suite_token", { suite_id: QY_SUITE_ID, suite_secret: QY_SUITE_SECRET, suite_ticket: suiteState.ticket });
+  if (!fresh && suiteTok[source].token && suiteTok[source].exp - now > 200 * 1000) return suiteTok[source].token;
+  const tk = source === "tpl" ? suiteState.tplTicket : suiteState.ticket;
+  if (!tk) { const e = new Error("尚未收到企业微信 " + source + " ticket 推送 (≤10 分钟自愈)"); e.httpStatus = 503; throw e; }
+  const j = await qyPostJson("/cgi-bin/service/get_suite_token", { suite_id: c.id, suite_secret: c.secret, suite_ticket: tk });
   if (!qyOk(j) || !j.suite_access_token) {
     const e = new Error("get_suite_token 失败 errcode=" + (j && j.errcode)); e.httpStatus = 502; throw e;
   }
-  suiteTok = { token: String(j.suite_access_token), exp: now + Math.max(60000, (Number(j.expires_in) || 7200) * 1000 - 300000) };
-  console.log("[SUITE] suite_access_token 刷新 (缓存至 " + Math.round((suiteTok.exp - now) / 1000) + "s 后)");
-  return suiteTok.token;
+  suiteTok[source] = { token: String(j.suite_access_token), exp: now + Math.max(60000, (Number(j.expires_in) || 7200) * 1000 - 300000) };
+  console.log("[SUITE] " + source + " access_token 刷新 (缓存至 " + Math.round((suiteTok[source].exp - now) / 1000) + "s 后)");
+  return suiteTok[source].token;
 }
 
 // state → {userId, name, ts}: auth-link 发链接时登记, create_auth 事件回传 state 认领租户归属。
@@ -2003,8 +2013,9 @@ const SUITE_TEST_UID = Number(process.env.QY_SUITE_TEST_UID) || 0;
 
 // 授权落租户: 同 corpid 已有行 → 同用户就地升级 self→suite (上海由杉迁移路; 双路并存由桥 qyDup 排重),
 // 异用户 → 409 (corpid 独占, 同 UX_GzhTenants_OriginalId 语义); 无行 → 新建。
-async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName) {
+async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName, mode) {
   const cipher = gzhEncrypt(permanentCode);
+  const qyMode = mode === "tpl" ? "tpl" : "suite";
   const [rows] = await pool.query(
     "SELECT Id, UserId, ConfigJson, Name FROM GzhTenants WHERE OriginalId = ? AND Kind = 'qywx' LIMIT 1", [authCorpid]
   );
@@ -2012,9 +2023,9 @@ async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName
   if (t) {
     if (Number(t.UserId) !== Number(userId)) return { err: "该企业已绑定其他账号", status: 409 };
     const cfg = gzhParseConfig(t.ConfigJson);
-    cfg.qy_mode = "suite";
+    cfg.qy_mode = qyMode;
     await pool.query("UPDATE GzhTenants SET AppSecretCipher = ?, ConfigJson = ? WHERE Id = ?", [cipher, JSON.stringify(cfg), t.Id]);
-    console.log(`[SUITE] BIND tenant=${t.Id} corpid=${authCorpid.slice(0, 5)}*** 就地升级为 suite 模式`);
+    console.log(`[SUITE] BIND tenant=${t.Id} corpid=${authCorpid.slice(0, 5)}*** 就地升级为 ${qyMode} 模式`);
     gzhInvalidateBridge();
     return { id: t.Id };
   }
@@ -2025,9 +2036,9 @@ async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName
       const [r] = await pool.query(
         `INSERT INTO GzhTenants (UserId, OriginalId, Code, Name, AppId, AppSecretCipher, MsgToken, Status, ConfigJson, KbVersion, Kind, QyAesKey)
          VALUES (?, ?, ?, ?, '', ?, '', 1, ?, 0, 'qywx', '')`,
-        [userId, authCorpid, code, insName, cipher, JSON.stringify({ qy_mode: "suite" })]
+        [userId, authCorpid, code, insName, cipher, JSON.stringify({ qy_mode: qyMode })]
       );
-      console.log(`[SUITE] BIND 新建 tenant=${r.insertId} corpid=${authCorpid.slice(0, 5)}*** code=${code}`);
+      console.log(`[SUITE] BIND 新建 tenant=${r.insertId} corpid=${authCorpid.slice(0, 5)}*** code=${code} mode=${qyMode}`);
       gzhInvalidateBridge();
       return { id: r.insertId, code };
     } catch (e) {
@@ -2048,17 +2059,19 @@ async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName
 //   非 2xx → 桥回非 success → 企微重推 (auth_code 10 分钟有效, 重推窗口内可自愈)。
 app.post("/internal/gzh/suite_event", async (req, res) => {
   if (!gzhInternalGate(req, res)) return;
-  if (!SUITE_ENABLED) return gzhErr(res, 503, "suite 通道未开放");
+  const src = (req.body || {}).source === "tpl" ? "tpl" : "suite"; // 10/2 代开发: 桥带 source 区分凭据组
+  if (src === "tpl" ? !TPL_ENABLED : !SUITE_ENABLED) return gzhErr(res, 503, src + " 通道未开放");
   try {
     const b = req.body || {};
     const it = String(b.info_type || "");
     if (it === "suite_ticket") {
       const tk = String(b.ticket || "");
       if (!tk || tk.length > 512) return gzhErr(res, 400, "ticket 非法");
-      suiteState = { ticket: tk, ticketTs: Date.now() };
+      if (src === "tpl") { suiteState.tplTicket = tk; suiteState.tplTicketTs = Date.now(); }
+      else { suiteState.ticket = tk; suiteState.ticketTs = Date.now(); }
       suiteStateSave();
-      suiteTok = { token: "", exp: 0 }; // 票据已换新, 旧 token 缓存作废 (防错票期)
-      console.log("[SUITE] ticket 已接收");
+      suiteTok[src] = { token: "", exp: 0 }; // 票据已换新, 旧 token 缓存作废 (防错票期)
+      console.log("[SUITE] ticket 已接收 " + src);
       return res.json({ success: true });
     }
     if (it === "create_auth" || it === "reset_permanent_code") {
@@ -2069,8 +2082,9 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
       if (!authCode) return gzhErr(res, 400, "auth_code 缺失");
       const inner = String(b.auth_corpid || "").trim();
       const outer = String(b.outer_to || "").trim();
-      const hint = GZH_CORPID_RE.test(inner) && inner !== QY_SUITE_ID ? inner : GZH_CORPID_RE.test(outer) && outer !== QY_SUITE_ID ? outer : "";
-      const tok = await suiteAccessToken(false);
+      const myId = suiteCreds(src).id;
+      const hint = GZH_CORPID_RE.test(inner) && inner !== myId ? inner : GZH_CORPID_RE.test(outer) && outer !== myId ? outer : "";
+      const tok = await suiteAccessToken(src, false);
       // 10/2 真枪探针: v2/get_exchange_info 路径不存在(404 空响应), 正式路径 = get_permanent_code (200+JSON 实锤)
       const j = await qyPostJson("/cgi-bin/service/get_permanent_code?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
       if (!qyOk(j) || !j.permanent_code) {
@@ -2096,7 +2110,7 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
       }
       SUITE_STATES.delete(state); // 单用
       const corpName = String(ac.auth_corp_name || ac.corp_name || ((j.auth_info || {}).corp_info || {}).corp_name || "").slice(0, 30);
-      const r = await suiteBindTenant(authCorpid, String(j.permanent_code), rec.userId, rec.name, corpName);
+      const r = await suiteBindTenant(authCorpid, String(j.permanent_code), rec.userId, rec.name, corpName, src);
       if (r.err) return gzhErr(res, r.status || 500, r.err);
       return res.json({ success: true, tenant_id: r.id });
     }
@@ -2123,13 +2137,14 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
 //   返回 install 链接 (企业微信管理员扫码/点击授权) + state (轮询认领用)。
 app.post("/api/gzh/suite/auth-link", authMiddleware, async (req, res) => {
   try {
-    if (!SUITE_ENABLED) return gzhErr(res, 503, "扫码授权通道暂未开放");
+    const src = (req.body || {}).source === "tpl" ? "tpl" : "suite"; // 10/2 代开发: source=tpl 出代开发模板授权链接
+    if (src === "tpl" ? !TPL_ENABLED : !SUITE_ENABLED) return gzhErr(res, 503, "扫码授权通道暂未开放");
     const uid = req.user.user_id;
     if (!Number.isInteger(uid) || uid <= 0) return gzhErr(res, 400, "user_id 非法");
     const name = String((req.body || {}).name == null ? "" : (req.body || {}).name).trim().slice(0, 30);
     sweepSuiteStates();
     if (SUITE_STATES.size >= 20) { const oldest = SUITE_STATES.keys().next().value; SUITE_STATES.delete(oldest); } // 防积压
-    const tok = await suiteAccessToken(false);
+    const tok = await suiteAccessToken(src, false);
     const pre = await qyGetJson("/cgi-bin/service/get_pre_auth_code?suite_access_token=" + encodeURIComponent(tok));
     if (!qyOk(pre) || !pre.pre_auth_code) {
       console.warn("[SUITE] PREAUTH_FAIL errcode=" + (pre && pre.errcode));
@@ -2137,10 +2152,10 @@ app.post("/api/gzh/suite/auth-link", authMiddleware, async (req, res) => {
     }
     const state = crypto.randomBytes(8).toString("hex");
     SUITE_STATES.set(state, { userId: uid, name, ts: Date.now() });
-    const url = "https://open.work.weixin.qq.com/3rdapp/install?suite_id=" + encodeURIComponent(QY_SUITE_ID) +
+    const url = "https://open.work.weixin.qq.com/3rdapp/install?suite_id=" + encodeURIComponent(suiteCreds(src).id) +
       "&pre_auth_code=" + encodeURIComponent(pre.pre_auth_code) +
       "&redirect_uri=" + encodeURIComponent(WEB_CONSOLE_URL) + "&state=" + state;
-    console.log(`[SUITE] AUTH-LINK uid=${uid} state=${state.slice(0, 8)}***`);
+    console.log(`[SUITE] AUTH-LINK uid=${uid} src=${src} state=${state.slice(0, 8)}***`);
     res.json({ success: true, url, state, ttl: Number(pre.expires_in) || 1200 });
   } catch (e) {
     console.error("[SUITE-LINK] ERROR", e);
