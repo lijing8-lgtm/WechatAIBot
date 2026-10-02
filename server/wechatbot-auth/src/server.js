@@ -2104,17 +2104,38 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
         return gzhErr(res, 502, "换取永久授权码失败");
       }
       // 响应键名实锤日志 (只打键名不打值, 防 secret 泄漏): 真枪形状不符时一眼定位
+      // 10/2 深夜第三次扫码实锤: 代开发带参二维码授权 v1 响应 auth_corp_info 结构完整(14键)但 corpid 值为空
+      //   (提取链全空 NO_CORPID) → permanent_code 先暂存 SUITE_STATES 防烧码, corpid 走 hint(事件 AuthCorpId)兜底。
+      const acKeys = Object.keys(j.auth_corp_info || {}).join(",");
+      const acp = (j.auth_corp_info || {}).corpid;
       console.log("[SUITE] EXCH_KEYS top=" + Object.keys(j).join(",") +
-        " | ac_keys=" + Object.keys(j.auth_corp_info || {}).join(",") +
+        " | ac_keys=" + acKeys +
+        " | corpid_type=" + (acp === null ? "null" : typeof acp) +
+        " corpid_head=" + JSON.stringify(String(acp == null ? "" : acp).slice(0, 3)) +
+        " corpid_len=" + String(acp == null ? "" : acp).length +
         " | state=" + (j.state ? "Y" : "N") + " hint=" + (hint ? "Y" : "N"));
       // 10/2 EXCH_KEYS 真枪实锤: get_permanent_code 响应顶层无 auth_corpid, 企业身份在 auth_corp_info{auth_corpid,auth_corp_name};
       //   v2 形态 auth_corp_info{corpid,corp_name} + 顶层 state 一并兼容, 取到即用。
       const ai = j.auth_info || {};
       const ac = j.auth_corp_info || {};
-      const authCorpid = String(ac.auth_corpid || ac.corpid || j.auth_corpid || ai.corpid || "").trim();
+      const authCorpidRaw = String(ac.auth_corpid || ac.corpid || j.auth_corpid || ai.corpid || "").trim();
+      // 10/2 深夜兜底: 代开发带参二维码 create_auth 事件不带 AuthCorpId 且换码响应 corpid 空 →
+      //   reset_permanent_code(后台「重新获取」) 事件带 AuthCorpId → hint 兜底; 诊断期把空壳 ac 结构打到日志(无凭据字段)
+      const authCorpid = GZH_CORPID_RE.test(authCorpidRaw) ? authCorpidRaw : (GZH_CORPID_RE.test(hint) ? hint : "");
       if (!GZH_CORPID_RE.test(authCorpid)) {
-        console.warn(`[SUITE] NO_CORPID ${it} state=${state.slice(0, 8)} (auth_corp_info 内部键见上一行 EXCH_KEYS, 提取链全空)`);
-        return gzhErr(res, 502, "换取结果缺 auth_corpid");
+        // permanent_code 暂存进 state 槽 (TTL 内): 提取失败不烧码, 服务商诊断/重试可复用
+        const exState0 = String(j.state || "").trim();
+        const stashPerm = (st) => {
+          const r = SUITE_STATES.get(st);
+          if (r && !r.permCode) SUITE_STATES.set(st, Object.assign({}, r, { permCode: String(j.permanent_code), permTs: Date.now() }));
+        };
+        stashPerm(state);
+        if (exState0 && exState0 !== state) stashPerm(exState0);
+        try {
+          const diag = JSON.stringify(ac);
+          console.warn(`[SUITE] NO_CORPID ${it} state=${state.slice(0, 8)} perm_stashed=1 ac_diag=` + (diag ? diag.slice(0, 300) : "null"));
+        } catch { console.warn(`[SUITE] NO_CORPID ${it} state=${state.slice(0, 8)} perm_stashed=1 ac_diag=<unserializable>`); }
+        return gzhErr(res, 502, "换取成功但响应缺企业ID (密钥已暂存, 服务商可后台重新获取触发重推)");
       }
       if (hint && hint !== authCorpid) return gzhErr(res, 409, "auth_corpid 与换取结果不一致");
       let rec = SUITE_STATES.get(state);
