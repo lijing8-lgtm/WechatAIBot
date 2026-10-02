@@ -348,7 +348,7 @@ setTimeout(async () => {
 
   await t("17 测试授权事件真实形态 (无 corpid 无 state, outer=SuiteID) → exchange 权威 corpid + TEST_BIND", async () => {
     // 10/2 真枪: EVT_KEYS 实锤测试事件只有 SuiteId/AuthCode/InfoType/TimeStamp; 外层 ToUserName=SuiteID
-    exchangeResp = { auth_corpid: "wwSuiteTestCo1", permanent_code: "PERM_T17", auth_info: { corp_info: { corp_name: "测试企业17" } } };
+    exchangeResp = { auth_corp_info: { auth_corpid: "wwSuiteTestCo1", auth_corp_name: "测试企业17" }, permanent_code: "PERM_T17", auth_info: { agent: [] } }; // 10/2 EXCH_KEYS 实锤真实形状
     const r = await ev({ info_type: "create_auth", auth_corpid: "", outer_to: "wwSuiteIdIt", auth_code: "A17", state: "" });
     assert.strictEqual(r.status, 200, r.text);
     const row = rowOf(r.j.tenant_id);

@@ -2077,11 +2077,11 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
         console.warn(`[SUITE] EXCHANGE_FAIL state=${state.slice(0, 8)} errcode=${j && j.errcode}`);
         return gzhErr(res, 502, "换取永久授权码失败");
       }
-      // 10/2 真枪实锤: 老接口 get_permanent_code 的返回把企业 ID 放在 auth_info.corpid (v2 才在顶层 auth_corpid) → 双形态兼容
+      // 10/2 EXCH_KEYS 真枪实锤: get_permanent_code 响应顶层无 auth_corpid, 企业身份在 auth_corp_info{auth_corpid,auth_corp_name};
+      //   老 SDK 文档的 v2 形态(顶层 auth_corpid)与 auth_info.corpid 一并兼容, 取到即用。
       const ai = j.auth_info || {};
-      const authCorpid = String(j.auth_corpid || ai.corpid || ai.auth_corpid || (ai.corp_info || {}).corpid || "").trim();
-      // 调试: 测试授权 exchange 响应三源皆空 (10:26) → 只记字段名不记值 (permanent_code 敏感), 下轮真枪定形
-      console.log("[SUITE] EXCH_KEYS top=" + Object.keys(j).join(",") + " | auth_info=" + Object.keys(ai).join(",") + " | corp_info=" + Object.keys(ai.corp_info || {}).join(","));
+      const ac = j.auth_corp_info || {};
+      const authCorpid = String(ac.auth_corpid || ac.corpid || j.auth_corpid || ai.corpid || "").trim();
       if (!GZH_CORPID_RE.test(authCorpid)) return gzhErr(res, 502, "换取结果缺 auth_corpid");
       if (hint && hint !== authCorpid) return gzhErr(res, 409, "auth_corpid 与换取结果不一致");
       let rec = SUITE_STATES.get(state);
@@ -2095,7 +2095,7 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
         }
       }
       SUITE_STATES.delete(state); // 单用
-      const corpName = String(((j.auth_info || {}).corp_info || {}).corp_name || "").slice(0, 30);
+      const corpName = String(ac.auth_corp_name || ac.corp_name || ((j.auth_info || {}).corp_info || {}).corp_name || "").slice(0, 30);
       const r = await suiteBindTenant(authCorpid, String(j.permanent_code), rec.userId, rec.name, corpName);
       if (r.err) return gzhErr(res, r.status || 500, r.err);
       return res.json({ success: true, tenant_id: r.id });
