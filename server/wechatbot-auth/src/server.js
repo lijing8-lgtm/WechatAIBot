@@ -1932,6 +1932,32 @@ function qyPostJson(apiPath, payload, timeoutMs) {
     rq.end(data);
   });
 }
+// 裸 POST (返回状态码+原文): exchange 双路探测用 (10/2 真枪: v2/get_exchange_info 空响应, 需回退 v1 get_permanent_code)
+function qyPostRaw(apiPath, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(QYAPI_ORIGIN + apiPath); } catch (e) { return reject(e); }
+    const lib = u.protocol === "https:" ? https : http;
+    const data = JSON.stringify(payload || {});
+    const rq = lib.request(
+      { hostname: u.hostname, port: u.port || (u.protocol === "https:" ? 443 : 80), path: u.pathname + u.search, method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) }, timeout: timeoutMs || 8000 },
+      (r) => { let b = ""; r.on("data", (c) => (b += c)); r.on("end", () => resolve({ status: r.statusCode, body: b })); }
+    );
+    rq.on("timeout", () => rq.destroy(new Error("qyapi 超时")));
+    rq.on("error", (e) => reject(new Error("qyapi 网络错误: " + e.message)));
+    rq.end(data);
+  });
+}
+async function suiteExchange(tok, authCode) {
+  for (const p of ["/cgi-bin/service/v2/get_exchange_info", "/cgi-bin/service/get_permanent_code"]) {
+    const r = await qyPostRaw(p + "?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
+    let j = null; try { j = JSON.parse(r.body); } catch {}
+    if (j && qyOk(j) && j.permanent_code) { console.log("[SUITE] EXCHANGE_OK via " + p); return j; }
+    console.warn("[SUITE] EXCHANGE_MISS via " + p + " http=" + r.status + " errcode=" + (j && j.errcode) + " body=" + String(r.body).slice(0, 60));
+  }
+  return null;
+}
 function qyGetJson(apiPath, timeoutMs) {
   return new Promise((resolve, reject) => {
     let u;
@@ -2045,7 +2071,8 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
       const outer = String(b.outer_to || "").trim();
       const hint = GZH_CORPID_RE.test(inner) && inner !== QY_SUITE_ID ? inner : GZH_CORPID_RE.test(outer) && outer !== QY_SUITE_ID ? outer : "";
       const tok = await suiteAccessToken(false);
-      const j = await qyPostJson("/cgi-bin/service/v2/get_exchange_info?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
+      // 10/2 真枪探针: v2/get_exchange_info 路径不存在(404 空响应), 正式路径 = get_permanent_code (200+JSON 实锤)
+      const j = await qyPostJson("/cgi-bin/service/get_permanent_code?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
       if (!qyOk(j) || !j.permanent_code) {
         console.warn(`[SUITE] EXCHANGE_FAIL state=${state.slice(0, 8)} errcode=${j && j.errcode}`);
         return gzhErr(res, 502, "换取永久授权码失败");

@@ -127,7 +127,7 @@ const qySrv = http.createServer((req, res) => {
       return res.end(JSON.stringify({ suite_access_token: "SATK_1", expires_in: 7200 })); // 真形状: service 系成功响应不带 errcode (10/2 真枪踩出的判据 bug)
     }
     if (u === "/cgi-bin/service/get_pre_auth_code") return res.end(JSON.stringify({ pre_auth_code: "PAC_1", expires_in: 1200 }));
-    if (u === "/cgi-bin/service/v2/get_exchange_info") return res.end(JSON.stringify(exchangeResp));
+    if (u === "/cgi-bin/service/get_permanent_code") return res.end(JSON.stringify(exchangeResp));
     if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ access_token: "CTK_1", expires_in: 7200 }));
     res.statusCode = 404; res.end("{}");
   });
@@ -216,7 +216,7 @@ setTimeout(async () => {
     assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite", "ConfigJson.qy_mode=suite: " + row.ConfigJson);
     assert.ok(row.AppSecretCipher && !String(row.AppSecretCipher).includes("PERM_CODE_XYZ"), "permanent_code 只进密文列");
     assert.strictEqual(row.Name, "扫码测试号", "auth-link 带的 name 落库");
-    assert.ok(qyCalls.some((c) => c.path === "/cgi-bin/service/v2/get_exchange_info" && c.body.auth_code === "AUTHCODE_1"), "auth_code 换码");
+    assert.ok(qyCalls.some((c) => c.path === "/cgi-bin/service/get_permanent_code" && c.body.auth_code === "AUTHCODE_1"), "auth_code 换码");
     global.__ste1 = { id: row.Id, code: row.Code };
   });
 
