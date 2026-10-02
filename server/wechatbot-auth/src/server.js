@@ -2036,29 +2036,33 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
       return res.json({ success: true });
     }
     if (it === "create_auth" || it === "reset_permanent_code") {
-      // 内层 AuthCorpId 优先; 缺失时用外层明文 ToUserName 兜底 (10/2 测试授权事件内层字段形态存疑, 外层 corpid 已由数据回调路验证可靠)
-      const authCorpid = String(b.auth_corpid || "").trim() || String(b.outer_to || "").trim();
+      // 10/2 真枪实锤: 测试授权事件只有 SuiteId/AuthCode/InfoType/TimeStamp (无 AuthCorpId/State),
+      //   且指令回调外层 ToUserName=SuiteID 不是企业 corpid → 权威 corpid 只能从 exchange 返回值拿, 先换码再判归属。
       const authCode = String(b.auth_code || "").trim();
       const state = String(b.state || "").trim();
-      if (!GZH_CORPID_RE.test(authCorpid)) { console.warn(`[SUITE] NO_CORPID ${it} (inner=${String(b.auth_corpid || "").slice(0, 5)}*** outer=${String(b.outer_to || "").slice(0, 5)}***)`); return gzhErr(res, 400, "auth_corpid 非法"); }
+      if (!authCode) return gzhErr(res, 400, "auth_code 缺失");
+      const inner = String(b.auth_corpid || "").trim();
+      const outer = String(b.outer_to || "").trim();
+      const hint = GZH_CORPID_RE.test(inner) && inner !== QY_SUITE_ID ? inner : GZH_CORPID_RE.test(outer) && outer !== QY_SUITE_ID ? outer : "";
+      const tok = await suiteAccessToken(false);
+      const j = await qyPostJson("/cgi-bin/service/v2/get_exchange_info?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
+      if (!qyOk(j) || !j.permanent_code) {
+        console.warn(`[SUITE] EXCHANGE_FAIL state=${state.slice(0, 8)} errcode=${j && j.errcode}`);
+        return gzhErr(res, 502, "换取永久授权码失败");
+      }
+      const authCorpid = String(j.auth_corpid || "").trim();
+      if (!GZH_CORPID_RE.test(authCorpid)) return gzhErr(res, 502, "换取结果缺 auth_corpid");
+      if (hint && hint !== authCorpid) return gzhErr(res, 409, "auth_corpid 与换取结果不一致");
       let rec = SUITE_STATES.get(state);
       if (!rec) {
         if (SUITE_TEST_UID > 0 && SUITE_TEST_CORPIDS.includes(authCorpid)) {
-          console.log(`[SUITE] TEST_BIND ${it} corpid=${authCorpid.slice(0, 5)}*** uid=${SUITE_TEST_UID} (测试企业白名单, 无 state)`);
+          console.log(`[SUITE] TEST_BIND ${it} corpid=${authCorpid.slice(0, 5)}*** uid=${SUITE_TEST_UID} (测试企业授权, 无 state)`);
           rec = { userId: SUITE_TEST_UID, name: "" };
         } else {
           console.warn(`[SUITE] ORPHAN ${it} corpid=${authCorpid.slice(0, 5)}*** state=${state.slice(0, 8)} (无链接记录/已过期, 拒绑)`);
           return gzhErr(res, 404, "state 无效或已过期");
         }
       }
-      if (!authCode) return gzhErr(res, 400, "auth_code 缺失");
-      const tok = await suiteAccessToken(false);
-      const j = await qyPostJson("/cgi-bin/service/v2/get_exchange_info?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
-      if (!qyOk(j) || !j.permanent_code) {
-        console.warn(`[SUITE] EXCHANGE_FAIL corpid=${authCorpid.slice(0, 5)}*** errcode=${j && j.errcode}`);
-        return gzhErr(res, 502, "换取永久授权码失败");
-      }
-      if (String(j.auth_corpid || "") !== authCorpid) return gzhErr(res, 409, "auth_corpid 与换取结果不一致");
       SUITE_STATES.delete(state); // 单用
       const corpName = String(((j.auth_info || {}).corp_info || {}).corp_name || "").slice(0, 30);
       const r = await suiteBindTenant(authCorpid, String(j.permanent_code), rec.userId, rec.name, corpName);

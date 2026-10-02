@@ -221,15 +221,18 @@ setTimeout(async () => {
   });
 
   await t("6 state 单用: 同 state 重放 → 404 (ORPHAN 拒绑)", async () => {
+    exchangeResp = { auth_corpid: "wwNoStateCorp99", permanent_code: "P6", auth_info: {} };
     const r = await ev({ info_type: "create_auth", auth_corpid: "wwNoStateCorp99", auth_code: "AUTHCODE_1", state: linkState });
     assert.strictEqual(r.status, 404, r.text);
-    const r2 = await ev({ info_type: "create_auth", auth_corpid: "wwNoStateCorp99", auth_code: "X", state: "ffffffffffffffff" });
-    assert.strictEqual(r2.status, 404, "未知 state 也 404: " + r2.text);
+    const r2 = await ev({ info_type: "create_auth", auth_corpid: "", outer_to: "wwSuiteIdIt", auth_code: "X", state: "ffffffffffffffff" });
+    assert.strictEqual(r2.status, 404, "未知 state + 非白名单 corpid 也 404: " + r2.text);
+    exchangeResp = { auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } };
   });
 
-  await t("7 create_auth auth_corpid 格式闸 → 400", async () => {
-    const r = await ev({ info_type: "create_auth", auth_corpid: "bad", auth_code: "X", state: "y" });
+  await t("7 create_auth auth_code 缺失 → 400 (事件 corpid 不再作闸, 权威 corpid 以 exchange 为准)", async () => {
+    const r = await ev({ info_type: "create_auth", auth_corpid: "bad", auth_code: "", state: "y" });
     assert.strictEqual(r.status, 400, r.text);
+    assert.ok(/auth_code/.test(r.j.error), r.j.error);
   });
 
   await t("8 exchange 返回 corpid 不一致 → 409 不落库", async () => {
@@ -320,9 +323,11 @@ setTimeout(async () => {
     assert.strictEqual(row.UserId, 7777, "白名单路绑到 QY_SUITE_TEST_UID");
     assert.strictEqual(row.OriginalId, "wwSuiteTestCo1");
     assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite");
-    // 白名单外 + 无 state 仍拒
-    const r2 = await ev({ info_type: "create_auth", auth_corpid: "wwNotInList99", auth_code: "A16", state: "" });
+    // 白名单外 + 无 state 仍拒 (权威 corpid = exchange 返回值, 与事件字段无关)
+    exchangeResp = { auth_corpid: "wwNotInList99", permanent_code: "P15c", auth_info: {} };
+    const r2 = await ev({ info_type: "create_auth", auth_corpid: "", auth_code: "A16", state: "" });
     assert.strictEqual(r2.status, 404, "白名单外无 state 必须 404: " + r2.text);
+    exchangeResp = { auth_corpid: "wwSuiteTestCo1", permanent_code: "PERM_T15", auth_info: { corp_info: { corp_name: "测试企业一" } } };
   });
 
   await t("16 create_auth 内层 AuthCorpId 缺失 → 外层 outer_to 兜底绑定 (10/2 测试授权事件形态)", async () => {
@@ -333,10 +338,23 @@ setTimeout(async () => {
     assert.strictEqual(r.status, 200, r.text);
     const row = rowOf(r.j.tenant_id);
     assert.strictEqual(row.OriginalId, "wwOuterOnly1");
-    // 内外都缺 → 仍 400
+    // exchange 结果缺 auth_corpid → 502 (拒绝盲绑, 权威 corpid 必须有)
     const lk2 = await req("POST", "/api/gzh/suite/auth-link", {}, TK_A);
+    exchangeResp = { auth_corpid: "", permanent_code: "P16c", auth_info: {} };
     const r2 = await ev({ info_type: "create_auth", auth_corpid: "", outer_to: "", auth_code: "A16b", state: lk2.j.state });
-    assert.strictEqual(r2.status, 400, r2.text);
+    assert.strictEqual(r2.status, 502, "exchange 缺 corpid 必须 502: " + r2.text);
+    exchangeResp = { auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } };
+  });
+
+  await t("17 测试授权事件真实形态 (无 corpid 无 state, outer=SuiteID) → exchange 权威 corpid + TEST_BIND", async () => {
+    // 10/2 真枪: EVT_KEYS 实锤测试事件只有 SuiteId/AuthCode/InfoType/TimeStamp; 外层 ToUserName=SuiteID
+    exchangeResp = { auth_corpid: "wwSuiteTestCo1", permanent_code: "PERM_T17", auth_info: { corp_info: { corp_name: "测试企业17" } } };
+    const r = await ev({ info_type: "create_auth", auth_corpid: "", outer_to: "wwSuiteIdIt", auth_code: "A17", state: "" });
+    assert.strictEqual(r.status, 200, r.text);
+    const row = rowOf(r.j.tenant_id);
+    assert.strictEqual(row.OriginalId, "wwSuiteTestCo1");
+    assert.strictEqual(row.UserId, 7777, "TEST_BIND 白名单路");
+    assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite");
   });
 
   console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);
