@@ -44,6 +44,7 @@ let bind404 = false;                            // true=fake 一律 404(不中: 
 let bindDown = null;                            // "refuse"=qy_bind 请求直接掐连接(在服 req 上 destroy, 绕开 keep-alive 假通路, 测桥端 BIND_ERR 路)
 const PEND_BAD_CORPID = "wwx";                  // 过不了格式闸的 receiveid(<8 尾段): 桥须 403 且零 bind
 const qyBindHits = () => qyBindCalls.length;
+let suiteEventCalls = [], suiteEventMode = "ok"; // 10/2 Q14: 桥→auth suite_event 转发记录 / 注入失败
 function qyEncrypt(aesKeyB64, msg, receiveid) { // 自造官方形态密文: random16 + len(4B网络序) + msg + receiveid + PKCS7(块32)
   const key = Buffer.from(String(aesKeyB64) + "=", "base64");
   const lenB = Buffer.alloc(4); lenB.writeUInt32BE(Buffer.byteLength(msg, "utf8"));
@@ -96,6 +97,7 @@ function snapshotBody() {
     : snapshotV === 4 ? [tenantSelfNoFallback(), tenantBiz(), tenantQy(), tenantQyPending(), tenantNoPersona()]
     : [tenantSelf(), tenantBiz(), tenantQy(), tenantQyPending(), tenantNoPersona()]; // v5.9.51: 全版本带 pending 行(Q10); 10/1: +空人设租户(Q12); 10/2: v4=自营行无fallbacks键(Q13d)
   if (snapshotV === 3) tenants[0].kb = tenants[0].kb.concat([{ q: "新条目热加载问题", a: "新条目答案", keywords: ["热加载"] }]);
+  tenants.push(tenantQySuite()); // 10/2 Q14: suite 模式租户 (全版本带)
   return { success: true, version: snapshotV, tenants };
 }
 function tenantQy() { // v5.9.50 企微 kf 租户: 快照多 kind/aes_key 两字段, original_id=corpid
@@ -125,6 +127,14 @@ function tenantSelfNoFallback() {
     config: { system_prompt: "你是甲家客服(无fallbacks版)。", human_keys: ["人工"],
       default_fallback: "收到！有问题直接描述就行，回复「人工」可转客服。产品信息见官网 dingdang.asia",
       subscribe_text: "甲欢迎语", industry: "" }, kb: [] };
+}
+// 2026-10-02 Q14: suite(第三方应用)模式租户 —— auth_mode=suite, 租户级 aes_key/msg_token 皆空
+//   (解密用 suite 级全局 key), original_id=授权企业 corpid。
+const SUITE_CORPID = "wwSuiteAuthCorp1";
+function tenantQySuite() {
+  return { code: "ste1", original_id: SUITE_CORPID, user_id: 11, msg_token: "", kind: "qywx", aes_key: "", auth_mode: "suite",
+    config: { system_prompt: "你是 suite 企微客服。", human_keys: ["人工"], subscribe_text: "suite 欢迎语", default_fallback: "suite 兜底", fallbacks: [], industry: "" },
+    kb: [] };
 }
 // ── fake auth ─────────────────────────────────────────────────────────────────
 let invalidateHits = 0, badAuthHits = 0, qyTokenHits = 0, qyTokenFreshHits = 0;
@@ -159,6 +169,13 @@ const fakeAuth = http.createServer((req, res) => {
       return res.end(JSON.stringify({ success: true, id: 91, already: false }));
     }
     if (req.url === "/internal/invalidate-nope") { res.statusCode = 404; return res.end(); }
+    if (req.url === "/internal/gzh/suite_event" && req.method === "POST") { // 10/2 Q14: 桥转发 suite 指令回调的假接收口
+      if ((req.headers.authorization || "") !== "Bearer " + INTERNAL) { badAuthHits++; res.statusCode = 401; return res.end("{}"); }
+      let bj = {}; try { bj = JSON.parse(b || "{}"); } catch {}
+      suiteEventCalls.push(bj);
+      if (suiteEventMode === "fail") { res.statusCode = 502; return res.end(JSON.stringify({ success: false, error: "boom" })); }
+      return res.end(JSON.stringify({ success: true }));
+    }
     if ((req.url || "").startsWith("/internal/gzh/media/")) { // 2026-10-01 素材内容单取 (桥发附件时调)
       if ((req.headers.authorization || "") !== "Bearer " + INTERNAL) { badAuthHits++; res.statusCode = 401; return res.end("{}"); }
       const id = Number((req.url || "").split("/").pop());
@@ -286,7 +303,7 @@ async function run() {
   await wait(900);
   try {
     // T0 fake 自证
-    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 5); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行
+    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 6); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行; 10/2 +ste1 suite 行
 
     // T1 验签分租户
     const ts = "1759219000";
@@ -725,7 +742,75 @@ async function run() {
       await wait(400);
       fakeMode = "ok";
     }
-    console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits() + " upload=" + qyUploadCalls.length);
+    // ══ Q14 段 (2026-10-02 服务商 suite 第三方应用通道): 指令回调 /qy/suite + 数据回调 /qy/suite/data ══
+    {
+      const SUITE_PORT = 16014;
+      const SUITE_AES = Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 11 + 7) & 0xff)).toString("base64").replace(/=+$/, "");
+      const SUITE_TK = "suiteTokQ14";
+      const SUITE_SID = "wwSuiteIdTest";
+      const SUITE_PC = "wwProviderCorp1";
+      async function suitePost(port, path2, plain, opts = {}) {
+        const ts = qyNow(), nonce = "sn" + (++msgSeq);
+        const enc = qyEncrypt(opts.key || SUITE_AES, plain, opts.receiveid || SUITE_SID);
+        const sig = qySignOf(opts.token || SUITE_TK, ts, nonce, enc);
+        const r = await fetch(`http://127.0.0.1:${port}${path2}?msg_signature=${sig}&timestamp=${ts}&nonce=${nonce}`, {
+          method: "POST", body: `<xml><ToUserName><![CDATA[${opts.to || SUITE_SID}]]></ToUserName><Encrypt><![CDATA[${enc}]]></Encrypt></xml>`,
+        });
+        return { status: r.status, text: await r.text() };
+      }
+      async function suiteGet(port, path2, plain, receiveid, opts = {}) {
+        const ts = qyNow(), nonce = "sg" + (++msgSeq);
+        const enc = qyEncrypt(opts.key || SUITE_AES, plain, receiveid);
+        const sig = qySignOf(opts.token || SUITE_TK, ts, nonce, enc);
+        const r = await fetch(`http://127.0.0.1:${port}${path2}?msg_signature=${sig}&timestamp=${ts}&nonce=${nonce}&echostr=${encodeURIComponent(enc)}`);
+        return { status: r.status, text: await r.text() };
+      }
+      // Q14m 主实例没配 suite env → 路由必须 404 (存量行为零影响自证), 在起 suite 实例前先测
+      const g14m = await suiteGet(GZH_PORT, "/qy/suite", "ECHO_M", SUITE_SID);
+      ok("Q14m suite 未配置=路由 404 (存量实例零影响)", g14m.status === 404, "status=" + g14m.status);
+      const gzhS = spawnBridge(SUITE_PORT, { GZH_SUITE_TOKEN: SUITE_TK, GZH_SUITE_AESKEY: SUITE_AES, GZH_SUITE_ID: SUITE_SID, GZH_PROVIDER_CORPID: SUITE_PC });
+      await wait(900);
+      try {
+        const g14a = await suiteGet(SUITE_PORT, "/qy/suite", "ECHO_CMD_OK", SUITE_SID);
+        ok("Q14a GET 指令回调 receiveid=suiteid → 回显明文", g14a.status === 200 && g14a.text === "ECHO_CMD_OK", g14a.status + "|" + g14a.text);
+        const g14b = await suiteGet(SUITE_PORT, "/qy/suite", "ECHO_CMD_PC", SUITE_PC);
+        ok("Q14b GET 指令回调 receiveid=服务商corpid → 回显 (两形态都放行)", g14b.status === 200 && g14b.text === "ECHO_CMD_PC", g14b.status + "|" + g14b.text);
+        const g14c = await suiteGet(SUITE_PORT, "/qy/suite", "ECHO_CMD_BAD", "wwNotWhitelisted99");
+        ok("Q14c GET 指令回调 receiveid 非白名单 → 403", g14c.status === 403, "status=" + g14c.status);
+        const g14d = await suiteGet(SUITE_PORT, "/qy/suite/data", "ECHO_DATA", SUITE_PC);
+        ok("Q14d GET 数据回调验证 → 回显明文", g14d.status === 200 && g14d.text === "ECHO_DATA", g14d.status + "|" + g14d.text);
+        const g14e = await suiteGet(SUITE_PORT, "/qy/suite", "ECHO_BADKEY", SUITE_SID, { key: QY_AES });
+        ok("Q14e GET 错 AES key → 403", g14e.status === 403, "status=" + g14e.status);
+        suiteEventCalls = [];
+        const p14f = await suitePost(SUITE_PORT, "/qy/suite", `<xml><SuiteId><![CDATA[${SUITE_SID}]]></SuiteId><InfoType><![CDATA[suite_ticket]]></InfoType><TimeStamp>${qyNow()}</TimeStamp><SuiteTicket><![CDATA[TICKET_10MIN]]></SuiteTicket></xml>`, { receiveid: SUITE_SID });
+        ok("Q14f POST 指令回调 suite_ticket → success+转发 auth",
+          p14f.text === "success" && suiteEventCalls.length === 1 && suiteEventCalls[0].info_type === "suite_ticket" && suiteEventCalls[0].ticket === "TICKET_10MIN", p14f.status + "|" + JSON.stringify(suiteEventCalls[0] || {}));
+        suiteEventCalls = [];
+        const p14g = await suitePost(SUITE_PORT, "/qy/suite", `<xml><SuiteId><![CDATA[${SUITE_SID}]]></SuiteId><InfoType><![CDATA[create_auth]]></InfoType><TimeStamp>${qyNow()}</TimeStamp><AuthCorpId><![CDATA[${SUITE_CORPID}]]></AuthCorpId><State><![CDATA[st14abcdef]]></State><AuthCode><![CDATA[AUTHCODE_14]]></AuthCode></xml>`, { receiveid: SUITE_PC });
+        ok("Q14g POST 指令回调 create_auth → corpid/state/auth_code 全量转发",
+          p14g.text === "success" && suiteEventCalls.length === 1 && suiteEventCalls[0].info_type === "create_auth" && suiteEventCalls[0].auth_corpid === SUITE_CORPID && suiteEventCalls[0].auth_code === "AUTHCODE_14" && suiteEventCalls[0].state === "st14abcdef", JSON.stringify(suiteEventCalls[0] || {}));
+        suiteEventMode = "fail";
+        suiteEventCalls = [];
+        const p14h = await suitePost(SUITE_PORT, "/qy/suite", `<xml><InfoType><![CDATA[suite_ticket]]></InfoType><SuiteTicket><![CDATA[T2]]></SuiteTicket></xml>`, { receiveid: SUITE_SID });
+        ok("Q14h auth 502 → 桥回 502 (企微重推)", p14h.status === 502, "status=" + p14h.status);
+        suiteEventMode = "ok";
+        suiteEventCalls = [];
+        const p14i = await suitePost(SUITE_PORT, "/qy/suite", `<xml><InfoType><![CDATA[suite_ticket]]></InfoType><SuiteTicket><![CDATA[T3]]></SuiteTicket></xml>`, { receiveid: "wwEvilCorp999" });
+        ok("Q14i POST 指令回调 receiveid 非白名单 → 403 零转发", p14i.status === 403 && suiteEventCalls.length === 0, "status=" + p14i.status);
+        const sendBefore = qySendCalls.length;
+        qyMsgPool = [qyTextMsg("m14a", "wm_suite_user", "你好套件通道", 5)];
+        const p14j = await suitePost(SUITE_PORT, "/qy/suite/data", `<xml><ToUserName><![CDATA[${SUITE_CORPID}]]></ToUserName><FromUserName><![CDATA[${SUITE_CORPID}]]></FromUserName><CreateTime>${qyNow()}</CreateTime><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[kf_msg_or_event]]></Event><Token><![CDATA[EVTK14]]></Token><OpenKfId><![CDATA[${KF_ID}]]></OpenKfId></xml>`, { receiveid: SUITE_CORPID, to: SUITE_CORPID });
+        await wait(1500);
+        const sent14 = qySendCalls.slice(sendBefore);
+        ok("Q14j POST 数据回调 kf 事件 → suite 租户全链 AI(uid11)→SEND",
+          p14j.text === "success" && sent14.length === 1 && sent14[0].text.content.includes("你好套件通道") && chatCalls.some((c) => c.uid === 11), p14j.status + "|" + JSON.stringify(sent14[0] || {}).slice(0, 120));
+        const p14k = await suitePost(SUITE_PORT, "/qy/suite/data", `<xml><ToUserName><![CDATA[gh_test]]></ToUserName><Encrypt>x</Encrypt></xml>`, { receiveid: SUITE_CORPID, to: "gh_test" });
+        ok("Q14k 数据回调外层 ToUserName=非 suite 租户 → 403", p14k.status === 403, "status=" + p14k.status);
+        const p14l = await suitePost(SUITE_PORT, "/qy/suite/data", `<xml><Event><![CDATA[kf_msg_or_event]]></Event></xml>`, { receiveid: SUITE_CORPID, to: SUITE_CORPID, key: QY_AES });
+        ok("Q14l 数据回调错 key 解密 → 403", p14l.status === 403, "status=" + p14l.status);
+      } finally { gzhS.kill(); }
+    }
+    console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits() + " upload=" + qyUploadCalls.length + " suite_fwd=" + suiteEventCalls.length);
   } finally {
     gzh.kill(); fakeAuth.close(); fakeAI.close(); fakeQyApi.close();
     console.log(`\n==== ${pass} PASS / ${fail} FAIL ====`);

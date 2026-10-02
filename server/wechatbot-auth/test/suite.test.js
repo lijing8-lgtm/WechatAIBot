@@ -1,0 +1,317 @@
+// test/suite.test.js —— 2026-10-02 企业微信第三方应用(suite)通道 auth 侧集成测试
+//   端点: POST /internal/gzh/suite_event (桥转发指令回调) + POST /api/gzh/suite/auth-link (控制台)
+//         + /internal/gzh/qy_token 的 suite 分支 (get_corp_token)
+//   覆盖: 三连环 401 / ticket 落盘 / auth-link 形状(JWT闸+install URL+state) /
+//         create_auth 换码→新建租户(qy_mode=suite, permanent_code 密文列) / state 单用+未知拒 /
+//         同用户 self 行就地升级 / 异用户 409 / cancel_auth 停用 / auth_corpid 不一致 409 /
+//         qy_token suite 分支 / 未知 info_type 400 / corpid 格式闸 400
+//   跑法: node test/suite.test.js  (MySQL 全 mock + 假 qyapi http 注入 QYAPI_ORIGIN, 零外呼零生产接触;
+//         组织方式仿 gzh-qy-autobind.test.js)
+const assert = require("assert");
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const Module = require("module");
+
+process.env.NODE_PATH =
+  path.join(__dirname, "..", "..", "wechatbot-payment", "node_modules") +
+  (process.env.NODE_PATH ? path.delimiter + process.env.NODE_PATH : "");
+Module._initPaths();
+
+const QYAPI_PORT = 14499;
+const SUITE_STATE_F = process.env.TMPDIR ? path.join(process.env.TMPDIR, "suite_state_itest.json") : "D:/tmp/suite_state_itest.json";
+try { fs.unlinkSync(SUITE_STATE_F); } catch {}
+
+process.env.JWT_SECRET = "suite-itest-jwt";
+process.env.PORT = "14463";
+process.env.MYSQL_PASSWORD = "x";
+process.env.INTERNAL_TOKEN = "suite-itest-internal";
+process.env.GZH_SECRET_KEY = Buffer.alloc(32, 0x2c).toString("base64");
+process.env.SMS_DEV_MODE = "1";
+process.env.QY_PROVIDER_CORPID = "wwProviderCorpIt";
+process.env.QY_PROVIDER_SECRET = "provider-secret-xx";
+process.env.QY_SUITE_ID = "wwSuiteIdIt";
+process.env.QY_SUITE_SECRET = "suite-secret-xx";
+process.env.QYAPI_ORIGIN = "http://127.0.0.1:" + QYAPI_PORT; // 假 qyapi 注入 (核心 http 分支)
+process.env.QY_SUITE_STATE_FILE = SUITE_STATE_F;
+
+const _origLoad = Module._load;
+Module._load = function (request, ...rest) {
+  if (request === "bcrypt")
+    return { hashSync: () => "$2b$stub", compareSync: () => true, hash: async () => "$2b$stub" };
+  return _origLoad.apply(this, [request, ...rest]);
+};
+
+// ---------- mock mysql2/promise (仿 gzh-qy-autobind.test.js, 裁剪到 suite 用到的形状) ----------
+const DB = { GzhTenants: [] };
+let AUTOID = 10;
+function dupErr(key, val) {
+  const e = new Error(`Duplicate entry '${val}' for key '${key}'`);
+  e.code = "ER_DUP_ENTRY";
+  return e;
+}
+function evalWhere(where, p, row) {
+  let pi = 0;
+  return where.split(/\s+AND\s+/i).every((condRaw) => {
+    const cond = condRaw.trim();
+    let m;
+    if ((m = cond.match(/^(\w+)\s*=\s*\?$/))) return row[m[1]] == p[pi++];
+    if ((m = cond.match(/^(\w+)\s*=\s*'([^']*)'$/))) return String(row[m[1]]) === m[2];
+    if ((m = cond.match(/^(\w+)\s*=\s*(-?\d+)$/))) return Number(row[m[1]]) === Number(m[2]);
+    throw new Error("mock 不支持的 WHERE 子句: " + cond);
+  });
+}
+function fakeQuery(sql, params) {
+  const s = String(sql).replace(/\s+/g, " ").trim();
+  const p = (params || []).slice();
+  let m;
+  if ((m = s.match(/^INSERT INTO GzhTenants \(([^)]+)\) VALUES \((.+)\)$/i))) {
+    const cols = m[1].split(",").map((x) => x.trim());
+    const toks = m[2].split(",").map((x) => x.trim());
+    const qn = toks.filter((t) => t === "?").length;
+    if (qn !== p.length) throw new Error(`mock INSERT 占位符数(${qn}) ≠ 参数数(${p.length}): ${s.slice(0, 120)}`);
+    const row = { Id: ++AUTOID };
+    cols.forEach((c, i) => {
+      const t = toks[i];
+      row[c] = t === "?" ? p.shift() : /^'.*'$/.test(t) ? t.slice(1, -1) : /^-?\d+$/.test(t) ? Number(t) : t;
+    });
+    if (DB.GzhTenants.some((r) => String(r.Code) === String(row.Code))) throw dupErr("UX_GzhTenants_Code", row.Code);
+    if (DB.GzhTenants.some((r) => String(r.OriginalId) === String(row.OriginalId)))
+      throw dupErr("UX_GzhTenants_OriginalId", row.OriginalId);
+    DB.GzhTenants.push(row);
+    return [{ affectedRows: 1, insertId: row.Id }];
+  }
+  if ((m = s.match(/^UPDATE GzhTenants SET (.+?) WHERE (.+)$/i))) {
+    const sets = [];
+    m[1].split(",").forEach((piece) => {
+      const mm = piece.trim().match(/^(\w+) = (\?|-?\d+)$/); // SET 支持字面量数字 (cancel_auth 的 Status = 0)
+      if (!mm) throw new Error("mock 不支持的 SET: " + piece);
+      sets.push([mm[1], mm[2] === "?" ? p.shift() : Number(mm[2])]);
+    });
+    const targets = DB.GzhTenants.filter((r) => evalWhere(m[2], p, r));
+    let n = 0;
+    targets.forEach((r) => {
+      if (sets.some(([k, v]) => String(r[k]) !== String(v))) n++;
+      sets.forEach(([k, v]) => (r[k] = v));
+    });
+    return [{ affectedRows: n }];
+  }
+  if ((m = s.match(/^SELECT (.+?) FROM GzhTenants(?: WHERE (.*?))?(?: LIMIT (\d+))?$/i))) {
+    let rows = DB.GzhTenants.filter((r) => (m[2] ? evalWhere(m[2], p, r) : true));
+    if (m[3]) rows = rows.slice(0, Number(m[3]));
+    if (m[1].trim() === "*") return [rows.map((r) => Object.assign({}, r))];
+    const names = m[1].split(",").map((x) => x.trim());
+    return [rows.map((r) => Object.fromEntries(names.map((n) => [n, r[n]])))];
+  }
+  throw new Error("mock 不支持的 SQL: " + s.slice(0, 140));
+}
+const mysql = require("mysql2/promise");
+mysql.createPool = () => ({ getConnection: async () => ({ release: () => {} }), query: async (sql, p2) => fakeQuery(sql, p2) });
+
+// ---------- 假 qyapi ----------
+let qyCalls = []; // {path, body}
+let exchangeResp = { errcode: 0, auth_corpid: "wwAuthCorpIt01", permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "测试授权企业" } } };
+let suiteTokErr = false;
+const qySrv = http.createServer((req, res) => {
+  let b = "";
+  req.on("data", (c) => (b += c));
+  req.on("end", () => {
+    const u = (req.url || "").split("?")[0];
+    let bj = {}; try { bj = JSON.parse(b || "{}"); } catch {}
+    qyCalls.push({ path: u, body: bj, qs: req.url });
+    res.setHeader("Content-Type", "application/json");
+    if (u === "/cgi-bin/service/get_suite_token") {
+      if (suiteTokErr) return res.end(JSON.stringify({ errcode: 40013, errmsg: "mock invalid secret" }));
+      return res.end(JSON.stringify({ errcode: 0, suite_access_token: "SATK_1", expires_in: 7200 }));
+    }
+    if (u === "/cgi-bin/service/get_pre_auth_code") return res.end(JSON.stringify({ errcode: 0, pre_auth_code: "PAC_1", expires_in: 1200 }));
+    if (u === "/cgi-bin/service/v2/get_exchange_info") return res.end(JSON.stringify(exchangeResp));
+    if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ errcode: 0, access_token: "CTK_1", expires_in: 7200 }));
+    res.statusCode = 404; res.end("{}");
+  });
+});
+
+require(path.join(__dirname, "..", "src", "server.js"));
+const jwt = require("jsonwebtoken");
+const ITOK = process.env.INTERNAL_TOKEN;
+const TK_A = jwt.sign({ user_id: 4242, sub: "4242" }, process.env.JWT_SECRET);
+const TK_B = jwt.sign({ user_id: 5555, sub: "5555" }, process.env.JWT_SECRET);
+
+function req(method, p2, body, tok) {
+  return new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : null;
+    const r = http.request(
+      { host: "127.0.0.1", port: Number(process.env.PORT), method, path: p2,
+        headers: Object.assign({ "Content-Type": "application/json" }, tok ? { Authorization: "Bearer " + tok } : {}, data ? { "Content-Length": Buffer.byteLength(data) } : {}) },
+      (res) => { let b = ""; res.on("data", (d) => (b += d)); res.on("end", () => { let j = null; try { j = JSON.parse(b); } catch (e) {} resolve({ status: res.statusCode, text: b, j }); }); }
+    );
+    r.on("error", reject);
+    if (data) r.write(data);
+    r.end();
+  });
+}
+const ev = (body, tok) => req("POST", "/internal/gzh/suite_event", body, tok === undefined ? ITOK : tok);
+const rowOf = (id) => DB.GzhTenants.find((r) => r.Id === id);
+const ACORP = "wwAuthCorpIt01";
+
+let passed = 0;
+async function t(name, fn) {
+  try { await fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { console.error(`  ✗ ${name}\n    ${e.stack ? e.stack.split("\n").slice(0, 3).join("\n    ") : e.message}`); process.exitCode = 1; }
+}
+
+setTimeout(async () => {
+  await new Promise((r) => qySrv.listen(QYAPI_PORT, "127.0.0.1", r));
+  console.log("suite 第三方应用 auth 侧集成测试 (fake pool + 假 qyapi, 端口 " + process.env.PORT + "):");
+  let linkState = "";
+
+  await t("1 suite_event 三连环: 无 Bearer 401 / 错 token 401", async () => {
+    const r1 = await ev({ info_type: "suite_ticket", ticket: "T" }, null);
+    assert.strictEqual(r1.status, 401, r1.text);
+    const r2 = await ev({ info_type: "suite_ticket", ticket: "T" }, "wrong");
+    assert.strictEqual(r2.status, 401, r2.text);
+  });
+
+  await t("2 suite_ticket → success + 落盘 (重启自愈)", async () => {
+    const r = await ev({ info_type: "suite_ticket", ticket: "TICKET_A" });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.success, true);
+    await new Promise((x) => setTimeout(x, 2600)); // debounce 2s 落盘
+    const s = JSON.parse(fs.readFileSync(SUITE_STATE_F, "utf8"));
+    assert.strictEqual(s.ticket, "TICKET_A", "票据必须落盘: " + SUITE_STATE_F);
+  });
+
+  await t("3 auth-link 无 JWT → 401", async () => {
+    const r = await req("POST", "/api/gzh/suite/auth-link", {}, null);
+    assert.strictEqual(r.status, 401, r.text);
+  });
+
+  await t("4 auth-link → install URL (suite_id/pre_auth_code/state/redirect_uri)", async () => {
+    qyCalls = [];
+    const r = await req("POST", "/api/gzh/suite/auth-link", { name: "扫码测试号" }, TK_A);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.success, true);
+    assert.match(r.j.url, /^https:\/\/open\.work\.weixin\.qq\.com\/3rdapp\/install\?suite_id=wwSuiteIdIt&pre_auth_code=PAC_1&redirect_uri=/);
+    assert.ok(r.j.url.includes(encodeURIComponent("https://dingdang.asia/microai/gzh/")), "redirect_uri=控制台: " + r.j.url);
+    assert.match(r.j.state, /^[0-9a-f]{16}$/, "state 形状: " + r.j.state);
+    assert.strictEqual(r.j.ttl, 1200);
+    assert.ok(qyCalls.some((c) => c.path === "/cgi-bin/service/get_suite_token"), "先取 suite token");
+    assert.ok(qyCalls.some((c) => c.path === "/cgi-bin/service/get_pre_auth_code"), "取 pre_auth_code");
+    linkState = r.j.state;
+  });
+
+  await t("5 create_auth (state 有效) → 换码 → 新建 suite 租户", async () => {
+    qyCalls = [];
+    exchangeResp = { errcode: 0, auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } };
+    const r = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "AUTHCODE_1", state: linkState });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.success, true);
+    const row = rowOf(r.j.tenant_id);
+    assert.strictEqual(row.OriginalId, ACORP);
+    assert.strictEqual(row.Kind, "qywx");
+    assert.strictEqual(row.UserId, 4242, "归属=发链接的用户");
+    assert.strictEqual(row.Status, 1);
+    assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite", "ConfigJson.qy_mode=suite: " + row.ConfigJson);
+    assert.ok(row.AppSecretCipher && !String(row.AppSecretCipher).includes("PERM_CODE_XYZ"), "permanent_code 只进密文列");
+    assert.strictEqual(row.Name, "扫码测试号", "auth-link 带的 name 落库");
+    assert.ok(qyCalls.some((c) => c.path === "/cgi-bin/service/v2/get_exchange_info" && c.body.auth_code === "AUTHCODE_1"), "auth_code 换码");
+    global.__ste1 = { id: row.Id, code: row.Code };
+  });
+
+  await t("6 state 单用: 同 state 重放 → 404 (ORPHAN 拒绑)", async () => {
+    const r = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "AUTHCODE_1", state: linkState });
+    assert.strictEqual(r.status, 404, r.text);
+    const r2 = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "X", state: "ffffffffffffffff" });
+    assert.strictEqual(r2.status, 404, "未知 state 也 404: " + r2.text);
+  });
+
+  await t("7 create_auth auth_corpid 格式闸 → 400", async () => {
+    const r = await ev({ info_type: "create_auth", auth_corpid: "bad", auth_code: "X", state: "y" });
+    assert.strictEqual(r.status, 400, r.text);
+  });
+
+  await t("8 exchange 返回 corpid 不一致 → 409 不落库", async () => {
+    const before = DB.GzhTenants.length;
+    // 重新发链接拿 state
+    const lk = await req("POST", "/api/gzh/suite/auth-link", {}, TK_B);
+    assert.strictEqual(lk.status, 200, lk.text);
+    exchangeResp = { errcode: 0, auth_corpid: "wwMismatchCorp1", permanent_code: "P2", auth_info: {} };
+    const r = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "A2", state: lk.j.state });
+    assert.strictEqual(r.status, 409, r.text);
+    assert.strictEqual(DB.GzhTenants.length, before, "被拒不落库");
+    exchangeResp = { errcode: 0, auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } };
+  });
+
+  await t("9 同用户 self 行就地升级为 suite (上海由杉迁移路)", async () => {
+    const selfRow = { Id: ++AUTOID, UserId: 4242, OriginalId: "wwSelfMigrate1", Code: "selfmg1", Name: "自建应用号", Kind: "qywx", Status: 1, MsgToken: "mt", QyAesKey: "A".repeat(43), AppSecretCipher: "old:cipher:x", ConfigJson: JSON.stringify({ qy_agentid: "残留" }) };
+    DB.GzhTenants.push(selfRow);
+    const lk = await req("POST", "/api/gzh/suite/auth-link", {}, TK_A);
+    exchangeResp = { errcode: 0, auth_corpid: "wwSelfMigrate1", permanent_code: "PERM_MIG", auth_info: { corp_info: { corp_name: "迁移企业" } } };
+    const r = await ev({ info_type: "create_auth", auth_corpid: "wwSelfMigrate1", auth_code: "A3", state: lk.j.state });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.tenant_id, selfRow.Id, "就地升级不换 id");
+    const row = rowOf(selfRow.Id);
+    assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite", "升级后 qy_mode=suite");
+    assert.notStrictEqual(row.AppSecretCipher, "old:cipher:x", "密文列换成 permanent_code 密文");
+    assert.strictEqual(JSON.parse(row.ConfigJson).qy_agentid, "残留", "存量 config 键不清掉");
+    assert.strictEqual(row.MsgToken, "mt", "存量 token/aes 原样 (self 回调路仍活)");
+    exchangeResp = { errcode: 0, auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } }; // 还原给 10 号用例
+  });
+
+  await t("10 异用户已绑同 corpid → 409", async () => {
+    const lk = await req("POST", "/api/gzh/suite/auth-link", {}, TK_B);
+    const r = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "A4", state: lk.j.state });
+    assert.strictEqual(r.status, 409, r.text);
+    assert.ok(/其他账号/.test(r.j.error), r.j.error);
+  });
+
+  await t("11 cancel_auth → Status=0 停用", async () => {
+    const r = await ev({ info_type: "cancel_auth", auth_corpid: ACORP });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(rowOf(global.__ste1.id).Status, 0);
+    // 停用后 qy_token 拒发
+    const tk = await req("GET", "/internal/gzh/qy_token?code=" + global.__ste1.code, null, ITOK);
+    assert.strictEqual(tk.status, 404, "停用租户不发 token: " + tk.text);
+    const r2 = await ev({ info_type: "cancel_auth", auth_corpid: "badcorp" });
+    assert.strictEqual(r2.status, 400, "corpid 格式闸: " + r2.text);
+  });
+
+  await t("12 qy_token suite 分支 → get_corp_token (auth_corpid+permanent_code)", async () => {
+    // 重新激活 + 用 9 号用例的迁移行 (UserId 4242, suite 模式)
+    rowOf(global.__ste1.id).Status = 1;
+    qyCalls = [];
+    const r = await req("GET", "/internal/gzh/qy_token?code=" + global.__ste1.code + "&fresh=1", null, ITOK);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.success, true);
+    assert.strictEqual(r.j.access_token, "CTK_1");
+    const c = qyCalls.find((x) => x.path === "/cgi-bin/service/get_corp_token");
+    assert.ok(c, "走 get_corp_token");
+    assert.strictEqual(c.body.auth_corpid, ACORP);
+    assert.ok(/suite_access_token=SATK_1/.test(c.qs), "带 suite token: " + c.qs);
+  });
+
+  await t("13 change_auth → success (日志动作); 未知 info_type → 400", async () => {
+    const r = await ev({ info_type: "change_auth", auth_corpid: ACORP });
+    assert.strictEqual(r.status, 200, r.text);
+    const r2 = await ev({ info_type: "weird_thing" });
+    assert.strictEqual(r2.status, 400, r2.text);
+  });
+
+  await t("14 exchange 失败 (auth_code 过期) → 502 且响应无 secret (state 不焚可重试)", async () => {
+    const lk = await req("POST", "/api/gzh/suite/auth-link", {}, TK_A);
+    assert.strictEqual(lk.status, 200, lk.text);
+    exchangeResp = { errcode: 40029, errmsg: "invalid code" };
+    const r = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "GONE", state: lk.j.state });
+    assert.strictEqual(r.status, 502, r.text);
+    assert.ok(!r.text.includes("suite-secret-xx") && !r.text.includes("provider-secret-xx"), "错误响应不得漏 secret: " + r.text);
+    // state 未被焚 → 换回成功响应后同 state 重试可成 (企微重推自愈路)
+    exchangeResp = { errcode: 0, auth_corpid: "wwRetryCorp1", permanent_code: "PERM_R", auth_info: { corp_info: { corp_name: "重试企业" } } };
+    const r2 = await ev({ info_type: "create_auth", auth_corpid: "wwRetryCorp1", auth_code: "A9", state: lk.j.state });
+    assert.strictEqual(r2.status, 200, "exchange 失败后 state 应可重试: " + r2.text);
+  });
+
+  console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);
+  qySrv.close();
+  try { fs.unlinkSync(SUITE_STATE_F); } catch {}
+  process.exit(process.exitCode || 0);
+}, 300);

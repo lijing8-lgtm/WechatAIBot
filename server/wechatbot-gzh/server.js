@@ -33,6 +33,14 @@ const QY_TIMEOUT_MS = 8000; // qyapi 出站硬超时(本仓库规矩: 核心 htt
 // v5.9.51 两段式自动绑定(契约§4): qywx 租户 original_id 以此前缀开头 = pending(待企微校验回填); corpid 格式闸同 auth GZH_CORPID_RE
 const QY_PENDING_PREFIX = "ww-pending-";
 const QY_CORPID_RE = /^ww[A-Za-z0-9_-]{8,32}$/;
+// v5.9.53 企业微信第三方应用(suite)通道 (10/2 服务商认证通过): 指令回调 /qy/suite + 数据回调 /qy/suite/data,
+//   解密用 suite 级 Token/AESKey (env), 租户按 corpid 定位; 未配置 = 两条路由 404, 存量自建应用通道零影响。
+//   指令回调 receiveid 形态 (suiteid vs 服务商corpid) 以真枪为准 → GET/POST 均过白名单 {SUITE_ID, SUITE_PROVIDER_CORPID}。
+const SUITE_TOKEN = process.env.GZH_SUITE_TOKEN || "";
+const SUITE_AESKEY = process.env.GZH_SUITE_AESKEY || "";
+const SUITE_ID = process.env.GZH_SUITE_ID || "";
+const SUITE_PROVIDER_CORPID = process.env.GZH_PROVIDER_CORPID || "";
+const SUITE_ON = !!(SUITE_TOKEN && SUITE_AESKEY);
 
 function log(s) { fs.appendFileSync(LOG, new Date().toISOString() + " " + s + "\n"); }
 
@@ -136,9 +144,11 @@ function normalizeTenant(raw) {
     .slice(0, 10)
     .map((m) => ({ id: m.id | 0, filename: String(m.filename), kind: m.kind === "image" ? "image" : "file", kb_q: String(m.kb_q || "") }));
   // v5.9.50 企微行: kind=qywx 时 original_id=corpid、aes_key=EncodingAESKey(43位); msg_token 同字段=回调 Token
+  // v5.9.53: auth_mode=suite 行 (第三方应用授权) 解密走全局 suite key, 不用租户级 aes_key/token
   const kind = raw.kind === "qywx" ? "qywx" : "gzh";
   const aes_key = typeof raw.aes_key === "string" ? raw.aes_key : "";
-  return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb, media, kind, aes_key };
+  const auth_mode = raw.auth_mode === "suite" ? "suite" : "self";
+  return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb, media, kind, aes_key, auth_mode };
 }
 
 function installSnapshot(j) {
@@ -609,14 +619,31 @@ const server = http.createServer(async (req, res) => {
     snap.ts = 0; fetchSnapshot(); res.end("{\"ok\":true}"); return;
   }
   let code = null; // v5.9.50: qy 通道与公众号同形, nginx 剥前缀转发 /qy/callback[/:code]
-  const isQy = path === "/qy/callback" || path.startsWith("/qy/callback/");
-  const prefix = isQy ? "/qy/callback" : "/callback";
-  if (path === prefix) code = null;
-  else if (path.startsWith(prefix + "/")) code = decodeURIComponent(path.slice((prefix + "/").length));
-  else { res.statusCode = 404; res.end(); return; }
+  const isSuiteCmd = path === "/qy/suite"; // v5.9.53 suite 指令回调 (票据+授权事件)
+  const isSuiteData = path === "/qy/suite/data"; // v5.9.53 suite 数据回调 (授权企业 kf 消息)
+  const isQy = !isSuiteCmd && !isSuiteData && (path === "/qy/callback" || path.startsWith("/qy/callback/"));
+  if (isSuiteCmd || isSuiteData) {
+    if (!SUITE_ON) { res.statusCode = 404; res.end(); return; } // suite 未配置 = 路由不存在
+  } else {
+    const prefix = isQy ? "/qy/callback" : "/callback";
+    if (path === prefix) code = null;
+    else if (path.startsWith(prefix + "/")) code = decodeURIComponent(path.slice((prefix + "/").length));
+    else { res.statusCode = 404; res.end(); return; }
+  }
 
   if (req.method === "GET") { // 接入验证: GET 不带租户信息, 只能靠 path code; legacy /callback=自营
     const q = u.searchParams;
+    if (isSuiteCmd || isSuiteData) { // v5.9.53 suite 回调配置保存验证: suite 级 Token/AESKey 解 echostr
+      const qq = { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce"), echostr: q.get("echostr") };
+      const r = qyc.verifyGetAny(SUITE_TOKEN, SUITE_AESKEY, qq);
+      if (!r) { log("[suite] CHECK_FAIL " + (isSuiteCmd ? "cmd" : "data")); res.statusCode = 403; res.end("forbidden"); return; }
+      if (isSuiteCmd && SUITE_ID && r.receiveid !== SUITE_ID && r.receiveid !== SUITE_PROVIDER_CORPID) {
+        log("[suite] CHECK_RID_REJECT cmd rid=" + String(r.receiveid).slice(0, 12)); // 形态存疑只记前12位
+        res.statusCode = 403; res.end("forbidden"); return;
+      }
+      log("[suite] CHECK_PASS " + (isSuiteCmd ? "cmd" : "data") + " rid=" + String(r.receiveid).slice(0, 12)); // 真枪确认 receiveid 形态后再收紧
+      res.end(r.plain); return;
+    }
     if (isQy) { // 企微: echostr=base64密文 → 验签解密对 corpid → 原样回明文(纯文本, 无引号无BOM)
       const t = code ? snap.byCode.get(code) : null;
       const qq = { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce"), echostr: q.get("echostr") };
@@ -660,6 +687,44 @@ const server = http.createServer(async (req, res) => {
     let alive = true; // 断连旗必须在 askAI 之前挂(close 可能早于 token 存在, 见 finishReply 注释)
     res.on("close", () => { alive = false; });
     try {
+      if (isSuiteCmd) { // v5.9.53 指令回调: suite_ticket/授权事件 → 解密转 auth /internal/gzh/suite_event, 按结果回帧
+        const qq = { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce") };
+        const dec = qyc.decryptPostAny(SUITE_TOKEN, SUITE_AESKEY, qq, body);
+        if (!dec) { log("[suite] CMD_SIG_FAIL"); res.statusCode = 403; res.end("forbidden"); return; }
+        if (SUITE_ID && dec.receiveid !== SUITE_ID && dec.receiveid !== SUITE_PROVIDER_CORPID) {
+          log("[suite] CMD_RID_REJECT rid=" + String(dec.receiveid).slice(0, 12));
+          res.statusCode = 403; res.end("forbidden"); return;
+        }
+        const it = pick(dec.plainXml, "InfoType") || "";
+        const fwd = {
+          info_type: it,
+          ticket: pick(dec.plainXml, "SuiteTicket") || "",
+          auth_corpid: pick(dec.plainXml, "AuthCorpId") || "",
+          auth_code: pick(dec.plainXml, "AuthCode") || "",
+          state: pick(dec.plainXml, "State") || "",
+        };
+        log("[suite] CMD " + (it || "-") + (fwd.auth_corpid ? " corpid=" + fwd.auth_corpid.slice(0, 8) + "***" : ""));
+        try {
+          const r = await httpPostJson(AUTH_URL + "/internal/gzh/suite_event", { Authorization: "Bearer " + INTERNAL_TOKEN }, fwd, 9000);
+          if (r.status >= 200 && r.status < 300) res.end("success");
+          else { log("[suite] CMD_FWD_" + r.status + " " + String(r.body).slice(0, 120)); res.statusCode = 502; res.end("retry"); }
+        } catch (e) { log("[suite] CMD_FWD_ERR " + String(e.message).slice(0, 80)); res.statusCode = 502; res.end("retry"); }
+        return;
+      }
+      if (isSuiteData) { // v5.9.53 数据回调: 外层 ToUserName=授权corpid → suite 模式租户 → suite key 解密 → 复用 kf 链
+        const to = pick(body, "ToUserName") || "";
+        const t = findTenant(to, null);
+        if (!t || t.kind !== "qywx" || t.auth_mode !== "suite") { log("[suite] DATA_NO_TENANT to=" + to.slice(0, 10)); res.statusCode = 403; res.end("forbidden"); return; }
+        const dec = qyc.decryptPost(SUITE_TOKEN, SUITE_AESKEY, t.original_id, { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce") }, body);
+        if (!dec) { log("[suite] DATA_SIG_FAIL " + t.code); res.statusCode = 403; res.end("forbidden"); return; }
+        const ev = pick(dec.plainXml, "Event") || "";
+        const kfId = pick(dec.plainXml, "OpenKfId") || "";
+        const evToken = pick(dec.plainXml, "Token") || "";
+        log(`[suite] CB t=${t.code} ev=${ev} kf=${kfId}`);
+        res.end("success");
+        if (ev === "kf_msg_or_event" && evToken && kfId) handleKfEvent(t, evToken, kfId).catch((e) => log("[suite] EVT_ERR " + String(e.message).slice(0, 120)));
+        return;
+      }
       if (isQy) { // v5.9.50 企微 kf 推送: 验签解密 → 永远先回 success 再异步(连续10分钟不响应=配置被标异常)
         const to = pick(body, "ToUserName") || ""; // 外层明文自带 corpid, 租户权威同 gzh 路
         const t = findTenant(to, code);

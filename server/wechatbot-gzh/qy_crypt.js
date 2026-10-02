@@ -74,4 +74,15 @@ function decryptPost(token, aesKeyB64, corpid, query, xmlBody) { // 消息推送
   } catch { return null; }
 }
 
-module.exports = { sign, decrypt, verifyGet, verifyGetAny, decryptPost };
+function decryptPostAny(token, aesKeyB64, query, xmlBody) { // v5.9.53 suite 指令回调: 与 decryptPost 同验签解密, 但不比对 receiveid
+  // (第三方应用指令回调的 receiveid 是 suiteid 还是服务商 corpid 以真枪为准 → 桥侧拿回值过白名单 {suiteid, 服务商corpid} 再放行)。
+  try {
+    const enc = pickTag(String(xmlBody || ""), "Encrypt");
+    if (!enc) return null;
+    if (sign(token, query.timestamp, query.nonce, enc) !== (query.msg_signature || "")) return null;
+    const r = decrypt(aesKeyB64, enc);
+    return { plainXml: r.msg, receiveid: r.receiveid };
+  } catch { return null; }
+}
+
+module.exports = { sign, decrypt, verifyGet, verifyGetAny, decryptPost, decryptPostAny };
