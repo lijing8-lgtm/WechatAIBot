@@ -115,6 +115,7 @@ mysql.createPool = () => ({ getConnection: async () => ({ release: () => {} }), 
 // ---------- 假 qyapi ----------
 let qyCalls = []; // {path, body}
 let exchangeResp = { auth_corpid: "wwAuthCorpIt01", permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "测试授权企业" } } };
+let exchangeRespV2 = { auth_corp_info: { corpid: "wwV2Corp1", corp_name: "v2企业" }, permanent_code: "PERM_V2", state: "stV2" }; // tpl v2 形状 (10/2 深夜文档实锤: auth_corp_info.corpid + 顶层 state)
 let suiteTokErr = false;
 const qySrv = http.createServer((req, res) => {
   let b = "";
@@ -130,6 +131,10 @@ const qySrv = http.createServer((req, res) => {
     }
     if (u === "/cgi-bin/service/get_pre_auth_code") return res.end(JSON.stringify({ pre_auth_code: /TPLTK/.test(req.url || "") ? "PAC_TPL" : "PAC_1", expires_in: 1200 }));
     if (u === "/cgi-bin/service/get_permanent_code") return res.end(JSON.stringify(exchangeResp));
+    if (u === "/cgi-bin/service/v2/get_permanent_code") return res.end(JSON.stringify(exchangeRespV2));
+    if (u === "/cgi-bin/service/get_provider_token") return res.end(JSON.stringify({ errcode: 0, provider_access_token: "PTK_1", expires_in: 7200 }));
+    if (u === "/cgi-bin/service/get_customized_auth_url") return res.end(JSON.stringify({ errcode: 0, qrcode_url: "https://open.work.weixin.qq.com/qrtest/" + (bj.state || "NOSTATE"), expires_in: 864000 }));
+    if (u === "/cgi-bin/gettoken") return res.end(JSON.stringify({ errcode: 0, access_token: "GTK_1", expires_in: 7200 }));
     if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ access_token: /TPLTK/.test(req.url || "") ? "CTK_TPL" : "CTK_1", expires_in: 7200 }));
     res.statusCode = 404; res.end("{}");
   });
@@ -359,36 +364,55 @@ setTimeout(async () => {
     assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite");
   });
 
-  await t("18 代开发(tpl)全链: ticket→auth-link→create_auth→bind tpl→qy_token get_corp_token", async () => {
+  await t("18 代开发(tpl)全链: 带参二维码→create_auth(v2 换码+state 认领)→bind tpl→qy_token gettoken", async () => {
     // ① tpl ticket 独立存储
     let r = await ev({ source: "tpl", info_type: "suite_ticket", ticket: "TPL_TICKET_A" });
     assert.strictEqual(r.status, 200, r.text);
     await new Promise((x) => setTimeout(x, 2600));
     const s = JSON.parse(fs.readFileSync(SUITE_STATE_F, "utf8"));
     assert.strictEqual(s.tplTicket, "TPL_TICKET_A", "tpl 票据独立落盘");
-    // ② tpl auth-link: suite_id=template_id + tpl token
+    // ② tpl auth-link: get_customized_auth_url (provider token + templateid_list + state) → qrcode_url
     qyCalls = [];
     r = await req("POST", "/api/gzh/suite/auth-link", { source: "tpl", name: "代开发号" }, TK_A);
     assert.strictEqual(r.status, 200, r.text);
-    assert.ok(r.j.url.includes("suite_id=wwTplIdIt"), "tpl install 链接: " + r.j.url);
-    const tokCall = qyCalls.find((c) => c.path === "/cgi-bin/service/get_suite_token" && c.body.suite_id === "wwTplIdIt");
-    assert.ok(tokCall && tokCall.body.suite_ticket === "TPL_TICKET_A", "tpl token 用 tpl 票据");
-    // ③ tpl create_auth (测试企业白名单路, mode=tpl)
-    exchangeResp = { auth_corp_info: { auth_corpid: "wwTplCorp99", auth_corp_name: "代开发企业" }, permanent_code: "PERM_TPL", auth_info: { agent: [] } };
+    assert.strictEqual(r.j.kind, "qrcode", "tpl 出二维码链接");
+    assert.ok(r.j.qrcode_url.includes("qrtest/" + r.j.state), "qrcode_url 带参: " + r.j.qrcode_url);
+    assert.strictEqual(r.j.url, r.j.qrcode_url, "url 兼容字段同值");
+    const provCall = qyCalls.find((c) => c.path === "/cgi-bin/service/get_provider_token");
+    assert.ok(provCall && provCall.body.corpid === "wwProviderCorpIt" && provCall.body.provider_secret === "provider-secret-xx", "provider token 用服务商凭据");
+    const custCall = qyCalls.find((c) => c.path === "/cgi-bin/service/get_customized_auth_url");
+    assert.ok(custCall && custCall.body.templateid_list[0] === "wwTplIdIt" && custCall.body.state === r.j.state, "带参二维码: 模板ID+state");
+    assert.ok(!qyCalls.some((c) => c.path === "/cgi-bin/service/get_pre_auth_code"), "tpl 不走 pre_auth_code (48002 死路)");
+    // ③ tpl create_auth: 事件无 state (带参二维码实况), v2 换码响应顶层回传 state → 认领 auth-link 归属
+    exchangeRespV2 = { auth_corp_info: { corpid: "wwTplCorp99", corp_name: "代开发企业" }, permanent_code: "PERM_TPL", state: r.j.state };
     r = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A18", state: "" });
     assert.strictEqual(r.status, 200, r.text);
     const row = rowOf(r.j.tenant_id);
     assert.strictEqual(row.OriginalId, "wwTplCorp99");
-    assert.strictEqual(row.UserId, 7777, "TEST_BIND 白名单路");
+    assert.strictEqual(row.UserId, 4242, "v2 顶层 state 认领 (正式客户路, 非 TEST_BIND)");
     assert.strictEqual(JSON.parse(row.ConfigJson).qy_mode, "tpl", "mode=tpl 落库");
-    assert.ok(!String(row.AppSecretCipher).includes("PERM_TPL"), "永久码只进密文");
-    // ④ qy_token: tpl 行 → get_corp_token 带 tpl token
+    assert.ok(!String(row.AppSecretCipher).includes("PERM_TPL"), "永久码(=代开发secret)只进密文");
+    const v2Call = qyCalls.find((c) => c.path === "/cgi-bin/service/v2/get_permanent_code" && c.body.auth_code === "A18");
+    assert.ok(v2Call && /TPLTK_1/.test(v2Call.qs), "v2 换码用 tpl suite token: " + (v2Call || {}).qs);
+    // ④ qy_token: tpl 行 → gettoken (corpid+permanent_code), 与自建应用同路 (10/2 文档实锤)
     qyCalls = [];
     const tk = await req("GET", "/internal/gzh/qy_token?code=" + row.Code + "&fresh=1", null, ITOK);
     assert.strictEqual(tk.status, 200, tk.text);
-    assert.strictEqual(tk.j.access_token, "CTK_TPL", "tpl 企业凭证");
-    const corpCall = qyCalls.find((c) => c.path === "/cgi-bin/service/get_corp_token");
-    assert.ok(corpCall && /suite_access_token=TPLTK_1/.test(corpCall.qs), "get_corp_token 用 tpl token: " + (corpCall || {}).qs);
+    assert.strictEqual(tk.j.access_token, "GTK_1", "tpl 企业凭证走 gettoken");
+    const gt = qyCalls.find((c) => c.path === "/cgi-bin/gettoken");
+    assert.ok(gt, "qy_token 打 gettoken");
+    assert.ok(/corpsecret=PERM_TPL/.test(gt.qs) && /corpid=wwTplCorp99/.test(gt.qs), "gettoken 参数 corpid+permanent_code: " + gt.qs);
+    assert.ok(!qyCalls.some((c) => c.path === "/cgi-bin/service/get_corp_token"), "tpl 不走 get_corp_token");
+  });
+
+  await t("19 suite 通道不受 tpl 改造影响: auth-link install 链 + qy_token get_corp_token 原样", async () => {
+    qyCalls = [];
+    const r = await req("POST", "/api/gzh/suite/auth-link", { source: "suite", name: "回归号" }, TK_A);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.kind, "install", "suite 仍出 install 链接");
+    assert.ok(r.j.url.includes("pre_auth_code=PAC_1") && r.j.url.includes("suite_id=wwSuiteIdIt"), "install 链形状不变: " + r.j.url);
+    assert.ok(!qyCalls.some((c) => c.path === "/cgi-bin/service/get_provider_token"), "suite 链路不碰 provider token");
+    assert.ok(!qyCalls.some((c) => c.path === "/cgi-bin/service/get_customized_auth_url"), "suite 链路不走带参二维码接口");
   });
 
   console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);
