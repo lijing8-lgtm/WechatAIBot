@@ -1970,6 +1970,10 @@ function sweepSuiteStates() {
   const now = Date.now();
   for (const [k, v] of SUITE_STATES) if (v.ts + SUITE_STATE_TTL_MS <= now) SUITE_STATES.delete(k);
 }
+// 测试企业白名单 (服务商后台「安装测试」页发起的授权不带 state —— 企微自生成 preauthcode, 无处挂我们的 state):
+//   白名单内 corpid 且 state 缺失/未知 → 绑到 QY_SUITE_TEST_UID (自营账号)。正式客户事件仍必须带有效 state。
+const SUITE_TEST_CORPIDS = (process.env.QY_SUITE_TEST_CORPIDS || "").split(",").map((x) => x.trim()).filter(Boolean);
+const SUITE_TEST_UID = Number(process.env.QY_SUITE_TEST_UID) || 0;
 
 // 授权落租户: 同 corpid 已有行 → 同用户就地升级 self→suite (上海由杉迁移路; 双路并存由桥 qyDup 排重),
 // 异用户 → 409 (corpid 独占, 同 UX_GzhTenants_OriginalId 语义); 无行 → 新建。
@@ -2036,8 +2040,16 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
       const authCode = String(b.auth_code || "").trim();
       const state = String(b.state || "").trim();
       if (!GZH_CORPID_RE.test(authCorpid)) return gzhErr(res, 400, "auth_corpid 非法");
-      const rec = SUITE_STATES.get(state);
-      if (!rec) { console.warn(`[SUITE] ORPHAN ${it} corpid=${authCorpid.slice(0, 5)}*** state=${state.slice(0, 8)} (无链接记录/已过期, 拒绑)`); return gzhErr(res, 404, "state 无效或已过期"); }
+      let rec = SUITE_STATES.get(state);
+      if (!rec) {
+        if (SUITE_TEST_UID > 0 && SUITE_TEST_CORPIDS.includes(authCorpid)) {
+          console.log(`[SUITE] TEST_BIND ${it} corpid=${authCorpid.slice(0, 5)}*** uid=${SUITE_TEST_UID} (测试企业白名单, 无 state)`);
+          rec = { userId: SUITE_TEST_UID, name: "" };
+        } else {
+          console.warn(`[SUITE] ORPHAN ${it} corpid=${authCorpid.slice(0, 5)}*** state=${state.slice(0, 8)} (无链接记录/已过期, 拒绑)`);
+          return gzhErr(res, 404, "state 无效或已过期");
+        }
+      }
       if (!authCode) return gzhErr(res, 400, "auth_code 缺失");
       const tok = await suiteAccessToken(false);
       const j = await qyPostJson("/cgi-bin/service/v2/get_exchange_info?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });

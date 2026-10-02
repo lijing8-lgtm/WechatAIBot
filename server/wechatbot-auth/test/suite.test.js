@@ -34,6 +34,8 @@ process.env.QY_SUITE_ID = "wwSuiteIdIt";
 process.env.QY_SUITE_SECRET = "suite-secret-xx";
 process.env.QYAPI_ORIGIN = "http://127.0.0.1:" + QYAPI_PORT; // 假 qyapi 注入 (核心 http 分支)
 process.env.QY_SUITE_STATE_FILE = SUITE_STATE_F;
+process.env.QY_SUITE_TEST_CORPIDS = "wwSuiteTestCo1"; // 测试企业白名单 (安装测试页无 state)
+process.env.QY_SUITE_TEST_UID = "7777";
 
 const _origLoad = Module._load;
 Module._load = function (request, ...rest) {
@@ -219,9 +221,9 @@ setTimeout(async () => {
   });
 
   await t("6 state 单用: 同 state 重放 → 404 (ORPHAN 拒绑)", async () => {
-    const r = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "AUTHCODE_1", state: linkState });
+    const r = await ev({ info_type: "create_auth", auth_corpid: "wwNoStateCorp99", auth_code: "AUTHCODE_1", state: linkState });
     assert.strictEqual(r.status, 404, r.text);
-    const r2 = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "X", state: "ffffffffffffffff" });
+    const r2 = await ev({ info_type: "create_auth", auth_corpid: "wwNoStateCorp99", auth_code: "X", state: "ffffffffffffffff" });
     assert.strictEqual(r2.status, 404, "未知 state 也 404: " + r2.text);
   });
 
@@ -308,6 +310,19 @@ setTimeout(async () => {
     exchangeResp = { auth_corpid: "wwRetryCorp1", permanent_code: "PERM_R", auth_info: { corp_info: { corp_name: "重试企业" } } };
     const r2 = await ev({ info_type: "create_auth", auth_corpid: "wwRetryCorp1", auth_code: "A9", state: lk.j.state });
     assert.strictEqual(r2.status, 200, "exchange 失败后 state 应可重试: " + r2.text);
+  });
+
+  await t("15 测试企业白名单: 无 state create_auth → TEST_BIND 到指定 uid (安装测试页路)", async () => {
+    exchangeResp = { auth_corpid: "wwSuiteTestCo1", permanent_code: "PERM_T15", auth_info: { corp_info: { corp_name: "测试企业一" } } };
+    const r = await ev({ info_type: "create_auth", auth_corpid: "wwSuiteTestCo1", auth_code: "A15", state: "" });
+    assert.strictEqual(r.status, 200, r.text);
+    const row = rowOf(r.j.tenant_id);
+    assert.strictEqual(row.UserId, 7777, "白名单路绑到 QY_SUITE_TEST_UID");
+    assert.strictEqual(row.OriginalId, "wwSuiteTestCo1");
+    assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite");
+    // 白名单外 + 无 state 仍拒
+    const r2 = await ev({ info_type: "create_auth", auth_corpid: "wwNotInList99", auth_code: "A16", state: "" });
+    assert.strictEqual(r2.status, 404, "白名单外无 state 必须 404: " + r2.text);
   });
 
   console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);
