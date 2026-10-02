@@ -2077,7 +2077,11 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
         console.warn(`[SUITE] EXCHANGE_FAIL state=${state.slice(0, 8)} errcode=${j && j.errcode}`);
         return gzhErr(res, 502, "换取永久授权码失败");
       }
-      const authCorpid = String(j.auth_corpid || "").trim();
+      // 10/2 真枪实锤: 老接口 get_permanent_code 的返回把企业 ID 放在 auth_info.corpid (v2 才在顶层 auth_corpid) → 双形态兼容
+      const ai = j.auth_info || {};
+      const authCorpid = String(j.auth_corpid || ai.corpid || ai.auth_corpid || (ai.corp_info || {}).corpid || "").trim();
+      // 调试: 测试授权 exchange 响应三源皆空 (10:26) → 只记字段名不记值 (permanent_code 敏感), 下轮真枪定形
+      console.log("[SUITE] EXCH_KEYS top=" + Object.keys(j).join(",") + " | auth_info=" + Object.keys(ai).join(",") + " | corp_info=" + Object.keys(ai.corp_info || {}).join(","));
       if (!GZH_CORPID_RE.test(authCorpid)) return gzhErr(res, 502, "换取结果缺 auth_corpid");
       if (hint && hint !== authCorpid) return gzhErr(res, 409, "auth_corpid 与换取结果不一致");
       let rec = SUITE_STATES.get(state);
