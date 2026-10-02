@@ -38,6 +38,7 @@ process.env.QYAPI_ORIGIN = "http://127.0.0.1:" + QYAPI_PORT; // 假 qyapi 注入
 process.env.QY_SUITE_STATE_FILE = SUITE_STATE_F;
 process.env.QY_SUITE_TEST_CORPIDS = "wwSuiteTestCo1,wwTplCorp99"; // 测试企业白名单 (安装测试页无 state; 18 号用例 tpl 路)
 process.env.QY_SUITE_TEST_UID = "7777";
+process.env.QY_KF_INDIE_SECRET = "indie-secret-xx"; // 10/2 独立版模式恢复用 (21 号用例)
 
 const _origLoad = Module._load;
 Module._load = function (request, ...rest) {
@@ -435,6 +436,25 @@ setTimeout(async () => {
     // state 单用: 同 state 重放 → 404
     const r2 = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A20b", state: "" });
     assert.ok(r2.status === 404 || r2.status === 502, "重放被拒: " + r2.status);
+  });
+
+  await t("21 kf 独立版模式 (qy_kf_indie=1): qy_token 用 QY_KF_INDIE_SECRET, 不动租户密文列", async () => {
+    // 10/2 事故: kf 独立后台「企业内部接入」启用即切独立版, 停用不回切, 联合版 token 全 95012;
+    //   独立版 Secret (QY_KF_INDIE_SECRET) + 同一套回调三件套 → 桥零改动恢复收发
+    const row = DB.GzhTenants.find((r) => r.OriginalId === "wwSuiteTestCo1");
+    row.ConfigJson = JSON.stringify({ qy_mode: "tpl", qy_kf_indie: 1 });
+    qyCalls = [];
+    let r = await req("GET", "/internal/gzh/qy_token?code=" + row.Code + "&fresh=1", null, ITOK);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.access_token, "GTK_1", "独立版同走 gettoken 形状");
+    const gt = qyCalls.find((c) => c.path === "/cgi-bin/gettoken");
+    assert.ok(gt, "qy_token 打 gettoken");
+    assert.ok(/corpsecret=indie-secret-xx/.test(gt.qs) && /corpid=wwSuiteTestCo1/.test(gt.qs), "gettoken 用独立版 Secret+租户 corpid: " + gt.qs);
+    assert.ok(!/PERM_WP1/.test(gt.qs), "租户密文 permanent_code 不参与独立版取 token");
+    delete process.env.QY_KF_INDIE_SECRET; // 缺配置 → 500 显式报错, 不裸奔
+    r = await req("GET", "/internal/gzh/qy_token?code=" + row.Code + "&fresh=1", null, ITOK);
+    assert.strictEqual(r.status, 500, r.text);
+    assert.ok(/QY_KF_INDIE_SECRET/.test(r.text), "报错指明缺哪个配置: " + r.text);
   });
 
   console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);

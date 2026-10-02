@@ -1720,8 +1720,20 @@ app.get("/internal/gzh/qy_token", async (req, res) => {
       return gzhErr(res, 500, "AppSecret 解密失败 (GZH_SECRET_KEY 不匹配或密文损坏)");
     }
     let data;
-    const qyMode = gzhParseConfig(t.ConfigJson).qy_mode;
-    if (qyMode === "suite") {
+    const qyCfg = gzhParseConfig(t.ConfigJson);
+    const qyMode = qyCfg.qy_mode;
+    if (Number(qyCfg.qy_kf_indie) === 1) {
+      // 微信客服独立版模式 (10/2 事故实锤: kf 独立后台「企业内部接入」启用即把企业切到独立版,
+      //   停用不回切, 联合版 token 调 kf 接口全 95012; 独立版 Secret + 同一套回调三件套 → 桥零改动恢复收发)
+      const indieSecret = String(process.env.QY_KF_INDIE_SECRET || "");
+      if (!indieSecret) return gzhErr(res, 500, "独立版 Secret 未配置 (QY_KF_INDIE_SECRET)");
+      try {
+        data = await qyGetToken(t.OriginalId, indieSecret);
+      } catch (e) {
+        console.warn(`[QY-TOKEN] tenant=${t.Id} 独立版 gettoken 异常: ${e.message}`);
+        return res.status(502).json({ success: false, errcode: -1, errmsg: "独立版 gettoken 失败" });
+      }
+    } else if (qyMode === "suite") {
       // 第三方应用租户: AppSecretCipher 存的是 permanent_code → get_corp_token (100635=码失效/已取消授权 → 404 防桥打转)
       try {
         const tok = await suiteAccessToken("suite", fresh);
