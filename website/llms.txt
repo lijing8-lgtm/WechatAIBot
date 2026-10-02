@@ -19,7 +19,12 @@
 
 ## 指南文章
 
-- [微信公众号 AI 自动回复开通教程（四步图文）](https://dingdang.asia/microai/articles/wechat-gzh-auto-reply-guide/)：公众号=云端值守渠道，个人订阅号可开通；启用消息推送后公众号后台自动回复与自定义菜单失效（微信官方规则）；公众号只回答客户勾选发布的知识库条目，聊天记录不留存；企业微信接入即将开放
+- [微信公众号 AI 自动回复开通教程（四步图文）](https://dingdang.asia/microai/articles/wechat-gzh-auto-reply-guide/)：公众号=云端值守渠道，个人订阅号可开通；启用消息推送后公众号后台自动回复与自定义菜单失效（微信官方规则）；公众号只回答客户勾选发布的知识库条目，聊天记录不留存；企业微信=云端值守渠道已上线，控制台扫码零配置开通
+- [企业微信AI客服怎么开通（官方接口路线）](https://dingdang.asia/microai/articles/wecom-ai-kefu-bot/)：企微做AI客服的官方正路=微信客服+API接管；好友单聊无官方接口；扫码开通、知识库、3秒回复
+- [微信客服AI自动回复（视频号/小程序/官网）](https://dingdang.asia/microai/articles/wechat-kf-ai-reception/)：微信客服=官方企业客服账号，多入口汇一个后台，开放API允许AI全自动收发
+- [公众号关键词自动回复 vs AI 自动回复](https://dingdang.asia/microai/articles/gzh-keyword-vs-ai/)：关键词=预猜问题固定句式，AI=现场理解锚定知识库；启用开发者推送后原生自动回复失效（微信官方规则）
+- [企业微信欢迎语与自动回复话术模板30句](https://dingdang.asia/microai/articles/wecom-welcome-templates/)：6类场景可抄模板；模板管标准动作，AI+知识库管变体问法
+- [做客服用企业微信还是个人微信（选型）](https://dingdang.asia/microai/articles/qiwei-or-weixin-for-kefu/)：陌生咨询→微信客服(AI)，深谈成交→企微/个人微信；好友上限/添加动作/API自动化/客户资产四差异
 - [五种自动回复方案对比](https://dingdang.asia/microai/articles/weixin-kefu-auto-reply/)
 - [微信自动回复怎么设置（分步教程）](https://dingdang.asia/microai/articles/weixin-auto-reply-setup/)
 - [自动回复软件哪个好：选购指南](https://dingdang.asia/microai/articles/auto-reply-software-comparison/)
