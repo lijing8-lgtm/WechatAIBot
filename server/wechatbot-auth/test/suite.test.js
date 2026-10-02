@@ -325,6 +325,20 @@ setTimeout(async () => {
     assert.strictEqual(r2.status, 404, "白名单外无 state 必须 404: " + r2.text);
   });
 
+  await t("16 create_auth 内层 AuthCorpId 缺失 → 外层 outer_to 兜底绑定 (10/2 测试授权事件形态)", async () => {
+    const lk = await req("POST", "/api/gzh/suite/auth-link", {}, TK_A);
+    assert.strictEqual(lk.status, 200, lk.text);
+    exchangeResp = { auth_corpid: "wwOuterOnly1", permanent_code: "PERM_O", auth_info: { corp_info: { corp_name: "外层企业" } } };
+    const r = await ev({ info_type: "create_auth", auth_corpid: "", outer_to: "wwOuterOnly1", auth_code: "A16", state: lk.j.state });
+    assert.strictEqual(r.status, 200, r.text);
+    const row = rowOf(r.j.tenant_id);
+    assert.strictEqual(row.OriginalId, "wwOuterOnly1");
+    // 内外都缺 → 仍 400
+    const lk2 = await req("POST", "/api/gzh/suite/auth-link", {}, TK_A);
+    const r2 = await ev({ info_type: "create_auth", auth_corpid: "", outer_to: "", auth_code: "A16b", state: lk2.j.state });
+    assert.strictEqual(r2.status, 400, r2.text);
+  });
+
   console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);
   qySrv.close();
   try { fs.unlinkSync(SUITE_STATE_F); } catch {}

@@ -696,10 +696,15 @@ const server = http.createServer(async (req, res) => {
           res.statusCode = 403; res.end("forbidden"); return;
         }
         const it = pick(dec.plainXml, "InfoType") || "";
+        if (it === "create_auth" || it === "reset_permanent_code" || it === "change_auth" || it === "cancel_auth") {
+          // 10/2 调试: 测试授权事件字段形态与正式不同 (AuthCorpId 400), 只记标签名不记值 (数据纪律)
+          log("[suite] EVT_KEYS " + (dec.plainXml.match(/<(\w+)>/g) || []).join(","));
+        }
         const fwd = {
           info_type: it,
           ticket: pick(dec.plainXml, "SuiteTicket") || "",
           auth_corpid: pick(dec.plainXml, "AuthCorpId") || "",
+          outer_to: pick(body, "ToUserName") || "", // 10/2 测试授权事件内层字段形态存疑 → 外层明文字段一并转给 auth 兜底
           auth_code: pick(dec.plainXml, "AuthCode") || "",
           state: pick(dec.plainXml, "State") || "",
         };

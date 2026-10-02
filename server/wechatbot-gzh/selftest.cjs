@@ -787,8 +787,8 @@ async function run() {
           p14f.text === "success" && suiteEventCalls.length === 1 && suiteEventCalls[0].info_type === "suite_ticket" && suiteEventCalls[0].ticket === "TICKET_10MIN", p14f.status + "|" + JSON.stringify(suiteEventCalls[0] || {}));
         suiteEventCalls = [];
         const p14g = await suitePost(SUITE_PORT, "/qy/suite", `<xml><SuiteId><![CDATA[${SUITE_SID}]]></SuiteId><InfoType><![CDATA[create_auth]]></InfoType><TimeStamp>${qyNow()}</TimeStamp><AuthCorpId><![CDATA[${SUITE_CORPID}]]></AuthCorpId><State><![CDATA[st14abcdef]]></State><AuthCode><![CDATA[AUTHCODE_14]]></AuthCode></xml>`, { receiveid: SUITE_PC });
-        ok("Q14g POST 指令回调 create_auth → corpid/state/auth_code 全量转发",
-          p14g.text === "success" && suiteEventCalls.length === 1 && suiteEventCalls[0].info_type === "create_auth" && suiteEventCalls[0].auth_corpid === SUITE_CORPID && suiteEventCalls[0].auth_code === "AUTHCODE_14" && suiteEventCalls[0].state === "st14abcdef", JSON.stringify(suiteEventCalls[0] || {}));
+        ok("Q14g POST 指令回调 create_auth → corpid/state/auth_code/outer_to 全量转发",
+          p14g.text === "success" && suiteEventCalls.length === 1 && suiteEventCalls[0].info_type === "create_auth" && suiteEventCalls[0].auth_corpid === SUITE_CORPID && suiteEventCalls[0].auth_code === "AUTHCODE_14" && suiteEventCalls[0].state === "st14abcdef" && suiteEventCalls[0].outer_to === SUITE_SID, JSON.stringify(suiteEventCalls[0] || {}));
         suiteEventMode = "fail";
         suiteEventCalls = [];
         const p14h = await suitePost(SUITE_PORT, "/qy/suite", `<xml><InfoType><![CDATA[suite_ticket]]></InfoType><SuiteTicket><![CDATA[T2]]></SuiteTicket></xml>`, { receiveid: SUITE_SID });

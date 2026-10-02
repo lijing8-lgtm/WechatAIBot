@@ -2036,10 +2036,11 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
       return res.json({ success: true });
     }
     if (it === "create_auth" || it === "reset_permanent_code") {
-      const authCorpid = String(b.auth_corpid || "").trim();
+      // 内层 AuthCorpId 优先; 缺失时用外层明文 ToUserName 兜底 (10/2 测试授权事件内层字段形态存疑, 外层 corpid 已由数据回调路验证可靠)
+      const authCorpid = String(b.auth_corpid || "").trim() || String(b.outer_to || "").trim();
       const authCode = String(b.auth_code || "").trim();
       const state = String(b.state || "").trim();
-      if (!GZH_CORPID_RE.test(authCorpid)) return gzhErr(res, 400, "auth_corpid 非法");
+      if (!GZH_CORPID_RE.test(authCorpid)) { console.warn(`[SUITE] NO_CORPID ${it} (inner=${String(b.auth_corpid || "").slice(0, 5)}*** outer=${String(b.outer_to || "").slice(0, 5)}***)`); return gzhErr(res, 400, "auth_corpid 非法"); }
       let rec = SUITE_STATES.get(state);
       if (!rec) {
         if (SUITE_TEST_UID > 0 && SUITE_TEST_CORPIDS.includes(authCorpid)) {
