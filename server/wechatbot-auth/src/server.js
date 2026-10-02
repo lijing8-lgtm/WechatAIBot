@@ -1895,7 +1895,9 @@ const QY_SUITE_ID = process.env.QY_SUITE_ID || "";
 const QY_SUITE_SECRET = process.env.QY_SUITE_SECRET || "";
 // 测试注入 http 源用 (同桥 GZH_QYAPI_ORIGIN 思路); 生产不设 = 官方 https
 const QYAPI_ORIGIN = process.env.QYAPI_ORIGIN || "https://qyapi.weixin.qq.com";
-const SUITE_ENABLED = !!(QY_PROVIDER_CORPID && QY_PROVIDER_SECRET && QY_SUITE_ID && QY_SUITE_SECRET);
+// 闸=SUITE_ID+SUITE_SECRET 即可: get_suite_token/get_corp_token 只吃这两样;
+//   provider_secret 仅服务商级 API(get_provider_token)用, 本通道用不上 → 不设为闸 (10/2 应用创建后实查)。
+const SUITE_ENABLED = !!(QY_SUITE_ID && QY_SUITE_SECRET);
 const SUITE_STATE_FILE = process.env.QY_SUITE_STATE_FILE || require("path").join(__dirname, "suite_state.json");
 
 let suiteState = { ticket: "", ticketTs: 0 };
