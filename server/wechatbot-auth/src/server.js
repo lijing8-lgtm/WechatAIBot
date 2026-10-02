@@ -2092,13 +2092,15 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
       const hint = GZH_CORPID_RE.test(inner) && inner !== myId ? inner : GZH_CORPID_RE.test(outer) && outer !== myId ? outer : "";
       const tok = await suiteAccessToken(src, false);
       // 10/2 真枪探针: v2/get_exchange_info 路径不存在(404 空响应), suite 正式路径 = get_permanent_code (200+JSON 实锤);
-      //   tpl 代开发走 v2/get_permanent_code (官方文档: 耗时更短, 且顶层回传发起时的 state —— 带参二维码的认领链)
-      const exPath = src === "tpl" ? "/cgi-bin/service/v2/get_permanent_code" : "/cgi-bin/service/get_permanent_code";
-      const j = await qyPostJson(exPath + "?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
+      //   10/2 深夜真枪: tpl 走文档推荐的 v2/get_permanent_code 换码成功(permanent_code 在)但响应缺 auth_corp_info
+      //   (老板扫码 CMD_FWD_502「换取结果缺 auth_corpid」实锤) → auth_code 一次性不敢双调, tpl 回退 v1 (形状已真枪验证)。
+      const j = await qyPostJson("/cgi-bin/service/get_permanent_code?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
       if (!qyOk(j) || !j.permanent_code) {
         console.warn(`[SUITE] EXCHANGE_FAIL state=${state.slice(0, 8)} errcode=${j && j.errcode}`);
         return gzhErr(res, 502, "换取永久授权码失败");
       }
+      // 响应键名实锤日志 (只打键名不打值, 防 secret 泄漏): 真枪形状不符时一眼定位
+      console.log("[SUITE] EXCH_KEYS " + Object.keys(j).join(","));
       // 10/2 EXCH_KEYS 真枪实锤: get_permanent_code 响应顶层无 auth_corpid, 企业身份在 auth_corp_info{auth_corpid,auth_corp_name};
       //   v2 形态 auth_corp_info{corpid,corp_name} + 顶层 state 一并兼容, 取到即用。
       const ai = j.auth_info || {};

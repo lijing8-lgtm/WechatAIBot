@@ -383,17 +383,18 @@ setTimeout(async () => {
     const custCall = qyCalls.find((c) => c.path === "/cgi-bin/service/get_customized_auth_url");
     assert.ok(custCall && custCall.body.templateid_list[0] === "wwTplIdIt" && custCall.body.state === r.j.state, "带参二维码: 模板ID+state");
     assert.ok(!qyCalls.some((c) => c.path === "/cgi-bin/service/get_pre_auth_code"), "tpl 不走 pre_auth_code (48002 死路)");
-    // ③ tpl create_auth: 事件无 state (带参二维码实况), v2 换码响应顶层回传 state → 认领 auth-link 归属
-    exchangeRespV2 = { auth_corp_info: { corpid: "wwTplCorp99", corp_name: "代开发企业" }, permanent_code: "PERM_TPL", state: r.j.state };
+    // ③ tpl create_auth: 事件无 state (带参二维码实况), 换码响应顶层回传 state → 认领 auth-link 归属
+    //    (10/2 深夜真枪: tpl 走 v2 换码成功但响应缺 auth_corp_info → tpl 回退 v1; v1 顶层 state 同样回传)
+    exchangeResp = { auth_corp_info: { auth_corpid: "wwTplCorp99", auth_corp_name: "代开发企业" }, permanent_code: "PERM_TPL", state: r.j.state, auth_info: { agent: [] } };
     r = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A18", state: "" });
     assert.strictEqual(r.status, 200, r.text);
     const row = rowOf(r.j.tenant_id);
     assert.strictEqual(row.OriginalId, "wwTplCorp99");
-    assert.strictEqual(row.UserId, 4242, "v2 顶层 state 认领 (正式客户路, 非 TEST_BIND)");
+    assert.strictEqual(row.UserId, 4242, "换码顶层 state 认领 (正式客户路, 非 TEST_BIND)");
     assert.strictEqual(JSON.parse(row.ConfigJson).qy_mode, "tpl", "mode=tpl 落库");
     assert.ok(!String(row.AppSecretCipher).includes("PERM_TPL"), "永久码(=代开发secret)只进密文");
-    const v2Call = qyCalls.find((c) => c.path === "/cgi-bin/service/v2/get_permanent_code" && c.body.auth_code === "A18");
-    assert.ok(v2Call && /TPLTK_1/.test(v2Call.qs), "v2 换码用 tpl suite token: " + (v2Call || {}).qs);
+    const v1Call = qyCalls.find((c) => c.path === "/cgi-bin/service/get_permanent_code" && c.body.auth_code === "A18");
+    assert.ok(v1Call && /TPLTK_1/.test(v1Call.qs), "v1 换码用 tpl suite token: " + (v1Call || {}).qs);
     // ④ qy_token: tpl 行 → gettoken (corpid+permanent_code), 与自建应用同路 (10/2 文档实锤)
     qyCalls = [];
     const tk = await req("GET", "/internal/gzh/qy_token?code=" + row.Code + "&fresh=1", null, ITOK);
