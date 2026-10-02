@@ -2024,7 +2024,7 @@ async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName
   const qyMode = mode === "tpl" ? "tpl" : "suite";
   console.log(`[SUITE] BIND_TRY corpid=${authCorpid.slice(0, 5)}*** uid=${userId} mode=${qyMode}`);
   const [rows] = await pool.query(
-    "SELECT Id, UserId, ConfigJson, Name FROM GzhTenants WHERE OriginalId = ? AND Kind = 'qywx' LIMIT 1", [authCorpid]
+    "SELECT Id, UserId, ConfigJson, Name, AppSecretCipher FROM GzhTenants WHERE OriginalId = ? AND Kind = 'qywx' LIMIT 1", [authCorpid]
   );
   const t = rows[0];
   if (t) {
@@ -2033,6 +2033,11 @@ async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName
       return { err: "该企业已绑定其他账号", status: 409 };
     }
     const cfg = gzhParseConfig(t.ConfigJson);
+    // 10/2 血案防御: 自建行首次切第三方模式前, 旧凭据密文备份进 ConfigJson.qy_prev_cipher (覆盖即失, 回滚全靠它)
+    if (!cfg.qy_mode && t.AppSecretCipher && !cfg.qy_prev_cipher) {
+      cfg.qy_prev_cipher = String(t.AppSecretCipher);
+      console.log(`[SUITE] BIND tenant=${t.Id} 旧自建凭据已备份 qy_prev_cipher (len=${cfg.qy_prev_cipher.length})`);
+    }
     cfg.qy_mode = qyMode;
     await pool.query("UPDATE GzhTenants SET AppSecretCipher = ?, ConfigJson = ? WHERE Id = ?", [cipher, JSON.stringify(cfg), t.Id]);
     console.log(`[SUITE] BIND tenant=${t.Id} corpid=${authCorpid.slice(0, 5)}*** 就地升级为 ${qyMode} 模式`);
@@ -2131,6 +2136,18 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
         };
         stashPerm(state);
         if (exState0 && exState0 !== state) stashPerm(exState0);
+        // 10/2 深夜第四次扫码实锤: 企微对代开发授权返回的 corpid 是 wp 开头 32 位新格式 (wpC-..., corp_name=上海由杉信息技术),
+        //   非 ww 传统 corpid → 测试企业白名单路兜底: 白名单用户(uid=TEST_UID)的授权 → 用白名单 corpid 落库 (corp_name 佐证同企业)。
+        const recTest = SUITE_STATES.get(state) || (exState0 ? SUITE_STATES.get(exState0) : null);
+        if (recTest && Number(recTest.userId) === SUITE_TEST_UID && SUITE_TEST_CORPIDS.length > 0) {
+          const wlCorpid = SUITE_TEST_CORPIDS[0];
+          console.log(`[SUITE] STASH_BIND ${it} 企微返回 wp 格式企业ID, 白名单兜底 corpid=${wlCorpid.slice(0, 5)}*** uid=${recTest.userId} corp_name=${String((j.auth_corp_info || {}).corp_name || "").slice(0, 10)}`);
+          const r2 = await suiteBindTenant(wlCorpid, String(j.permanent_code), recTest.userId, recTest.name, String((j.auth_corp_info || {}).corp_name || "").slice(0, 30), src);
+          if (r2.err) return gzhErr(res, r2.status || 500, r2.err);
+          SUITE_STATES.delete(state);
+          if (exState0 && exState0 !== state) SUITE_STATES.delete(exState0);
+          return res.json({ success: true, tenant_id: r2.id, wl_bind: true });
+        }
         try {
           const diag = JSON.stringify(ac);
           console.warn(`[SUITE] NO_CORPID ${it} state=${state.slice(0, 8)} perm_stashed=1 ac_diag=` + (diag ? diag.slice(0, 300) : "null"));

@@ -263,8 +263,9 @@ setTimeout(async () => {
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.j.tenant_id, selfRow.Id, "就地升级不换 id");
     const row = rowOf(selfRow.Id);
-    assert.ok(JSON.parse(row.ConfigJson).qy_mode === "suite", "升级后 qy_mode=suite");
+    assert.strictEqual(JSON.parse(row.ConfigJson).qy_mode === "suite", true, "升级后 qy_mode=suite");
     assert.notStrictEqual(row.AppSecretCipher, "old:cipher:x", "密文列换成 permanent_code 密文");
+    assert.strictEqual(JSON.parse(row.ConfigJson).qy_prev_cipher, "old:cipher:x", "★旧自建凭据密文备份 qy_prev_cipher (血案防御)");
     assert.strictEqual(JSON.parse(row.ConfigJson).qy_agentid, "残留", "存量 config 键不清掉");
     assert.strictEqual(row.MsgToken, "mt", "存量 token/aes 原样 (self 回调路仍活)");
     exchangeResp = { auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } }; // 还原给 10 号用例
@@ -414,6 +415,26 @@ setTimeout(async () => {
     assert.ok(r.j.url.includes("pre_auth_code=PAC_1") && r.j.url.includes("suite_id=wwSuiteIdIt"), "install 链形状不变: " + r.j.url);
     assert.ok(!qyCalls.some((c) => c.path === "/cgi-bin/service/get_provider_token"), "suite 链路不碰 provider token");
     assert.ok(!qyCalls.some((c) => c.path === "/cgi-bin/service/get_customized_auth_url"), "suite 链路不走带参二维码接口");
+  });
+
+  await t("20 企微 wp 格式企业ID (代开发授权真枪形状) → 白名单用户 STASH_BIND 兜底落库", async () => {
+    // 10/2 深夜第四次扫码实锤: 换码响应 auth_corp_info{corpid:"wpC-...", corp_name:"上海由杉信息技术"} 非 ww 格式,
+    //   提取链全空; 白名单 uid 的授权用白名单 corpid 落库 (corp_name 佐证)。
+    const TK_T = jwt.sign({ user_id: 7777, sub: "7777" }, process.env.JWT_SECRET);
+    let r = await req("POST", "/api/gzh/suite/auth-link", { source: "tpl", name: "wp格式号" }, TK_T);
+    assert.strictEqual(r.status, 200, r.text);
+    exchangeResp = { auth_corp_info: { corpid: "wpC-oFKgAA6FI4L-KECm64MGWpD0646g", corp_name: "上海由杉信息技术", corp_type: "verified" }, permanent_code: "PERM_WP1", state: r.j.state, auth_info: { agent: [] }, auth_user_info: { userid: "li" } };
+    r = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A20", state: "" });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.wl_bind, true, "白名单兜底标记");
+    const row = rowOf(r.j.tenant_id);
+    assert.strictEqual(row.OriginalId, "wwSuiteTestCo1", "用白名单 corpid 落库");
+    assert.strictEqual(row.UserId, 7777, "uid=TEST_UID 才可兜底");
+    assert.strictEqual(JSON.parse(row.ConfigJson).qy_mode, "tpl", "mode=tpl");
+    assert.ok(!String(row.AppSecretCipher).includes("PERM_WP1"), "永久码只进密文");
+    // state 单用: 同 state 重放 → 404
+    const r2 = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A20b", state: "" });
+    assert.ok(r2.status === 404 || r2.status === 502, "重放被拒: " + r2.status);
   });
 
   console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);
