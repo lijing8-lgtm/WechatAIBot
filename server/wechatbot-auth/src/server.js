@@ -2022,12 +2022,16 @@ const SUITE_TEST_UID = Number(process.env.QY_SUITE_TEST_UID) || 0;
 async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName, mode) {
   const cipher = gzhEncrypt(permanentCode);
   const qyMode = mode === "tpl" ? "tpl" : "suite";
+  console.log(`[SUITE] BIND_TRY corpid=${authCorpid.slice(0, 5)}*** uid=${userId} mode=${qyMode}`);
   const [rows] = await pool.query(
     "SELECT Id, UserId, ConfigJson, Name FROM GzhTenants WHERE OriginalId = ? AND Kind = 'qywx' LIMIT 1", [authCorpid]
   );
   const t = rows[0];
   if (t) {
-    if (Number(t.UserId) !== Number(userId)) return { err: "该企业已绑定其他账号", status: 409 };
+    if (Number(t.UserId) !== Number(userId)) {
+      console.warn(`[SUITE] BIND_DUP corpid=${authCorpid.slice(0, 5)}*** 已属 uid=${t.UserId}, 来者 uid=${userId} → 409`);
+      return { err: "该企业已绑定其他账号", status: 409 };
+    }
     const cfg = gzhParseConfig(t.ConfigJson);
     cfg.qy_mode = qyMode;
     await pool.query("UPDATE GzhTenants SET AppSecretCipher = ?, ConfigJson = ? WHERE Id = ?", [cipher, JSON.stringify(cfg), t.Id]);
@@ -2100,13 +2104,18 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
         return gzhErr(res, 502, "换取永久授权码失败");
       }
       // 响应键名实锤日志 (只打键名不打值, 防 secret 泄漏): 真枪形状不符时一眼定位
-      console.log("[SUITE] EXCH_KEYS " + Object.keys(j).join(","));
+      console.log("[SUITE] EXCH_KEYS top=" + Object.keys(j).join(",") +
+        " | ac_keys=" + Object.keys(j.auth_corp_info || {}).join(",") +
+        " | state=" + (j.state ? "Y" : "N") + " hint=" + (hint ? "Y" : "N"));
       // 10/2 EXCH_KEYS 真枪实锤: get_permanent_code 响应顶层无 auth_corpid, 企业身份在 auth_corp_info{auth_corpid,auth_corp_name};
       //   v2 形态 auth_corp_info{corpid,corp_name} + 顶层 state 一并兼容, 取到即用。
       const ai = j.auth_info || {};
       const ac = j.auth_corp_info || {};
       const authCorpid = String(ac.auth_corpid || ac.corpid || j.auth_corpid || ai.corpid || "").trim();
-      if (!GZH_CORPID_RE.test(authCorpid)) return gzhErr(res, 502, "换取结果缺 auth_corpid");
+      if (!GZH_CORPID_RE.test(authCorpid)) {
+        console.warn(`[SUITE] NO_CORPID ${it} state=${state.slice(0, 8)} (auth_corp_info 内部键见上一行 EXCH_KEYS, 提取链全空)`);
+        return gzhErr(res, 502, "换取结果缺 auth_corpid");
+      }
       if (hint && hint !== authCorpid) return gzhErr(res, 409, "auth_corpid 与换取结果不一致");
       let rec = SUITE_STATES.get(state);
       const exState = String(j.state || "").trim(); // 带参二维码授权: 事件里无 state, v2 换码响应顶层回传
