@@ -110,7 +110,7 @@ mysql.createPool = () => ({ getConnection: async () => ({ release: () => {} }), 
 
 // ---------- 假 qyapi ----------
 let qyCalls = []; // {path, body}
-let exchangeResp = { errcode: 0, auth_corpid: "wwAuthCorpIt01", permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "测试授权企业" } } };
+let exchangeResp = { auth_corpid: "wwAuthCorpIt01", permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "测试授权企业" } } };
 let suiteTokErr = false;
 const qySrv = http.createServer((req, res) => {
   let b = "";
@@ -122,11 +122,11 @@ const qySrv = http.createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (u === "/cgi-bin/service/get_suite_token") {
       if (suiteTokErr) return res.end(JSON.stringify({ errcode: 40013, errmsg: "mock invalid secret" }));
-      return res.end(JSON.stringify({ errcode: 0, suite_access_token: "SATK_1", expires_in: 7200 }));
+      return res.end(JSON.stringify({ suite_access_token: "SATK_1", expires_in: 7200 })); // 真形状: service 系成功响应不带 errcode (10/2 真枪踩出的判据 bug)
     }
-    if (u === "/cgi-bin/service/get_pre_auth_code") return res.end(JSON.stringify({ errcode: 0, pre_auth_code: "PAC_1", expires_in: 1200 }));
+    if (u === "/cgi-bin/service/get_pre_auth_code") return res.end(JSON.stringify({ pre_auth_code: "PAC_1", expires_in: 1200 }));
     if (u === "/cgi-bin/service/v2/get_exchange_info") return res.end(JSON.stringify(exchangeResp));
-    if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ errcode: 0, access_token: "CTK_1", expires_in: 7200 }));
+    if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ access_token: "CTK_1", expires_in: 7200 }));
     res.statusCode = 404; res.end("{}");
   });
 });
@@ -202,7 +202,7 @@ setTimeout(async () => {
 
   await t("5 create_auth (state 有效) → 换码 → 新建 suite 租户", async () => {
     qyCalls = [];
-    exchangeResp = { errcode: 0, auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } };
+    exchangeResp = { auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } };
     const r = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "AUTHCODE_1", state: linkState });
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.j.success, true);
@@ -235,18 +235,18 @@ setTimeout(async () => {
     // 重新发链接拿 state
     const lk = await req("POST", "/api/gzh/suite/auth-link", {}, TK_B);
     assert.strictEqual(lk.status, 200, lk.text);
-    exchangeResp = { errcode: 0, auth_corpid: "wwMismatchCorp1", permanent_code: "P2", auth_info: {} };
+    exchangeResp = { auth_corpid: "wwMismatchCorp1", permanent_code: "P2", auth_info: {} };
     const r = await ev({ info_type: "create_auth", auth_corpid: ACORP, auth_code: "A2", state: lk.j.state });
     assert.strictEqual(r.status, 409, r.text);
     assert.strictEqual(DB.GzhTenants.length, before, "被拒不落库");
-    exchangeResp = { errcode: 0, auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } };
+    exchangeResp = { auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } };
   });
 
   await t("9 同用户 self 行就地升级为 suite (上海由杉迁移路)", async () => {
     const selfRow = { Id: ++AUTOID, UserId: 4242, OriginalId: "wwSelfMigrate1", Code: "selfmg1", Name: "自建应用号", Kind: "qywx", Status: 1, MsgToken: "mt", QyAesKey: "A".repeat(43), AppSecretCipher: "old:cipher:x", ConfigJson: JSON.stringify({ qy_agentid: "残留" }) };
     DB.GzhTenants.push(selfRow);
     const lk = await req("POST", "/api/gzh/suite/auth-link", {}, TK_A);
-    exchangeResp = { errcode: 0, auth_corpid: "wwSelfMigrate1", permanent_code: "PERM_MIG", auth_info: { corp_info: { corp_name: "迁移企业" } } };
+    exchangeResp = { auth_corpid: "wwSelfMigrate1", permanent_code: "PERM_MIG", auth_info: { corp_info: { corp_name: "迁移企业" } } };
     const r = await ev({ info_type: "create_auth", auth_corpid: "wwSelfMigrate1", auth_code: "A3", state: lk.j.state });
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.j.tenant_id, selfRow.Id, "就地升级不换 id");
@@ -255,7 +255,7 @@ setTimeout(async () => {
     assert.notStrictEqual(row.AppSecretCipher, "old:cipher:x", "密文列换成 permanent_code 密文");
     assert.strictEqual(JSON.parse(row.ConfigJson).qy_agentid, "残留", "存量 config 键不清掉");
     assert.strictEqual(row.MsgToken, "mt", "存量 token/aes 原样 (self 回调路仍活)");
-    exchangeResp = { errcode: 0, auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } }; // 还原给 10 号用例
+    exchangeResp = { auth_corpid: ACORP, permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "授权企业名" } } }; // 还原给 10 号用例
   });
 
   await t("10 异用户已绑同 corpid → 409", async () => {
@@ -305,7 +305,7 @@ setTimeout(async () => {
     assert.strictEqual(r.status, 502, r.text);
     assert.ok(!r.text.includes("suite-secret-xx") && !r.text.includes("provider-secret-xx"), "错误响应不得漏 secret: " + r.text);
     // state 未被焚 → 换回成功响应后同 state 重试可成 (企微重推自愈路)
-    exchangeResp = { errcode: 0, auth_corpid: "wwRetryCorp1", permanent_code: "PERM_R", auth_info: { corp_info: { corp_name: "重试企业" } } };
+    exchangeResp = { auth_corpid: "wwRetryCorp1", permanent_code: "PERM_R", auth_info: { corp_info: { corp_name: "重试企业" } } };
     const r2 = await ev({ info_type: "create_auth", auth_corpid: "wwRetryCorp1", auth_code: "A9", state: lk.j.state });
     assert.strictEqual(r2.status, 200, "exchange 失败后 state 应可重试: " + r2.text);
   });

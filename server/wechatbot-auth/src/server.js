@@ -1755,7 +1755,7 @@ app.get("/internal/gzh/qy_token", async (req, res) => {
       }
     }
     if (!data || typeof data !== "object") return res.status(502).json({ success: false, errcode: -1, errmsg: "qyapi 响应形状异常" });
-    if (Number(data.errcode) !== 0 || !data.access_token) {
+    if (!qyOk(data) || !data.access_token) {
       console.warn(`[QY-TOKEN] tenant=${t.Id} qyapi errcode=${data.errcode}`); // 不打 token/secret
       return res.status(502).json({ success: false, errcode: data.errcode != null ? data.errcode : -1, errmsg: String(data.errmsg || "gettoken 失败").slice(0, 200) });
     }
@@ -1944,6 +1944,9 @@ function qyGetJson(apiPath, timeoutMs) {
     rq.end();
   });
 }
+// 10/2 真枪血案: /cgi-bin/service/* 系接口成功响应**不带 errcode 字段**(只有失败才带),
+//   与 gettoken 恒有 errcode:0 形态不同 → 判成功必须宽容 undefined, 否则成功被误拒 (auth-link 502)。
+function qyOk(j) { return !!j && typeof j === "object" && (j.errcode === undefined || Number(j.errcode) === 0); }
 
 let suiteTok = { token: "", exp: 0 };
 async function suiteAccessToken(fresh) {
@@ -1951,7 +1954,7 @@ async function suiteAccessToken(fresh) {
   if (!fresh && suiteTok.token && suiteTok.exp - now > 200 * 1000) return suiteTok.token;
   if (!suiteState.ticket) { const e = new Error("尚未收到企业微信 suite_ticket 推送 (≤10 分钟自愈)"); e.httpStatus = 503; throw e; }
   const j = await qyPostJson("/cgi-bin/service/get_suite_token", { suite_id: QY_SUITE_ID, suite_secret: QY_SUITE_SECRET, suite_ticket: suiteState.ticket });
-  if (!j || Number(j.errcode) !== 0 || !j.suite_access_token) {
+  if (!qyOk(j) || !j.suite_access_token) {
     const e = new Error("get_suite_token 失败 errcode=" + (j && j.errcode)); e.httpStatus = 502; throw e;
   }
   suiteTok = { token: String(j.suite_access_token), exp: now + Math.max(60000, (Number(j.expires_in) || 7200) * 1000 - 300000) };
@@ -2038,7 +2041,7 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
       if (!authCode) return gzhErr(res, 400, "auth_code 缺失");
       const tok = await suiteAccessToken(false);
       const j = await qyPostJson("/cgi-bin/service/v2/get_exchange_info?suite_access_token=" + encodeURIComponent(tok), { auth_code: authCode });
-      if (!j || Number(j.errcode) !== 0 || !j.permanent_code) {
+      if (!qyOk(j) || !j.permanent_code) {
         console.warn(`[SUITE] EXCHANGE_FAIL corpid=${authCorpid.slice(0, 5)}*** errcode=${j && j.errcode}`);
         return gzhErr(res, 502, "换取永久授权码失败");
       }
@@ -2080,7 +2083,7 @@ app.post("/api/gzh/suite/auth-link", authMiddleware, async (req, res) => {
     if (SUITE_STATES.size >= 20) { const oldest = SUITE_STATES.keys().next().value; SUITE_STATES.delete(oldest); } // 防积压
     const tok = await suiteAccessToken(false);
     const pre = await qyGetJson("/cgi-bin/service/get_pre_auth_code?suite_access_token=" + encodeURIComponent(tok));
-    if (!pre || Number(pre.errcode) !== 0 || !pre.pre_auth_code) {
+    if (!qyOk(pre) || !pre.pre_auth_code) {
       console.warn("[SUITE] PREAUTH_FAIL errcode=" + (pre && pre.errcode));
       return gzhErr(res, 502, "获取预授权码失败");
     }

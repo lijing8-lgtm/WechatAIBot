@@ -189,7 +189,7 @@ footer a{font-weight:600}
     <div class="card">
       <h2>我的接待账号 <span class="sub">公众号或企业微信客服，每个会员最多 5 个</span></h2>
       <div id="tenant-list"></div>
-      <div class="tacts" style="margin-top:6px"><button class="btn-main" id="btn-new-tenant">+ 绑定新账号</button></div>
+      <div class="tacts" style="margin-top:6px"><button class="btn-main" id="btn-new-tenant">+ 绑定新账号</button> <button class="btn-ghost" id="btn-suite-auth" type="button" title="企业微信管理员扫码授权, 免填任何凭据">企业微信 · 扫码开通</button></div>
     </div>
 
     <!-- 绑定/编辑表单（v5.9.52 第一性原理: 只管「接入」——名称/原始ID/凭据。
@@ -430,6 +430,23 @@ footer a{font-weight:600}
     </details>
     <div style="display:flex;justify-content:flex-end;margin-top:14px">
       <button class="btn-ghost" id="btn-m-close">关闭</button>
+    </div>
+  </div>
+</div>
+<div class="mask hide" id="suite-mask">
+  <div class="dlg" style="max-width:520px">
+    <h2 style="font-size:16px;margin-bottom:8px">企业微信 · 扫码开通</h2>
+    <p class="cnt">用<b>贵司企业微信管理员</b>的账号打开下面的授权链接（电脑打开会显示二维码，手机打开直接授权）。确认授权后本页自动检测到并开通，全程不用填任何凭据。</p>
+    <div class="field" style="margin-top:10px"><label>授权链接</label>
+      <div style="display:flex;gap:8px"><input id="su-url" readonly><button class="cp" id="btn-su-copy" type="button">复制</button></div>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:4px">
+      <a class="btn-main" id="btn-su-open" href="#" target="_blank" rel="noopener" style="text-decoration:none;display:inline-block;padding:8px 16px">打开授权页</a>
+      <span class="cnt" id="su-wait" style="align-self:center">等待授权完成…</span>
+    </div>
+    <div class="msg" id="su-err-box"><span id="su-err"></span></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:12px">
+      <button class="btn-ghost" id="btn-su-close">关闭</button>
     </div>
   </div>
 </div>
@@ -1975,6 +1992,44 @@ $("btn-m-cancel").onclick = function () {
 };
 $("pay-close").onclick = function () { $("pay-mask").classList.add("hide"); clearInterval(payTimer); loadOrders(); };
 $("btn-new-tenant").onclick = function () { openForm("new", null); };
+
+/* ---------- 企业微信扫码开通 (v5.9.53 suite 第三方应用: 管理员点一下授权即开通, 零凭据) ----------
+ * auth-link → install URL (企微官方页: PC 显示二维码/手机直接授权) → 5s 轮询租户列表,
+ * 出现新的非 pending qywx 行 = create_auth 事件已在云端建好租户 → 收弹窗刷新列表。 */
+var suTimer = null, suBefore = null;
+async function suiteOpen() {
+  try {
+    var d = await req("/api/gzh/suite/auth-link", { method: "POST", body: {} });
+    $("su-url").value = d.url || "";
+    $("btn-su-open").href = d.url || "#";
+    $("su-wait").textContent = "等待授权完成…（本页自动检测）";
+    $("su-err-box").style.display = "none";
+    $("suite-mask").classList.remove("hide");
+    suBefore = {};
+    tenants.forEach(function (t) { suBefore[t.id] = 1; });
+    if (suTimer) clearInterval(suTimer);
+    suTimer = setInterval(suitePoll, 5000);
+  } catch (e) { fail(e); }
+}
+async function suitePoll() {
+  if ($("suite-mask").classList.contains("hide")) { clearInterval(suTimer); suTimer = null; return; }
+  var arr;
+  try { arr = (await req("/api/gzh/tenants")) || []; } catch (e) { return; } // 轮询失败静默, 下轮再试
+  if (!Array.isArray(arr)) return;
+  for (var i = 0; i < arr.length; i++) {
+    var t = arr[i];
+    if (!suBefore[t.id] && t.kind === "qywx" && !t.pending) {
+      clearInterval(suTimer); suTimer = null;
+      $("suite-mask").classList.add("hide");
+      toast("企业微信开通成功 ✓ " + (t.name || "") + " 已加入接待账号，进工作台配知识库即可");
+      await loadTenants(true);
+      return;
+    }
+  }
+}
+$("btn-suite-auth").onclick = suiteOpen;
+$("btn-su-close").onclick = function () { $("suite-mask").classList.add("hide"); if (suTimer) { clearInterval(suTimer); suTimer = null; } };
+$("btn-su-copy").onclick = function () { copyText($("su-url").value); };
 $("btn-gen-token").onclick = function () { $("f-token").value = genToken32(); };
 $("btn-save").onclick = saveTenant;
 $("f-kind").addEventListener("change", function () { applyKindUi($("f-kind").value); });
