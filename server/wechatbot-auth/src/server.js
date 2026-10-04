@@ -1772,6 +1772,43 @@ app.get("/internal/gzh/qy_token", async (req, res) => {
   }
 });
 
+// 8.11b GET /internal/gzh/qy_external_token —— 客户联系(外部联系人)API token (2026-10-04)
+//   与 qy_token(kf) 分权: 客户联系接口(联系我/客户群发/客户朋友圈)须用「AI自动回复」自建应用的 Secret。
+//   凭据只来自 env QY_PROVIDER_CORPID + QY_EXTERNAL_SECRET (600 conf), 缺配置 → 500 (桥侧降级, 不打转)。
+//   进程内单槽缓存 (token 全企业共用一份, 非按租户); 绝不打 secret/token 明文。
+const _qyExtTokenCache = { token: "", exp: 0 };
+app.get("/internal/gzh/qy_external_token", async (req, res) => {
+  if (!gzhInternalGate(req, res)) return;
+  try {
+    const fresh = String(req.query.fresh || "") === "1";
+    const corpid = String(process.env.QY_PROVIDER_CORPID || "").trim();
+    const secret = String(process.env.QY_EXTERNAL_SECRET || "").trim();
+    if (!corpid || !secret) return gzhErr(res, 500, "客户联系凭据未配置 (QY_PROVIDER_CORPID/QY_EXTERNAL_SECRET)");
+    const now = Date.now();
+    if (!fresh && _qyExtTokenCache.token && _qyExtTokenCache.exp - now > QY_TOKEN_REFRESH_AHEAD_MS) {
+      return res.json({ success: true, access_token: _qyExtTokenCache.token, cached: true });
+    }
+    let data;
+    try {
+      data = await qyGetToken(corpid, secret);
+    } catch (e) {
+      console.warn(`[QY-EXT-TOKEN] gettoken 异常: ${e.message}`); // 只报错类型, 不打凭据
+      return res.status(502).json({ success: false, errcode: -1, errmsg: "客户联系 gettoken 失败" });
+    }
+    if (!data || typeof data !== "object" || !qyOk(data) || !data.access_token) {
+      console.warn(`[QY-EXT-TOKEN] qyapi errcode=${data && data.errcode}`);
+      return res.status(502).json({ success: false, errcode: data && data.errcode != null ? data.errcode : -1, errmsg: String((data && data.errmsg) || "gettoken 失败").slice(0, 200) });
+    }
+    const expiresIn = Number(data.expires_in) || 7200;
+    _qyExtTokenCache.token = data.access_token;
+    _qyExtTokenCache.exp = now + Math.max(60000, expiresIn * 1000 - QY_TOKEN_CACHE_MARGIN_MS);
+    return res.json({ success: true, access_token: data.access_token });
+  } catch (e) {
+    console.error("[QY-EXT-TOKEN] ERROR", e);
+    gzhErr(res, 500, "服务异常: " + e.message);
+  }
+});
+
 // 8.12 POST /internal/gzh/qy_bind —— 两段式自动绑定回填 (2026-09-30 契约 §auth.2)
 //   挂 gzhInternalGate (三连环, 与 snapshot/qy_token 同级)。桥 GET /qy/callback 对 pending 租户
 //   解出 receiveid(=corpid) 后调本口回填: OriginalId "ww-pending-<code>" → 真 corpid。

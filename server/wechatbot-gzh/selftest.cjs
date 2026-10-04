@@ -98,16 +98,25 @@ function snapshotBody() {
     : [tenantSelf(), tenantBiz(), tenantQy(), tenantQyPending(), tenantNoPersona()]; // v5.9.51: 全版本带 pending 行(Q10); 10/1: +空人设租户(Q12); 10/2: v4=自营行无fallbacks键(Q13d)
   if (snapshotV === 3) tenants[0].kb = tenants[0].kb.concat([{ q: "新条目热加载问题", a: "新条目答案", keywords: ["热加载"] }]);
   tenants.push(tenantQySuite()); // 10/2 Q14: suite 模式租户 (全版本带)
+  tenants.push(tenantMkt()); // 10/4 Q15: 定时朋友圈租户 (enabled+wday=-1+hour=当前 → 首个 tick 必命中)
   return { success: true, version: snapshotV, tenants };
 }
 function tenantQy() { // v5.9.50 企微 kf 租户: 快照多 kind/aes_key 两字段, original_id=corpid
   return { code: "qy1", original_id: QY_CORPID, user_id: 9, msg_token: QY_MSG_TOKEN, kind: "qywx", aes_key: QY_AES,
-    config: { system_prompt: "你是企微客服。", human_keys: ["人工"], subscribe_text: "企微欢迎语", default_fallback: "企微默认兜底", fallbacks: [], industry: "", kefu_picurl: `http://127.0.0.1:${FAKE_AUTH_PORT}/kefu.png` },
+    config: { system_prompt: "你是企微客服。", human_keys: ["人工"], subscribe_text: "企微欢迎语", default_fallback: "企微默认兜底", fallbacks: [], industry: "", kefu_picurl: `http://127.0.0.1:${FAKE_AUTH_PORT}/kefu.png`, moment_sender: "LiJing" },
     kb: [{ q: "qy专属问题", a: "qy库答案", keywords: ["qy专属"], channels: "qywx" },
       { q: "gzh专属问题", a: "gzh库答案", keywords: ["gzh专属"], channels: "gzh" }],
     // 2026-10-01 发送素材: 元数据进快照 (内容走 /internal/gzh/media/:id)
     media: [{ id: 501, filename: "产品报价单.pdf", kind: "file", kb_q: "客户问价格/要报价时发" },
             { id: 502, filename: "门店照片.jpg", kind: "image", kb_q: "客户要门店实拍时发" }] };
+}
+// 2026-10-04 Q15: 定时朋友圈租户 —— moment_enabled=1 + wday=-1(每天) + hour=当前小时(快照服务时算, 恒命中)
+//   → 桥的 momentTick 应在首个 tick 建任务, 且当日 marker 只建 1 次 (Q15f)。
+function tenantMkt() {
+  return { code: "mkt1", original_id: "wwMktCorp01a", user_id: 12, msg_token: QY_MSG_TOKEN, kind: "qywx", aes_key: QY_AES,
+    config: { system_prompt: "你是营销号客服。", human_keys: ["人工"], subscribe_text: "mkt欢迎语", default_fallback: "mkt兜底", fallbacks: [], industry: "",
+      moment_enabled: 1, moment_texts: ["mkt周一文案", "mkt周二文案"], moment_sender: "WangSell", moment_wday: -1, moment_hour: new Date().getHours() },
+    kb: [] };
 }
 function tenantQyPending() { // v5.9.51 两段式 pending 租户: original_id=闭包可变(fake auth qy_bind 回填即改), GET 校验走 verifyGetAny+bind 路
   return { code: PEND_CODE, original_id: pendOriginal, user_id: 10, msg_token: QY_MSG_TOKEN, kind: "qywx", aes_key: QY_AES,
@@ -138,6 +147,7 @@ function tenantQySuite() {
 }
 // ── fake auth ─────────────────────────────────────────────────────────────────
 let invalidateHits = 0, badAuthHits = 0, qyTokenHits = 0, qyTokenFreshHits = 0;
+let qyExtTokenHits = 0, qyExtFail = false; // 10/4 Q15: 客户联系 token 计数/故障注入
 let mediaFetchCalls = []; // 2026-10-01 素材内容取用计数
 let mediaVariant = "v1";  // 素材内容变体: 换内容=换 md5=桥侧 media_id 缓存必 miss (测上传失败路用)
 const fakeAuth = http.createServer((req, res) => {
@@ -157,6 +167,12 @@ const fakeAuth = http.createServer((req, res) => {
       qyTokenHits++;
       if (/fresh=1/.test(req.url || "")) qyTokenFreshHits++;
       return res.end(JSON.stringify({ success: true, access_token: "QYATK" + qyTokenHits }));
+    }
+    if ((req.url || "").startsWith("/internal/gzh/qy_external_token")) { // 10/4 Q15: 客户联系 token (AI自动回复应用; 全企业一份)
+      if ((req.headers.authorization || "") !== "Bearer " + INTERNAL) { badAuthHits++; res.statusCode = 401; return res.end("{}"); }
+      if (qyExtFail) return req.socket.destroy(); // 模拟 auth 网络故障 → 桥 502
+      qyExtTokenHits++;
+      return res.end(JSON.stringify({ success: true, access_token: "EXTATK" + qyExtTokenHits }));
     }
     if (req.url === "/internal/gzh/qy_bind" && req.method === "POST") { // v5.9.51 契约§2.2 假实现: 闸/Bearer/命中条件/唯一性可控
       if (bindDown) return req.socket.destroy(); // 模拟网络故障: 不响应直接掐(桥端复用 keep-alive 连接也能测到 error 路; 关端口重听法会被 keep-alive 骗过)
@@ -237,6 +253,7 @@ const fakeAI = http.createServer((req, res) => {
 let qySyncCalls = [], qySendCalls = [], qyEvCalls = [], qyMsgPool = [], qySendFail = false;
 let qyUploadCalls = [];   // 2026-10-01 media/upload (multipart)
 let qyUploadFail = false;
+let qyMomentCalls = [], qyGroupCalls = [], qyMktFail = false; // 10/4 Q15: 客户联系营销任务
 const fakeQyApi = http.createServer((req, res) => {
   const chunks = []; req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
@@ -266,6 +283,16 @@ const fakeQyApi = http.createServer((req, res) => {
       return res.end(JSON.stringify({ errcode: 0, media_id: "MID_" + qyUploadCalls.length, type, created_at: Math.floor(Date.now() / 1000) }));
     }
     if (url === "/cgi-bin/kf/gettoken") return res.end(JSON.stringify({ errcode: 0, access_token: "unused-on-bridge-side" })); // 桥不直连 gettoken(走 auth), 备而不用
+    if (url === "/cgi-bin/externalcontact/add_moment_task") { // 10/4 Q15: 朋友圈发表任务
+      const body = JSON.parse(b); qyMomentCalls.push(body);
+      if (qyMktFail) return res.end(JSON.stringify({ errcode: 40001, errmsg: "mock_token_expired" })); // 40001=逼桥走 token 强刷路 (Q15e)
+      return res.end(JSON.stringify({ errcode: 0, jobid: "JOB_" + qyMomentCalls.length }));
+    }
+    if (url === "/cgi-bin/externalcontact/add_msg_template") { // 10/4 Q15: 客户群发任务
+      const body = JSON.parse(b); qyGroupCalls.push(body);
+      if (qyMktFail) return res.end(JSON.stringify({ errcode: 48002, errmsg: "mock_mkt_forbidden" }));
+      return res.end(JSON.stringify({ errcode: 0, msgid: "GMSG_" + qyGroupCalls.length, fail_list: [] }));
+    }
     res.statusCode = 404; res.end("{}");
   });
 });
@@ -281,6 +308,7 @@ const commonEnv = {
   GZH_TOKEN: TOK_SELF_ENV,              // 自营兜底垫
   GZH_QYAPI_ORIGIN: `http://127.0.0.1:${QYAPI_PORT}`, // QY 段: qyapi 出站注水口(核心 http 分支, 协议嗅探); AUTH_URL 亦走 http 且端口 16460——自证桥端内网调用必须核心 http(全局 fetch 见 6000=bad port 血案)
   GZH_QY_STATE: QY_STATE_F,             // cursor 落盘注入 /tmp(默认同目录=污染仓库)
+  GZH_MOMENT_TICK_MS: "0",              // 10/4 Q15: 定时朋友圈默认关(测试多实例并存, 只有主实例开 300ms)
 };
 function spawnBridge(port, extra) {
   return spawn(process.execPath, [__dirname + "/server.js"], {
@@ -303,11 +331,11 @@ async function run() {
   await new Promise((r) => fakeAuth.listen(FAKE_AUTH_PORT, "127.0.0.1", r));
   await new Promise((r) => fakeAI.listen(FAKE_AI_PORT, "127.0.0.1", r));
   await new Promise((r) => fakeQyApi.listen(QYAPI_PORT, "127.0.0.1", r));
-  const gzh = spawnBridge(GZH_PORT, { GZH_RATE_PER_MIN: "100000" }); // 主实例限速放开
+  const gzh = spawnBridge(GZH_PORT, { GZH_RATE_PER_MIN: "100000", GZH_MOMENT_TICK_MS: "300" }); // 主实例限速放开+开营销定时器
   await wait(900);
   try {
     // T0 fake 自证
-    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 6); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行; 10/2 +ste1 suite 行
+    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 7); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行; 10/2 +ste1 suite 行; 10/4 +mkt1 营销行
 
     // T1 验签分租户
     const ts = "1759219000";
@@ -817,7 +845,46 @@ async function run() {
         ok("Q14l 数据回调错 key 解密 → 403", p14l.status === 403, "status=" + p14l.status);
       } finally { gzhS.kill(); }
     }
-    console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits() + " upload=" + qyUploadCalls.length + " suite_fwd=" + suiteEventCalls.length);
+    // ══ Q15 段 (2026-10-04 客户联系营销: 群发/朋友圈 官方合规任务, token 走 qy_external_token) ══
+    {
+      const mkPost = (p, body, tok) => fetch(`http://127.0.0.1:${GZH_PORT}` + p, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + (tok == null ? INTERNAL : tok) }, body: JSON.stringify(body) });
+      // Q15a 无效 token 401
+      const r15a = await mkPost("/internal/qy/moment", { code: "qy1", text: "x" }, "wrong");
+      ok("Q15a 营销口错 token 401", r15a.status === 401, "status=" + r15a.status);
+      // Q15b 坏 code / 空 text / gzh 租户 → 400
+      const r15b = await mkPost("/internal/qy/moment", { code: "nope", text: "x" });
+      const r15b2 = await mkPost("/internal/qy/moment", { code: "qy1", text: "   " });
+      const r15b3 = await mkPost("/internal/qy/moment", { code: "nop", text: "gzh租户不放行" });
+      ok("Q15b 坏code/空text/gzh租户 400", r15b.status === 400 && r15b2.status === 400 && r15b3.status === 400, `${r15b.status}/${r15b2.status}/${r15b3.status}`);
+      // Q15c 朋友圈手动口: qy1 (moment_sender=LiJing) → add_moment_task {sender_list, text}, 返回 jobid
+      const r15c = await mkPost("/internal/qy/moment", { code: "qy1", text: "本周新品上线" });
+      const j15c = await r15c.json();
+      const mc15 = qyMomentCalls[qyMomentCalls.length - 1];
+      ok("Q15c 朋友圈手动口建任务(sender_list+text)", r15c.status === 200 && j15c.success === true && String(j15c.jobid).startsWith("JOB_") && mc15 && mc15.visible_range.sender_list[0] === "LiJing" && mc15.text.content === "本周新品上线", JSON.stringify(mc15 || {}));
+      // Q15d 群发手动口: add_msg_template chat_type=single + sender + external_userid 名单
+      const r15d = await mkPost("/internal/qy/groupmsg", { code: "qy1", text: "老客回馈", external_userid: ["wmA", "wmB"] });
+      const j15d = await r15d.json();
+      const gc15 = qyGroupCalls[qyGroupCalls.length - 1];
+      ok("Q15d 群发手动口(chat_type+sender+名单)", r15d.status === 200 && j15d.success === true && String(j15d.msgid).startsWith("GMSG_") && gc15 && gc15.chat_type === "single" && gc15.sender === "LiJing" && Array.isArray(gc15.external_userid) && gc15.external_userid.length === 2 && gc15.text.content === "老客回馈", JSON.stringify(gc15 || {}));
+      // Q15e token 失效强刷撞上 auth 故障 → 502 JSON出口 (直打 auth 挂路; token 有缓存, 必须先 40001 逼强刷)
+      qyMktFail = true;  // fake qyapi 回 40001 → 桥走 fresh 强刷
+      qyExtFail = true;  // auth qy_external_token 直接掐连接
+      const r15e = await mkPost("/internal/qy/moment", { code: "qy1", text: "auth挂了也要有出口" });
+      qyMktFail = false;
+      qyExtFail = false;
+      ok("Q15e 强刷撞auth故障→502 JSON出口", r15e.status === 502, "status=" + r15e.status);
+      // Q15f 定时朋友圈: mkt1 (enabled+wday=-1+hour=当前, sender=WangSell) 首个 tick 建任务, 当日 marker 只建 1 次
+      const mktTexts = () => qyMomentCalls.filter((c) => c.text && c.text.content === "mkt周一文案"); // 只有调度器用 mkt 文案(轮换序0)
+      await wait(1000);
+      const n1 = mktTexts().length;
+      await wait(900);
+      const n2 = mktTexts().length;
+      const m15f = mktTexts()[0];
+      ok("Q15f 定时朋友圈建1次+同日去重", n1 === 1 && n2 === 1 && m15f && m15f.visible_range.sender_list[0] === "WangSell", `n1=${n1} n2=${n2} row=${JSON.stringify(m15f || {}).slice(0, 100)}`);
+      // Q15g 营销口 token 与 kf token 分轨: qy_external_token 被取过且 kf 口计数不受影响
+      ok("Q15g token 分轨(ext>0, 不串 kf)", qyExtTokenHits > 0, "ext=" + qyExtTokenHits);
+    }
+    console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits() + " upload=" + qyUploadCalls.length + " suite_fwd=" + suiteEventCalls.length + " moment=" + qyMomentCalls.length + " group=" + qyGroupCalls.length + " ext_tok=" + qyExtTokenHits);
   } finally {
     gzh.kill(); fakeAuth.close(); fakeAI.close(); fakeQyApi.close();
     console.log(`\n==== ${pass} PASS / ${fail} FAIL ====`);

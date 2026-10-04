@@ -457,6 +457,27 @@ setTimeout(async () => {
     assert.ok(/QY_KF_INDIE_SECRET/.test(r.text), "报错指明缺哪个配置: " + r.text);
   });
 
+  await t("22 客户外联: qy_external_token 用 QY_PROVIDER_CORPID+QY_EXTERNAL_SECRET, 缺配置 500, 带缓存", async () => {
+    // 10/4 客户联系营销(联系我/客户群发/客户朋友圈)分权: 独立自建应用 Secret, 与 kf 租户 token 完全分轨
+    process.env.QY_PROVIDER_CORPID = "wwSuiteTestCo1";
+    process.env.QY_EXTERNAL_SECRET = "ext-secret-yy";
+    qyCalls = [];
+    let r = await req("GET", "/internal/gzh/qy_external_token", null, ITOK);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.access_token, "GTK_1", "同走 gettoken 形状");
+    const gt = qyCalls.find((c) => c.path === "/cgi-bin/gettoken");
+    assert.ok(gt && /corpsecret=ext-secret-yy/.test(gt.qs) && /corpid=wwSuiteTestCo1/.test(gt.qs), "gettoken 用客户联系凭据: " + (gt || {}).qs);
+    const before = qyCalls.filter((c) => c.path === "/cgi-bin/gettoken").length;
+    r = await req("GET", "/internal/gzh/qy_external_token", null, ITOK);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.cached, true, "命中缓存标记");
+    assert.strictEqual(qyCalls.filter((c) => c.path === "/cgi-bin/gettoken").length, before, "缓存命中不回源");
+    delete process.env.QY_EXTERNAL_SECRET;
+    r = await req("GET", "/internal/gzh/qy_external_token?fresh=1", null, ITOK);
+    assert.strictEqual(r.status, 500, r.text);
+    assert.ok(/QY_EXTERNAL_SECRET/.test(r.text), "报错指明缺哪个配置: " + r.text);
+  });
+
   console.log(`\n==== ${passed} PASS / ${process.exitCode ? "FAIL" : "0 FAIL"} ====`);
   qySrv.close();
   try { fs.unlinkSync(SUITE_STATE_F); } catch {}

@@ -2,6 +2,9 @@
 // v5.9.50 (2026-09-29): +企业微信-微信客服(kf)回调通道 —— /qy/callback 验签解密(qy_crypt.js) + kf_msg_or_event 异步拉取/回复 + cursor 持久化。
 //   接口真值=docs/gzh-p1-contract-20260930.md §7; 判据移植=kb_engine.js (客户端 kb_matcher.rs 关键词路)
 // v5.9.51 (2026-09-30): +企微两段式自动绑定(契约 qy-autobind-contract-20260930 §4) —— pending 租户 GET 解出 receiveid→auth /internal/gzh/qy_bind 回填; POST 一律 403。
+// v5.9.54 (2026-10-04): +客户联系营销(客户群发 add_msg_template / 客户朋友圈 add_moment_task) —— 官方合规: API建任务→员工App确认,
+//   每客户每月4条(腾讯红线, 不可绕)。token 走 auth /internal/gzh/qy_external_token (AI自动回复应用, 与 kf 分权);
+//   租户配置 moment_enabled/moment_texts/moment_sender/moment_wday(-1=每天)/moment_hour; 手动口 POST /internal/qy/moment|groupmsg。
 //   脉络: P0 管道(d33fa09)→P1 AI直答(18a6dbd)→P2 转人工卡片(d16440a)→P3 产品化→企微kf(v5.9.50)。
 //   铁律沿用: 5s 窗口硬超时 4200ms·100%必回(超时/故障兜底话术)·XML 解析 indexOf 版(正则反斜杠会被传输链剥掉, 9/30 踩坑勿改回)·
 //   内网 HTTP 一律核心 http.request(全局 fetch 拦 6000 端口=bad port, 9/30 线上实锤)·企微推送先回 "success" 再干活(连续10分钟不应答=配置被标异常)。
@@ -602,6 +605,75 @@ async function qyApiPost(t, api, payload) {
 async function qyReply(t, touser, openKfId, content) {
   return qyApiPost(t, "send_msg", { touser, open_kfid: openKfId, msgtype: "text", text: { content: String(content).slice(0, 600) } });
 }
+
+// ── v5.9.54 客户联系营销 (客户群发/客户朋友圈): 独立于 kf 的 externalcontact 出站 ──
+// 官方红线: 群发/朋友圈都是「API 建任务 → 员工企微 App 确认」半自动, 每客户每月 4 条 (腾讯防骚扰, 不可绕)。
+const qyExtTokens = { token: "", ts: 0 }; // 客户联系 token 全企业一份 (非按租户)
+async function qyExternalToken(fresh) {
+  if (!fresh && qyExtTokens.token && Date.now() - qyExtTokens.ts < 100 * 1000) return qyExtTokens.token;
+  const r = await httpGetJson(AUTH_URL + "/internal/gzh/qy_external_token" + (fresh ? "?fresh=1" : ""), { Authorization: "Bearer " + INTERNAL_TOKEN }, 3000);
+  let j = {}; try { j = JSON.parse(r.body); } catch {}
+  if (r.status !== 200 || !j.success || !j.access_token) throw new Error("qy_ext_token_fail_" + r.status);
+  qyExtTokens.token = j.access_token; qyExtTokens.ts = Date.now();
+  return j.access_token;
+}
+async function qyExtApiPost(api, payload) { // 40001/42001 强刷重试一次, 与 qyApiPost 同构
+  for (let i = 0; i < 2; i++) {
+    const token = await qyExternalToken(i === 1);
+    const r = await qyHttpJson(QYAPI_ORIGIN + "/cgi-bin/externalcontact/" + api + "?access_token=" + encodeURIComponent(token), payload, QY_TIMEOUT_MS);
+    let j = {}; try { j = JSON.parse(r.body); } catch {}
+    if (r.status !== 200) throw new Error("qyext_" + api + "_http_" + r.status);
+    if ((j.errcode === 40001 || j.errcode === 42001) && i === 0) { log("[qyext] TOK_STALE " + api + " → fresh"); continue; }
+    if (j.errcode !== 0) log(`[qyext] API_FAIL ${api} errcode=${j.errcode} ${String(j.errmsg || "").slice(0, 60)}`);
+    return j;
+  }
+  return { errcode: -1 };
+}
+function mktSender(t) { return String((t.cfg && t.cfg.moment_sender) || "").trim(); }
+async function qyMomentCreate(t, text) { // 朋友圈发表任务 (text≤4000B 官方限, 600 收敛)
+  const sender = mktSender(t);
+  if (!sender) throw new Error("moment_sender_missing");
+  return qyExtApiPost("add_moment_task", { visible_range: { sender_list: [sender] }, text: { content: String(text).slice(0, 600) } });
+}
+async function qyGroupMsgCreate(t, text, extUserids) { // 客户群发任务; external_userid 省略=sender 全部客户(官方语义)
+  const sender = mktSender(t);
+  if (!sender) throw new Error("moment_sender_missing");
+  const body = { chat_type: "single", sender, text: { content: String(text).slice(0, 600) } };
+  if (Array.isArray(extUserids) && extUserids.length) body.external_userid = extUserids.map(String).slice(0, 10000);
+  return qyExtApiPost("add_msg_template", body);
+}
+// 定时朋友圈: 租户 cfg moment_enabled=1 + moment_texts[] + moment_sender + moment_wday(0=周日..6=周六, -1=每天) + moment_hour(0-23)。
+// 每自然日每租户最多建 1 次 (marker 落 qyState, 与 kf 游标同盘); 文案按调用序轮换。
+let momentSeq = 0;
+async function momentTick(now) {
+  const d = now || new Date();
+  const today = d.toISOString().slice(0, 10);
+  for (const t of snap.byCode.values()) {
+    if (t.kind !== "qywx") continue;
+    const c = t.cfg || {};
+    if (Number(c.moment_enabled) !== 1) continue;
+    const texts = Array.isArray(c.moment_texts) ? c.moment_texts.filter((x) => typeof x === "string" && x.trim()) : [];
+    if (!texts.length) continue;
+    const sender = String(c.moment_sender || "").trim();
+    if (!sender) continue;
+    const wday = Number.isFinite(Number(c.moment_wday)) ? Number(c.moment_wday) : 1;
+    const hour = Math.min(Math.max((c.moment_hour | 0) || 10, 0), 23);
+    if (d.getHours() !== hour) continue;
+    if (wday >= 0 && d.getDay() !== wday) continue;
+    const mkey = "moment|" + t.code;
+    if (qyState[mkey] === today) continue;
+    const text = texts[momentSeq++ % texts.length].trim();
+    qyState[mkey] = today; qyStateSave(); // 先占位后建任务: tick 间是异步边界, 后写会让并发 tick 重复建 (自测 Q15f 实锤)
+    try {
+      const j = await qyMomentCreate(t, text);
+      if (j.errcode !== 0) delete qyState[mkey]; // 失败回滚: 下一 tick 重试 (持续故障=每 tick 一试, 不放大)
+      else log("[mkt] MOMENT_TASK t=" + t.code + " jobid=" + String(j.jobid || "").slice(0, 24));
+    } catch (e) { delete qyState[mkey]; log("[mkt] MOMENT_ERR t=" + t.code + " " + String(e.message).slice(0, 80)); }
+  }
+}
+const MOMENT_TICK_MS = parseInt(process.env.GZH_MOMENT_TICK_MS || "60000", 10);
+if (MOMENT_TICK_MS > 0) setInterval(() => { momentTick().catch(() => {}); }, MOMENT_TICK_MS).unref(); // 0=关(多实例部署时副实例必须置 0, 防重复建任务)
+
 async function handleKfEvent(t, evToken, openKfId) {
   const skey = (t.code || t.original_id) + "|" + openKfId;
   const cold = !qyState[skey]; // 冷启动(无持久游标): 只认5分钟内新消息, 忽略企微重放的陈旧历史
@@ -668,6 +740,31 @@ const server = http.createServer(async (req, res) => {
   if (path === "/internal/invalidate") { // 发布即生效: auth publish 后打这里, 桥立即重拉
     if (!bearerOk(req)) { res.statusCode = 401; res.end(); return; }
     snap.ts = 0; fetchSnapshot(); res.end("{\"ok\":true}"); return;
+  }
+  if (path === "/internal/qy/moment" || path === "/internal/qy/groupmsg") { // v5.9.54 营销手动口 (控制台/curl; Bearer+loopback)
+    if (req.method !== "POST") { res.statusCode = 405; res.end(); return; }
+    if (!bearerOk(req)) { res.statusCode = 401; res.end(); return; }
+    let b = "";
+    req.on("data", (c) => { b += c; if (b.length > 50000) { res.statusCode = 413; res.end(); req.destroy(); } });
+    req.on("end", async () => {
+      let j = {}; try { j = JSON.parse(b || "{}"); } catch {}
+      const t = snap.byCode.get(String(j.code || ""));
+      const text = String(j.text || "").trim();
+      if (!t || t.kind !== "qywx" || !text) { res.statusCode = 400; res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ success: false, error: "bad_code_or_text" })); return; }
+      const isMoment = path === "/internal/qy/moment";
+      try {
+        const r = isMoment ? await qyMomentCreate(t, text) : await qyGroupMsgCreate(t, text, j.external_userid);
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ success: r.errcode === 0, errcode: r.errcode, errmsg: r.errmsg, jobid: r.jobid || "", msgid: r.msgid || "", fail_list: r.fail_list || [] }));
+        if (r.errcode === 0) { // moment 手动成功也吃掉当日定时位 (同一天不重复建任务); groupmsg 仅留操作记录
+          qyState[(isMoment ? "moment" : "groupmsg") + "|" + t.code] = new Date().toISOString().slice(0, 10); qyStateSave();
+        }
+      } catch (e) {
+        res.statusCode = 502; res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ success: false, error: String(e.message).slice(0, 100) }));
+      }
+    });
+    return;
   }
   let code = null; // v5.9.50: qy 通道与公众号同形, nginx 剥前缀转发 /qy/callback[/:code]
   const isSuiteCmd = path === "/qy/suite"; // v5.9.53 suite 指令回调 (票据+授权事件)
