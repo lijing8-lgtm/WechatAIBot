@@ -254,6 +254,7 @@ let qySyncCalls = [], qySendCalls = [], qyEvCalls = [], qyMsgPool = [], qySendFa
 let qyUploadCalls = [];   // 2026-10-01 media/upload (multipart)
 let qyUploadFail = false;
 let qyMomentCalls = [], qyGroupCalls = [], qyMktFail = false; // 10/4 Q15: 客户联系营销任务
+let qyBurnTest = false, qyBurnMsgsServed = false, qyBurnMsgs = [], qyBurnCalls = [], qySyncDelayMs = 0; // Q15h/i: 游标烧毁自愈 + 在途锁
 const fakeQyApi = http.createServer((req, res) => {
   const chunks = []; req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
@@ -263,8 +264,17 @@ const fakeQyApi = http.createServer((req, res) => {
     const url = (req.url || "").split("?")[0];
     if (url === "/cgi-bin/kf/sync_msg") {
       const body = JSON.parse(b); qySyncCalls.push(body);
-      const start = body.cursor ? parseInt(body.cursor, 10) : 0;
-      return res.end(JSON.stringify({ errcode: 0, next_cursor: String(qyMsgPool.length), has_more: false, msg_list: qyMsgPool.slice(start) }));
+      const respond = () => {
+        if (qyBurnTest) { // Q15h: 95011 游标烧毁剧本 (10/3 真枪: 官方后台在线烧 cursor → 桥曾永久卡死)
+          if (body.cursor === "BURNME") { qyBurnCalls.push("burn"); return res.end(JSON.stringify({ errcode: 95011, errmsg: "mock already use in wecom" })); }
+          if (!body.cursor && !qyBurnMsgsServed) { qyBurnMsgsServed = true; return res.end(JSON.stringify({ errcode: 0, next_cursor: "BURNME", has_more: false, msg_list: [] })); } // 首轮: 种下会被烧的游标
+          if (!body.cursor) return res.end(JSON.stringify({ errcode: 0, next_cursor: "", has_more: false, msg_list: qyBurnMsgs })); // 重置后重拉: 一旧一新
+        }
+        const start = body.cursor ? parseInt(body.cursor, 10) : 0;
+        res.end(JSON.stringify({ errcode: 0, next_cursor: String(qyMsgPool.length), has_more: false, msg_list: qyMsgPool.slice(start) }));
+      };
+      if (qySyncDelayMs) setTimeout(respond, qySyncDelayMs); else respond();
+      return;
     }
     if (url === "/cgi-bin/kf/send_msg") {
       const body = JSON.parse(b); qySendCalls.push(body);
@@ -886,6 +896,25 @@ async function run() {
       ok("Q15f 定时朋友圈建1次+同日去重", n1 === 1 && n2 === 1 && m15f && m15f.visible_range.sender_list && m15f.visible_range.sender_list.user_list && m15f.visible_range.sender_list.user_list[0] === "WangSell", `n1=${n1} n2=${n2} row=${JSON.stringify(m15f || {}).slice(0, 100)}`);
       // Q15g 营销口 token 与 kf token 分轨: qy_external_token 被取过且 kf 口计数不受影响
       ok("Q15g token 分轨(ext>0, 不串 kf)", qyExtTokenHits > 0, "ext=" + qyExtTokenHits);
+      // Q15h 游标烧毁自愈 (10/3 真枪 95011 实锤: 官方客服后台在线烧 cursor → 桥曾永久卡死): 95011 → 弃游标重拉, 冷闸5分钟只回新消息
+      qyBurnTest = true;
+      qyBurnMsgs = [qyTextMsg("m_burn_old", "wm_burn_old", "旧消息不该回", 4000), qyTextMsg("m_burn_new", "wm_burn_new", "普通问题走AI", 0)];
+      const mktEv = (tok) => qyFireEvent(GZH_PORT, tok, KF_ID, { code: "mkt1", receiveid: "wwMktCorp01a", to: "wwMktCorp01a" });
+      const nB12 = chatCalls.filter((c) => c.uid === 12).length;
+      await mktEv("ETKB1"); // 首轮: 无游标 → fake 种 BURNME
+      await wait(700);
+      await mktEv("ETKB2"); // 二轮: BURNME → 95011 → 弃游标重拉 → 一旧(STALE_SKIP)一新(回AI)
+      await wait(1200);
+      const bSends = qySendCalls.filter((s) => s.touser === "wm_burn_old" || s.touser === "wm_burn_new");
+      ok("Q15h 95011弃游标重拉(旧SKIP新回AI)", qyBurnCalls.length === 1 && bSends.length === 1 && bSends[0].touser === "wm_burn_new" && chatCalls.filter((c) => c.uid === 12).length === nB12 + 1, "burn=" + JSON.stringify(qyBurnCalls) + " sends=" + JSON.stringify(bSends.map((s) => s.touser)));
+      qyBurnTest = false;
+      // Q15i 同租户在途锁: 并发双事件只拉一次(第二事件 SYNC_BUSY 丢弃), 回调仍双双 success
+      qySyncDelayMs = 300;
+      const syncBefore = qySyncCalls.length;
+      const [rB1, rB2] = await Promise.all([mktEv("ETKB3"), mktEv("ETKB4")]);
+      await wait(900);
+      ok("Q15i 在途锁: 并发双事件单次sync+双双success", rB1.text === "success" && rB2.text === "success" && qySyncCalls.length === syncBefore + 1, `r1=${rB1.text} r2=${rB2.text} syncΔ=${qySyncCalls.length - syncBefore}`);
+      qySyncDelayMs = 0;
     }
     console.log("QY 段: qy_token hits=" + qyTokenHits + " fresh=" + qyTokenFreshHits + " sync=" + qySyncCalls.length + " send=" + qySendCalls.length + " ev=" + qyEvCalls.length + " bind=" + qyBindHits() + " upload=" + qyUploadCalls.length + " suite_fwd=" + suiteEventCalls.length + " moment=" + qyMomentCalls.length + " group=" + qyGroupCalls.length + " ext_tok=" + qyExtTokenHits);
   } finally {

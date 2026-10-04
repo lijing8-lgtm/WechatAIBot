@@ -674,23 +674,34 @@ async function momentTick(now) {
 const MOMENT_TICK_MS = parseInt(process.env.GZH_MOMENT_TICK_MS || "60000", 10);
 if (MOMENT_TICK_MS > 0) setInterval(() => { momentTick().catch(() => {}); }, MOMENT_TICK_MS).unref(); // 0=关(多实例部署时副实例必须置 0, 防重复建任务)
 
+const qySyncBusy = new Set(); // skey 在途锁: 企微重推/连续事件并发双拉同一游标, 先到者消费后到者 95011 (10/3 真枪实锤)
 async function handleKfEvent(t, evToken, openKfId) {
   const skey = (t.code || t.original_id) + "|" + openKfId;
-  const cold = !qyState[skey]; // 冷启动(无持久游标): 只认5分钟内新消息, 忽略企微重放的陈旧历史
-  const nowSec = Math.floor(Date.now() / 1000);
-  let cursor = qyState[skey] || "";
-  for (let round = 0; round < 10 && cursor !== "END"; round++) { // "END" 哨兵=某轮没拿到 next_cursor, 防固定游标空转
-    const body = { token: evToken, limit: 1000, open_kfid: openKfId };
-    if (cursor) body.cursor = cursor;
-    const j = await qyApiPost(t, "sync_msg", body);
-    if (j.errcode !== 0) { log("[qy] SYNC_FAIL t=" + t.code); return; }
-    const msgs = j.msg_list || [];
-    for (const m of msgs) await qyHandleMsg(t, m, openKfId, cold && (m.send_time | 0) < nowSec - 300);
-    if (msgs.length) log(`[qy] SYNC t=${t.code} n=${msgs.length} more=${j.has_more ? 1 : 0}`);
-    cursor = j.next_cursor || "END";
-    if (j.next_cursor) { qyState[skey] = cursor; qyStateSave(); } // 每批落游标, 崩溃少重放
-    if (!j.has_more) break;
-  }
+  if (qySyncBusy.has(skey)) { log("[qy] SYNC_BUSY t=" + t.code + " 在途丢弃(在途轮会拉全量, 事件只当触发器)"); return; }
+  qySyncBusy.add(skey);
+  try {
+    let cold = !qyState[skey]; // 冷启动(无持久游标): 只认5分钟内新消息, 忽略企微重放的陈旧历史
+    const nowSec = Math.floor(Date.now() / 1000);
+    let cursor = qyState[skey] || "";
+    for (let round = 0; round < 10 && cursor !== "END"; round++) { // "END" 哨兵=某轮没拿到 next_cursor, 防固定游标空转
+      const body = { token: evToken, limit: 1000, open_kfid: openKfId };
+      if (cursor) body.cursor = cursor;
+      const j = await qyApiPost(t, "sync_msg", body);
+      if (j.errcode === 95011 && cursor) { // 官方客服后台网页在线/并发双拉会烧掉游标(10/3 真枪实锤: 烧后无自愈=通道死) → 弃游标从窗口头重拉
+        log("[qy] CURSOR_BURNT t=" + t.code + " 弃游标重拉(冷闸5分钟新鲜度+msgid排重防重放)");
+        delete qyState[skey]; qyStateSave();
+        cold = true; cursor = "";
+        continue;
+      }
+      if (j.errcode !== 0) { log("[qy] SYNC_FAIL t=" + t.code + " errcode=" + j.errcode); return; }
+      const msgs = j.msg_list || [];
+      for (const m of msgs) await qyHandleMsg(t, m, openKfId, cold && (m.send_time | 0) < nowSec - 300);
+      if (msgs.length) log(`[qy] SYNC t=${t.code} n=${msgs.length} more=${j.has_more ? 1 : 0}`);
+      cursor = j.next_cursor || "END";
+      if (j.next_cursor) { qyState[skey] = cursor; qyStateSave(); } // 每批落游标, 崩溃少重放
+      if (!j.has_more) break;
+    }
+  } finally { qySyncBusy.delete(skey); }
 }
 async function qyHandleMsg(t, m, openKfId, stale) {
   const user = String(m.external_userid || "");
