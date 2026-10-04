@@ -9,6 +9,7 @@
   import { USER_AGREEMENT, PRIVACY_POLICY } from "./legal.js"; // A23
   import { onMount, onDestroy } from "svelte";
   import Icon from "./icons.svelte";
+  import wecomQr from "./assets/wecom-qr.png"; // 老板 10/4 令: 帮助+公众号/企微设置位展示官方企业微信客服二维码 (白底垫片保扫码)
   import "./styles/tokens.css";
 
   // ── v5.5b UI (老板 8/31 10:00 拍板): 单窗口, 不做前后台分离 ──
@@ -5621,6 +5622,11 @@
             <button class="btn btn-primary" disabled={gzhJumping} onclick={gzhOpenConsole}>{gzhJumping ? "正在打开浏览器…" : "打开网页控制台（免登录直达）"}</button>
             <span class="hint">也可浏览器访问 dingdang.asia/microai/gzh</span>
           </div>
+          <!-- 老板 10/4 令: 设置位加官方企业微信客服二维码 -->
+          <div class="row" style="gap: 14px; margin-top: 12px; align-items: center;">
+            <img src={wecomQr} alt="企业微信客服二维码" width="112" height="112" style="border-radius: 8px; background: #fff; padding: 6px; flex: none;" />
+            <span class="hint">接入遇问题？微信扫码添加官方<strong>企业微信客服</strong>，人工一对一协助。</span>
+          </div>
         </div>
       {/if}
       <!-- v5.9.53 企微 tab 同步收敛 (老板 10/2 令): 设置全在网页端, 软件只留跳转入口; tab 标题保持「企业微信」。 -->
@@ -5636,6 +5642,11 @@
           <div class="row" style="gap: 6px;">
             <button class="btn btn-primary" disabled={gzhJumping} onclick={gzhOpenConsole}>{gzhJumping ? "正在打开浏览器…" : "打开网页控制台（免登录直达）"}</button>
             <span class="hint">也可浏览器访问 dingdang.asia/microai/gzh</span>
+          </div>
+          <!-- 老板 10/4 令: 设置位加官方企业微信客服二维码 -->
+          <div class="row" style="gap: 14px; margin-top: 12px; align-items: center;">
+            <img src={wecomQr} alt="企业微信客服二维码" width="112" height="112" style="border-radius: 8px; background: #fff; padding: 6px; flex: none;" />
+            <span class="hint">接入遇问题？微信扫码添加官方<strong>企业微信客服</strong>，人工一对一协助。</span>
           </div>
         </div>
       {/if}
@@ -6758,6 +6769,13 @@
             <li><strong>转人工</strong>:话术配置里可填你的客服微信二维码图片地址,粉丝回复「人工」自动弹出;到期或额度用完,公众号自动切换提示话术,不会石沉大海</li>
             <li><strong>网页管理入口</strong>:不开电脑也能改公众号知识库——官网 dingdang.asia/microai/gzh/ 登录后管理</li>
           </ul>
+          <hr class="help-hr" />
+          <h3 class="help-h2">十二、联系官方客服</h3>
+          <p>接入、配置、续费遇到任何问题，用<strong>微信</strong>扫码添加官方<strong>企业微信客服</strong>（人工一对一协助）；也可以发邮件至 22109906@qq.com。</p>
+          <div style="text-align: center; margin: 12px 0;">
+            <img src={wecomQr} alt="企业微信客服二维码" width="168" height="168" style="border-radius: 10px; background: #fff; padding: 8px;" />
+            <p class="hint" style="margin-top: 6px;">微信扫一扫，添加企业微信客服</p>
+          </div>
           <p>微客AI助手 {appVersion ? `v${appVersion}` : "（版本读取中）"} · 运营方: 上海由杉信息技术中心</p>
           <p class="help-foot">如有问题,联系软件卖家或客服,或发邮件至 22109906@qq.com。</p>
         </div>
