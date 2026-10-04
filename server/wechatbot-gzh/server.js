@@ -633,7 +633,7 @@ function mktSender(t) { return String((t.cfg && t.cfg.moment_sender) || "").trim
 async function qyMomentCreate(t, text) { // 朋友圈发表任务 (text≤4000B 官方限, 600 收敛)
   const sender = mktSender(t);
   if (!sender) throw new Error("moment_sender_missing");
-  return qyExtApiPost("add_moment_task", { visible_range: { sender_list: [{ userid: sender }] }, text: { content: String(text).slice(0, 600) } }); // 官方形: sender_list 是 {userid} 对象数组(10/4 真枪 40058 实锤)
+  return qyExtApiPost("add_moment_task", { visible_range: { sender_list: { user_list: [sender] } }, text: { content: String(text).slice(0, 600) } }); // 官方形(95094, 2025/09版): sender_list 是对象 {user_list:["userid"...]} —— 10/4 真枪 40058 两次实锤(数组/对象数组都不对)
 }
 async function qyGroupMsgCreate(t, text, extUserids) { // 客户群发任务; external_userid 省略=sender 全部客户(官方语义)
   const sender = mktSender(t);
