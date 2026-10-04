@@ -285,6 +285,8 @@ const fakeQyApi = http.createServer((req, res) => {
     if (url === "/cgi-bin/kf/gettoken") return res.end(JSON.stringify({ errcode: 0, access_token: "unused-on-bridge-side" })); // 桥不直连 gettoken(走 auth), 备而不用
     if (url === "/cgi-bin/externalcontact/add_moment_task") { // 10/4 Q15: 朋友圈发表任务
       const body = JSON.parse(b); qyMomentCalls.push(body);
+      if (!body.visible_range || !Array.isArray(body.visible_range.sender_list) || typeof body.visible_range.sender_list[0] !== "object") // 10/4 真枪 40058: 官方要 {userid} 对象数组, 字符串数组打回防回归
+        return res.end(JSON.stringify({ errcode: 40058, errmsg: "mock field visible_range.sender_list expect type object" }));
       if (qyMktFail) return res.end(JSON.stringify({ errcode: 40001, errmsg: "mock_token_expired" })); // 40001=逼桥走 token 强刷路 (Q15e)
       return res.end(JSON.stringify({ errcode: 0, jobid: "JOB_" + qyMomentCalls.length }));
     }
@@ -860,7 +862,7 @@ async function run() {
       const r15c = await mkPost("/internal/qy/moment", { code: "qy1", text: "本周新品上线" });
       const j15c = await r15c.json();
       const mc15 = qyMomentCalls[qyMomentCalls.length - 1];
-      ok("Q15c 朋友圈手动口建任务(sender_list+text)", r15c.status === 200 && j15c.success === true && String(j15c.jobid).startsWith("JOB_") && mc15 && mc15.visible_range.sender_list[0] === "LiJing" && mc15.text.content === "本周新品上线", JSON.stringify(mc15 || {}));
+      ok("Q15c 朋友圈手动口建任务(sender_list+text)", r15c.status === 200 && j15c.success === true && String(j15c.jobid).startsWith("JOB_") && mc15 && mc15.visible_range.sender_list[0] && mc15.visible_range.sender_list[0].userid === "LiJing" && mc15.text.content === "本周新品上线", JSON.stringify(mc15 || {}));
       // Q15d 群发手动口: add_msg_template chat_type=single + sender + external_userid 名单
       const r15d = await mkPost("/internal/qy/groupmsg", { code: "qy1", text: "老客回馈", external_userid: ["wmA", "wmB"] });
       const j15d = await r15d.json();
@@ -880,7 +882,7 @@ async function run() {
       await wait(900);
       const n2 = mktTexts().length;
       const m15f = mktTexts()[0];
-      ok("Q15f 定时朋友圈建1次+同日去重", n1 === 1 && n2 === 1 && m15f && m15f.visible_range.sender_list[0] === "WangSell", `n1=${n1} n2=${n2} row=${JSON.stringify(m15f || {}).slice(0, 100)}`);
+      ok("Q15f 定时朋友圈建1次+同日去重", n1 === 1 && n2 === 1 && m15f && m15f.visible_range.sender_list[0] && m15f.visible_range.sender_list[0].userid === "WangSell", `n1=${n1} n2=${n2} row=${JSON.stringify(m15f || {}).slice(0, 100)}`);
       // Q15g 营销口 token 与 kf token 分轨: qy_external_token 被取过且 kf 口计数不受影响
       ok("Q15g token 分轨(ext>0, 不串 kf)", qyExtTokenHits > 0, "ext=" + qyExtTokenHits);
     }
