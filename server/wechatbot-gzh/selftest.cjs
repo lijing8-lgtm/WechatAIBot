@@ -99,6 +99,7 @@ function snapshotBody() {
   if (snapshotV === 3) tenants[0].kb = tenants[0].kb.concat([{ q: "新条目热加载问题", a: "新条目答案", keywords: ["热加载"] }]);
   tenants.push(tenantQySuite()); // 10/2 Q14: suite 模式租户 (全版本带)
   tenants.push(tenantMkt()); // 10/4 Q15: 定时朋友圈租户 (enabled+wday=-1+hour=当前 → 首个 tick 必命中)
+  tenants.push(tenantTpl()); // 10/4 Q16: tpl 代开发租户 (wp 新格式 corpid + auth_mode=tpl, 数据回调路)
   return { success: true, version: snapshotV, tenants };
 }
 function tenantQy() { // v5.9.50 企微 kf 租户: 快照多 kind/aes_key 两字段, original_id=corpid
@@ -143,6 +144,14 @@ const SUITE_CORPID = "wwSuiteAuthCorp1";
 function tenantQySuite() {
   return { code: "ste1", original_id: SUITE_CORPID, user_id: 11, msg_token: "", kind: "qywx", aes_key: "", auth_mode: "suite",
     config: { system_prompt: "你是 suite 企微客服。", human_keys: ["人工"], subscribe_text: "suite 欢迎语", default_fallback: "suite 兜底", fallbacks: [], industry: "" },
+    kb: [] };
+}
+// 2026-10-04 Q16: tpl 代开发模式租户 —— auth_mode=tpl, original_id=wp 新格式企业ID (10/2 真枪: 代开发授权返回 wp 开头 32 位);
+//   解密用 tpl 级全局 key, 数据回调 /qy/tpl/data 与 /qy/tpl 无 InfoType 分流两路都认。
+const TPL_CORPID = "wpCq16CorpAb32bit000000000xx";
+function tenantTpl() {
+  return { code: "tpl9", original_id: TPL_CORPID, user_id: 13, msg_token: "", kind: "qywx", aes_key: "", auth_mode: "tpl",
+    config: { system_prompt: "你是代开发企微客服。", human_keys: ["人工"], subscribe_text: "tpl 欢迎语", default_fallback: "tpl 兜底", fallbacks: [], industry: "" },
     kb: [] };
 }
 // ── fake auth ─────────────────────────────────────────────────────────────────
@@ -348,7 +357,7 @@ async function run() {
   await wait(900);
   try {
     // T0 fake 自证
-    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 7); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行; 10/2 +ste1 suite 行; 10/4 +mkt1 营销行
+    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 8); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行; 10/2 +ste1 suite 行; 10/4 +mkt1 营销行 +tpl9 代开发行
 
     // T1 验签分租户
     const ts = "1759219000";
@@ -816,7 +825,9 @@ async function run() {
       // Q14m 主实例没配 suite env → 路由必须 404 (存量行为零影响自证), 在起 suite 实例前先测
       const g14m = await suiteGet(GZH_PORT, "/qy/suite", "ECHO_M", SUITE_SID);
       ok("Q14m suite 未配置=路由 404 (存量实例零影响)", g14m.status === 404, "status=" + g14m.status);
-      const gzhS = spawnBridge(SUITE_PORT, { GZH_SUITE_TOKEN: SUITE_TK, GZH_SUITE_AESKEY: SUITE_AES, GZH_SUITE_ID: SUITE_SID, GZH_PROVIDER_CORPID: SUITE_PC });
+      const TPL_AES_16 = Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 13 + 3) & 0xff)).toString("base64").replace(/=+$/, "");
+      const TPL_TK_16 = "tplTokQ16";
+      const gzhS = spawnBridge(SUITE_PORT, { GZH_SUITE_TOKEN: SUITE_TK, GZH_SUITE_AESKEY: SUITE_AES, GZH_SUITE_ID: SUITE_SID, GZH_PROVIDER_CORPID: SUITE_PC, GZH_TPL_TOKEN: TPL_TK_16, GZH_TPL_AESKEY: TPL_AES_16 });
       await wait(900);
       try {
         const g14a = await suiteGet(SUITE_PORT, "/qy/suite", "ECHO_CMD_OK", SUITE_SID);
@@ -856,6 +867,33 @@ async function run() {
         ok("Q14k 数据回调外层 ToUserName=非 suite 租户 → 403", p14k.status === 403, "status=" + p14k.status);
         const p14l = await suitePost(SUITE_PORT, "/qy/suite/data", `<xml><Event><![CDATA[kf_msg_or_event]]></Event></xml>`, { receiveid: SUITE_CORPID, to: SUITE_CORPID, key: QY_AES });
         ok("Q14l 数据回调错 key 解密 → 403", p14l.status === 403, "status=" + p14l.status);
+        // ══ Q16 段 (2026-10-04 扫码授权一条龙: tpl 代开发数据回调落地) ══
+        {
+          const nS16 = qySendCalls.length, nC16 = () => chatCalls.filter((c) => c.uid === 13).length;
+          const g16a = await suiteGet(SUITE_PORT, "/qy/tpl/data", "ECHO_TPL_DATA", TPL_CORPID, { key: TPL_AES_16, token: TPL_TK_16 });
+          ok("Q16a GET /qy/tpl/data 回调验证 → 回显", g16a.status === 200 && g16a.text === "ECHO_TPL_DATA", g16a.status + "|" + g16a.text);
+          suiteEventCalls = [];
+          const p16b = await suitePost(SUITE_PORT, "/qy/tpl", `<xml><InfoType><![CDATA[suite_ticket]]></InfoType><SuiteTicket><![CDATA[TT16]]></SuiteTicket></xml>`, { receiveid: TPL_CORPID, key: TPL_AES_16, token: TPL_TK_16 });
+          ok("Q16b POST /qy/tpl 指令(suite_ticket)仍转发 auth(source=tpl)", p16b.text === "success" && suiteEventCalls.length === 1 && suiteEventCalls[0].source === "tpl" && suiteEventCalls[0].info_type === "suite_ticket", JSON.stringify(suiteEventCalls[0] || {}));
+          suiteEventCalls = [];
+          const kfEv = (m) => `<xml><ToUserName><![CDATA[${TPL_CORPID}]]></ToUserName><FromUserName><![CDATA[${TPL_CORPID}]]></FromUserName><CreateTime>${qyNow()}</CreateTime><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[kf_msg_or_event]]></Event><Token><![CDATA[EVTK16]]></Token><OpenKfId><![CDATA[${KF_ID}]]></OpenKfId></xml>`;
+          qyMsgPool = [qyTextMsg("m16a", "wm_tpl_user", "你好代开发通道", 5)];
+          const nC16a = nC16();
+          const p16c = await suitePost(SUITE_PORT, "/qy/tpl", kfEv(), { receiveid: TPL_CORPID, to: TPL_CORPID, key: TPL_AES_16, token: TPL_TK_16 });
+          await wait(1200);
+          ok("Q16c /qy/tpl 无InfoType数据事件 → tpl租户全链 AI(uid13)→SEND",
+            p16c.text === "success" && qySendCalls.length === nS16 + 1 && qySendCalls[qySendCalls.length - 1].text.content.includes("你好代开发通道") && nC16() === nC16a + 1, p16c.status + "|" + JSON.stringify(qySendCalls[qySendCalls.length - 1] || {}).slice(0, 120));
+          qyMsgPool = qyMsgPool.concat([qyTextMsg("m16b", "wm_tpl_user2", "专用路事件", 5)]); // 追加不重赋: 持久游标按池下标切片, 重赋会让 cursor=1 切到空
+          const nC16b = nC16();
+          const p16d = await suitePost(SUITE_PORT, "/qy/tpl/data", kfEv(), { receiveid: TPL_CORPID, to: TPL_CORPID, key: TPL_AES_16, token: TPL_TK_16 });
+          await wait(1200);
+          ok("Q16d /qy/tpl/data 专用路 → tpl租户全链 AI→SEND",
+            p16d.text === "success" && qySendCalls.length === nS16 + 2 && qySendCalls[qySendCalls.length - 1].touser === "wm_tpl_user2" && nC16() === nC16b + 1, p16d.status + "|" + JSON.stringify(qySendCalls[qySendCalls.length - 1] || {}).slice(0, 120));
+          const p16e = await suitePost(SUITE_PORT, "/qy/tpl/data", kfEv(), { receiveid: TPL_CORPID, to: "wwUnknownCorp999", key: TPL_AES_16, token: TPL_TK_16 });
+          ok("Q16e 数据回调 ToUserName 未知企业 → 403", p16e.status === 403, "status=" + p16e.status);
+          const p16f = await suitePost(SUITE_PORT, "/qy/tpl", kfEv(), { receiveid: "wwOtherCorpId12345", to: TPL_CORPID, key: TPL_AES_16, token: TPL_TK_16 });
+          ok("Q16f /qy/tpl 数据事件 receiveid≠租户corpid → 403", p16f.status === 403, "status=" + p16f.status);
+        }
       } finally { gzhS.kill(); }
     }
     // ══ Q15 段 (2026-10-04 客户联系营销: 群发/朋友圈 官方合规任务, token 走 qy_external_token) ══

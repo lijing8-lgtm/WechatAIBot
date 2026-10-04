@@ -902,7 +902,7 @@ const GZH_CHANNELS_RE = /^(gzh|qywx)(,(gzh|qywx))*$/;
 //   B) pending 语义: OriginalId 以 "ww-pending-" 开头 = 待企微校验 (Status=1, 有 Token+AESKey, 可无 Secret)。
 //   以下闸与契约 (与桥侧/客户端已约定) 同口径:
 const GZH_KINDS = ["gzh", "qywx"];                        // 租户类型白名单 (缺省 gzh)
-const GZH_CORPID_RE = /^ww[A-Za-z0-9_-]{8,32}$/;          // corpid: ww 开头 + 8~32 位
+const GZH_CORPID_RE = /^(ww[A-Za-z0-9_-]{8,32}|wp[A-Za-z0-9_-]{6,32})$/; // corpid: ww 传统 8~32 位, 或 wp 新格式(10/2 真枪实锤: 代开发授权返回 wp 开头 32 位企业ID, 旧正则拒之 → 扫码开通全断 502; 10/4 老板令「一条龙」放行)
 const GZH_AESKEY_RE = /^[A-Za-z0-9]{43}$/;                // EncodingAESKey: 恰好 43 位
 const GZH_PENDING_PREFIX = "ww-pending-";                 // 两段式 pending 占位前缀 (gzh 租户永不出现)
 
@@ -2072,8 +2072,21 @@ async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName
   const cipher = gzhEncrypt(permanentCode);
   const qyMode = mode === "tpl" ? "tpl" : "suite";
   console.log(`[SUITE] BIND_TRY corpid=${authCorpid.slice(0, 5)}*** uid=${userId} mode=${qyMode}`);
+  // 10/4 老板令「扫码授权一条龙」: 新租户回调 Token/AESKey 与默认话术全部服务端自动生成 —— 客户只扫码, 零手填
+  const genToken = () => crypto.randomBytes(16).toString("hex"); // 32 位 (与控制台浏览器生成同级)
+  const genAes = () => { // 43 位 base64 字符 (企微 EncodingAESKey 规格)
+    let s = "";
+    while (s.length < 64) s += crypto.randomBytes(48).toString("base64").replace(/[+/=]/g, "");
+    return s.slice(0, 43);
+  };
+  const defCfg = (m) => ({ // 开箱即用默认话术 (客户之后可在控制台改)
+    qy_mode: m,
+    human_keys: ["人工", "转人工", "找客服", "真人"],
+    subscribe_text: "您好，欢迎咨询～有什么问题直接发文字就行，回复「人工」可转人工客服。",
+    default_fallback: "收到！您把问题说详细点，我这边帮您解答；需要人工回复「人工」即可。",
+  });
   const [rows] = await pool.query(
-    "SELECT Id, UserId, ConfigJson, Name, AppSecretCipher FROM GzhTenants WHERE OriginalId = ? AND Kind = 'qywx' LIMIT 1", [authCorpid]
+    "SELECT Id, UserId, ConfigJson, Name, AppSecretCipher, MsgToken, QyAesKey FROM GzhTenants WHERE OriginalId = ? AND Kind = 'qywx' LIMIT 1", [authCorpid]
   );
   const t = rows[0];
   if (t) {
@@ -2088,8 +2101,12 @@ async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName
       console.log(`[SUITE] BIND tenant=${t.Id} 旧自建凭据已备份 qy_prev_cipher (len=${cfg.qy_prev_cipher.length})`);
     }
     cfg.qy_mode = qyMode;
-    await pool.query("UPDATE GzhTenants SET AppSecretCipher = ?, ConfigJson = ? WHERE Id = ?", [cipher, JSON.stringify(cfg), t.Id]);
-    console.log(`[SUITE] BIND tenant=${t.Id} corpid=${authCorpid.slice(0, 5)}*** 就地升级为 ${qyMode} 模式`);
+    // 10/4 一条龙: 就地升级但回调 Token/AESKey 缺失时补生成 (tpl 数据回调不用它们; 直连/GET 校验兜底)
+    let extraSql = ""; const extraVals = [];
+    if (!String(t.MsgToken || "")) { extraSql += ", MsgToken = ?"; extraVals.push(genToken()); }
+    if (!String(t.QyAesKey || "")) { extraSql += ", QyAesKey = ?"; extraVals.push(genAes()); }
+    await pool.query("UPDATE GzhTenants SET AppSecretCipher = ?, ConfigJson = ?" + extraSql + " WHERE Id = ?", [cipher, JSON.stringify(cfg), ...extraVals, t.Id]);
+    console.log(`[SUITE] BIND tenant=${t.Id} corpid=${authCorpid.slice(0, 5)}*** 就地升级为 ${qyMode} 模式` + (extraSql ? " (补生成回调三件套)" : ""));
     gzhInvalidateBridge();
     return { id: t.Id };
   }
@@ -2099,10 +2116,10 @@ async function suiteBindTenant(authCorpid, permanentCode, userId, name, corpName
     try {
       const [r] = await pool.query(
         `INSERT INTO GzhTenants (UserId, OriginalId, Code, Name, AppId, AppSecretCipher, MsgToken, Status, ConfigJson, KbVersion, Kind, QyAesKey)
-         VALUES (?, ?, ?, ?, '', ?, '', 1, ?, 0, 'qywx', '')`,
-        [userId, authCorpid, code, insName, cipher, JSON.stringify({ qy_mode: qyMode })]
+         VALUES (?, ?, ?, ?, '', ?, ?, 1, ?, 0, 'qywx', ?)`,
+        [userId, authCorpid, code, insName, cipher, genToken(), JSON.stringify(defCfg(qyMode)), genAes()]
       );
-      console.log(`[SUITE] BIND 新建 tenant=${r.insertId} corpid=${authCorpid.slice(0, 5)}*** code=${code} mode=${qyMode}`);
+      console.log(`[SUITE] BIND 新建 tenant=${r.insertId} corpid=${authCorpid.slice(0, 5)}*** code=${code} mode=${qyMode} (回调三件套+默认话术自动配齐)`);
       gzhInvalidateBridge();
       return { id: r.insertId, code };
     } catch (e) {
@@ -2211,7 +2228,9 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
         if (rec) state = exState;
       }
       if (!rec) {
-        if (SUITE_TEST_UID > 0 && SUITE_TEST_CORPIDS.includes(authCorpid)) {
+        // 10/4: +wp 形态 —— 安装测试页扫码不带 state, wp 开头企业ID 只可能出自代开发授权(必经我服务商后台), 直接认领;
+        //   旧「换白名单 ww corpid」是正则拒 wp 时代的权宜, wp 放行后落库本体 (original_id 即企微 API 用的 auth_corpid)。
+        if (SUITE_TEST_UID > 0 && (SUITE_TEST_CORPIDS.includes(authCorpid) || /^wp[A-Za-z0-9_-]/.test(authCorpid))) {
           console.log(`[SUITE] TEST_BIND ${it} corpid=${authCorpid.slice(0, 5)}*** uid=${SUITE_TEST_UID} (测试企业授权, 无 state)`);
           rec = { userId: SUITE_TEST_UID, name: "" };
         } else {
@@ -2242,6 +2261,39 @@ app.post("/internal/gzh/suite_event", async (req, res) => {
     console.error("[SUITE-EVENT] ERROR", e);
     gzhErr(res, e.httpStatus || 500, "服务异常: " + e.message);
   }
+});
+
+// GET /api/gzh/tenant/kf-status?code= —— 微信客服接通检测 (10/4 一条龙: 扫码授权后客户一键自查「最后一步」)
+//   state: ok=已接通(有客服账号) / empty=账号列表为空(需在企微后台建客服账号) / unbind=「通过API管理会话消息」未勾选 / disabled / error
+//   权限: 仅租户属主 (UserId 双闸); token 走内部 qy_token 口(共享缓存), 任何密文/明文凭据不出服务。
+app.get("/api/gzh/tenant/kf-status", authMiddleware, async (req, res) => {
+  try {
+    const code = String(req.query.code || "").trim();
+    const [rows] = await pool.query("SELECT Id, Kind, Status FROM GzhTenants WHERE Code = ? AND UserId = ? LIMIT 1", [code, req.user.user_id]);
+    const t = rows[0];
+    if (!t || String(t.Kind) !== "qywx") return gzhErr(res, 404, "租户不存在");
+    if (Number(t.Status) !== 1) return res.json({ success: true, state: "disabled", hint: "租户已停用，请先在列表中启用" });
+    let tok;
+    try {
+      const r = await axios.get(`http://127.0.0.1:${PORT}/internal/gzh/qy_token?code=${encodeURIComponent(code)}`, {
+        headers: { Authorization: "Bearer " + (process.env.INTERNAL_TOKEN || "") }, timeout: 9000,
+      });
+      tok = r.data && r.data.access_token;
+      if (!tok) return res.json({ success: true, state: "error", errmsg: String((r.data && (r.data.errmsg || r.data.error)) || "取企业凭证失败").slice(0, 120) });
+    } catch (e) {
+      const body = (e.response && e.response.data) || {};
+      return res.json({ success: true, state: "error", errmsg: String(body.errmsg || body.error || e.message).slice(0, 120) });
+    }
+    const j = await qyGetJson("/cgi-bin/kf/account_list?access_token=" + encodeURIComponent(tok));
+    if (qyOk(j)) {
+      const accounts = (j.account_list || []).map((a) => ({ name: String((a && a.name) || "").slice(0, 30), open_kfid: String((a && a.open_kfid) || "") }));
+      return res.json({ success: true, state: accounts.length ? "ok" : "empty", accounts });
+    }
+    const ec = Number(j.errcode);
+    const st = [95012, 48002, 48004].includes(ec) ? "unbind" : "error";
+    return res.json({ success: true, state: st, errcode: ec, errmsg: String(j.errmsg || "").slice(0, 120),
+      hint: st === "unbind" ? "请在企业微信管理后台「应用管理→微信客服→通过API管理会话消息→前往配置」勾选本应用与客服账号（一次性动作）" : "调用微信客服接口失败" });
+  } catch (e) { console.error("[KF-STATUS] ERROR", e); gzhErr(res, 500, "服务异常: " + e.message); }
 });
 
 // POST /api/gzh/suite/auth-link (authMiddleware) —— 控制台「扫码授权接入」入口

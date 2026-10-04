@@ -436,7 +436,7 @@ footer a{font-weight:600}
 <div class="mask hide" id="suite-mask">
   <div class="dlg" style="max-width:520px">
     <h2 style="font-size:16px;margin-bottom:8px">企业微信 · 扫码开通</h2>
-    <p class="cnt" id="su-tip">请用<b>贵司企业微信管理员</b>的手机打开企业微信 App，扫描下方二维码并确认授权。授权成功后本页自动检测到并开通，全程不用填任何凭据。</p>
+    <p class="cnt" id="su-tip">请用<b>贵司企业微信管理员</b>的手机打开企业微信 App，扫描下方二维码并确认授权。授权成功后本页自动检测到并开通，<b>回调配置、默认话术全部自动完成，全程不用填任何凭据</b>。要接「微信客服」的，开通后到企微管理后台「应用管理→微信客服→通过API管理会话消息」勾选授权的应用即可（一次性）。</p>
     <div id="su-qr" style="display:none;text-align:center;margin:10px 0 4px"></div>
     <div class="field" style="margin-top:10px" id="su-url-field"><label>授权链接</label>
       <div style="display:flex;gap:8px"><input id="su-url" readonly><button class="cp" id="btn-su-copy" type="button">复制</button></div>
@@ -4354,7 +4354,7 @@ async function suitePoll() {
     if (isNew || isUpgrade) {
       clearInterval(suTimer); suTimer = null;
       $("suite-mask").classList.add("hide");
-      toast("企业微信开通成功 ✓ " + (t.name || "") + " 已加入接待账号，进工作台配知识库即可");
+      toast("企业微信开通成功 ✓ " + (t.name || "") + " 回调与默认话术已自动配好，进工作台配知识库即可；接微信客服的在企微后台勾选「通过API管理会话消息」");
       await loadTenants(true);
       return;
     }

@@ -35,7 +35,7 @@ const QY_STATE_FILE = process.env.GZH_QY_STATE || __dirname + "/qy_state.json";
 const QY_TIMEOUT_MS = 8000; // qyapi 出站硬超时(本仓库规矩: 核心 http/https, 不用第三方库)
 // v5.9.51 两段式自动绑定(契约§4): qywx 租户 original_id 以此前缀开头 = pending(待企微校验回填); corpid 格式闸同 auth GZH_CORPID_RE
 const QY_PENDING_PREFIX = "ww-pending-";
-const QY_CORPID_RE = /^ww[A-Za-z0-9_-]{8,32}$/;
+const QY_CORPID_RE = /^(ww[A-Za-z0-9_-]{8,32}|wp[A-Za-z0-9_-]{6,32})$/; // 10/4: +wp 新格式 (代开发授权返回 wp 开头 32 位企业ID), 同 auth GZH_CORPID_RE
 // v5.9.53 企业微信第三方应用(suite)通道 (10/2 服务商认证通过): 指令回调 /qy/suite + 数据回调 /qy/suite/data,
 //   解密用 suite 级 Token/AESKey (env), 租户按 corpid 定位; 未配置 = 两条路由 404, 存量自建应用通道零影响。
 //   指令回调 receiveid 形态 (suiteid vs 服务商corpid) 以真枪为准 → GET/POST 均过白名单 {SUITE_ID, SUITE_PROVIDER_CORPID}。
@@ -44,8 +44,8 @@ const SUITE_AESKEY = process.env.GZH_SUITE_AESKEY || "";
 const SUITE_ID = process.env.GZH_SUITE_ID || "";
 const SUITE_PROVIDER_CORPID = process.env.GZH_PROVIDER_CORPID || "";
 const SUITE_ON = !!(SUITE_TOKEN && SUITE_AESKEY);
-// v5.9.53 代开发应用模板(tpl)回调: 企业应用代开发通道的授权事件/票据回调 (单条 URL, 无数据回调 ——
-//   代开发应用=企业自建应用形态, 消息回调仍走各租户自建回调)。解密用 tpl 级 Token/AESKey。
+// v5.9.53 代开发应用模板(tpl)回调: 指令回调(票据+授权事件)。v5.9.56 补数据回调落地(一条龙):
+//   代开发应用的消息/事件由企微推给「模板数据回调URL」(客户侧零配置), /qy/tpl 无 InfoType 分流 + /qy/tpl/data 专用路双保险。
 const TPL_TOKEN = process.env.GZH_TPL_TOKEN || "";
 const TPL_AESKEY = process.env.GZH_TPL_AESKEY || "";
 const TPL_ON = !!(TPL_TOKEN && TPL_AESKEY);
@@ -158,7 +158,7 @@ function normalizeTenant(raw) {
   // v5.9.53: auth_mode=suite 行 (第三方应用授权) 解密走全局 suite key, 不用租户级 aes_key/token
   const kind = raw.kind === "qywx" ? "qywx" : "gzh";
   const aes_key = typeof raw.aes_key === "string" ? raw.aes_key : "";
-  const auth_mode = raw.auth_mode === "suite" ? "suite" : "self";
+  const auth_mode = raw.auth_mode === "suite" ? "suite" : raw.auth_mode === "tpl" ? "tpl" : "self"; // 10/4 +tpl (v5.9.56 前被归一成 self, tpl 数据回调永远 NO_TENANT)
   return { code: raw.code, original_id: raw.original_id, user_id: raw.user_id | 0, msg_token: raw.msg_token, cfg, kb, media, kind, aes_key, auth_mode };
 }
 
@@ -703,6 +703,14 @@ async function handleKfEvent(t, evToken, openKfId) {
     }
   } finally { qySyncBusy.delete(skey); }
 }
+function qyKfDataIngress(t, dec, tag, res) { // v5.9.56 suite/tpl 数据回调共用落点: 先 ACK success 再异步拉消息 (与直连 /qy/callback 同纪律)
+  const ev = pick(dec.plainXml, "Event") || "";
+  const kfId = pick(dec.plainXml, "OpenKfId") || "";
+  const evToken = pick(dec.plainXml, "Token") || "";
+  log(`[${tag}] CB t=${t.code} ev=${ev} kf=${kfId}`);
+  res.end("success");
+  if (ev === "kf_msg_or_event" && evToken && kfId) handleKfEvent(t, evToken, kfId).catch((e) => log(`[${tag}] EVT_ERR ` + String(e.message).slice(0, 120)));
+}
 async function qyHandleMsg(t, m, openKfId, stale) {
   const user = String(m.external_userid || "");
   if (m.msgid && qyDup(t.code, m.msgid)) return;
@@ -781,8 +789,9 @@ const server = http.createServer(async (req, res) => {
   const isSuiteCmd = path === "/qy/suite"; // v5.9.53 suite 指令回调 (票据+授权事件)
   const isSuiteData = path === "/qy/suite/data"; // v5.9.53 suite 数据回调 (授权企业 kf 消息)
   const isTpl = path === "/qy/tpl"; // v5.9.53 代开发模板回调 (票据+授权事件, 单 URL)
-  const isQy = !isSuiteCmd && !isSuiteData && !isTpl && (path === "/qy/callback" || path.startsWith("/qy/callback/"));
-  if (isTpl) {
+  const isTplData = path === "/qy/tpl/data"; // v5.9.56 tpl 数据回调专用路 (模板数据回调URL; 企微若与指令共用 /qy/tpl 也在那侧分流)
+  const isQy = !isSuiteCmd && !isSuiteData && !isTpl && !isTplData && (path === "/qy/callback" || path.startsWith("/qy/callback/"));
+  if (isTpl || isTplData) {
     if (!TPL_ON) { res.statusCode = 404; res.end(); return; }
   } else if (isSuiteCmd || isSuiteData) {
     if (!SUITE_ON) { res.statusCode = 404; res.end(); return; } // suite 未配置 = 路由不存在
@@ -795,7 +804,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET") { // 接入验证: GET 不带租户信息, 只能靠 path code; legacy /callback=自营
     const q = u.searchParams;
-    if (isTpl) { // v5.9.53 代开发模板回调配置验证: tpl 级 Token/AESKey 解 echostr
+    if (isTpl || isTplData) { // v5.9.53/56 代开发模板回调配置验证: tpl 级 Token/AESKey 解 echostr
       const qq = { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce"), echostr: q.get("echostr") };
       const r = qyc.verifyGetAny(TPL_TOKEN, TPL_AESKEY, qq);
       if (!r) { log("[tpl] CHECK_FAIL"); res.statusCode = 403; res.end("forbidden"); return; }
@@ -868,6 +877,14 @@ const server = http.createServer(async (req, res) => {
           res.statusCode = 403; res.end("forbidden"); return;
         }
         const it = pick(dec.plainXml, "InfoType") || "";
+        if (isTpl && !it) { // v5.9.56: tpl 数据回调与指令共用 URL 时, 无 InfoType=应用消息/事件 → 按授权企业 corpid 路由进 kf 链
+          const toD = pick(dec.plainXml, "ToUserName") || pick(body, "ToUserName") || "";
+          const td = findTenant(toD, null);
+          if (!td || td.kind !== "qywx" || td.auth_mode !== "tpl") { log("[tpl] DATA_NO_TENANT to=" + String(toD).slice(0, 10)); res.statusCode = 403; res.end("forbidden"); return; }
+          if (String(dec.receiveid || "") !== String(td.original_id)) { log("[tpl] DATA_RID_REJECT t=" + td.code); res.statusCode = 403; res.end("forbidden"); return; }
+          qyKfDataIngress(td, dec, "tpl", res);
+          return;
+        }
         if (it === "create_auth" || it === "reset_permanent_code" || it === "change_auth" || it === "cancel_auth") {
           // 10/2 调试: 测试授权事件字段形态与正式不同 (AuthCorpId 400), 只记标签名不记值 (数据纪律)
           log("[" + tag + "] EVT_KEYS " + (dec.plainXml.match(/<(\w+)>/g) || []).join(","));
@@ -889,18 +906,22 @@ const server = http.createServer(async (req, res) => {
         } catch (e) { log("[" + tag + "] CMD_FWD_ERR " + String(e.message).slice(0, 80)); res.statusCode = 502; res.end("retry"); }
         return;
       }
+      if (isTplData) { // v5.9.56 tpl 数据回调专用路: 外层 ToUserName=授权企业corpid → tpl 租户 → tpl 级 key 解密 → kf 链
+        const to = pick(body, "ToUserName") || "";
+        const t = findTenant(to, null);
+        if (!t || t.kind !== "qywx" || t.auth_mode !== "tpl") { log("[tpl] DATA_NO_TENANT to=" + String(to).slice(0, 10)); res.statusCode = 403; res.end("forbidden"); return; }
+        const dec = qyc.decryptPost(TPL_TOKEN, TPL_AESKEY, t.original_id, { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce") }, body);
+        if (!dec) { log("[tpl] DATA_SIG_FAIL " + t.code); res.statusCode = 403; res.end("forbidden"); return; }
+        qyKfDataIngress(t, dec, "tpl", res);
+        return;
+      }
       if (isSuiteData) { // v5.9.53 数据回调: 外层 ToUserName=授权corpid → suite 模式租户 → suite key 解密 → 复用 kf 链
         const to = pick(body, "ToUserName") || "";
         const t = findTenant(to, null);
         if (!t || t.kind !== "qywx" || t.auth_mode !== "suite") { log("[suite] DATA_NO_TENANT to=" + to.slice(0, 10)); res.statusCode = 403; res.end("forbidden"); return; }
         const dec = qyc.decryptPost(SUITE_TOKEN, SUITE_AESKEY, t.original_id, { msg_signature: q.get("msg_signature"), timestamp: q.get("timestamp"), nonce: q.get("nonce") }, body);
         if (!dec) { log("[suite] DATA_SIG_FAIL " + t.code); res.statusCode = 403; res.end("forbidden"); return; }
-        const ev = pick(dec.plainXml, "Event") || "";
-        const kfId = pick(dec.plainXml, "OpenKfId") || "";
-        const evToken = pick(dec.plainXml, "Token") || "";
-        log(`[suite] CB t=${t.code} ev=${ev} kf=${kfId}`);
-        res.end("success");
-        if (ev === "kf_msg_or_event" && evToken && kfId) handleKfEvent(t, evToken, kfId).catch((e) => log("[suite] EVT_ERR " + String(e.message).slice(0, 120)));
+        qyKfDataIngress(t, dec, "suite", res);
         return;
       }
       if (isQy) { // v5.9.50 企微 kf 推送: 验签解密 → 永远先回 success 再异步(连续10分钟不响应=配置被标异常)

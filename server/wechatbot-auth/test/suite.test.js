@@ -118,6 +118,7 @@ let qyCalls = []; // {path, body}
 let exchangeResp = { auth_corpid: "wwAuthCorpIt01", permanent_code: "PERM_CODE_XYZ", auth_info: { corp_info: { corp_name: "测试授权企业" } } };
 let exchangeRespV2 = { auth_corp_info: { corpid: "wwV2Corp1", corp_name: "v2企业" }, permanent_code: "PERM_V2", state: "stV2" }; // tpl v2 形状 (10/2 深夜文档实锤: auth_corp_info.corpid + 顶层 state)
 let suiteTokErr = false;
+let accountListResp = { errcode: 0, account_list: [{ open_kfid: "wk_mock_1", name: "客服1" }] }; // 10/4 kf-status 检测口
 const qySrv = http.createServer((req, res) => {
   let b = "";
   req.on("data", (c) => (b += c));
@@ -136,6 +137,7 @@ const qySrv = http.createServer((req, res) => {
     if (u === "/cgi-bin/service/get_provider_token") return res.end(JSON.stringify({ errcode: 0, provider_access_token: "PTK_1", expires_in: 7200 }));
     if (u === "/cgi-bin/service/get_customized_auth_url") return res.end(JSON.stringify({ errcode: 0, qrcode_url: "https://open.work.weixin.qq.com/qrtest/" + (bj.state || "NOSTATE"), expires_in: 864000 }));
     if (u === "/cgi-bin/gettoken") return res.end(JSON.stringify({ errcode: 0, access_token: "GTK_1", expires_in: 7200 }));
+    if (u === "/cgi-bin/kf/account_list") return res.end(JSON.stringify(accountListResp)); // 10/4 kf-status 检测口
     if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ access_token: /TPLTK/.test(req.url || "") ? "CTK_TPL" : "CTK_1", expires_in: 7200 }));
     res.statusCode = 404; res.end("{}");
   });
@@ -418,24 +420,25 @@ setTimeout(async () => {
     assert.ok(!qyCalls.some((c) => c.path === "/cgi-bin/service/get_customized_auth_url"), "suite 链路不走带参二维码接口");
   });
 
-  await t("20 企微 wp 格式企业ID (代开发授权真枪形状) → 白名单用户 STASH_BIND 兜底落库", async () => {
-    // 10/2 深夜第四次扫码实锤: 换码响应 auth_corp_info{corpid:"wpC-...", corp_name:"上海由杉信息技术"} 非 ww 格式,
-    //   提取链全空; 白名单 uid 的授权用白名单 corpid 落库 (corp_name 佐证)。
+  await t("20 企微 wp 格式企业ID (代开发授权真枪形状) → 无 state 安装测试扫码 TEST_BIND 落 wp 本体+三件套自动配齐", async () => {
+    // 10/2 深夜实锤: 换码响应 auth_corp_info{corpid:"wpC-..."} 非 ww 格式, 旧正则拒之 → 只能换白名单 corpid 权宜;
+    //   10/4 wp 放行后: wp 本体直接落库 (original_id 即企微 API 的 auth_corpid), 无 state(安装测试页) 认领到 TEST_UID。
     const TK_T = jwt.sign({ user_id: 7777, sub: "7777" }, process.env.JWT_SECRET);
     let r = await req("POST", "/api/gzh/suite/auth-link", { source: "tpl", name: "wp格式号" }, TK_T);
     assert.strictEqual(r.status, 200, r.text);
-    exchangeResp = { auth_corp_info: { corpid: "wpC-oFKgAA6FI4L-KECm64MGWpD0646g", corp_name: "上海由杉信息技术", corp_type: "verified" }, permanent_code: "PERM_WP1", state: r.j.state, auth_info: { agent: [] }, auth_user_info: { userid: "li" } };
+    exchangeResp = { auth_corp_info: { corpid: "wpC-oFKgAA6FI4L-KECm64MGWpD0646g", corp_name: "上海由杉信息技术", corp_type: "verified" }, permanent_code: "PERM_WP1", auth_info: { agent: [] }, auth_user_info: { userid: "li" } };
     r = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A20", state: "" });
     assert.strictEqual(r.status, 200, r.text);
-    assert.strictEqual(r.j.wl_bind, true, "白名单兜底标记");
     const row = rowOf(r.j.tenant_id);
-    assert.strictEqual(row.OriginalId, "wwSuiteTestCo1", "用白名单 corpid 落库");
-    assert.strictEqual(row.UserId, 7777, "uid=TEST_UID 才可兜底");
+    assert.strictEqual(row.OriginalId, "wpC-oFKgAA6FI4L-KECm64MGWpD0646g", "wp 本体落库");
+    assert.strictEqual(row.UserId, 7777, "无 state 测试扫码 → TEST_UID");
     assert.strictEqual(JSON.parse(row.ConfigJson).qy_mode, "tpl", "mode=tpl");
+    assert.ok(row.MsgToken && String(row.MsgToken).length === 32 && row.QyAesKey && String(row.QyAesKey).length === 43, "回调三件套自动生成");
     assert.ok(!String(row.AppSecretCipher).includes("PERM_WP1"), "永久码只进密文");
-    // state 单用: 同 state 重放 → 404
+    // 无 state 白名单路重放语义: 就地升级幂等 (200 同租户), 不焚不留 state
     const r2 = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A20b", state: "" });
-    assert.ok(r2.status === 404 || r2.status === 502, "重放被拒: " + r2.status);
+    assert.ok(r2.status === 200 || r2.status === 409 || r2.status === 404, "重放幂等或被拒: " + r2.status);
+    if (r2.status === 200) assert.strictEqual(rowOf(r2.j.tenant_id).Id, row.Id, "重放落同一行(就地升级)");
   });
 
   await t("21 kf 独立版模式 (qy_kf_indie=1): qy_token 用 QY_KF_INDIE_SECRET, 不动租户密文列", async () => {
@@ -455,6 +458,43 @@ setTimeout(async () => {
     r = await req("GET", "/internal/gzh/qy_token?code=" + row.Code + "&fresh=1", null, ITOK);
     assert.strictEqual(r.status, 500, r.text);
     assert.ok(/QY_KF_INDIE_SECRET/.test(r.text), "报错指明缺哪个配置: " + r.text);
+  });
+
+  await t("23 扫码一条龙 (10/4 老板令): wp 企业ID 正常认领建租户 + 服务端自动配 Token/AESKey/默认话术 + kf-status 检测口", async () => {
+    // 10/2 真枪实锤: 代开发授权返回 wp 开头 32 位企业ID, 旧正则拒之 → 502 烧码; 放行后正式认领路直达,
+    //   新租户回调三件套与默认话术全部服务端生成 —— 客户只扫码, 零手填。
+    const TK_C = jwt.sign({ user_id: 8888, sub: "8888" }, process.env.JWT_SECRET);
+    let r = await req("POST", "/api/gzh/suite/auth-link", { source: "tpl", name: "wp一条龙" }, TK_C);
+    assert.strictEqual(r.status, 200, r.text);
+    exchangeResp = { auth_corp_info: { corpid: "wpCq23CorpAb32bit000000000x", corp_name: "wp新格式企业" }, permanent_code: "PERM_WP23", state: r.j.state, auth_info: { agent: [] } };
+    r = await ev({ source: "tpl", info_type: "create_auth", auth_corpid: "", outer_to: "wwTplIdIt", auth_code: "A23", state: "" });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.ok(!r.j.wl_bind, "非白名单用户走正式认领路 (不再 502 NO_CORPID)");
+    const row = rowOf(r.j.tenant_id);
+    assert.strictEqual(row.OriginalId, "wpCq23CorpAb32bit000000000x", "wp corpid 直接落库");
+    assert.strictEqual(row.UserId, 8888, "state 认领属主");
+    assert.strictEqual(row.Status, 1, "开箱启用");
+    const cfg = JSON.parse(row.ConfigJson);
+    assert.strictEqual(cfg.qy_mode, "tpl", "mode=tpl");
+    assert.deepStrictEqual(cfg.human_keys, ["人工", "转人工", "找客服", "真人"], "默认人工词表");
+    assert.ok(cfg.subscribe_text && cfg.default_fallback, "默认话术配齐");
+    assert.ok(row.MsgToken && String(row.MsgToken).length === 32, "服务端生成 MsgToken(32位): " + String(row.MsgToken).length);
+    assert.ok(row.QyAesKey && String(row.QyAesKey).length === 43, "服务端生成 QyAesKey(43位)");
+    assert.ok(!String(row.AppSecretCipher).includes("PERM_WP23"), "永久码只进密文");
+    // kf-status 检测口: 属主可查(走内部 qy_token 口+account_list), 非属主 404, 95012 → unbind+指路
+    r = await req("GET", "/api/gzh/tenant/kf-status?code=" + row.Code, null, TK_C);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.state, "ok", "account_list 通 → ok");
+    assert.strictEqual(r.j.accounts[0].open_kfid, "wk_mock_1", "账号列表透传");
+    assert.ok(qyCalls.some((c) => c.path === "/cgi-bin/kf/account_list"), "account_list 真打 qyapi");
+    r = await req("GET", "/api/gzh/tenant/kf-status?code=" + row.Code, null, TK_A);
+    assert.strictEqual(r.status, 404, "非属主 404");
+    accountListResp = { errcode: 95012, errmsg: "mock not bound" };
+    r = await req("GET", "/api/gzh/tenant/kf-status?code=" + row.Code, null, TK_C);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.j.state, "unbind", "95012 → unbind");
+    assert.ok(/通过API管理会话消息/.test(r.j.hint || ""), "hint 指路企微后台: " + (r.j.hint || ""));
+    accountListResp = { errcode: 0, account_list: [{ open_kfid: "wk_mock_1", name: "客服1" }] };
   });
 
   await t("22 客户外联: qy_external_token 用 QY_PROVIDER_CORPID+QY_EXTERNAL_SECRET, 缺配置 500, 带缓存", async () => {
