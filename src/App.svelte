@@ -2537,6 +2537,42 @@
     })();
   });
 
+  // v5.9.57 (老板 10/13 实测"点登录后卡住"修复): 登录页显示期间每 3 秒复查一次后端登录状态。
+  //   背景: 登录状态只在启动时查一次 ($effect 不重跑), 而后台自动重登 (ensure_token → login_inner)
+  //   成功后只写 state/config, 不会通知前端 → 后端已登录、UI 永远停在登录页, 客户以为软件卡死。
+  //   修法: 只要还停在登录页就轮询 auth_status, 一旦后端真登录了立即自动进主界面;
+  //   登录页用户正在手输账号密码时 (authBusy 或有输入) 不抢跳, 只在空置时自动接管。
+  let authWatchdogStop = null;
+  function startAuthWatchdog() {
+    if (authWatchdogStop) return;  // 已在跑
+    let stopped = false;
+    authWatchdogStop = () => { stopped = true; };
+    (async () => {
+      while (!stopped) {
+        await new Promise(r => setTimeout(r, 3000));
+        if (stopped) return;
+        if (authed || authBusy) continue;  // 已进主界面 / 正在手动登录中 → 不动
+        if (authPhoneInput || authPwdInput) continue;  // 客户正在手输 → 不抢
+        try {
+          const s = await invoke("auth_status");
+          if (s?.logged_in && !authed) {
+            authed = true;
+            authPhone = s.phone || "";
+            authNote = "";
+            authErr = "";
+            invoke("set_login_mode", { login: false }).catch(() => {});
+            refreshAccount().catch(e => console.error("[watchdog refreshAccount]", e));
+          }
+        } catch (e) {
+          console.error("[auth_watchdog] fail:", e);
+        }
+      }
+    })();
+  }
+  $effect(() => {
+    if (!authed) startAuthWatchdog();
+  });
+
   // 用户选择最小化/退出
   async function chooseClose(action) {
     closeDialog = false;

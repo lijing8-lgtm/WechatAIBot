@@ -728,6 +728,25 @@ fn call_wechatbot_auth(method: &str, path: &str, body: Option<&Value>, token: Op
             status.as_u16(),
             &text.chars().take(200).collect::<String>()
         ));
+        // v5.9.57 (老板 10/13 "点登录卡住"复盘): 401/403 是业务结果不是服务故障,
+        //   谎报「服务暂时不可用」会误导排查方向 (10/13 实锤: 401 手机号或密码错误被显示成服务不可用)。
+        //   尝试透出服务端中文 message; 英文/空才用兜底文案。
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            let m = parsed
+                .get("message")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let zh = if !m.is_empty() && !m.chars().any(|c| c.is_ascii_alphabetic()) {
+                m
+            } else if status.as_u16() == 401 {
+                "手机号或密码不正确".to_string()
+            } else {
+                "没有访问权限, 请重新登录".to_string()
+            };
+            return Err(zh);
+        }
         return Err(format!("服务暂时不可用 (错误码 {}), 请稍后重试", status.as_u16()));
     }
     Ok(parsed)
