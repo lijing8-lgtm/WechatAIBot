@@ -1,0 +1,1186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>双十一微信自动回复备战清单: 预热/爆发/返场三阶段全流程（2026 实操版） | 微客AI助手</title>
+<meta name="description" content="双十一客服洪峰按脉冲来: 0点1小时占全天三成。预热/爆发/返场三阶段备战清单——排期表、口径统一、报错价防控、AI自动回复在大促各阶段的用法, 文末两张表直接抄走。">
+<meta name="keywords" content="双十一客服,大促自动回复,微信自动回复,双11客服准备,客服话术">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<link rel="canonical" href="https://dingdang.asia/microai/articles/double11-auto-reply-checklist/">
+<link rel="icon" type="image/png" sizes="32x32" href="../../assets/logo-32.png">
+<link rel="icon" type="image/x-icon" href="../../favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="../../assets/logo-180.png">
+<meta name="theme-color" content="#0D9488">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="微客AI助手">
+    <meta property="og:title" content="双十一微信自动回复备战清单: 预热/爆发/返场三阶段全流程（2026 实操版）">
+    <meta property="og:description" content="大促客服翻车八成是口径乱不是回得慢。三阶段备战清单, 文末排期表和工具对照表直接抄走。">
+    <meta property="og:url" content="https://dingdang.asia/microai/articles/double11-auto-reply-checklist/">
+    <meta property="og:image" content="https://dingdang.asia/microai/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="微客AI助手 — 桌面 AI 自动回复软件">
+    <meta property="article:published_time" content="2026-10-03">
+    <meta property="article:modified_time" content="2026-10-03">
+    <meta name="twitter:card" content="summary_large_image">
+<style>
+/* ═══════════ Design Tokens ═══════════ */
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#FBFBFD; --tint:#F4F5F9; --tint-2:#EEF0F6; --surface:#FFFFFF;
+  --line:#E9EAF1; --line-2:#DCDEE9;
+  --ink:#0A0C16; --ink-2:#464C63; --ink-3:#858BA1;
+  --accent:#0D9488; --accent-2:#14B8A6; --accent-3:#F59E0B;
+  --accent-soft:#E6F6F3;
+  --grad:linear-gradient(115deg,#0F766E 0%,#0D9488 46%,#14B8A6 100%);
+  --ok:#10B981; --warn:#F59E0B;
+  --r-xs:8px; --r-sm:12px; --r:16px; --r-lg:22px; --r-xl:28px;
+  --sh-1:0 1px 2px rgba(6,32,30,.04), 0 8px 24px -12px rgba(6,32,30,.10);
+  --sh-2:0 2px 6px rgba(6,32,30,.05), 0 28px 56px -24px rgba(6,32,30,.20);
+  --ease:cubic-bezier(.16,1,.3,1);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",sans-serif;
+}
+html{scroll-behavior:smooth}
+body{
+  font-family:var(--font); color:var(--ink); background:var(--bg);
+  line-height:1.7; -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+  font-size:16px; overflow-x:hidden;
+}
+::selection{background:rgba(13,148,136,.16);color:var(--ink)}
+a{color:inherit;text-decoration:none}
+img{max-width:100%;height:auto}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+
+/* ═══════════ Layout ═══════════ */
+.container{max-width:1180px;margin:0 auto;padding:0 26px}
+.section{padding:104px 0;position:relative}
+.section--tint{background:var(--tint);border-block:1px solid var(--line)}
+.sec-head{margin-bottom:56px;max-width:720px}
+.sec-head--center{text-align:center;margin-left:auto;margin-right:auto}
+.eyebrow{
+  display:inline-flex;align-items:center;gap:12px;
+  font-size:12px;font-weight:700;letter-spacing:.24em;color:var(--accent);
+  text-transform:uppercase;margin-bottom:18px;
+}
+.eyebrow i{
+  font-style:normal;font-variant-numeric:tabular-nums;letter-spacing:.06em;
+  color:var(--ink-3);font-weight:600;
+}
+.eyebrow::after{content:"";width:34px;height:1px;background:linear-gradient(90deg,var(--line-2),transparent)}
+.sec-head--center .eyebrow::after{display:none}
+.sec-title{
+  font-size:clamp(28px,3.4vw,44px);font-weight:800;letter-spacing:-.025em;
+  line-height:1.18;color:var(--ink);
+}
+.sec-title .grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.sec-sub{margin-top:16px;font-size:17px;color:var(--ink-2);line-height:1.75;max-width:640px}
+.sec-head--center .sec-sub{margin-left:auto;margin-right:auto}
+
+/* ═══════════ Buttons ═══════════ */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:9px;
+  padding:14px 30px;border-radius:999px;font-weight:650;font-size:15.5px;
+  cursor:pointer;border:1px solid transparent;transition:all .25s var(--ease);
+  white-space:nowrap;font-family:inherit;
+}
+.btn-primary{background:var(--grad);color:#fff;box-shadow:0 10px 26px -10px rgba(13,148,136,.55)}
+.btn-primary:hover{transform:translateY(-2px);box-shadow:0 18px 38px -12px rgba(13,148,136,.6)}
+.btn-ghost{background:var(--surface);color:var(--ink);border-color:var(--line-2);box-shadow:var(--sh-1)}
+.btn-ghost:hover{border-color:var(--accent);color:var(--accent);transform:translateY(-2px)}
+.btn-dark{background:var(--ink);color:#fff}
+.btn-dark:hover{transform:translateY(-2px);background:#191c2b}
+.btn-lg{padding:17px 38px;font-size:16.5px}
+.btn-block{width:100%}
+
+/* ═══════════ Nav ═══════════ */
+.nav{
+  position:sticky;top:0;z-index:100;
+  background:rgba(251,251,253,.72);backdrop-filter:saturate(180%) blur(18px);
+  -webkit-backdrop-filter:saturate(180%) blur(18px);
+  border-bottom:1px solid transparent;transition:border-color .3s,box-shadow .3s,background .3s;
+}
+.nav.scrolled{border-bottom-color:var(--line);box-shadow:0 1px 20px -8px rgba(6,32,30,.12);background:rgba(255,255,255,.86)}
+.nav-inner{display:flex;align-items:center;justify-content:space-between;height:70px}
+.logo{display:flex;align-items:center;gap:11px;font-weight:800;font-size:19px;letter-spacing:-.02em}
+.logo svg{width:34px;height:34px;flex:0 0 auto;border-radius:10px;box-shadow:0 6px 16px -6px rgba(13,148,136,.55)}
+.logo .tag{
+  font-size:10.5px;font-weight:700;letter-spacing:.1em;color:var(--accent);
+  background:var(--accent-soft);padding:2px 7px;border-radius:5px;align-self:center;
+}
+.nav-links{display:flex;align-items:center;gap:6px}
+.nav-links a{
+  font-size:14.5px;font-weight:550;color:var(--ink-2);padding:8px 14px;
+  border-radius:999px;transition:color .2s,background .2s;
+}
+.nav-links a:hover{color:var(--accent);background:var(--accent-soft)}
+.nav-links a.btn-primary{color:#fff;padding:10px 22px;margin-left:10px}
+.nav-links a.btn-primary:hover{background:var(--accent);color:#fff}
+.nav-toggle{display:none;background:none;border:1px solid var(--line-2);border-radius:10px;width:40px;height:40px;cursor:pointer;color:var(--ink)}
+
+/* ═══════════ Hero ═══════════ */
+.hero{position:relative;overflow:hidden;padding:84px 0 92px;background:var(--bg)}
+.hero::before{
+  content:"";position:absolute;inset:0;
+  background-image:radial-gradient(circle at 1px 1px, rgba(6,32,30,.055) 1px, transparent 0);
+  background-size:28px 28px;
+  -webkit-mask-image:radial-gradient(ellipse 78% 62% at 50% 34%,#000 20%,transparent 78%);
+  mask-image:radial-gradient(ellipse 78% 62% at 50% 34%,#000 20%,transparent 78%);
+  pointer-events:none;
+}
+.orb{position:absolute;border-radius:50%;filter:blur(72px);pointer-events:none;opacity:.55}
+.orb-a{width:520px;height:520px;top:-190px;left:-130px;background:radial-gradient(circle,rgba(13,148,136,.42),transparent 68%)}
+.orb-b{width:560px;height:560px;top:-60px;right:-170px;background:radial-gradient(circle,rgba(245,158,11,.34),transparent 68%)}
+.orb-c{width:420px;height:420px;bottom:-230px;left:44%;background:radial-gradient(circle,rgba(20,184,166,.24),transparent 70%)}
+.hero-grid{position:relative;display:grid;grid-template-columns:1.02fr 1.12fr;gap:56px;align-items:center}
+.pill{
+  display:inline-flex;align-items:center;gap:9px;padding:7px 16px 7px 13px;
+  background:var(--surface);border:1px solid var(--line-2);border-radius:999px;
+  font-size:13px;font-weight:600;color:var(--ink-2);box-shadow:var(--sh-1);margin-bottom:26px;
+}
+.pill .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);position:relative;flex:0 0 auto}
+.pill .dot::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:1px solid rgba(16,185,129,.5);animation:ping 2.2s ease-out infinite}
+@keyframes ping{0%{transform:scale(.6);opacity:1}80%,100%{transform:scale(1.5);opacity:0}}
+.hero h1{
+  font-size:clamp(38px,5.1vw,66px);font-weight:850;letter-spacing:-.035em;
+  line-height:1.07;margin-bottom:22px;
+}
+.hero h1 .grad{display:block;background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero-lede{font-size:18px;color:var(--ink-2);line-height:1.75;max-width:560px;margin-bottom:32px}
+.hero-cta{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+.hero-note{font-size:13.5px;color:var(--ink-3);display:flex;align-items:center;gap:7px}
+.hero-note svg{width:15px;height:15px;stroke:var(--ok);fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+
+.metrics{
+  display:flex;gap:0;margin-top:44px;padding-top:30px;border-top:1px solid var(--line);
+  position:relative;
+}
+.metric{flex:1;padding-right:20px}
+.metric+.metric{border-left:1px solid var(--line);padding-left:26px}
+.metric-num{
+  font-size:clamp(26px,3vw,36px);font-weight:850;letter-spacing:-.035em;line-height:1;
+  font-variant-numeric:tabular-nums;background:var(--grad);
+  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
+}
+.metric-num.plain{background:none;-webkit-text-fill-color:initial;color:var(--ink)}
+.metric-num small{font-size:.5em;font-weight:700;letter-spacing:0}
+.metric-label{font-size:12.5px;color:var(--ink-3);margin-top:9px;line-height:1.5}
+
+/* ── Hero workbench mock ── */
+.wb-stage{position:relative;perspective:1600px}
+.wb{
+  position:relative;background:var(--surface);border:1px solid var(--line-2);
+  border-radius:var(--r-xl);box-shadow:var(--sh-2);overflow:hidden;
+  transform:rotateY(-6deg) rotateX(2deg);transform-origin:center right;
+  animation:wbFloat 9s ease-in-out infinite;
+}
+@keyframes wbFloat{0%,100%{transform:rotateY(-6deg) rotateX(2deg) translateY(0)}50%{transform:rotateY(-6deg) rotateX(2deg) translateY(-10px)}}
+.wb-bar{
+  display:flex;align-items:center;gap:9px;padding:13px 18px;
+  background:linear-gradient(180deg,#FCFCFE,#F6F7FB);border-bottom:1px solid var(--line);
+}
+.wb-dot{width:10px;height:10px;border-radius:50%}
+.wb-dot.r{background:#FF5F57}.wb-dot.y{background:#FEBC2E}.wb-dot.g{background:#28C840}
+.wb-title{
+  font-size:12px;font-weight:650;color:var(--ink-3);margin-left:8px;
+  letter-spacing:.01em;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.wb-chip{
+  font-size:10.5px;font-weight:700;color:var(--accent);background:var(--accent-soft);
+  padding:4px 10px;border-radius:999px;white-space:nowrap;letter-spacing:.02em;
+}
+.wb-body{display:grid;grid-template-columns:186px 1fr;min-height:428px}
+.wb-side{background:#FAFAFC;border-right:1px solid var(--line);padding:15px 12px}
+.wb-side-h{
+  font-size:10px;font-weight:700;letter-spacing:.14em;color:var(--ink-3);
+  text-transform:uppercase;padding:0 6px 11px;
+}
+.wb-row{display:flex;align-items:center;gap:9px;padding:8px 8px;border-radius:9px;font-size:12.5px;color:var(--ink-2);transition:background .2s;white-space:nowrap}
+.wb-row:hover{background:#F1F2F7}
+.wb-row.on{background:var(--surface);box-shadow:var(--sh-1);font-weight:650;color:var(--ink)}
+.wb-mono{
+  width:23px;height:23px;border-radius:7px;flex:0 0 auto;display:grid;place-items:center;
+  font-size:11px;font-weight:800;color:#fff;
+}
+.wb-count{margin-left:auto;font-size:10.5px;font-weight:700;background:var(--accent);color:#fff;padding:1px 6px;border-radius:999px;min-width:19px;text-align:center}
+.wb-count.mute{background:#E6E7EE;color:var(--ink-3)}
+.wb-chat{display:flex;flex-direction:column;background:var(--surface)}
+.wb-chat-h{
+  padding:14px 18px;border-bottom:1px solid var(--line);display:flex;
+  align-items:center;justify-content:space-between;gap:10px;
+}
+.wb-buyer{font-size:13.5px;font-weight:700}
+.wb-buyer span{display:block;font-size:11px;font-weight:500;color:var(--ink-3);margin-top:2px}
+.wb-live{font-size:11px;color:var(--ok);font-weight:650;display:flex;align-items:center;gap:5px}
+.wb-live i{width:6px;height:6px;background:var(--ok);border-radius:50%;animation:blink 1.6s ease-in-out infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
+.wb-msgs{padding:16px 18px 8px;display:flex;flex-direction:column;gap:11px;flex:1}
+.msg{max-width:84%;opacity:0}
+.msg .bub{
+  font-size:13px;line-height:1.62;padding:10px 14px;border-radius:15px;
+}
+.msg .who{font-size:10px;color:var(--ink-3);margin-bottom:5px;letter-spacing:.04em}
+.msg.in{align-self:flex-start}
+.msg.in .bub{background:#F2F3F8;color:var(--ink);border-bottom-left-radius:5px}
+.msg.out{align-self:flex-end;text-align:left}
+.msg.out .bub{background:var(--grad);color:#fff;border-bottom-right-radius:5px;box-shadow:0 8px 20px -12px rgba(13,148,136,.7)}
+.msg.out .who{text-align:right}
+.msg-meta{
+  align-self:flex-end;font-size:10.5px;color:var(--ink-3);display:flex;gap:10px;
+  font-variant-numeric:tabular-nums;opacity:0;
+}
+.msg-meta b{color:var(--accent);font-weight:700}
+.typing{align-self:flex-start;opacity:0}
+.typing .bub{background:#F2F3F8;border-radius:15px;border-bottom-left-radius:5px;padding:12px 15px;display:flex;gap:5px}
+.typing .bub i{width:6px;height:6px;border-radius:50%;background:#B6BAC9;animation:tdot 1.2s ease-in-out infinite}
+.typing .bub i:nth-child(2){animation-delay:.16s}
+.typing .bub i:nth-child(3){animation-delay:.32s}
+@keyframes tdot{0%,60%,100%{transform:translateY(0);opacity:.5}30%{transform:translateY(-4px);opacity:1}}
+.wb-input{
+  margin:6px 14px 14px;padding:11px 15px;border:1px solid var(--line-2);
+  border-radius:12px;background:#FAFAFC;font-size:12.5px;color:var(--ink-3);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+}
+.wb-input .mode{font-size:10.5px;font-weight:700;color:var(--accent);background:var(--accent-soft);padding:3px 9px;border-radius:999px}
+.caret{display:inline-block;width:1.5px;height:13px;background:var(--accent);vertical-align:-2px;margin-left:2px;animation:caret 1s steps(2) infinite}
+@keyframes caret{0%,50%{opacity:1}51%,100%{opacity:0}}
+
+/* message choreography — 9.6s loop */
+.m1{animation:pop .55s var(--ease) both;animation-duration:9.6s;animation-timing-function:linear}
+@keyframes pop{0%{opacity:0;transform:translateY(10px)}4%{opacity:1;transform:none}100%{opacity:1;transform:none}}
+.m2{animation:seq2 9.6s linear both}
+@keyframes seq2{0%{opacity:0;transform:translateY(8px)}7%{opacity:1;transform:none}23%{opacity:1;transform:none}26%{opacity:0;transform:translateY(-6px)}100%{opacity:0;transform:translateY(-6px)}}
+.m3{animation:seq3 9.6s linear both}
+@keyframes seq3{0%{opacity:0;transform:translateY(10px)}25%{opacity:0;transform:translateY(10px)}29%{opacity:1;transform:none}100%{opacity:1;transform:none}}
+.m4{animation:seq4 9.6s linear both}
+@keyframes seq4{0%,44%{opacity:0;transform:translateY(10px)}48%{opacity:1;transform:none}100%{opacity:1;transform:none}}
+.m5{animation:seq5 9.6s linear both}
+@keyframes seq5{0%,50%{opacity:0;transform:translateY(8px)}56%{opacity:1;transform:none}65%{opacity:1;transform:none}68%{opacity:0;transform:translateY(-6px)}100%{opacity:0;transform:translateY(-6px)}}
+.m6{animation:seq6 9.6s linear both}
+@keyframes seq6{0%,69%{opacity:0;transform:translateY(10px)}73%{opacity:1;transform:none}100%{opacity:1;transform:none}}
+.m7{animation:seq7 9.6s linear both}
+@keyframes seq7{0%,76%{opacity:0}80%{opacity:1}100%{opacity:1}}
+
+.float-chip{
+  position:absolute;background:var(--surface);border:1px solid var(--line-2);
+  border-radius:14px;padding:11px 15px;box-shadow:var(--sh-2);font-size:12.5px;
+  font-weight:650;color:var(--ink);display:flex;align-items:center;gap:9px;z-index:3;
+  animation:chipFloat 6s ease-in-out infinite;
+}
+.float-chip span{display:block;font-size:10.5px;font-weight:500;color:var(--ink-3);margin-top:1px}
+.float-chip .ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;flex:0 0 auto}
+.float-chip .ic svg{width:16px;height:16px;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.chip-1{top:-48px;left:24px;animation-delay:0s}
+.chip-2{bottom:-48px;right:24px;animation-delay:1.4s}
+@keyframes chipFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
+
+/* ═══════════ Bento features ═══════════ */
+.bento{display:grid;grid-template-columns:repeat(6,1fr);gap:18px}
+.card{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);
+  padding:28px;position:relative;overflow:hidden;transition:.35s var(--ease);
+}
+.card::after{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(160deg,rgba(13,148,136,.06),transparent 45%);opacity:0;transition:opacity .35s;
+}
+.card:hover{transform:translateY(-5px);border-color:#B9E5DE;box-shadow:var(--sh-2)}
+.card:hover::after{opacity:1}
+.f-a{grid-column:span 4;grid-row:span 2;display:flex;flex-direction:column;padding:32px}
+.f-b,.f-c{grid-column:span 2}
+.f-d,.f-e,.f-f{grid-column:span 2}
+.ic-box{
+  width:44px;height:44px;border-radius:13px;display:grid;place-items:center;
+  background:var(--accent-soft);border:1px solid #C9EBE5;margin-bottom:16px;position:relative;z-index:1;
+}
+.ic-box svg{width:21px;height:21px;stroke:var(--accent);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ic-box.b{background:#FFF4E8;border-color:#FCE4C7}.ic-box.b svg{stroke:#F59E0B}
+.ic-box.c{background:#E9F8F2;border-color:#CFF0E3}.ic-box.c svg{stroke:#10B981}
+.ic-box.d{background:#FDEEF3;border-color:#FBDCE7}.ic-box.d svg{stroke:#EC4899}
+.ic-box.e{background:#EAF2FE;border-color:#D6E4FC}.ic-box.e svg{stroke:#2563EB}
+.card h3{font-size:18.5px;font-weight:750;letter-spacing:-.015em;margin-bottom:9px;position:relative;z-index:1}
+.card p{font-size:14.5px;color:var(--ink-2);line-height:1.72;position:relative;z-index:1}
+.f-a h3{font-size:23px;letter-spacing:-.025em}
+.f-a p{font-size:15.5px;max-width:520px}
+.pipe{
+  margin-top:0;padding-top:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap;position:relative;z-index:1;
+}
+.f-a-foot{margin-top:auto;padding-top:26px}
+.pipe-cap{font-size:11.5px;font-weight:700;letter-spacing:.08em;color:var(--ink-3);margin-bottom:13px}
+.mode-row{display:flex;gap:9px;flex-wrap:wrap;margin-top:16px}
+.mode-tag{
+  font-size:12.5px;font-weight:650;color:var(--ink-2);background:#FAFAFC;
+  border:1px solid var(--line-2);border-radius:999px;padding:7px 15px;
+}
+.mode-tag.on{background:var(--accent-soft);border-color:#BFE6E0;color:var(--accent)}
+.pipe-node{
+  display:flex;align-items:center;gap:8px;background:#FAFAFC;border:1px solid var(--line-2);
+  border-radius:11px;padding:9px 14px;font-size:12.5px;font-weight:650;color:var(--ink);
+}
+.pipe-node em{font-style:normal;font-size:10.5px;color:var(--ink-3);font-weight:500}
+.pipe-node.hot{background:var(--accent-soft);border-color:#BFE6E0;color:var(--accent)}
+.pipe-node.hot em{color:var(--accent);opacity:.75}
+.pipe-arrow{color:var(--line-2);flex:0 0 auto}
+.pipe-arrow svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.taglist{display:flex;gap:7px;flex-wrap:wrap;margin-top:16px;position:relative;z-index:1}
+.taglist span{
+  font-size:11.5px;font-weight:600;color:var(--ink-2);background:#F5F6FA;
+  border:1px solid var(--line);padding:4px 11px;border-radius:999px;
+}
+
+/* ═══════════ Platforms ═══════════ */
+.plat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.plat{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  padding:22px;transition:.3s var(--ease);position:relative;overflow:hidden;display:block;
+}
+.plat:hover{transform:translateY(-4px);border-color:#B9E5DE;box-shadow:var(--sh-2)}
+.plat .mono{
+  width:42px;height:42px;border-radius:12px;display:grid;place-items:center;
+  font-size:17px;font-weight:800;color:#fff;margin-bottom:14px;letter-spacing:-.02em;
+}
+.plat h3{font-size:15.5px;font-weight:750;margin-bottom:5px;letter-spacing:-.01em}
+.plat p{font-size:13px;color:var(--ink-3);line-height:1.6;min-height:41px}
+.plat .go{font-size:12.5px;font-weight:700;color:var(--accent);display:inline-flex;align-items:center;gap:5px;margin-top:6px;transition:gap .25s}
+.plat:hover .go{gap:9px}
+.plat-cta{
+  background:var(--ink);border-color:var(--ink);display:flex;flex-direction:column;justify-content:center;
+}
+.plat-cta::before{
+  content:"";position:absolute;top:-60px;right:-60px;width:170px;height:170px;border-radius:50%;
+  background:radial-gradient(circle,rgba(245,158,11,.7),transparent 68%);filter:blur(20px);
+}
+.plat-cta h3{color:#fff;position:relative}
+.plat-cta p{color:rgba(255,255,255,.62);min-height:0}
+.plat-cta .go{color:#fff;position:relative}
+
+/* ═══════════ Steps ═══════════ */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:0;position:relative}
+.steps::before{
+  content:"";position:absolute;top:26px;left:12%;right:12%;height:1.5px;
+  background:linear-gradient(90deg,var(--line-2),var(--accent-2),var(--line-2));opacity:.5;
+}
+.step{padding:0 26px;text-align:center;position:relative}
+.step-num{
+  width:54px;height:54px;border-radius:50%;background:var(--surface);
+  border:1.5px solid var(--line-2);display:grid;place-items:center;margin:0 auto 22px;
+  font-size:17px;font-weight:800;color:var(--accent);position:relative;z-index:1;
+  font-variant-numeric:tabular-nums;box-shadow:0 0 0 7px var(--bg);transition:.3s var(--ease);
+}
+.step:hover .step-num{border-color:var(--accent);transform:translateY(-3px);box-shadow:0 0 0 7px var(--bg),0 10px 24px -10px rgba(13,148,136,.6)}
+.step h3{font-size:18px;font-weight:750;margin-bottom:9px;letter-spacing:-.015em}
+.step p{font-size:14.5px;color:var(--ink-2);line-height:1.72;max-width:300px;margin:0 auto}
+
+/* ═══════════ Dark band (advantages) ═══════════ */
+.dark-band{
+  background:
+    radial-gradient(ellipse 60% 90% at 88% 10%,rgba(20,184,166,.34),transparent 60%),
+    radial-gradient(ellipse 55% 80% at 6% 92%,rgba(13,148,136,.34),transparent 62%),
+    #0A0C16;
+  color:#fff;padding:96px 0;position:relative;overflow:hidden;
+}
+.dark-band::before{
+  content:"";position:absolute;inset:0;
+  background-image:radial-gradient(circle at 1px 1px, rgba(255,255,255,.07) 1px, transparent 0);
+  background-size:30px 30px;
+  -webkit-mask-image:radial-gradient(ellipse 70% 70% at 50% 50%,#000,transparent 75%);
+  mask-image:radial-gradient(ellipse 70% 70% at 50% 50%,#000,transparent 75%);
+}
+.dark-grid{position:relative;display:grid;grid-template-columns:1.05fr 1fr;gap:64px;align-items:center}
+.dark-band .eyebrow{color:#B9B2FF}
+.dark-band .eyebrow i{color:rgba(255,255,255,.42)}
+.dark-band .eyebrow::after{background:linear-gradient(90deg,rgba(255,255,255,.3),transparent)}
+.dark-band h2{font-size:clamp(28px,3.4vw,44px);font-weight:850;letter-spacing:-.03em;line-height:1.16;margin-bottom:20px}
+.dark-band h2 .grad{background:linear-gradient(115deg,#A5B4FC,#E9D5FF 60%,#FBCFE8);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.dark-band .lede{font-size:17px;color:rgba(255,255,255,.7);line-height:1.78;margin-bottom:30px;max-width:520px}
+.dark-points{display:flex;flex-direction:column;gap:2px}
+.dpoint{
+  display:flex;gap:15px;padding:17px 0;border-top:1px solid rgba(255,255,255,.1);
+}
+.dpoint:last-child{border-bottom:1px solid rgba(255,255,255,.1)}
+.dpoint .tick{
+  width:26px;height:26px;border-radius:8px;flex:0 0 auto;display:grid;place-items:center;
+  background:rgba(16,185,129,.16);border:1px solid rgba(16,185,129,.4);
+}
+.dpoint .tick svg{width:14px;height:14px;stroke:#34D399;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.dpoint h4{font-size:15.5px;font-weight:700;margin-bottom:4px}
+.dpoint p{font-size:13.5px;color:rgba(255,255,255,.58);line-height:1.65}
+
+/* ═══════════ Advantages ledger ═══════════ */
+.ledger{display:grid;grid-template-columns:repeat(2,1fr);gap:0;border-top:1px solid var(--line)}
+.lrow{
+  display:flex;gap:20px;padding:34px 34px 34px 0;border-bottom:1px solid var(--line);
+  transition:.3s var(--ease);
+}
+.lrow:nth-child(even){padding-left:34px;border-left:1px solid var(--line)}
+.lrow:hover{background:var(--surface)}
+.lrow .ic-box{margin-bottom:0;flex:0 0 auto}
+.lrow h3{font-size:18px;font-weight:750;margin-bottom:8px;letter-spacing:-.015em}
+.lrow p{font-size:14.5px;color:var(--ink-2);line-height:1.72}
+.lrow .kpi{
+  display:inline-block;margin-top:12px;font-size:12.5px;font-weight:700;color:var(--accent);
+  background:var(--accent-soft);padding:5px 12px;border-radius:999px;
+  font-variant-numeric:tabular-nums;
+}
+
+/* ═══════════ Pricing ═══════════ */
+.pricing-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;align-items:start}
+.plan{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);
+  padding:30px 24px;transition:.35s var(--ease);position:relative;display:flex;flex-direction:column;
+}
+.plan:hover{transform:translateY(-5px);box-shadow:var(--sh-2);border-color:var(--line-2)}
+.plan-name{font-size:15px;font-weight:700;color:var(--ink-2);margin-bottom:14px;letter-spacing:.01em}
+.plan-price{font-size:40px;font-weight:850;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
+.plan-price .cur{font-size:22px;font-weight:750;vertical-align:6px;margin-right:1px}
+.plan-price .unit{font-size:15px;font-weight:500;color:var(--ink-3);letter-spacing:0}
+.plan-note{font-size:12.5px;color:var(--ink-3);margin-top:9px;min-height:36px;line-height:1.55}
+.plan-rule{height:1px;background:var(--line);margin:20px 0}
+.plan ul{list-style:none;flex:1;margin-bottom:22px}
+.plan ul li{
+  font-size:13.5px;color:var(--ink-2);padding:7px 0 7px 24px;position:relative;line-height:1.6;
+}
+.plan ul li::before{
+  content:"";position:absolute;left:0;top:13px;width:13px;height:13px;
+  background:no-repeat center/13px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310B981' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+.plan ul li strong{color:var(--ink);font-weight:700}
+.plan .btn{margin-top:auto}
+.plan--feat{
+  border:1px solid transparent;
+  background:
+    linear-gradient(var(--surface),var(--surface)) padding-box,
+    var(--grad) border-box;
+  box-shadow:0 20px 46px -26px rgba(13,148,136,.7);
+  transform:translateY(-8px);
+}
+.plan--feat:hover{transform:translateY(-13px);box-shadow:0 30px 58px -26px rgba(13,148,136,.75)}
+.plan-flag{
+  position:absolute;top:-12px;left:50%;transform:translateX(-50%);
+  background:var(--grad);color:#fff;font-size:11px;font-weight:750;letter-spacing:.06em;
+  padding:5px 15px;border-radius:999px;white-space:nowrap;
+  box-shadow:0 8px 20px -8px rgba(13,148,136,.7);
+}
+.plan--feat .plan-price{background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.billing-note{
+  margin-top:26px;text-align:center;font-size:13px;color:var(--ink-3);
+  background:var(--surface);border:1px dashed var(--line-2);border-radius:14px;padding:15px 22px;line-height:1.7;
+}
+.billing-note b{color:var(--ink-2);font-weight:700}
+
+/* ═══════════ CTA ═══════════ */
+.cta-card{
+  position:relative;overflow:hidden;border-radius:var(--r-xl);text-align:center;
+  background:var(--surface);border:1px solid var(--line-2);
+  padding:70px 32px;box-shadow:var(--sh-2);
+}
+.cta-card::before{
+  content:"";position:absolute;inset:0;
+  background:
+    radial-gradient(ellipse 50% 120% at 12% 0%,rgba(13,148,136,.12),transparent 60%),
+    radial-gradient(ellipse 50% 120% at 88% 100%,rgba(245,158,11,.12),transparent 60%);
+}
+.cta-card::after{
+  content:"";position:absolute;inset:0;
+  background-image:radial-gradient(circle at 1px 1px, rgba(6,32,30,.05) 1px, transparent 0);
+  background-size:26px 26px;
+  -webkit-mask-image:radial-gradient(ellipse 60% 70% at 50% 50%,#000,transparent 72%);
+  mask-image:radial-gradient(ellipse 60% 70% at 50% 50%,#000,transparent 72%);
+}
+.cta-card>*{position:relative;z-index:1}
+.cta-card h2{font-size:clamp(28px,3.6vw,46px);font-weight:850;letter-spacing:-.035em;line-height:1.15;margin-bottom:14px}
+.cta-card p{font-size:17px;color:var(--ink-2);max-width:520px;margin:0 auto 30px;line-height:1.72}
+.cta-actions{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+.cta-sub{margin-top:20px;font-size:13px;color:var(--ink-3)}
+
+/* ═══════════ FAQ ═══════════ */
+.faq{max-width:780px;margin:0 auto;border-top:1px solid var(--line)}
+.faq details{border-bottom:1px solid var(--line);transition:background .25s}
+.faq details[open]{background:var(--surface)}
+.faq summary{
+  list-style:none;cursor:pointer;padding:24px 22px;display:flex;
+  align-items:center;justify-content:space-between;gap:20px;
+  font-size:16.5px;font-weight:700;letter-spacing:-.01em;
+}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary:hover{color:var(--accent)}
+.faq .chev{
+  width:30px;height:30px;border-radius:50%;border:1px solid var(--line-2);
+  display:grid;place-items:center;flex:0 0 auto;transition:.3s var(--ease);background:var(--bg);
+}
+.faq .chev svg{width:15px;height:15px;stroke:var(--ink-3);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:.3s var(--ease)}
+.faq details[open] .chev{background:var(--accent);border-color:var(--accent);transform:rotate(180deg)}
+.faq details[open] .chev svg{stroke:#fff}
+.faq .ans{padding:0 66px 26px 22px;font-size:15px;color:var(--ink-2);line-height:1.82}
+
+/* ═══════════ Footer ═══════════ */
+footer{background:#0A0C16;color:rgba(255,255,255,.56);padding:72px 0 32px;font-size:14px;position:relative;overflow:hidden}
+footer::before{
+  content:"";position:absolute;top:-140px;left:50%;transform:translateX(-50%);
+  width:760px;height:300px;background:radial-gradient(ellipse,rgba(13,148,136,.3),transparent 68%);filter:blur(40px);
+}
+.foot-grid{position:relative;display:grid;grid-template-columns:1.5fr 1fr 1fr 1.25fr;gap:40px;padding-bottom:44px;border-bottom:1px solid rgba(255,255,255,.09)}
+.foot-brand .logo{color:#fff;margin-bottom:14px}
+.foot-brand p{font-size:14px;line-height:1.75;color:rgba(255,255,255,.5);max-width:290px}
+.foot-col h4{font-size:13px;font-weight:750;color:#fff;letter-spacing:.06em;margin-bottom:16px;text-transform:uppercase}
+.foot-col a{display:block;font-size:14px;color:rgba(255,255,255,.56);padding:6px 0;transition:color .2s,transform .2s}
+.foot-col a:hover{color:#fff;transform:translateX(3px)}
+.foot-col .grp{margin-bottom:22px}
+.foot-col .grp:last-child{margin-bottom:0}
+.foot-bot{
+  position:relative;padding-top:26px;display:flex;justify-content:space-between;
+  align-items:center;gap:18px;flex-wrap:wrap;font-size:13px;color:rgba(255,255,255,.4);
+}
+.foot-bot a{color:rgba(255,255,255,.4)}
+.foot-bot a:hover{color:#fff}
+.foot-sisters{display:flex;gap:16px}
+.foot-sisters a{
+  display:inline-flex;align-items:center;gap:7px;padding:7px 15px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.14);color:rgba(255,255,255,.7);font-size:13px;font-weight:600;transition:.25s var(--ease);
+}
+.foot-sisters a:hover{border-color:rgba(255,255,255,.4);color:#fff;transform:translateY(-2px)}
+
+/* ═══════════ WeChat QR — WXQR-BLOCK v1 (2026-09-25) 三站统一块 ═══════════ */
+.wxqr{
+  position:relative;max-width:1180px;margin:34px auto 0;padding:26px 26px 0;
+  border-top:1px solid rgba(255,255,255,.09);
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:22px;
+}
+.wxqr img{
+  display:block;flex:0 0 auto;box-sizing:content-box;width:132px;height:132px;
+  padding:7px;background:#fff;border-radius:12px;
+}
+.wxqr-txt{flex:0 1 auto;max-width:430px;min-width:190px}
+.wxqr-t{font-size:15px;font-weight:700;color:#fff;margin-bottom:7px}
+.wxqr-d{font-size:13px;line-height:1.7;color:rgba(255,255,255,.5)}
+
+/* ═══════════ Reveal ═══════════ */
+.reveal{opacity:0;transform:translateY(22px);transition:opacity .8s var(--ease),transform .8s var(--ease);transition-delay:var(--d,0ms)}
+.reveal.in{opacity:1;transform:none}
+
+/* ═══════════ Responsive ═══════════ */
+@media(max-width:1080px){
+  .hero-grid{grid-template-columns:1fr;gap:56px}
+  .hero-lede{max-width:100%}
+  .wb{transform:none;animation:none}
+  .float-chip{position:static;animation:none;display:none}
+  .bento{grid-template-columns:repeat(2,1fr)}
+  .f-a{grid-column:span 2;grid-row:auto}
+  .f-b,.f-c,.f-d,.f-e,.f-f{grid-column:span 1}
+  .pricing-grid{grid-template-columns:repeat(2,1fr)}
+  .plan--feat{transform:none}
+  .plan--feat:hover{transform:translateY(-5px)}
+  .dark-grid{grid-template-columns:1fr;gap:44px}
+  .plat-grid{grid-template-columns:repeat(3,1fr)}
+  .foot-grid{grid-template-columns:1fr 1fr;gap:32px}
+}
+@media(max-width:768px){
+  .nav-toggle{display:grid;place-items:center}
+  .nav-links{
+    display:none;position:absolute;top:70px;left:0;right:0;background:var(--surface);
+    flex-direction:column;align-items:stretch;padding:16px 22px 22px;gap:4px;
+    border-bottom:1px solid var(--line);box-shadow:0 18px 32px -18px rgba(6,32,30,.3);
+  }
+  .nav-links.open{display:flex}
+  .nav-links a{padding:13px 14px;border-radius:10px;font-size:15.5px}
+  .nav-links a.btn-primary{margin-left:0;margin-top:8px;justify-content:center}
+  .section{padding:64px 0}
+  .sec-head{margin-bottom:38px}
+  .hero{padding:56px 0 64px}
+  .hero h1{font-size:clamp(32px,8vw,44px)}
+  .hero-lede{font-size:16.5px}
+  .hero-cta .btn{flex:1 1 100%}
+  .metrics{flex-direction:row;gap:0}
+  .metric{padding:0 12px 0 0}
+  .metric+.metric{border-left:1px solid var(--line);border-top:0;padding-left:14px}
+  .metric-num{font-size:24px}
+  .metric-label{font-size:11.5px;margin-top:7px}
+  .pipe-arrow{transform:rotate(90deg)}
+  .wb-body{grid-template-columns:1fr;min-height:0}
+  .wb-side{display:none}
+  .bento{grid-template-columns:1fr}
+  .f-a,.f-b,.f-c,.f-d,.f-e,.f-f{grid-column:span 1}
+  .plat-grid{grid-template-columns:repeat(2,1fr)}
+  .plat p{min-height:0}
+  .steps{grid-template-columns:1fr;gap:34px}
+  .steps::before{display:none}
+  .step{padding:0}
+  .ledger{grid-template-columns:1fr}
+  .lrow,.lrow:nth-child(even){padding:26px 0;border-left:0}
+  .pricing-grid{grid-template-columns:1fr;gap:26px}
+  .dark-band{padding:64px 0}
+  .cta-card{padding:48px 22px}
+  .faq summary{font-size:15.5px;padding:20px 16px}
+  .faq .ans{padding:0 16px 22px}
+  .foot-grid{grid-template-columns:1fr;gap:26px}
+  .foot-bot{flex-direction:column;text-align:center}
+  .foot-sisters{flex-wrap:wrap;justify-content:center}
+}
+
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+  .reveal{opacity:1;transform:none}
+  .msg,.msg-meta,.typing{opacity:1}
+}
+
+/* ═══════════ Page hero（子页面紧凑页头） ═══════════ */
+.page-hero{position:relative;overflow:hidden;padding:76px 0 58px;background:var(--bg);border-bottom:1px solid var(--line)}
+.page-hero::before{
+  content:"";position:absolute;inset:0;
+  background-image:radial-gradient(circle at 1px 1px, rgba(6,32,30,.055) 1px, transparent 0);
+  background-size:28px 28px;
+  -webkit-mask-image:radial-gradient(ellipse 72% 70% at 30% 20%,#000 20%,transparent 76%);
+  mask-image:radial-gradient(ellipse 72% 70% at 30% 20%,#000 20%,transparent 76%);
+  pointer-events:none;
+}
+.page-hero::after{
+  content:"";position:absolute;top:-160px;right:-140px;width:520px;height:520px;border-radius:50%;
+  background:radial-gradient(circle,rgba(20,184,166,.26),transparent 68%);filter:blur(70px);pointer-events:none;
+}
+.page-hero .container{position:relative;z-index:1}
+.page-hero h1{font-size:clamp(30px,4.1vw,50px);font-weight:850;letter-spacing:-.032em;line-height:1.14;margin-bottom:18px;max-width:940px}
+.page-hero h1 .grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.page-hero .lede{font-size:17.5px;color:var(--ink-2);line-height:1.78;max-width:780px}
+.page-hero .actions{display:flex;gap:14px;flex-wrap:wrap;margin-top:30px}
+.page-hero .meta{font-size:13px;color:var(--ink-3);margin-top:16px}
+.crumb{font-size:13px;color:var(--ink-3);margin-bottom:18px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.crumb a:hover{color:var(--accent)}
+
+/* ═══════════ 通用栅格 ═══════════ */
+.grid{display:grid;gap:18px}
+.grid-2{grid-template-columns:repeat(2,1fr)}
+.grid-3{grid-template-columns:repeat(3,1fr)}
+.grid-4{grid-template-columns:repeat(4,1fr)}
+.card--flat{background:transparent;border:0;padding:0}
+.card--flat:hover{transform:none;box-shadow:none;border-color:transparent}
+.card--flat::after{display:none}
+
+/* ═══════════ 数据表 ═══════════ */
+.table-wrap{border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--surface)}
+.table{width:100%;border-collapse:collapse;font-size:14.5px}
+.table th,.table td{padding:14px 18px;text-align:left;border-bottom:1px solid var(--line)}
+.table th{background:var(--tint);font-weight:750;color:var(--ink);font-size:13.5px}
+.table tbody tr:last-child td{border-bottom:0}
+.table td{color:var(--ink-2)}
+.table td:first-child{font-weight:650;color:var(--ink)}
+.table tr.is-feat td{background:var(--accent-soft)}
+.tick{color:var(--ok);font-weight:800}
+.cross{color:var(--ink-3)}
+
+/* ═══════════ 长文排版（文章 / 协议） ═══════════ */
+.prose{max-width:840px;margin:0 auto;font-size:16px;line-height:1.88;color:var(--ink-2)}
+.prose h2{font-size:23px;font-weight:800;color:var(--ink);letter-spacing:-.02em;margin:46px 0 14px;padding-top:24px;border-top:1px solid var(--line)}
+.prose h2:first-child{margin-top:0;border-top:0;padding-top:0}
+.prose h3{font-size:18px;font-weight:750;color:var(--ink);margin:30px 0 10px}
+.prose h4{font-size:16px;font-weight:750;color:var(--ink);margin:22px 0 8px}
+.prose p{margin:14px 0}
+.prose ul,.prose ol{margin:14px 0 14px 22px}
+.prose li{margin:8px 0}
+.prose strong{color:var(--ink);font-weight:700}
+.prose a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.prose table{width:100%;border-collapse:collapse;margin:20px 0;font-size:14.5px}
+.prose th,.prose td{border:1px solid var(--line);padding:11px 14px;text-align:left}
+.prose th{background:var(--tint);font-weight:700;color:var(--ink)}
+.prose code{background:var(--tint);padding:2px 6px;border-radius:5px;font-size:.92em}
+.prose blockquote{margin:20px 0;padding:14px 20px;border-left:3px solid var(--accent);background:var(--tint);border-radius:0 var(--r-sm) var(--r-sm) 0;color:var(--ink-2)}
+.prose hr{border:0;border-top:1px solid var(--line);margin:34px 0}
+.prose .note{font-size:13.5px;color:var(--ink-3)}
+
+/* ═══════════ 子页面响应式补充 ═══════════ */
+@media(max-width:1080px){
+  .grid-3,.grid-4{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:768px){
+  .page-hero{padding:52px 0 40px}
+  .page-hero .lede{font-size:16px}
+  .page-hero .actions .btn{flex:1 1 100%}
+  .grid-2,.grid-3,.grid-4{grid-template-columns:1fr}
+  .prose{font-size:15.5px}
+  .prose h2{font-size:20px;margin-top:34px;padding-top:18px}
+  .table-wrap{overflow-x:auto}
+  .table{min-width:560px}
+}
+
+
+/* ═══════════ 微客AI · 品牌覆写 ═══════════ */
+:root{
+  --accent:#0D9488; --accent-2:#14B8A6; --accent-3:#F59E0B;
+  --accent-soft:#E6F6F3;
+  --grad:linear-gradient(115deg,#0F766E 0%,#0D9488 46%,#14B8A6 100%);
+  --ink:#06201E; --ink-2:#3F5A57; --ink-3:#7E9793;
+  --bg:#FAFCFB; --tint:#F1F7F6; --line:#E2EDEB; --line-2:#D2E3E0;
+}
+
+/* ═══════════ 微客 · 事实卡 / 双库演示 ═══════════ */
+.wb-body--solo{grid-template-columns:1fr}
+.fact{background:#FAFCFB;border-top:1px solid var(--line);padding:15px 18px}
+.fact-h{font-size:10px;font-weight:700;letter-spacing:.14em;color:var(--ink-3);text-transform:uppercase;margin-bottom:10px}
+.fact-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--ink-2);padding:8px 0;border-bottom:1px dashed var(--line)}
+.fact-row:last-child{border-bottom:0;padding-bottom:0}
+.fact-row b{font-variant-numeric:tabular-nums;color:var(--ink)}
+.fact-ok{color:#047857;font-weight:700;white-space:nowrap}
+.fact-lock{color:#B45309;font-weight:700;white-space:nowrap}
+.price-hl{background:#E6F6F3;border-bottom:2px solid var(--accent);color:var(--accent);font-weight:800;padding:0 3px;border-radius:3px}
+.dual{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:18px}
+.dual-col{border:1px solid var(--line-2);border-radius:var(--r);padding:18px;background:#FAFCFB}
+.dual-col h4{font-size:14px;font-weight:750;margin-bottom:6px;color:var(--ink)}
+.dual-col .m{font-size:12px;color:var(--ink-3);line-height:1.7}
+.dual-col.out{background:#E6F6F3;border-color:#BFE6E0}
+.dual-col.in{background:#FFF8EC;border-color:#FBE3BD}
+.band-teal{
+  background:
+    radial-gradient(ellipse 60% 90% at 88% 10%,rgba(245,158,11,.30),transparent 60%),
+    radial-gradient(ellipse 55% 80% at 6% 92%,rgba(20,184,166,.34),transparent 62%),
+    #06201E;
+  color:#fff;padding:96px 0;position:relative;overflow:hidden;
+}
+.band-teal::before{
+  content:"";position:absolute;inset:0;
+  background-image:radial-gradient(circle at 1px 1px, rgba(255,255,255,.07) 1px, transparent 0);
+  background-size:30px 30px;
+  -webkit-mask-image:radial-gradient(ellipse 70% 70% at 50% 50%,#000,transparent 75%);
+  mask-image:radial-gradient(ellipse 70% 70% at 50% 50%,#000,transparent 75%);
+}
+.band-teal .dark-grid{position:relative}
+.band-teal .eyebrow{color:#7DE3D4}
+.band-teal .eyebrow i{color:rgba(255,255,255,.42)}
+.band-teal .eyebrow::after{background:linear-gradient(90deg,rgba(255,255,255,.3),transparent)}
+.band-teal h2{font-size:clamp(28px,3.4vw,44px);font-weight:850;letter-spacing:-.03em;line-height:1.16;margin-bottom:20px}
+.band-teal h2 .grad{background:linear-gradient(115deg,#5EEAD4,#FDE68A 60%,#FCA5A5);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.band-teal .lede{font-size:17px;color:rgba(255,255,255,.7);line-height:1.78;margin-bottom:30px;max-width:540px}
+.band-teal .btn-ghost{background:rgba(255,255,255,.08);color:#fff;border-color:rgba(255,255,255,.2);box-shadow:none}
+.band-teal .btn-ghost:hover{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.4);color:#fff}
+.cta-actions .btn-white{background:#fff;color:#0F766E;box-shadow:0 10px 26px -12px rgba(0,0,0,.5)}
+.cta-actions .btn-white:hover{transform:translateY(-2px)}
+.ref-note{
+  margin-top:22px;padding:15px 20px;border-radius:14px;text-align:center;font-size:13.5px;
+  background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);color:rgba(255,255,255,.72);
+}
+.ref-note strong{color:#fff}
+@media(max-width:768px){
+  .dual{grid-template-columns:1fr}
+  .band-teal{padding:64px 0}
+}
+
+/* 价格表内的小字说明 */
+.plain-meta{display:inline-block;font-size:11.5px;color:var(--ink-3);font-weight:500;margin-top:2px}
+.table td .plan-flag{vertical-align:middle}
+
+/* ═══════════ 微客 · 页面级微调 ═══════════ */
+/* H1 第二行 9 个字，字号收一点避免单字换行 */
+.hero h1{font-size:clamp(32px,4.3vw,56px);letter-spacing:-.038em}
+@media(max-width:1080px){.hero h1{font-size:clamp(30px,6.4vw,48px)}}
+
+/* 页面级微调：深色带 H2 收一点字号，避免末行孤字 */
+.band-teal h2{font-size:clamp(28px,3.4vw,38px)}
+</style>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "Article",
+      "headline": "下班后微信自动回复怎么做? 企微官方方案 vs 个人微信 7×24",
+      "description": "对比企业微信官方下班后回复(只回第一条/需新版/仅企微客户)与个人微信桌面AI路线(知识库真答案全时段), 附半夜咨询账与边界设计。",
+      "inLanguage": "zh-CN",
+      "author": { "@type": "Organization", "name": "微客AI助手", "url": "https://dingdang.asia/microai/" },
+      "publisher": { "@type": "Organization", "name": "微客AI助手", "url": "https://dingdang.asia/microai/" },
+      "datePublished": "2026-09-15",
+      "dateModified": "2026-09-15",
+      "mainEntityOfPage": "https://dingdang.asia/microai/articles/weixin-after-hours-reply/"
+    }
+    </script>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        { "@type": "ListItem", "position": 1, "name": "微客AI助手首页", "item": "https://dingdang.asia/microai/" },
+        { "@type": "ListItem", "position": 2, "name": "下班后微信自动回复", "item": "https://dingdang.asia/microai/articles/weixin-after-hours-reply/" }
+      ]
+    }
+    </script>
+</head>
+<body>
+
+<!-- ═══ Nav ═══ -->
+<nav class="nav" id="nav">
+  <div class="container nav-inner">
+    <a href="../../index.html" class="logo">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0F766E"/><stop offset="1" stop-color="#F59E0B"/></linearGradient></defs>
+        <rect width="32" height="32" rx="9" fill="url(#lg)"/>
+        <path d="M9 13.2A3.7 3.7 0 0 1 12.7 9.5h6.6A3.7 3.7 0 0 1 23 13.2v3.6a3.7 3.7 0 0 1-3.7 3.7h-4.1l-3.8 3.2v-3.2h-.7A3.7 3.7 0 0 1 9 16.8z" fill="#fff"/>
+        <path d="M12.6 13.6h6.8M12.6 16.6h4.4" stroke="#0F766E" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+      </svg>
+      微客AI助手
+    </a>
+    <div class="nav-links" id="navLinks">
+      <a href="../../features/">功能详解</a>
+      <a href="../../faq/">常见问题</a>
+      <a href="../../articles/">全部文章</a>
+      <a href="../../articles/weixin-kefu-auto-reply/">方案对比</a>
+      <a href="../../index.html#download" class="btn btn-primary">注册即用永久免费层</a>
+    </div>
+    <button class="nav-toggle" id="navToggle" aria-label="打开菜单" aria-expanded="false">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    </button>
+  </div>
+</nav>
+
+<header class="page-hero">
+  <div class="container">
+    <div class="crumb"><a href="../../index.html">首页</a> › <a href="../../articles/">全部文章</a> › <span>双十一备战</span></div>
+    <div class="eyebrow"><i>双11</i> 大促备战专题</div>
+    <h1>双十一微信自动回复备战清单: <span class="grad">预热/爆发/返场三阶段全流程</span></h1>
+    <p class="lede">大促客服翻车八成是口径乱不是回得慢。把备战拆成预热、爆发、返场三个阶段, 每阶段给动作、时间点、验收标准; 文末三阶段排期表和大促工具能力对照表直接抄走。</p>
+    <div class="actions">
+      <a href="../../index.html#download" class="btn btn-primary btn-lg">免费下载（Windows）</a>
+      <a href="../../articles/wecom-auto-reply-guide/" class="btn btn-ghost btn-lg">看企微设置汇总</a>
+    </div>
+    <p class="meta">微客AI团队 · 2026-10-03 · 阅读约 10 分钟 · Windows 10 / 11 · 约 38 MB · 注册即用永久免费层，不绑卡</p>
+  </div>
+</header>
+
+<section class="section">
+  <div class="container">
+    <div class="prose">
+<p>做私域电商的都知道，双十一不是购物节，是客服的渡劫日。日常一天两三百条消息的号，11 月 10 号晚上能冲到四五千条；0 点后的那一小时，能占掉全天三成的接待量。我带过的几个客户，去年双十一当晚手机打到最后发烫，凌晨三点还在回消息，第二天嗓子哑了，纠纷还多了一排——不是不努力，是真的回不过来。</p>
+<p>人手不够只是表象，真正要命的是口径乱。预热期客户问"现在买是不是最低价"，你随手一句"肯定不亏"，到了爆发期价格再降一档，这句话就是客户找你补差价的截图证据。<strong>大促客服翻车，八成不是因为回得慢，是因为回错了；回错一句的代价，往往比少接十单还贵。</strong></p>
+<p>这篇按我这些年带客户过大促的经验，把备战拆成预热、爆发、返场三个阶段，每个阶段给出具体动作、时间点和验收标准。微信自动回复这件事，平时是个效率工具，大促期间是保命工具——准备到位，等于多出几倍的接待能力；准备不到位，就是一晚上连环报错价的事故现场。文末有两张可以直接抄走的表格：三阶段排期表，和大促场景的工具能力对照表。</p>
+<h2>一、大促客服为什么会崩：先把洪峰的账算清楚</h2>
+<h3>1. 洪峰不是线性增长，是脉冲</h3>
+<p>平时的客服量增长是缓坡，大促是悬崖。我盯过的几个号，数据大致是这个形状：日常日均 200-300 条，预热期涨到 600-800 条，10 月底第一波开卖后上一个台阶，11 月 10 号晚 8 点起陡增，0 点到 1 点一小时冲掉全天三成，凌晨 2 点后才回落。<strong>总消息量涨十几倍，峰值小时涨四五十倍——你要接住的是后者，不是前者。</strong></p>
+<p>更麻烦的是，脉冲里几乎没有闲聊。价格确认、库存、优惠券怎么叠、定金退不退、几天发货，每一条都是客户下单前的最后一问。<strong>这种消息慢十分钟，客户就在别家付了定金；答错一句，就是售后单加投诉单。</strong></p>
+<h3>2. 比回得慢更致命的，是口径乱</h3>
+<p>大促期间，价格、赠品、优惠规则要变好几轮。一个客服自己接待，口径都未必守得住；很多商家临时拉亲戚朋友帮忙，价格记不清、规则说不准，回一句"应该是最便宜的了吧"，事后全是麻烦。我见过最贵的一句话是"这个价买了不会再降了"——48 小时后降价，客户拿着聊天记录要求补差，附带一个投诉。</p>
+<p>口径问题的根源，是答案存在人的脑子里，而不是存在一张统一的知识库表里。<strong>人在慌的时候会即兴发挥，而大促恰恰是全员最慌的时候。</strong>这也是为什么后文预热期的第一件事，就是把所有口径沉淀进知识库，让微信自动回复按你的标准答案说，让人只处理标准答案之外的事。</p>
+<h3>3. 崩了之后，会发生什么</h3>
+<p>客服崩盘的连锁反应是有顺序的：先是回复变慢，客户下单犹豫；然后是口径出错，售后和补差纠纷冒头；最后是情绪类消息没人接，升级成投诉，甚至被截图发出去。<strong>前两步还能救，第三步一旦发生，你大促赚的差价可能就填进去了。</strong></p>
+<p>所以备战的目标不是"撑过那一晚"，而是让这三步一步都不发生。办法只有一个：提前两到三周，把知识库、口径、规则、工具全部就位，让爆发期只剩"盯盘"这一件事可干。</p>
+<h2>二、预热期（提前 2-3 周）：把弹药备足</h2>
+<h3>1. 知识库扩容：把大促新增问题全部预录</h3>
+<p>大促会凭空多出一批平时没有的问题：定金能不能退、优惠券怎么叠加、跨店满减算不算、赠品什么时候发、预售和现货差在哪。这些答案你自己都知道——活动规则是你定的——<strong>缺的不是答案，是把答案提前录进知识库，变成微信自动回复能随时调用的弹药。</strong></p>
+<p>操作上，先列一张大促问题清单，来源有三：去年的客服聊天记录、今年的活动规则文档、同行去年踩过的坑（刷刷行业社群就能收集到）。列出 30-50 条，逐条写成问答录进去。写的时候按客户视角组织问法，"多久能到"和"什么时候发货"是两种问法，都要能命中；一条知识配两三种问法，命中率明显不一样。</p>
+<h3>2. 事实卡核对：价格是最大的雷</h3>
+<p>大促最大的事故源是报错价，这块值得展开讲。以微客AI助手为例，它有一套事实卡机制：你上传价目表、活动规则后，系统拆成一条条原子事实卡——价格一张卡、库存一张卡、政策一张卡——逐条人工核对后才入库；AI 每次回复里引用的数字，必须和事实卡对得上，对不上直接拦截打回，红字提示。<strong>等于把"报错价"从听天由命，变成了一个可以流程化杜绝的问题。</strong></p>
+<p>预热期要做的动作很具体：把大促价、赠品规则、优惠叠加规则做成新版事实卡，上传、逐条核对、入库；旧价格的事实卡标注失效或删除。活动规则每改一次，事实卡就跟一次。<strong>宁可改规则当天多花半小时核对，也别在 0 点后花一整晚处理补差投诉。</strong></p>
+<p>还有个容易忽略的点：双库分离。学习库和发送库是物理分开的，传到学习库的内部底价、成本表默认不可发送；要发给客户的彩页、公开报价走发送库。大促前专门检查一遍——内部数据有没有混进能发送的库。我见过商家把含渠道底价的表传错了库，客户一句"最低能便宜多少"，AI 直接把底价端了出来。</p>
+<h3>3. 话术预案：预热话术和爆发话术分开写</h3>
+<p>同一个问题，不同阶段正确答案不一样。比如"现在买划算吗"，预热期的正确答案是"月底 8 点开抢，先加购、先领券"；到了爆发期，答案变成"现在就是活动价，直接拍"。<strong>一套话术从头用到尾，等于半个阶段在说错话。预案按预热、爆发、返场写三套，到点切换。</strong></p>
+<p>预案里还要写清敏感问题的标准动作：能不能再便宜、老客户有没有额外优惠、和某竞品比怎么样——这类问题的统一处理是安抚加转人工，AI 只共情、不承诺。写预案的过程，也是把你自己的销售底线写清楚的过程。</p>
+<h3>4. 白名单收紧，再做一次全链路演练</h3>
+<p>平时白名单可以放宽一点，大促前反而要收紧复核：只保留确定要自动接待的会话，测试号、内部群、家人群全部移出。自动化的爆炸半径，必须由你亲手划到最小。</p>
+<p>然后给微信自动回复做一次全链路演练：用小号发消息，问价格、问退款、说敏感词、发一条语音，确认四件事——价格答得对、退款类稳稳转人工、敏感词一个不接、语音能被理解。<strong>演练不通过的配置，不许带进爆发期。</strong>我带过的一个客户，前年双十一凌晨才发现转人工规则配反了，投诉全被自动接走，幸好提前一周演练过才没酿成事故。预热期的演练，就是爆发期的体检。</p>
+<h2>三、爆发期（11.10 晚-11.11 全天）：守住触发线</h2>
+<h3>1. 分流：重复问题给机器，钱和情绪留给人</h3>
+<p>爆发期的分流逻辑一句话讲完：<strong>知识库里有标准答案的，机器秒回；沾着钱和情绪的，弹给人。</strong>"几天发货""优惠券怎么用""包邮吗"这类问题，占爆发期消息量的六七成，微信自动回复接住它们，你才有精力处理真正的硬骨头：砍价、投诉、退款、大额订单。</p>
+<p>一个人开店更要分流。不是偷懒，是算账：你一个人一晚上的接待上限是固定的，让机器消化掉重复问题，你的上限就全部花在只有你能判断的事情上。<strong>大促拼的不是谁熬得久，是谁的每一分钟都花在刀刃上。</strong></p>
+<h3>2. 转人工触发线：宁宽勿窄</h3>
+<p>大促期间的转人工规则，要设得比平时更敏感。我的触发线清单，可以直接抄：出现"投诉""退款""举报""骗子"任何一个词；单笔金额超过设定阈值（比如 2000 元）的议价；客户连续三条以上情绪激烈的消息；问到知识库没覆盖的活动细节。命中任何一条，弹窗转人工，AI 不擅自答复。</p>
+<p><strong>触发线的原则是宁宽勿窄：多转几条，只是你多按几次手机；漏转一条投诉，可能就是一晚上的公关事故。</strong>还有一件事比触发线本身更重要——人得在线。工具把消息弹出来了，你要是睡了，等于没转。排班别把一个人按在三个号上，转人工的响应速度，直接决定你的客诉率。</p>
+<h3>3. 语音消息：大促暴增，最容易被漏接</h3>
+<p>很多人不知道，大促期间语音消息占比会明显上升——客户赶时间，懒得打字，直接吼一句"这个还有货吗"。微信电脑版上逐条点开听是不现实的，这块要用语音转文字理解：微客AI助手会把语音转成文字再进知识库匹配，语音问价格、问库存一样能答。</p>
+<p>预热期演练时务必专门测语音：安静环境和嘈杂环境各录几条试试。理解不了的语音，落到人工兜底，别让客户对着空气喊话。<strong>语音漏接是大促最冤的一种丢单——客户明明来问了，你却没听见。</strong></p>
+<h3>4. 盯盘：每两小时巡一次记录</h3>
+<p>爆发期你不是没事干，是干得不一样了。我的巡检节奏：每两小时翻一遍回复记录，重点看三类东西——被拦截打回的回复（说明事实卡有缺口）、答得别扭的回复（回填知识库）、转人工的堆积量（触发线或排班要调）。<strong>发现答错的当场修，别攒到返场期；晚上 11 点修一条，好过 11 号早上处理十个投诉。</strong></p>
+<h2>四、返场期（11.12-11.15）：售后安抚与复盘沉淀</h2>
+<h3>1. 售后安抚：要快，不是要多</h3>
+<p>返场期消息结构会翻转：下单咨询退潮，售后涌上来。退款申请、物流催促、赠品没收到、买完就降价要求补差。这些口径要在预热期就写进预案的返场版，核心三条：退款流程一步不错地讲清；物流异常先道歉、再给具体时间点；补差按你定的规则执行，AI 只转述规则、不自行承诺。</p>
+<p><strong>售后安抚的关键是快，不是漂亮。</strong>一条两小时内到位的"您的退款已在处理，预计 24 小时内原路退回，有进展我第一时间告诉您"，比一段精致的模板管用十倍。情绪先接住，事实再跟上，顺序别反。</p>
+<h3>2. 物流与补差：两个最容易发酵的点</h3>
+<p>物流是返场期第一噪音源。单量翻十几倍，发货慢、物流更新慢是大概率事件，预案里把"什么时候发""为什么还没动""能催一下吗"三问的答案写死，机器按统一口径答，客户感受到的是"这家店虽然慢，但靠谱"。</p>
+<p>补差是第二噪音源。你降价了，前面买的客户来要求补差，处理规则只有两种：补，或者不补。但话术都要提前写好，而且全渠道一个口径。<strong>补差最怕的是张三补了、李四没补——同一天两个说法，聊天截图可都存着呢。</strong></p>
+<h3>3. 复盘：把这一年的坑，变成明年的知识库</h3>
+<p>返场期最有价值的动作是复盘。把整个大促的微信自动回复记录导出来过一遍，统计四个数：机器接住了多少、转人工多少、拦截打回多少条、知识库未命中了哪些问题。未命中清单，就是明年双十一知识库的直接增量；转人工的热点，就是你流程要改的地方。</p>
+<p>我习惯把复盘写成压到一页纸：三个做对的、三个踩坑的、明年大促前必须补的三件事。<strong>大促年年有，工具年年换，只有知识库是每年都在增值的资产。</strong>今年偷懒不复盘，明年预热期你就得从零再列一遍问题清单。</p>
+<h2>五、三阶段备战时间表（可以直接抄）</h2>
+<p>把前面所有动作压成一张排期表，按这张表走，大促前一周你应该处于"只演练、不加新东西"的状态：</p>
+<table>
+<thead><tr><th>阶段</th><th>时间</th><th>核心动作</th><th>验收标准</th></tr></thead>
+<tbody>
+<tr><td>预热期</td><td>前 21-14 天</td><td>知识库扩容 30-50 条大促问答；新版价格事实卡上传逐条核对；清理发送库</td><td>抽 10 个大促问题自测口径一致；内部数据零外发</td></tr>
+<tr><td>预热期</td><td>前 14-7 天</td><td>预热/爆发/返场三套话术预案录入；白名单收紧复核；小号全链路演练</td><td>价格、退款、敏感词、语音四项演练全部通过</td></tr>
+<tr><td>预热期</td><td>前 7-1 天</td><td>配置冻结只演练；排班确认；额度与加油包检查</td><td>全员清楚触发线与接单流程；配置不再改动</td></tr>
+<tr><td>爆发期</td><td>11.10 晚-11.11</td><td>机器接重复问题，人工守触发线；每 2 小时巡检回复记录</td><td>转人工 5 分钟内有响应；答错当场修知识库</td></tr>
+<tr><td>返场期</td><td>11.12-11.15</td><td>切换售后话术；退款物流口径执行；导出记录做复盘</td><td>售后 2 小时内首次响应；复盘一页纸成文</td></tr>
+</tbody></table>
+<p>额度检查多说一句：大促当月的消息量是平时好几倍，先算够不够。按微客AI助手 2026 年 9 月的口径：标准版 ¥28/月含 2800 条/月，专业版 ¥88/月含 12000 条/月，畅享版 ¥168/月（3 万条/月）；临时不够有 ¥9.9 的加油包，700 条，用完为止不清零、不占周窗口，标准版和专业版都能加。<strong>用你平时的月消息量乘以大促倍数估一下，别让额度在 0 点见底。</strong>拿不准的，先用免费层（每天 30 条、全功能、不绑信用卡）把预热期的量跑一遍，心里就有数了。</p>
+<h2>六、工具能力对照：大促场景逐项验收</h2>
+<p>选型别听功能列表吹得多全，拿大促场景逐项验收。微客AI助手是运行在 Windows 10/11 上的桌面软件，和微信电脑版并排开、本地运行、不改微信协议。下面这张表是我自己选型用的对照——前两列是需求和验收理由，第三列是它在这些点上的实现，你也可以拿去对照别家：</p>
+<table>
+<thead><tr><th>大促刚需能力</th><th>为什么大促必须有</th><th>微客AI助手的实现</th></tr></thead>
+<tbody>
+<tr><td>白名单模式</td><td>只在指定会话自动回，事故半径可控</td><td>严格白名单，勾选的会话才自动回，没勾的不碰</td></tr>
+<tr><td>事实卡价格拦截</td><td>报错价是大促最大事故源</td><td>回复引用数字与事实卡不一致即拦截打回</td></tr>
+<tr><td>学习库/发送库分离</td><td>内部底价绝不能外发</td><td>双库物理分离，学习库默认不可发送</td></tr>
+<tr><td>转人工弹窗</td><td>投诉、退款、大额砍价必须人接</td><td>三类情形触发弹窗转人工，AI 不擅自答复</td></tr>
+<tr><td>语音转文字理解</td><td>大促语音消息暴增</td><td>语音转文字后进知识库匹配作答</td></tr>
+<tr><td>永不沉默机制</td><td>0 点高峰不能晾着客户</td><td>命中答实质内容，未命中发智能留言过渡</td></tr>
+<tr><td>随时暂停</td><td>出状况要能秒收话语权</td><td>总开关一键全停，随时切回人工</td></tr>
+</tbody></table>
+<p>补一句"永不沉默"的细节：知识库未命中时，客户收到的是"稍等，我核实一下"这类智能留言，不会出现"额度不足""套餐""机器人"这类字样——大促当晚，客户侧的感知必须始终是"这家店有人在"。<strong>选任何一款微信自动回复工具，都拿这条去测：AI 接不住的时候，客户看到的是什么。</strong></p>
+<h2>七、高频问答</h2>
+<p><strong>Q：双十一开微信自动回复，会不会封号？</strong></p>
+<p>A：风险取决于行为模式，不取决于用没用工具。高频群发、自动加人、发广告，这些不管人干还是机器干都危险；白名单限会话、回复频率像正常人、不改微信协议的桌面方案，行为和你本人打字没有本质区别。我的习惯是大促前做一轮红线演练，感觉不对立刻总开关暂停——这个"随时能停"比什么都实在。顺带说一句：谁跟你拍胸脯保证百分之百不封号，谁就在吹牛，这类承诺本身就不可信。</p>
+<p><strong>Q：现在离双十一不到两周，还来得及准备吗？</strong></p>
+<p>A：来得及，砍范围。优先级排这样：价格事实卡核对 > 转人工触发线 > 高频 20 问录知识库 > 语音测试和演练。前两件事一天能做完，做完之后你最贵的两类事故（报错价、投诉失控）已经挡住了，剩下的边跑边补。来不及求全，先保住不赔钱的那部分。</p>
+<p><strong>Q：活动规则临时改了，AI 会不会报旧价格？</strong></p>
+<p>A：这正是事实卡机制存在的意义。规则改了就上传新版价目表，系统拆成新的原子事实卡，人工核对入库后，AI 引用的就是新数字，旧卡标失效。但流程要人执行——<strong>工具拦得住数字对不上，拦不住你忘了上传新版</strong>。所以排期表里有"配置冻结"这一栏：临近爆发期尽量不改规则，要改就改完立刻核卡。</p>
+<p><strong>Q：客户发语音，AI 能听懂吗？</strong></p>
+<p>A：微客AI助手支持语音转文字理解，语音先转文字、再进知识库匹配，"还有货吗"这类语音能接住。但别指望全中，演练时安静和嘈杂环境各测几条，理解不了的落到人工兜底。另外 AI 回语音用的是文字，符合大多数场景的习惯；如果你的客户群习惯发超长语音，预案里可以加一句引导："文字发我，回得更快哦"。</p>
+<p><strong>Q：我就一个人开店，爆发期总得睡觉吧？</strong></p>
+<p>A：这正是 7×24 自动回复的价值所在。0 点到早 8 点，机器接重复问题，触发转人工的挂着弹窗，你早上集中处理。凌晨本来就是低决策时段，真正的大额议价和投诉留到早上，损失可控。<strong>一个人的店，大促拼的不是熬几个通宵，是白天判断力还在不在。</strong></p>
+<p><strong>Q：额度怎么估？万一爆发期中途用完了怎么办？</strong></p>
+<p>A：平时月消息量乘以 8-15 倍，估大促当月总量，再对套餐：标准版 ¥28/月 2800 条，专业版 ¥88/月 12000 条，畅享版 ¥168/月（3 万条/月）。中途不够，加 ¥9.9/700 条的加油包，不清零、不占周窗口，标准版和专业版都能用，预热期就把加油包的预算留出来。价格以官网页面为准，本文只给 2026 年 9 月的口径。</p>
+<p><strong>Q：预算有限，只买大促这一个月行吗？</strong></p>
+<p>A：行，按月买就是给这种场景准备的。不过说句实在话：知识库是大促攒出来的资产，平时的问答沉淀、大促的复盘清单，都是长期复利。如果你试用下来觉得合适，年付更划算——标准版年 ¥280 折合每月约 ¥23，专业版年 ¥880 折合每月约 ¥73。如果确实只用大促这一个月，月付最干脆。<strong>先验证再决定投入，顺序别反。</strong></p>
+<h2>写在最后</h2>
+<p>回到开头那笔账：峰值小时四五十倍的消息量，靠人硬熬是熬不住的，靠一台没准备好的机器是会出事的。<strong>微信自动回复在大促里的正确定位，是预热期就备好的弹药，不是爆发期现抱的佛脚。</strong></p>
+<p>三阶段各记一句话就够了：预热期把事实卡核到底，爆发期把触发线守到底，返场期把复盘做到底。工具那张对照表拿去逐项验收，价格按自己的消息量对号入座，拿不准就先用免费层，用真实的大促消息检验，比看任何宣传都准。</p>
+<p>双十一年年有，把今年的复盘写下来，明年的你，在 0 点会睡得踏实一点。有疑问欢迎评论区交流，更完整的话术模板和 FAQ 配置方法，放在相关阅读里了。</p>
+<p><strong>相关阅读：</strong></p>
+<p>- [30 句微信客服话术模板（大促可直接改用）](https://dingdang.asia/microai/articles/weixin-kefu-reply-templates/)</p>
+<p>- [微信 FAQ 自动应答怎么做：从问题收集到知识库配置](https://dingdang.asia/microai/articles/weixin-faq-auto-answer/)</p>
+    </div>
+
+  <section class="section section--tint">
+  <div class="container">
+    <div class="prose">
+    <h2>三、两条路线对比</h2>
+    </div>
+    <div class="table-wrap reveal">
+    <table class="table">
+    <thead>
+      <tr><th></th><th>企微下班后回复</th><th>桌面AI(个人微信)</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>回复内容</td><td>固定话术一条</td><td>知识库真答案, 语义理解</td></tr>
+      <tr><td>回复次数</td><td>下班后仅第一条</td><td>名单内名单内名单内全时段每条都接</td></tr>
+      <tr><td>覆盖客户</td><td>仅企业微信客户</td><td>个人微信好友+群</td></tr>
+      <tr><td>复杂问题</td><td>名片转人工</td><td>知识库外留言+弹窗提醒你</td></tr>
+      <tr><td>成本</td><td>免费</td><td>月卡 28 元起, 免费层先用</td></tr>
+    </tbody></table>
+    </div>
+    <div class="prose">
+    <p>两者不冲突: 企微管 B 端和内部协作, 桌面AI管个人微信里的 C 端熟客 —— 两者互补, 各管一段。</p>
+    <h2>四、全时段接待的边界设计</h2>
+    <ul><li><strong>给急事留出口:</strong> 人设里注明「急事请直接打电话」, AI 只负责文字咨询。</li>
+          <li><strong>不确定的事不承诺:</strong> 知识库没有的(临时断货、特殊定制), 让 AI 回「我核实一下, 早上给您准信」, 比硬编安全得多。</li>
+          <li><strong>成交动作留给你:</strong> AI 负责信息接待(报价/时效/答疑), 收款、改价、签约这些动作天亮后你拍板。</li></ul>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="sec-head sec-head--center reveal">
+      <div class="eyebrow"><i>02</i> 常见疑问</div>
+      <h2 class="sec-title">关于下班后自动回复的 2 个疑问</h2>
+    </div>
+    <div class="faq reveal">
+      <details open><summary>半夜自动回消息, 会不会打扰客户?<span class="chev"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></summary>
+        <div class="ans">方向反了 —— 是客户半夜来问, AI 在回复服务, 不是 AI 半夜群发打扰。及时、准确的答复在任何时间都是加分的。</div></details>
+      <details><summary>电脑要一直开机吗?<span class="chev"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></summary>
+        <div class="ans">桌面方案的前提是电脑开机、微信在线。挂后台即可, 能跑办公软件的老电脑就行; 这和「店里留一个人值守」是同一个前提, 但成本是每月一杯奶茶钱。</div></details>
+    </div>
+  </div>
+</section>
+
+<section class="section section--tint">
+  <div class="container">
+    <div class="sec-head reveal">
+      <div class="eyebrow"><i>03</i> 继续阅读</div>
+      <h2 class="sec-title">配套读这几篇</h2>
+    </div>
+    <div class="grid grid-3">
+      <a class="card reveal" href="../../articles/wecom-auto-reply-guide/">
+        <div class="ic-box"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4L3 21l1.1-3.6A8.4 8.4 0 1 1 21 11.5z"/><path d="M9 10h6M9 13.5h4"/></svg></div>
+        <h3>企微路线</h3>
+        <p>企业微信自动回复设置汇总教程</p>
+        <div class="taglist"><span>企微路线</span></div>
+      </a>
+      <a class="card reveal" style="--d:60ms" href="../../articles/weixin-message-overload/">
+        <div class="ic-box b"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+        <h3>消息分流</h3>
+        <p>微信消息太多回复不过来怎么办</p>
+        <div class="taglist"><span>消息分流</span></div>
+      </a>
+      <a class="card reveal" style="--d:120ms" href="../../articles/weixin-ai-kefu-price/">
+        <div class="ic-box c"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z"/><path d="M9.5 12.2l1.8 1.8 3.4-3.6"/></svg></div>
+        <h3>价格详解</h3>
+        <p>AI 客服多少钱一个月</p>
+        <div class="taglist"><span>价格详解</span></div>
+      </a>
+    </div>
+    <div class="prose" style="margin-top:34px">
+      <p class="note"><strong>相关阅读:</strong> <a href="../../articles/weixin-auto-reply-setup/">微信自动回复怎么设置</a> · <a href="../../articles/weixin-voice-to-text/">语音消息也能自动接待</a> · <a href="../../articles/weishang-auto-reply/">微商自动回复方案</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="band-teal">
+  <div class="container dark-grid">
+    <div class="reveal">
+      <div class="eyebrow"><i>04</i> 全时段</div>
+      <h2>今晚挂上, <span class="grad">明早客户已拿到报价</span></h2>
+      <p class="lede">永久免费层每天 30 条, 核心功能, 无需绑卡付费。</p>
+      <a href="../../index.html#download" class="btn btn-white btn-lg">免费下载（Windows）</a>
+    </div>
+    <div class="dark-points reveal" style="--d:140ms">
+      <div class="dpoint">
+        <span class="tick"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+        <div><h4>企微官方下班后回复</h4><p>下班后客户第一条消息自动回一次, 固定话术、只覆盖企微客户。</p></div>
+      </div>
+      <div class="dpoint">
+        <span class="tick"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+        <div><h4>个人微信给真答案</h4><p>不是"我下班了明天回复", 而是按知识库报价、库存、发货时效照常秒答。</p></div>
+      </div>
+      <div class="dpoint">
+        <span class="tick"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+        <div><h4>给急事留出口</h4><p>人设注明"急事请直接打电话"; 收款、改价、签约这些动作天亮后你拍板。</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" style="padding-top:0">
+  <div class="container">
+    <div class="cta-card reveal">
+      <h2>十几分钟装好，注册即用永久免费</h2>
+      <p>无需绑卡付费，不合适不花钱。</p>
+      <div class="cta-actions">
+        <a href="../../index.html#download" class="btn btn-primary btn-lg">免费下载（Windows）</a>
+        <a href="../../articles/weixin-message-overload/" class="btn btn-ghost btn-lg">看消息分流方案</a>
+      </div>
+      <div class="cta-sub">Windows 10 / 11 · 约 38 MB · 无需绑卡付费</div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ Footer ═══ -->
+<footer>
+  <div class="container">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a href="../../index.html" class="logo">
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <defs><linearGradient id="lgf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0F766E"/><stop offset="1" stop-color="#F59E0B"/></linearGradient></defs>
+            <rect width="32" height="32" rx="9" fill="url(#lgf)"/>
+            <path d="M9 13.2A3.7 3.7 0 0 1 12.7 9.5h6.6A3.7 3.7 0 0 1 23 13.2v3.6a3.7 3.7 0 0 1-3.7 3.7h-4.1l-3.8 3.2v-3.2h-.7A3.7 3.7 0 0 1 9 16.8z" fill="#fff"/>
+            <path d="M12.6 13.6h6.8M12.6 16.6h4.4" stroke="#0F766E" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+          </svg>
+          微客AI助手
+        </a>
+        <p>面向中小商家的 PC 桌面 AI 自动回复软件 —— 按你的知识库 7×24 秒回，客户感知不到机器人。</p>
+        <div class="foot-sisters" style="margin-top:20px">
+          <a href="https://dingdang.asia/">叮当小宝CS</a>
+          <a href="https://shaicheck.asia/">智检卫士</a>
+        </div>
+      </div>
+
+      <div class="foot-col">
+        <div class="grp">
+          <h4>产品</h4>
+          <a href="../../features/">功能详解</a>
+          <a href="../../faq/">常见问题</a>
+          <a href="../../articles/">全部文章</a>
+          <a href="../../index.html#download">下载试用</a>
+        </div>
+        <div class="grp">
+          <h4>热门阅读</h4>
+          <a href="../../articles/weixin-kefu-auto-reply/">智能客服自动回复怎么做</a>
+          <a href="../../articles/weixin-auto-reply-setup/">微信自动回复怎么设置</a>
+          <a href="../../articles/weixin-ai-kefu-price/">AI 客服价格详解</a>
+          <a href="../../articles/weixin-auto-reply-ban-risk/">自动回复封号风险分析</a>
+        </div>
+      </div>
+
+      <div class="foot-col">
+        <div class="grp">
+          <h4>更多文章</h4>
+          <a href="../../articles/auto-reply-software-comparison/">自动回复软件选购指南</a>
+          <a href="../../articles/weixin-kefu-reply-templates/">客服话术模板 30 句</a>
+          <a href="../../articles/siyu-auto-reply-guide/">私域实操指南</a>
+          <a href="../../articles/weikeai-getting-started/">微客AI上手教程</a>
+        </div>
+        <div class="grp">
+          <h4>姊妹产品</h4>
+          <a href="https://dingdang.asia/">叮当小宝CS · 电商 AI 智能客服</a>
+          <a href="https://shaicheck.asia/">智检卫士 · 淘宝商品合规预检</a>
+        </div>
+      </div>
+
+      <div class="foot-col">
+        <div class="grp">
+          <h4>联系与条款</h4>
+          <a href="mailto:22109906@qq.com">客服邮箱：22109906@qq.com</a>
+          <a href="../../terms/">用户协议</a>
+          <a href="../../privacy/">隐私政策</a>
+          <a href="../../refund/">退款政策</a>
+          <a href="https://beian.miit.gov.cn/" rel="nofollow" target="_blank">沪ICP备2026030933号-2</a>
+          <a href="https://beian.mps.gov.cn/#/query/webSearch?code=31011602003156" rel="nofollow noopener" target="_blank">沪公网安备31011602003156号</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="foot-bot">
+      <span>© 2026 上海由杉 · 微客AI助手 · 桌面 AI 自动回复软件</span>
+      <span>v5.9.31 · 9 月 24 日更新</span>
+    </div>
+  </div>
+
+  <!-- WXQR-BLOCK v1 (2026-09-25): 微信二维码 · 三站统一块 · 重复插入前先查本标记 -->
+  <div class="wxqr">
+    <img src="../../assets/wxqr-wechat-v1.png" alt="微信扫码添加微客AI助手客服" width="132" height="132" loading="lazy" decoding="async">
+    <div class="wxqr-txt">
+      <div class="wxqr-t">扫码加微信，咨询微客AI助手</div>
+      <div class="wxqr-d">产品咨询 · 使用答疑 · 合作洽谈<br>扫码后备注来意，我会尽快回复</div>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var nav=document.getElementById('nav');
+  var onScroll=function(){ nav.classList.toggle('scrolled', window.scrollY>8); };
+  onScroll(); window.addEventListener('scroll',onScroll,{passive:true});
+
+  var links=document.getElementById('navLinks'), toggle=document.getElementById('navToggle');
+  toggle.addEventListener('click',function(){
+    var open=links.classList.toggle('open');
+    toggle.setAttribute('aria-expanded',open?'true':'false');
+  });
+  links.addEventListener('click',function(e){
+    if(e.target.tagName==='A'){ links.classList.remove('open'); toggle.setAttribute('aria-expanded','false'); }
+  });
+
+  var items=document.querySelectorAll('.reveal');
+  if('IntersectionObserver' in window){
+    var io=new IntersectionObserver(function(es){
+      es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); } });
+    },{rootMargin:'0px 0px -8% 0px',threshold:.06});
+    items.forEach(function(el){ io.observe(el); });
+  }else{
+    items.forEach(function(el){ el.classList.add('in'); });
+  }
+})();
+</script>
+<script src="/microai/tr.js" defer></script>
+<script>
+var _hmt = _hmt || [];
+(function () {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?98820563ff9380edbd615449ab119c93";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+<script>
+(function () {
+  var bp = document.createElement("script");
+  bp.src = "https://zz.bdstatic.com/linksubmit/push.js";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(bp, s);
+})();
+</script>
+</body>
+</html>
