@@ -60,11 +60,12 @@ const qyNow = () => String(Math.floor(Date.now() / 1000));
 const qy9 = () => chatCalls.filter((c) => c.uid === 9).length; // qy 租户 user_id=9 的 AI 调用计数
 async function qyFireEvent(port, evToken, openKfId, opts = {}) { // 模拟企微推送: 加密事件 POST → /qy/callback(缺 code=ToUserName 权威定位)
   const ts = qyNow(), nonce = "qn" + (++msgSeq);
-  const plain = `<xml><ToUserName><![CDATA[${QY_CORPID}]]></ToUserName><FromUserName><![CDATA[${QY_CORPID}]]></FromUserName><CreateTime>${ts}</CreateTime><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[kf_msg_or_event]]></Event><Token><![CDATA[${evToken}]]></Token><OpenKfId><![CDATA[${openKfId}]]></OpenKfId></xml>`;
-  const enc = qyEncrypt(opts.key || QY_AES, plain, opts.receiveid || QY_CORPID);
+  const toCorp = opts.corp || QY_CORPID; // v5.9.57: qyh 租户独立 corpid (QY_CORPID+"h")
+  const plain = `<xml><ToUserName><![CDATA[${toCorp}]]></ToUserName><FromUserName><![CDATA[${toCorp}]]></FromUserName><CreateTime>${ts}</CreateTime><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[kf_msg_or_event]]></Event><Token><![CDATA[${evToken}]]></Token><OpenKfId><![CDATA[${openKfId}]]></OpenKfId></xml>`;
+  const enc = qyEncrypt(opts.key || QY_AES, plain, opts.receiveid || toCorp);
   const sig = qySignOf(opts.token || QY_MSG_TOKEN, ts, nonce, enc);
   const p = opts.code ? `/qy/callback/${opts.code}` : "/qy/callback";
-  const to = opts.to || QY_CORPID; // v5.9.51: pending 段用真实 corpid 当外层 ToUserName(code 降级定位)
+  const to = opts.to || toCorp; // v5.9.51: pending 段用真实 corpid 当外层 ToUserName(code 降级定位)
   const t0 = Date.now();
   const r = await fetch(`http://127.0.0.1:${port}${p}?msg_signature=${sig}&timestamp=${ts}&nonce=${nonce}`, {
     method: "POST", body: `<xml><ToUserName><![CDATA[${to}]]></ToUserName><AgentID>1000001</AgentID><Encrypt><![CDATA[${enc}]]></Encrypt></xml>`,
@@ -73,6 +74,7 @@ async function qyFireEvent(port, evToken, openKfId, opts = {}) { // 模拟企微
   return { status: r.status, text, ms: Date.now() - t0 };
 }
 const qyTextMsg = (msgid, from, content, ageSec) => ({ msgid, open_kfid: KF_ID, external_userid: from, send_time: Math.floor(Date.now() / 1000) - (ageSec || 0), origin: 3, msgtype: "text", text: { content } });
+const qyEventMsg = (msgid, from, event) => ({ msgid, open_kfid: KF_ID, external_userid: from, send_time: Math.floor(Date.now() / 1000), origin: 3, msgtype: "event", event }); // v5.9.57: 状态变化等事件注入
 
 // ── 租户快照 (fake auth 可变; v2=去掉甲行以自证自营兜底垫) ─────────────────────
 function tenantSelf() {
@@ -100,7 +102,14 @@ function snapshotBody() {
   tenants.push(tenantQySuite()); // 10/2 Q14: suite 模式租户 (全版本带)
   tenants.push(tenantMkt()); // 10/4 Q15: 定时朋友圈租户 (enabled+wday=-1+hour=当前 → 首个 tick 必命中)
   tenants.push(tenantTpl()); // 10/4 Q16: tpl 代开发租户 (wp 新格式 corpid + auth_mode=tpl, 数据回调路)
+  tenants.push(tenantQyHuman()); // v5.9.57 Q5x: 真转人工租户 (human_servicer 配置)
   return { success: true, version: snapshotV, tenants };
+}
+function tenantQyHuman() { // v5.9.57: 同企业独立 corpid + 独立 kf 号 (真转人工配置; 独立 corpid 防 byOriginal 覆盖 qy1)
+  return { code: "qyh", original_id: QY_CORPID + "h", user_id: 9, msg_token: QY_MSG_TOKEN, kind: "qywx", aes_key: QY_AES,
+    config: { system_prompt: "你是企微客服。", human_keys: ["人工"], subscribe_text: "企微欢迎语", default_fallback: "企微默认兜底", fallbacks: [], industry: "",
+      human_servicer: "LiJing", human_transfer_reply: "马上转人工", human_close_text: "感谢咨询" },
+    kb: [], media: [] };
 }
 function tenantQy() { // v5.9.50 企微 kf 租户: 快照多 kind/aes_key 两字段, original_id=corpid
   return { code: "qy1", original_id: QY_CORPID, user_id: 9, msg_token: QY_MSG_TOKEN, kind: "qywx", aes_key: QY_AES,
@@ -264,6 +273,8 @@ let qyUploadCalls = [];   // 2026-10-01 media/upload (multipart)
 let qyUploadFail = false;
 let qyMomentCalls = [], qyGroupCalls = [], qyMktFail = false; // 10/4 Q15: 客户联系营销任务
 let qyBurnTest = false, qyBurnMsgsServed = false, qyBurnMsgs = [], qyBurnCalls = [], qySyncDelayMs = 0; // Q15h/i: 游标烧毁自愈 + 在途锁
+let qyStateCalls = [], qyStateGetCalls = [], qyStateTransFail = false; // v5.9.57: 会话状态机 (真转人工)
+let qyhPool = null; // v5.9.57 Q5x: qyh 租户独立消息池 (null=不启用)。与 qy1 完全分池——曾用共享池+起始偏移, qyh 的 4 条人工流消息落在共享池里, qy1 游标追上来会整段重放 (Q6/Q8/Q9 三连污染)
 const fakeQyApi = http.createServer((req, res) => {
   const chunks = []; req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
@@ -271,6 +282,15 @@ const fakeQyApi = http.createServer((req, res) => {
     const b = rawBuf.toString("utf8");   // JSON 口用 (multipart 口另用 rawBuf)
     res.setHeader("Content-Type", "application/json");
     const url = (req.url || "").split("?")[0];
+    if (url === "/cgi-bin/kf/service_state/trans") { // v5.9.57 真转人工 (线上真枪: 斜杠路径 200, 下划线名 404)
+      const body = JSON.parse(b); qyStateCalls.push(body);
+      if (qyStateTransFail) return res.end(JSON.stringify({ errcode: 95016, errmsg: "mock_not_allow_transition" }));
+      return res.end(JSON.stringify({ errcode: 0, msgid: "st_" + qyStateCalls.length, msg_code: "MC_" + qyStateCalls.length }));
+    }
+    if (url === "/cgi-bin/kf/service_state/get") { // v5.9.57 状态对账
+      const body = JSON.parse(b); qyStateGetCalls.push(body);
+      return res.end(JSON.stringify({ errcode: 0, service_state: 1 }));
+    }
     if (url === "/cgi-bin/kf/sync_msg") {
       const body = JSON.parse(b); qySyncCalls.push(body);
       const respond = () => {
@@ -278,6 +298,10 @@ const fakeQyApi = http.createServer((req, res) => {
           if (body.cursor === "BURNME") { qyBurnCalls.push("burn"); return res.end(JSON.stringify({ errcode: 95011, errmsg: "mock already use in wecom" })); }
           if (!body.cursor && !qyBurnMsgsServed) { qyBurnMsgsServed = true; return res.end(JSON.stringify({ errcode: 0, next_cursor: "BURNME", has_more: false, msg_list: [] })); } // 首轮: 种下会被烧的游标
           if (!body.cursor) return res.end(JSON.stringify({ errcode: 0, next_cursor: "", has_more: false, msg_list: qyBurnMsgs })); // 重置后重拉: 一旧一新
+        }
+        if (qyhPool) { // v5.9.57 Q5x: qyh 租户独立消息池, cursor 独立计数
+          const start = body.cursor ? parseInt(body.cursor, 10) : 0;
+          return res.end(JSON.stringify({ errcode: 0, next_cursor: String(qyhPool.length), has_more: false, msg_list: qyhPool.slice(start) }));
         }
         const start = body.cursor ? parseInt(body.cursor, 10) : 0;
         res.end(JSON.stringify({ errcode: 0, next_cursor: String(qyMsgPool.length), has_more: false, msg_list: qyMsgPool.slice(start) }));
@@ -357,7 +381,7 @@ async function run() {
   await wait(900);
   try {
     // T0 fake 自证
-    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 8); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行; 10/2 +ste1 suite 行; 10/4 +mkt1 营销行 +tpl9 代开发行
+    ok("T0 fake auth snapshot 200", (await (await fetch(`http://127.0.0.1:${FAKE_AUTH_PORT}/internal/gzh/snapshot`, { headers: { Authorization: "Bearer " + INTERNAL } })).json()).tenants.length === 9); // v5.9.51 +qy9 pending 行; 10/1 +nop 空人设行; 10/2 +ste1 suite 行; 10/4 +mkt1 营销行 +tpl9 代开发行; v5.9.57 +qyh 真转人工行
 
     // T1 验签分租户
     const ts = "1759219000";
@@ -589,6 +613,61 @@ async function run() {
     await wait(900);
     ok("Q5 human_keys→文字+二维码图 不发AI", qySendCalls.length === 4 && qySendCalls[2].touser === "wm_ext_H" && qySendCalls[2].text.content === "长按识别二维码，加客服微信直接聊～" && qySendCalls[3].touser === "wm_ext_H" && qySendCalls[3].msgtype === "image" && qySendCalls[3].image.media_id === "MID_" + (q5u + 1) && qy9() === q5b, JSON.stringify(qySendCalls.slice(2)));
     ok("Q5b 二维码上传 multipart type=image filename=kefu_qr.png", qyUploadCalls.length === q5u + 1 && qyUploadCalls[q5u].type === "image" && qyUploadCalls[q5u].hasFormFieldMedia && qyUploadCalls[q5u].filename === "kefu_qr.png", JSON.stringify(qyUploadCalls[q5u] || {}));
+    // v5.9.57 Q5x 真转人工: cfg.human_servicer 配了 → human_keys 命中走状态机(1→3) 不再发二维码; 人工期 AI 禁言; 状态事件对账
+    {
+      qyhPool = []; // qyh 独立消息池 (不再从 qyMsgPool 切片, 防游标互踩)
+      const nState = qyStateCalls.length, q5xb = qy9();
+      qyhPool.push(qyTextMsg("m_ht", "wm_ext_HT", "请转人工"));
+      await qyFireEvent(GZH_PORT, "ETK5x", KF_ID, { code: "qyh", corp: QY_CORPID + "h" });
+      await wait(900);
+      const stCall = qyStateCalls[nState];
+      ok("Q5x human_keys+servicer→state/trans 1→3(带servicer)", qyStateCalls.length === nState + 1 && stCall && stCall.service_state === 3 && stCall.servicer_userid === "LiJing" && stCall.open_kfid === KF_ID && stCall.external_userid === "wm_ext_HT", JSON.stringify(stCall || {}));
+      ok("Q5xb 转接话术=cfg.human_transfer_reply 不发二维码不烧AI", qy9() === q5xb && qySendCalls.some((s) => s.touser === "wm_ext_HT" && s.text && s.text.content === "马上转人工") && !qySendCalls.some((s) => s.touser === "wm_ext_HT" && s.msgtype === "image"), JSON.stringify(qySendCalls.slice(-3)));
+      const nChat = chatCalls.length;
+      qyhPool.push(qyTextMsg("m_hm", "wm_ext_HT", "人工接住了吗"));
+      await qyFireEvent(GZH_PORT, "ETK5x2", KF_ID, { code: "qyh", corp: QY_CORPID + "h" });
+      await wait(900);
+      ok("Q5xc 人工期 AI 禁言(不进 chat 不回复)", chatCalls.length === nChat && !qySendCalls.some((s) => s.touser === "wm_ext_HT" && s.text && s.text.content.includes("接住了吗")), "chat+" + (chatCalls.length - nChat));
+      // v5.9.58 Q5xe 员工号侧边栏 AI 草稿: 人工期客户消息进记忆(只记不回)→ 草稿口按此上下文起草,
+      //   绝不发送/绝不污染记忆; 无 JWT 级鉴权走 Bearer INTERNAL_TOKEN (桥内部口)。
+      {
+        const mkSide = (body, tok) => fetch(`http://127.0.0.1:${GZH_PORT}/internal/qy/sidebar/draft`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + (tok === undefined ? INTERNAL : tok) }, body: JSON.stringify(body) });
+        ok("Q5xe 草稿口错 token 401", (await mkSide({ code: "qyh", external_userid: "wm_ext_HT" }, "nope")).status === 401);
+        const sb1 = await mkSide({ code: "nope", external_userid: "wm_ext_HT" });
+        const sb2 = await mkSide({ code: "qyh", external_userid: "" });
+        const sb3 = await mkSide({ code: "nop", external_userid: "wm_ext_HT" }); // gzh 租户不放行
+        ok("Q5xf 草稿口坏code/缺客户/gzh租户 400", sb1.status === 400 && sb2.status === 400 && sb3.status === 400, sb1.status + "/" + sb2.status + "/" + sb3.status);
+        const nDraftSend = qySendCalls.length, nD = chatCalls.length;
+        const sd = await mkSide({ code: "qyh", external_userid: "wm_ext_HT" });
+        const jd = await sd.json();
+        const dcall = chatCalls[nD];
+        const histHasMute = dcall && Array.isArray(dcall.body.messages) && dcall.body.messages.some((m) => m.role === "user" && String(m.content).includes("接住了吗"));
+        ok("Q5xg 草稿: 按人工期客户消息起草(uid=9, 历史含禁言期消息)", sd.status === 200 && jd.success === true && typeof jd.draft === "string" && jd.draft.length > 0 && dcall && dcall.uid === 9 && histHasMute, JSON.stringify({ st: sd.status, dr: String(jd.draft || "").slice(0, 30), uid: dcall && dcall.uid, histHasMute }));
+        ok("Q5xh 草稿绝不自动发送", qySendCalls.length === nDraftSend, "send+" + (qySendCalls.length - nDraftSend));
+        // 草稿不污染记忆: 再打一次, 历史条数不因草稿轮增长 (对比两次请求的 messages 长度)
+        const nD2 = chatCalls.length;
+        await mkSide({ code: "qyh", external_userid: "wm_ext_HT" });
+        const d1 = chatCalls[nD], d2 = chatCalls[nD2];
+        ok("Q5xi 草稿不入会话记忆(两次历史等长)", d1 && d2 && d2.body.messages.length === d1.body.messages.length, `${d1 && d1.body.messages.length}→${d2 && d2.body.messages.length}`);
+        // Q5xj 在手会话反查: servicer=LiJing 正接待 wm_ext_HT → 服务端能定位 (侧边栏客户定位权威源)
+        const act = await (await fetch(`http://127.0.0.1:${GZH_PORT}/internal/qy/sidebar/active?code=qyh&servicer=LiJing`, { headers: { Authorization: "Bearer " + INTERNAL } })).json();
+        ok("Q5xj 反查在手会话(servicer→external_userid)", act.success === true && act.external_userid === "wm_ext_HT" && act.open_kfid === KF_ID, JSON.stringify(act));
+        const actNo = await (await fetch(`http://127.0.0.1:${GZH_PORT}/internal/qy/sidebar/active?code=qyh&servicer=SomeoneElse`, { headers: { Authorization: "Bearer " + INTERNAL } })).json();
+        ok("Q5xk 非接待员反查为空(不越权)", actNo.success === true && actNo.external_userid === "", JSON.stringify(actNo));
+        ok("Q5xl 反查口错 token 401", (await fetch(`http://127.0.0.1:${GZH_PORT}/internal/qy/sidebar/active?code=qyh&servicer=LiJing`, { headers: { Authorization: "Bearer nope" } })).status === 401);
+      }
+      // 员工 App 端旁路: 状态变化事件 3→1(转回AI) → 标记清除, 客户再发消息 AI 正常接
+      const evBack = qyEventMsg("m_ev_st", "wm_ext_HT", { eventtype: "service_state_change", service_state: 1, servicer_userid: "LiJing" });
+      qyhPool.push(evBack);
+      await qyFireEvent(GZH_PORT, "ETK5x3", KF_ID, { code: "qyh", corp: QY_CORPID + "h" });
+      await wait(900);
+      const nChat2 = chatCalls.length;
+      qyhPool.push(qyTextMsg("m_hb", "wm_ext_HT", "转回AI了吗"));
+      await qyFireEvent(GZH_PORT, "ETK5x4", KF_ID, { code: "qyh", corp: QY_CORPID + "h" });
+      await wait(900);
+      ok("Q5xd state_change→1 后 AI 恢复接待", chatCalls.length === nChat2 + 1 && qySendCalls.some((s) => s.touser === "wm_ext_HT" && s.text && s.text.content.includes("转回AI")), "chat+" + (chatCalls.length - nChat2));
+      qyhPool = null; // qyh 段结束, 后续测试 (Q6+) 恢复 qy1 普通视角
+    }
     // Q6 send_msg 失败(errcode≠0)→ quota_token 退款(ai 退款口同 gzh 送达退款链)
     qySendFail = true;
     const rf6 = refundLog.length;
@@ -606,13 +685,13 @@ async function run() {
     qyMsgPool.push({ msgid: "m_img", open_kfid: KF_ID, external_userid: "wm_ext_I", send_time: Math.floor(Date.now() / 1000), origin: 3, msgtype: "image", image: { pic_url: "http://x/1.jpg" } });
     await qyFireEvent(GZH_PORT, "ETK8", KF_ID);
     await wait(700);
-    ok("Q8 图片消息→文字引导", qySendCalls.length === 6 && qySendCalls[5].touser === "wm_ext_I" && qySendCalls[5].text.content === "请直接用文字描述您的问题~", JSON.stringify(qySendCalls[4] || {}));
+    ok("Q8 图片消息→文字引导", qySendCalls.length === 8 && qySendCalls[7].touser === "wm_ext_I" && qySendCalls[7].text.content === "请直接用文字描述您的问题~", JSON.stringify(qySendCalls[6] || {})); // v5.9.57: +2=Q5x 转接话术+AI恢复话术
     // Q9 msgid 排重: 同批/企微重发已处理 msgid 不再回复(游标之外的保险丝)
     qyMsgPool.push(qyTextMsg("m_b", "wm_ext_A", "第二问")); // 重发 Q3 已处理过的 msgid
     const q9c = qy9();
     await qyFireEvent(GZH_PORT, "ETK9", KF_ID);
     await wait(700);
-    ok("Q9 msgid 排重(重发不烧AI不重复回)", qySendCalls.length === 6 && qy9() === q9c && qySyncCalls.length === 7, `send=${qySendCalls.length} sync=${qySyncCalls.length}`);
+    ok("Q9 msgid 排重(重发不烧AI不重复回)", qySendCalls.length === 8 && qy9() === q9c && qySyncCalls.length === 11, `send=${qySendCalls.length} sync=${qySyncCalls.length}`); // v5.9.57: send 6→8, sync 7→11 (Q5x 增量: 2 send + 4 sync)
     // ══ Q10 段 (v5.9.51 两段式自动绑定: pending 租户 GET 发现→auth 回填→严格路接管; POST pending 一律 403) ══
     // 时序自洽: 此段前快照 v1 恒含 qy9(original_id=ww-pending-*) 行; pendOriginal 仅 fake auth 侧可变。
     // Q10a POST pending → CB_PENDING 403(回 forbidden 绝不 success)

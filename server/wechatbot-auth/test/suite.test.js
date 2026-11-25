@@ -137,7 +137,8 @@ const qySrv = http.createServer((req, res) => {
     if (u === "/cgi-bin/service/get_provider_token") return res.end(JSON.stringify({ errcode: 0, provider_access_token: "PTK_1", expires_in: 7200 }));
     if (u === "/cgi-bin/service/get_customized_auth_url") return res.end(JSON.stringify({ errcode: 0, qrcode_url: "https://open.work.weixin.qq.com/qrtest/" + (bj.state || "NOSTATE"), expires_in: 864000 }));
     if (u === "/cgi-bin/gettoken") return res.end(JSON.stringify({ errcode: 0, access_token: "GTK_1", expires_in: 7200 }));
-    if (u === "/cgi-bin/kf/account_list") return res.end(JSON.stringify(accountListResp)); // 10/4 kf-status 检测口
+    // 10/13: 路径官方形态 = kf/account/list (斜杠); 旧下划线形式线上实测 404
+    if (u === "/cgi-bin/kf/account/list") return res.end(JSON.stringify(accountListResp)); // 10/4 kf-status 检测口
     if (u === "/cgi-bin/service/get_corp_token") return res.end(JSON.stringify({ access_token: /TPLTK/.test(req.url || "") ? "CTK_TPL" : "CTK_1", expires_in: 7200 }));
     res.statusCode = 404; res.end("{}");
   });
@@ -481,12 +482,12 @@ setTimeout(async () => {
     assert.ok(row.MsgToken && String(row.MsgToken).length === 32, "服务端生成 MsgToken(32位): " + String(row.MsgToken).length);
     assert.ok(row.QyAesKey && String(row.QyAesKey).length === 43, "服务端生成 QyAesKey(43位)");
     assert.ok(!String(row.AppSecretCipher).includes("PERM_WP23"), "永久码只进密文");
-    // kf-status 检测口: 属主可查(走内部 qy_token 口+account_list), 非属主 404, 95012 → unbind+指路
+    // kf-status 检测口: 属主可查(走内部 qy_token 口+account/list), 非属主 404, 95012 → unbind+指路
     r = await req("GET", "/api/gzh/tenant/kf-status?code=" + row.Code, null, TK_C);
     assert.strictEqual(r.status, 200, r.text);
-    assert.strictEqual(r.j.state, "ok", "account_list 通 → ok");
+    assert.strictEqual(r.j.state, "ok", "account/list 通 → ok");
     assert.strictEqual(r.j.accounts[0].open_kfid, "wk_mock_1", "账号列表透传");
-    assert.ok(qyCalls.some((c) => c.path === "/cgi-bin/kf/account_list"), "account_list 真打 qyapi");
+    assert.ok(qyCalls.some((c) => c.path === "/cgi-bin/kf/account/list"), "account/list 真打 qyapi");
     r = await req("GET", "/api/gzh/tenant/kf-status?code=" + row.Code, null, TK_A);
     assert.strictEqual(r.status, 404, "非属主 404");
     accountListResp = { errcode: 95012, errmsg: "mock not bound" };

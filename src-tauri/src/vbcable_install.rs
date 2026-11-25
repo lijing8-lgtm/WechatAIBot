@@ -261,6 +261,13 @@ pub unsafe fn install_devnode(inf_path: &std::path::Path) -> Result<bool, (u32, 
         ..Default::default()
     };
     let mut created = false;
+    // 2026-11-11 修复 (老板机实锤, 全员隐患): 原码把建设备节点的真实失败码吞成
+    //   code=0 + 固定文案「没有可用的设备实例槽位」—— 驱动包已在驱动商店的机器
+    //   (SetupCopyOEMInfW 去重放行, 不需要管理员), 中完整性直装会在这一步被
+    //   ACCESS_DENIED 拒掉, 码被吞后上层提权分支按 ACCESS_DENIED 匹配永远落空,
+    //   一键安装成死路且零日志 (11-11 实测连点四次全报同一句)。保留原始 HRESULT,
+    //   让上层 ensure_installed 的提权重试接得住; 文案保持纯中文 (用户文案红线)。
+    let mut last_create_err: u32 = 0;
     let desc_w = wide("VB-Audio Virtual Cable");
     for idx in 0u32..64 {
         let inst = format!("ROOT\\{cname}\\{idx:04}");
@@ -269,7 +276,7 @@ pub unsafe fn install_devnode(inf_path: &std::path::Path) -> Result<bool, (u32, 
         if SetupDiOpenDeviceInfoW(hdi, PCWSTR(inst_w.as_ptr()), HWND::default(), 0, Some(&mut data)).is_ok() {
             continue;
         }
-        if SetupDiCreateDeviceInfoW(
+        match SetupDiCreateDeviceInfoW(
             hdi,
             PCWSTR(inst_w.as_ptr()),
             &class_guid,
@@ -277,16 +284,26 @@ pub unsafe fn install_devnode(inf_path: &std::path::Path) -> Result<bool, (u32, 
             HWND::default(),
             SETUP_DI_DEVICE_CREATION_FLAGS(0),
             Some(&mut data),
-        )
-        .is_ok()
-        {
-            created = true;
-            break;
+        ) {
+            Ok(()) => {
+                created = true;
+                break;
+            }
+            Err(e) => last_create_err = e.code().0 as u32,
         }
     }
     if !created {
         let _ = SetupDiDestroyDeviceInfoList(hdi);
-        return Err((0, "没有可用的设备实例槽位".into()));
+        if last_create_err == 0 {
+            // 64 个槽全部被占用 (Open 全成功) —— 保留原语义
+            return Err((0, "没有可用的设备实例槽位".into()));
+        }
+        let msg = if last_create_err == HRES_ACCESS_DENIED {
+            "声卡驱动安装需要管理员权限".to_string()
+        } else {
+            "声卡驱动安装失败, 请稍后重试".to_string()
+        };
+        return Err((last_create_err, msg));
     }
 
     // 2.5 节点注册前挂硬件 ID (REG_MULTI_SZ, devcon <hwid> 参数等价)。
@@ -439,8 +456,13 @@ pub fn ensure_installed() -> Result<String, String> {
             runtime_log::warn("[vbcable] 安装成功 (管理员上下文直装)");
             return Ok(finish_msg(need_reboot));
         }
-        Err((HRES_ACCESS_DENIED, _)) => {}
-        Err((_, msg)) => return Err(msg),
+        Err((HRES_ACCESS_DENIED, _)) => {} // 下方提权日志已覆盖此路径, 不重复记
+        Err((code, msg)) => {
+            // 2026-11-11 修复: 原码静默把错误返给前端、runtime.log 零记录
+            //   (11-11 实测连点四次查无此账)。失败必须留码留账。
+            runtime_log::warn(&format!("[vbcable] 直装失败: {msg} (code {code:#010x})"));
+            return Err(msg);
+        }
     }
     // ② 被拒 → 用户点过按钮才提权; 限流 10 分钟
     if elevate_rate_limited() {
@@ -488,6 +510,7 @@ pub fn ensure_installed() -> Result<String, String> {
         }
     };
     if elevated.is_none() {
+        runtime_log::warn("[vbcable] 提权请求被取消或子进程未成功 (用户拒绝 UAC / 超时 / 子进程失败)");
         return Err("管理员权限请求被取消或安装未成功。如果刚才没同意, 再点一次选「是」即可。".into());
     }
     let need_reboot = !wait_cable_endpoint(20);

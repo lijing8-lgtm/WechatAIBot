@@ -63,6 +63,11 @@ pub fn capture_primary() -> Result<ScreenCapture, String> {
         .into_iter()
         .next()
         .ok_or_else(|| "no monitor".to_string())?;
+    capture_monitor(&monitor)
+}
+
+/// 截一张指定显示器的图 (v5.9.59: 从 capture_primary 抽出, 供多显示器按坐标选屏)
+fn capture_monitor(monitor: &Monitor) -> Result<ScreenCapture, String> {
     let img = monitor
         .capture_image()
         .map_err(|e| format!("capture_image: {}", e))?;
@@ -83,6 +88,42 @@ pub fn capture_primary() -> Result<ScreenCapture, String> {
         gray[i] = (0.299 * r + 0.587 * g + 0.114 * b) as u8;
     }
     Ok(ScreenCapture { width: w, height: h, bgr, gray })
+}
+
+/// v5.9.59 多显示器根修: 截取**包含给定屏幕坐标**的那块显示器, 同时返回它的原点
+///   (虚拟桌面坐标, 可能是负数)。
+///
+/// 旧代码一律 `Monitor::all().next()` —— 那是枚举顺序第一块屏, **不保证主屏**, 更不处理多屏
+///   原点偏移。双屏客户机上可能截到另一块屏 → 任务栏裁剪区错位 → 表现就是"找不到微信图标"。
+///   任务栏矩形来自 Shell_TrayWnd 的虚拟桌面坐标, 用它选屏才是正确的屏。
+///
+/// 坐标不落在任何显示器内时 (负坐标边界 / 枚举失败) → 回退主屏, 再回退第一块屏, 不让功能死掉。
+pub fn capture_monitor_containing(px: i32, py: i32) -> Result<(ScreenCapture, i32, i32), String> {
+    let monitors = Monitor::all().map_err(|e| format!("Monitor::all: {}", e))?;
+    if monitors.is_empty() {
+        return Err("no monitor".to_string());
+    }
+    let geom = |m: &Monitor| {
+        let x = m.x().unwrap_or(0);
+        let y = m.y().unwrap_or(0);
+        let w = m.width().unwrap_or(0) as i32;
+        let h = m.height().unwrap_or(0) as i32;
+        (x, y, w, h)
+    };
+    let mut picked: Option<usize> = None;
+    for (i, m) in monitors.iter().enumerate() {
+        let (x, y, w, h) = geom(m);
+        if w > 0 && h > 0 && px >= x && px < x + w && py >= y && py < y + h {
+            picked = Some(i);
+            break;
+        }
+    }
+    let idx = picked
+        .or_else(|| monitors.iter().position(|m| m.is_primary().unwrap_or(false)))
+        .unwrap_or(0);
+    let (mx, my, _, _) = geom(&monitors[idx]);
+    let cap = capture_monitor(&monitors[idx])?;
+    Ok((cap, mx, my))
 }
 
 /// BGR 字节数组 → RGB 字节数组 (P2 复用 P1 color_ccoeff_normed 的 RgbImage 输入)

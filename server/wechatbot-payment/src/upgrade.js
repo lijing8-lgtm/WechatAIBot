@@ -14,7 +14,7 @@
 // 加油包 pack700 不走此逻辑 (只加条数不动 License, server.js notify 特例)。
 
 const TIER_LEVEL = { trial: 0, std: 1, pro: 2, unl: 3 };
-const TIER_NAMES = { trial: "体验版", std: "标准版", pro: "专业版", unl: "无限版" }; // 客户可见文案用 (禁漏内部代号)
+const TIER_NAMES = { trial: "体验版", std: "标准版", pro: "专业版", unl: "畅享版" }; // 客户可见文案用 (禁漏内部代号)
 const CYCLE_DAYS = { monthly: 30, quarterly: 90, yearly: 365 };
 // 套餐 id → 客户可见名 ("pro_yearly" → "专业版年付")。所有 message 里禁止直接插 id。
 function planDisplayName(id) {

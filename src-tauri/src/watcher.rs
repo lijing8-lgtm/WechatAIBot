@@ -32,6 +32,25 @@ const WECHAT_CLASS_OLD: &str = "WeChatMainWndForPC";
 /// 微信进程名 (wechat.exe → "Weixin")
 const WECHAT_PROCESS: &str = "Weixin";
 
+/// v5.9.58 (老板 2026-10-15 拍板「改，排除企业两个字」): 企微承载进程黑名单。
+///   用户实锤 (10-15): 用户机同时装微信+企业微信, 企微会话「朱琦@平安产险服务管家」
+///   被读进微信回复链 (runtime.log 17:27 pipeline 步骤0 白名单拦截为证)。
+///   本机 WXWork 主窗被 L158 进程闸拦住, 但用户机上存在进程闸拦不住的形态
+///   (独立聊天窗/新版进程名/其它承载进程), 必须在进程层再排一道。
+///   覆盖: WXWork=企微主进程; WXWorkWeb/WXWorkWebView=企微内嵌 CEF 渲染进程
+///   (独立聊天窗/会话窗可能由它们承载); WXWorkUpdate=企微更新器托盘窗。
+const WXWORK_PROCESS_BLACKLIST: [&str; 4] = ["WXWork", "WXWorkWeb", "WXWorkWebView", "WXWorkUpdate"];
+
+/// v5.9.58 标题判定 (单一真相源, 供锚定与缓存校验共用):
+///   等价于「标题以"微信"开头 且 不含"企业"」(老板 2026-10-15 拍板口径)。
+///   - starts_with 保住「微信(1)」角标形态 (旧 contains 同样放行, 行为不变);
+///   - 排除「企业微信」(用户机真凶)、「企业微信(1)」等一切企微标题;
+///   - 不含"企业"是整串排除: 标题里任何位置出现"企业"都不认 (防止未来出现
+///     「xxx-企业微信」之类的合成标题)。
+fn title_is_wechat_main(title: &str) -> bool {
+    title.starts_with("微信") && !title.contains("企业")
+}
+
 /// P6 (老板 8/30 13:18 拍板 A): 上一次成功拿到的 chat title, 供图片消息兜底
 ///
 /// 问题: 图片/表情包消息时聊天区无文字 → nav_blocks 为空 → extract_chat_title 返回空
@@ -150,12 +169,19 @@ pub fn find_wechat_main_window() -> Option<HWND> {
         let _cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
 
         // 2) 进程名必须 Weixin (排除其他 Qt 窗口)
+        //    v5.9.58: Weixin 等值闸之外再加企微承载进程黑名单 (用户机实锤:
+        //    存在进程闸拦不住的企微形态, 见 WXWORK_PROCESS_BLACKLIST 注释)
         let mut pid = 0u32;
         unsafe {
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
         }
         let proc_name = get_process_name(pid);
         if proc_name != WECHAT_PROCESS {
+            if WXWORK_PROCESS_BLACKLIST.iter().any(|p| proc_name.eq_ignore_ascii_case(p)) {
+                crate::runtime_log::info(&format!(
+                    "[watcher] 跳过企微窗口 (进程={proc_name}, 标题闸之前拦截)"
+                ));
+            }
             return true.into();
         }
 
@@ -172,7 +198,10 @@ pub fn find_wechat_main_window() -> Option<HWND> {
         //   之前的 cls_name OR 条件 (WECHAT_CLASS_OLD || WeChatMainWindow) 全删, 4.0 旧版类名已过时
         //   不加 IsWindowVisible / 尺寸 / WS_EX_TOOLWINDOW 复杂检查 (老板: 程序运行逻辑对就不需要狗屁fallback)
         //   找不到时由 calibrate_now / run_now UI 提示"任务栏没有找到微信图标，点击失败"
-        let is_main = title.contains("微信");
+        // v5.9.58 (老板 2026-10-15 拍板): 收紧为「以"微信"开头 且 不含"企业"」——
+        //   用户机实锤 "企业微信".contains("微信")==true 被当微信主窗锚定 (真凶)。
+        //   判定收口在 title_is_wechat_main (单一真相源), 缓存校验共用。
+        let is_main = title_is_wechat_main(&title);
         if !is_main {
             return true.into();
         }
@@ -228,6 +257,26 @@ pub enum WechatLoginState {
 /// 判定还原尺寸是否够主窗门槛 (pub(crate) 供单测)
 pub(crate) fn login_size_ok(w: i32, h: i32) -> bool {
     w >= 400 && h >= 300
+}
+
+/// v5.9.58: 缓存 hwnd 复验 —— 进程名仍须 Weixin 且标题仍过 title_is_wechat_main。
+///   Windows 会复用句柄值: 微信退出后同值 HWND 可能落在企微 (或其他) 窗口上,
+///   旧缓存路径只验 IsWindow → 企微被当微信 (用户机实锤的叠加向量之一)。
+///   IsWindow 失败/查询失败 → 返回 false (让上层重走 EnumWindows, 宁可慢不可错)。
+fn cached_hwnd_still_wechat(hwnd: HWND) -> bool {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if get_process_name(pid) != WECHAT_PROCESS {
+        return false;
+    }
+    let mut title_buf = [0u16; 256];
+    let title_len = unsafe { GetWindowTextW(hwnd, &mut title_buf) };
+    let title = if title_len > 0 {
+        String::from_utf16_lossy(&title_buf[..title_len as usize])
+    } else {
+        String::new()
+    };
+    title_is_wechat_main(&title)
 }
 
 pub fn wechat_login_state() -> WechatLoginState {
@@ -1546,11 +1595,14 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
         let cached = WATCHER.wechat_hwnd.lock().unwrap();
         if let Some(h) = *cached {
             let hwnd = HWND(h as *mut _);
-            if unsafe { IsWindow(hwnd) }.as_bool() {
+            // v5.9.58: 缓存命中也必须复验进程+标题。用户机实锤教训: 只验 IsWindow 挡不住
+            //   Windows 句柄复用 —— 微信退出后同值 HWND 被企微窗口拿到, 缓存就把企微当微信
+            //   用了一整天 (此 bug 与"进程闸拦不住的企微形态"叠加, 任何一堵墙都别省)。
+            if unsafe { IsWindow(hwnd) }.as_bool() && cached_hwnd_still_wechat(hwnd) {
                 crate::runtime_log::debug(&format!("[watcher] 用缓存 hwnd=0x{:X}", h as usize));
                 Some(hwnd)
             } else {
-                crate::runtime_log::warn("[watcher] 缓存 hwnd 已失效, 重新找");
+                crate::runtime_log::warn("[watcher] 缓存 hwnd 已失效或不再是微信窗口, 重新找");
                 None
             }
         } else {
@@ -5200,6 +5252,40 @@ pub(crate) fn normalize_for_echo(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v5.9.58 (老板 2026-10-15 拍板): 标题判据收紧 —— 「以微信开头 且 不含企业」。
+    ///   真凶回归钉死: 「企业微信」绝不再被当微信主窗; 微信各正常形态一个不误伤。
+    #[test]
+    fn title_gate_rejects_wxwork_and_keeps_wechat() {
+        // —— 必须拒绝 (企微全形态 + 合成标题) ——
+        assert!(!title_is_wechat_main("企业微信"), "企微主窗标题 (用户机真凶)");
+        assert!(!title_is_wechat_main("企业微信(1)"), "企微带角标");
+        assert!(!title_is_wechat_main("企业微信 - 李晶·上海由杉"), "企微合成标题");
+        assert!(!title_is_wechat_main("xx-企业微信"), "任意位置含企业都拒");
+        assert!(!title_is_wechat_main(""), "空标题拒");
+        assert!(title_is_wechat_main("微信群发助手设置"), "含微信但非企微仍放行 (老板8/25口径: 标题含微信即微信窗, 收紧只排除企业)");
+        // —— 必须放行 (微信各形态, 回归最大风险) ——
+        assert!(title_is_wechat_main("微信"), "微信 4.x 主窗整串 (老板机实测)");
+        assert!(title_is_wechat_main("微信(1)"), "微信带未读角标 (不误伤)");
+        assert!(title_is_wechat_main("微信(12)"), "多位角标");
+        assert!(title_is_wechat_main("微信 【文件传输助手】"), "历史见过的窗内标题形态");
+    }
+
+    /// v5.9.58: 企微进程黑名单 —— 全形态承载进程一个不漏, 大小写不敏感。
+    #[test]
+    fn wxwork_process_blacklist_covers_all_forms() {
+        assert_eq!(WXWORK_PROCESS_BLACKLIST.len(), 4);
+        for name in ["WXWork", "WXWorkWeb", "WXWorkWebView", "WXWorkUpdate"] {
+            assert!(
+                WXWORK_PROCESS_BLACKLIST.iter().any(|p| p.eq_ignore_ascii_case(name)),
+                "黑名单必须含 {name}"
+            );
+        }
+        // 模拟枚举闸的大小写不敏感比较 (进程名实际取自文件名, 大小写可能不同)
+        assert!("wxwork".eq_ignore_ascii_case(WXWORK_PROCESS_BLACKLIST[0]));
+        // 微信进程绝不能进黑名单
+        assert!(!WXWORK_PROCESS_BLACKLIST.iter().any(|p| p.eq_ignore_ascii_case("Weixin")));
+    }
 
     /// v5.9.42b (老板 9/28 真机): 「文件传输助手」搜全名在下拉里排不到第一行,
     ///   必须降级成简名「文件传输」; 其他人名一律原样 (含空格变体也要命中)。

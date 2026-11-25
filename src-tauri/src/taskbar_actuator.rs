@@ -180,6 +180,18 @@ fn find_taskbar_rect() -> Result<RECT, String> {
             rect.left, rect.top, rect.right, rect.bottom,
             rect.right - rect.left, rect.bottom - rect.top
         ));
+        // v5.9.59: 任务栏"自动隐藏"时窗口矩形会退化成 2~3 像素细条。
+        //   旧代码不判, 直接拿细条去匹配 → 必然"找不到微信图标", 还会误报"微信被收进托盘",
+        //   用户按提示点开微信也永远不会好。这里直接给出**能照做**的中文提示。
+        //   注意: 文案必须**不含英文字母** —— v5.9.8 起事件流里带 ASCII 字母的错误串会被整段
+        //   替换成通用文案, 用户就又看不到真正原因了 (客户截图里那两行正是被吞掉后的结果)。
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        if w < 40 || h < 12 {
+            return Err(format!(
+                "任务栏现在处于自动隐藏状态（可见高度只有 {} 像素），微信图标藏在里面，本软件看不到它。请右键任务栏，进入任务栏设置，关闭「自动隐藏任务栏」，再点开微信窗口，之后会自动继续回复",
+                h.min(w)
+            ));
+        }
         Ok(rect)
     }
 }
@@ -205,11 +217,13 @@ fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
             return None;
         }
     };
-    // 2) 截全屏 + 转 RGB (复用 find_wechat_taskbar_icon_in_range L718-728 同款)
-    let screen = match crate::screenshot::capture_primary() {
+    // 2) 截**任务栏所在的那块显示器** (v5.9.59 多显示器根修) + 转 RGB
+    let mon_cx = taskbar_rect.left + (taskbar_rect.right - taskbar_rect.left) / 2;
+    let mon_cy = taskbar_rect.top + (taskbar_rect.bottom - taskbar_rect.top) / 2;
+    let (screen, mon_x, mon_y) = match crate::screenshot::capture_monitor_containing(mon_cx, mon_cy) {
         Ok(s) => s,
         Err(e) => {
-            runtime_log::warn(&format!("[taskbar] 校验: 全屏截图失败 ({}), 视为漂移", e));
+            runtime_log::warn(&format!("[taskbar] 校验: 截图失败 ({}), 视为漂移", e));
             return None;
         }
     };
@@ -261,9 +275,9 @@ fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
     let crop_w = (need_w as i32).min(tbar_w.saturating_sub(crop_x_lo as i32)).max(1) as u32;
     let crop_h = (need_h as i32).min(tbar_h.saturating_sub(crop_y_lo as i32)).max(1) as u32;
 
-    // crop_imm 用屏幕全局坐标 (参考 find_wechat_taskbar_icon_in_range L748-754)
-    let screen_x = (taskbar_rect.left.max(0) as u32 + crop_x_lo).min(screen.width.saturating_sub(1));
-    let screen_y = (taskbar_rect.top.max(0) as u32 + crop_y_lo).min(screen.height.saturating_sub(1));
+    // crop_imm 用**截图图像内的局部坐标**: 虚拟桌面坐标 - 显示器原点 (v5.9.59 多屏修正)
+    let screen_x = ((taskbar_rect.left - mon_x).max(0) as u32 + crop_x_lo).min(screen.width.saturating_sub(1));
+    let screen_y = ((taskbar_rect.top - mon_y).max(0) as u32 + crop_y_lo).min(screen.height.saturating_sub(1));
     let verify_tbar = crop_imm(
         &screen_rgb,
         screen_x,
@@ -805,10 +819,13 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
                 crate::watcher::wechat_login_state(),
                 crate::watcher::WechatLoginState::ScanQr
             );
+            // v5.9.59: 两句话里的 "AI" 必须去掉 —— v5.9.8 的"带 ASCII 字母就换成通用文案"会把整段
+            //   诚实提示替换成"微信窗口暂时无法激活…", 用户就再也看不到"该点哪里"了 (客户截图实锤)。
+            //   改用"本软件", 提示才能原样到达用户眼前。
             let msg = if on_login {
-                "微信似乎还没登录（登录窗不占任务栏图标，AI 也点不动它）: 请在微信登录窗点「进入微信」完成登录，之后会自动继续回复".to_string()
+                "微信似乎还没登录（登录窗不占任务栏图标，本软件也点不动它）: 请在微信登录窗点「进入微信」完成登录，之后会自动继续回复".to_string()
             } else {
-                "微信被收进托盘了, AI 找不到微信窗口: 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复".to_string()
+                "微信被收进托盘了，本软件找不到微信窗口: 请点开微信窗口 (别点 × 收进托盘)，之后会自动继续回复".to_string()
             };
             runtime_log::warn(&format!("[taskbar] 门卫: 登录窗判定={on_login} → {msg}"));
             notify_wechat_tray_needed(on_login);
@@ -983,6 +1000,51 @@ fn build_icon_mask(img: &image::RgbaImage) -> Vec<bool> {
     mask
 }
 
+/// v5.9.59 客户"找不到微信图标"根修: 遮罩腐蚀 (剥掉外圈 r 像素)。
+///
+/// 为什么必须腐蚀 —— build_icon_mask 用"与环中位背景色差 > 32"认定图标本体, 但**抗锯齿边缘像素**
+///   是图标与"拍模板那一刻的浅色底色"混合出来的中间色, 差值照样 > 32 被判成本体。这些像素实际
+///   编码了模板背景色, 图标一换深色任务栏就全变了:
+///     模板边缘像素 (165,225,218) 这类浅青 → 深色任务栏 (16,16,16) 上变成 (12,63,37) 暗绿,
+///     R 通道 165→12 **信号反相** → 相关系数被这几颗像素直接拖垮。
+///   实测 (客户真机截图 2267×1160, 图标 30×32 落在 x≈186..215, 深色任务栏):
+///     未腐蚀: 正常态 0.84447 / 未读态 0.92980 → 正常态必挂 (阈值 0.9), 未读态仅擦线
+///     腐蚀 1: 两模板在真位置都是 **1.00000**, 次优 0.94585 (1px 漂移, 同一图标),
+///             整条任务栏再无 > 0.70 的候选 → 修好且无误点风险
+///     腐蚀 2: 也是 1.0, 但次优升到 0.995 (和真位置几乎分不开) → 不用
+///   所以固定腐蚀 1px: 只损失最外圈那批"半背景"像素, 图标本体的判别信息完全保留。
+fn erode_mask(mask: &[bool], w: u32, h: u32, r: i32) -> Vec<bool> {
+    if r <= 0 || w == 0 || h == 0 {
+        return mask.to_vec();
+    }
+    let (wi, hi) = (w as i32, h as i32);
+    let mut out = vec![false; mask.len()];
+    for y in 0..hi {
+        for x in 0..wi {
+            if !mask[(y * wi + x) as usize] {
+                continue;
+            }
+            let mut keep = true;
+            'scan: for dy in -r..=r {
+                for dx in -r..=r {
+                    let (nx, ny) = (x + dx, y + dy);
+                    // 越界视为 mask 外 → 边界的本体像素同样被剥掉 (正是想要的)
+                    if nx < 0 || ny < 0 || nx >= wi || ny >= hi {
+                        keep = false;
+                        break 'scan;
+                    }
+                    if !mask[(ny * wi + nx) as usize] {
+                        keep = false;
+                        break 'scan;
+                    }
+                }
+            }
+            out[(y * wi + x) as usize] = keep;
+        }
+    }
+    out
+}
+
 fn load_taskbar_templates() -> Result<Vec<TaskbarTpl>, String> {
     // v5.4.5 修复 (老板 8/31 00:27 反馈 "模板丢失了"):
     //   旧写法 tpl_path("").parent() → 错误抬高到 data\ 目录 (tpl_path("") 本身就是 templates 目录)
@@ -1013,11 +1075,20 @@ fn load_taskbar_templates() -> Result<Vec<TaskbarTpl>, String> {
             Ok(img) => {
                 let rgb = img.to_rgb8();
                 let rgba = img.to_rgba8();
-                let mask = build_icon_mask(&rgba);
+                let raw_mask = build_icon_mask(&rgba);
+                let raw_inside = raw_mask.iter().filter(|&&m| m).count();
+                // v5.9.59: 腐蚀 1px 剥掉抗锯齿"半背景"边缘 (理由与实测见 erode_mask 注释)
+                let mask = erode_mask(&raw_mask, rgba.width(), rgba.height(), 1);
                 let inside = mask.iter().filter(|&&m| m).count();
+                if inside < 8 {
+                    runtime_log::warn(&format!(
+                        "[taskbar] 模板 {} 腐蚀后仅剩 {} 像素 (原始 {}), 遮罩过小将导致匹配恒不命中",
+                        name, inside, raw_inside
+                    ));
+                }
                 runtime_log::debug(&format!(
-                    "[taskbar] 模板 {}: {}x{} 图标本体 {}/{} 像素 (遮罩匹配, 背景不参与)",
-                    name, rgba.width(), rgba.height(), inside, mask.len()
+                    "[taskbar] 模板 {}: {}x{} 图标本体 {}/{} 像素 (原始 {}, 已腐蚀 1px 去除抗锯齿边缘)",
+                    name, rgba.width(), rgba.height(), inside, mask.len(), raw_inside
                 ));
                 out.push(TaskbarTpl { name: name.clone(), rgb, mask });
             }
@@ -1058,7 +1129,10 @@ fn resize_taskbar_tpl(tpl: &TaskbarTpl, scale: f32) -> TaskbarTpl {
     let m_r = image::imageops::resize(
         &m_img, new_w, new_h, image::imageops::FilterType::Nearest,
     );
-    let mask = m_r.into_raw().into_iter().map(|v| v > 128).collect();
+    let mask: Vec<bool> = m_r.into_raw().into_iter().map(|v| v > 128).collect();
+    // v5.9.59: 缩放后 CatmullRom 会在本体边缘生成新的"半背景"混色像素 (最近邻缩遮罩挡不住
+    //   RGB 侧的重采样), 再腐蚀 1px 才能保证深色主题下这些像素不参与打分。
+    let mask = erode_mask(&mask, new_w, new_h, 1);
     TaskbarTpl { name: tpl.name.clone(), rgb, mask }
 }
 
@@ -1090,7 +1164,9 @@ fn find_wechat_taskbar_icon_in_range(
     let scale = cap_dpi / TEMPLATE_DPI_SCALE;
     let multi_scales: Vec<f32> = {
         let mut v = vec![scale];
-        for s in [scale * 0.75f32, scale * 0.8f32, scale * 1.25f32, scale * 1.5f32] {
+        // v5.9.59: 补 0.67 档 —— 小任务栏 (16px 图标 / 24px 标准) 在 100% DPI 下是 16/30≈0.53,
+        //   但系统在"小任务栏"preference 下常见 20x21 (0.67x) 渲染, 旧档位最低 0.75 对不上。
+        for s in [scale * 0.67f32, scale * 0.75f32, scale * 0.8f32, scale * 1.25f32, scale * 1.5f32] {
             if (s - scale).abs() > 0.04 && !v.iter().any(|x| (x - s).abs() < 0.02) {
                 v.push(s);
             }
@@ -1125,26 +1201,16 @@ fn find_wechat_taskbar_icon_in_range(
         MATCH_THRESHOLD
     ));
 
-    // 3) 截全屏 (RGB 彩色, 不转灰度 — 保留颜色信息)
-    let screen = crate::screenshot::capture_primary()?;
-    // bgr[i*3..i*3+3] = B,G,R;  RgbImage 期望 R,G,B
-    let mut rgb_buf = vec![0u8; screen.width as usize * screen.height as usize * 3];
-    for i in 0..(screen.width as usize * screen.height as usize) {
-        rgb_buf[i * 3]     = screen.bgr[i * 3 + 2]; // R
-        rgb_buf[i * 3 + 1] = screen.bgr[i * 3 + 1]; // G
-        rgb_buf[i * 3 + 2] = screen.bgr[i * 3];     // B
-    }
-    let screen_rgb = RgbImage::from_raw(screen.width, screen.height, rgb_buf)
-        .ok_or_else(|| "RGB 图像构建失败".to_string())?;
-
-    // 4) 任务栏区域裁剪 (P5: 可选只裁 x_range 窄条, 局部重扫用)
+    // 3) 任务栏矩形 (v5.9.59: 必须先拿 —— 用它的中心点决定截哪块屏, 多显示器才不会截错)
     let taskbar_rect = find_taskbar_rect()?;
     let tbar_left = taskbar_rect.left.max(0) as u32;
-    let tbar_top = taskbar_rect.top.max(0) as u32;
+    // 多显示器虚拟桌面里 top 可能为负 (任务栏在另一块屏上时), 这里不能夹到 0
+    let tbar_top_raw = taskbar_rect.top;
     let tbar_right = taskbar_rect.right.max(0) as u32;
     let tbar_w = tbar_right.saturating_sub(tbar_left).max(1);
     let tbar_h = (taskbar_rect.bottom - taskbar_rect.top).max(1) as u32;
 
+    // 4) 裁剪范围 (P5: 可选只裁 x_range 窄条, 局部重扫用) —— 全局虚拟桌面坐标
     let (crop_x, crop_w) = match x_range {
         Some((x0, x1)) => {
             // 全局 X → 任务栏局部 X, 再夹到任务栏范围内
@@ -1155,18 +1221,36 @@ fn find_wechat_taskbar_icon_in_range(
         None => (tbar_left, tbar_w),
     };
 
-    let tbar_rgb = crop_imm(
-        &screen_rgb,
-        crop_x.min(screen.width.saturating_sub(1)),
-        tbar_top.min(screen.height.saturating_sub(1)),
-        crop_w.min(screen.width.saturating_sub(crop_x.min(screen.width.saturating_sub(1)))).max(1),
-        tbar_h.min(screen.height.saturating_sub(tbar_top.min(screen.height.saturating_sub(1)))).max(1),
-    ).to_image();
+    // 5) 截**任务栏所在的那块显示器** (v5.9.59 多显示器根修, 旧代码一律取枚举第一块屏)
+    let mon_cx = taskbar_rect.left + (taskbar_rect.right - taskbar_rect.left) / 2;
+    let mon_cy = taskbar_rect.top + (taskbar_rect.bottom - taskbar_rect.top) / 2;
+    let (screen, mon_x, mon_y) = crate::screenshot::capture_monitor_containing(mon_cx, mon_cy)?;
+    // bgr[i*3..i*3+3] = B,G,R;  RgbImage 期望 R,G,B
+    let mut rgb_buf = vec![0u8; screen.width as usize * screen.height as usize * 3];
+    for i in 0..(screen.width as usize * screen.height as usize) {
+        rgb_buf[i * 3]     = screen.bgr[i * 3 + 2]; // R
+        rgb_buf[i * 3 + 1] = screen.bgr[i * 3 + 1]; // G
+        rgb_buf[i * 3 + 2] = screen.bgr[i * 3];     // B
+    }
+    let screen_rgb = RgbImage::from_raw(screen.width, screen.height, rgb_buf)
+        .ok_or_else(|| "RGB 图像构建失败".to_string())?;
+
+    // 虚拟桌面坐标 → 显示器局部坐标 (多屏时 mon_x/mon_y 非 0, 甚至为负)
+    let lx = crop_x as i32 - mon_x;
+    let ly = tbar_top_raw - mon_y;
+    let max_x = screen_rgb.width().saturating_sub(1) as i32;
+    let max_y = screen_rgb.height().saturating_sub(1) as i32;
+    let sx = lx.clamp(0, max_x);
+    let sy = ly.clamp(0, max_y);
+    let sw = (crop_w as i32).min(screen_rgb.width() as i32 - sx).max(1) as u32;
+    let sh = (tbar_h as i32).min(screen_rgb.height() as i32 - sy).max(1) as u32;
+    let tbar_rgb = crop_imm(&screen_rgb, sx as u32, sy as u32, sw, sh).to_image();
 
     let scope = if x_range.is_some() { "局部重扫" } else { "全扫" };
     runtime_log::info(&format!(
-        "[taskbar] 任务栏裁剪 ({}): x={} w={} (任务栏 {}x{}, 左={}, 上={})",
-        scope, crop_x, crop_w, tbar_w, tbar_h, taskbar_rect.left, taskbar_rect.top
+        "[taskbar] 任务栏裁剪 ({}): x={} w={} (任务栏 {}x{}, 左={}, 上={}), 截屏显示器原点=({},{}) {}x{}",
+        scope, crop_x, crop_w, tbar_w, tbar_h, taskbar_rect.left, taskbar_rect.top,
+        mon_x, mon_y, screen.width, screen.height
     ));
 
     // 5) 模板大于任务栏区域 → 异常
@@ -1214,8 +1298,11 @@ fn find_wechat_taskbar_icon_in_range(
     ));
 
     if max_val >= MATCH_THRESHOLD {
-        let global_x = taskbar_rect.left + local_x + best_tpl_img.width() as i32 / 2;
-        let global_y = taskbar_rect.top + local_y + best_tpl_img.height() as i32 / 2;
+        // v5.9.59: 基准必须是**本次裁剪起点 crop_x**, 不是任务栏左边界 ——
+        //   局部重扫时 crop_x = 缓存x - 50, 旧写法 (taskbar_rect.left + local_x) 会把返回坐标
+        //   算小最多几百像素, 上层拿它去点击就是点旁边的图标 (与"点错图标"投诉对得上)。
+        let global_x = crop_x as i32 + local_x + best_tpl_img.width() as i32 / 2;
+        let global_y = tbar_top_raw + local_y + best_tpl_img.height() as i32 / 2;
         runtime_log::info(&format!(
             "[taskbar] ✓ 匹配成功 (彩色 P1 方案, 模板 [{}]) 坐标=({},{}) score={:.4}",
             best_tpl, global_x, global_y, max_val
@@ -1326,8 +1413,19 @@ mod tests {
 
     #[test]
     fn test_find_taskbar_rect_exists() {
-        let r = find_taskbar_rect();
-        assert!(r.is_ok(), "Shell_TrayWnd 必须存在");
+        // v5.9.59: 任务栏自动隐藏时 find_taskbar_rect 会**故意**返回错误 (好让提示直达用户),
+        //   所以这里只钉"不 panic + 正常情况尺寸合理", 不把自动隐藏的主机当失败。
+        match find_taskbar_rect() {
+            Ok(r) => {
+                assert!(r.right - r.left >= 40, "任务栏宽度异常 {:?}", r);
+                assert!(r.bottom - r.top >= 12, "任务栏高度异常 {:?}", r);
+            }
+            Err(e) => assert!(
+                e.contains("自动隐藏"),
+                "非自动隐藏场景不允许返回错误, 实际: {}",
+                e
+            ),
+        }
     }
 
     // v5.33 (老板 9/1 10:34+ 拍 C): F-4 边界测试
@@ -1424,6 +1522,154 @@ mod tests {
         // 背景怎么换, 遮罩匹配的分数都**逐比特相同** (只有遮罩内像素进公式)
         assert_eq!(scores[0], scores[1], "浅色底与深色底得分必须完全一致");
         assert_eq!(scores[1], scores[2], "中灰底与浅色底得分必须完全一致");
+    }
+
+    #[test]
+    fn erode_mask_peels_exactly_one_pixel_ring() {
+        let (w, h) = (7u32, 5u32);
+        let mask = vec![true; (w * h) as usize];
+        let e = erode_mask(&mask, w, h, 1);
+        assert_eq!(
+            e.iter().filter(|&&b| b).count(),
+            ((w - 2) * (h - 2)) as usize,
+            "腐蚀 1px 后应只剩 (w-2)x(h-2)"
+        );
+        assert!(!e[0], "角像素必须被剥掉");
+        assert!(e[(2 * w + 3) as usize], "中心必须保留");
+        assert_eq!(erode_mask(&mask, w, h, 0), mask, "r=0 应原样返回");
+
+        // 内侧缺一颗 → 它 8 邻域内的本体像素也一起剥掉 (保守: 宁可少算, 不把半背景算进来)
+        let mut notch = mask.clone();
+        notch[(3 * w + 2) as usize] = false; // (x=2, y=3)
+        let e2 = erode_mask(&notch, w, h, 1);
+        assert!(!e2[(2 * w + 2) as usize], "缺口正上方应被剥掉");
+        assert!(e2[(2 * w + 4) as usize], "距离 2 的像素应保留");
+    }
+
+    /// v5.9.59 (客户"找不到微信图标"根修) 的抗锯齿回归闸。
+    ///
+    /// 建模真实成因: 模板是在**浅色**任务栏上截的, 图标外圈 1px 抗锯齿像素是"图标色与浅底色"的
+    ///   混合; build_icon_mask 的"与环中位底色差 > 32"判定把这些像素也算进本体 —— 它们编码的
+    ///   其实是**拍摄时的底色**。客户机是深色任务栏 (16,16,16), 同一图标渲染出来那圈像素变成
+    ///   "图标色与深色"的混合, 与模板里的值相差巨大 (客户截图实测 R 通道 165→12, 信号反相),
+    ///   相关性被这几颗像素直接拖垮。
+    ///
+    /// 构造 10x10 模板 (本体 6x6 + 外圈 1px 抗锯齿) + 24x24 深色桌面, 复刻出的数字:
+    ///   深色底: 原始遮罩 -0.00224 (远低于阈值 0.9 → 必然"找不到图标") / 腐蚀后 1.00000
+    ///   浅色底: 原始遮罩 0.99666 (通过) —— 这正是旧测试 masked_match_is_background_invariant
+    ///           一直没抓到本缺陷的原因: 它把模板像素原样搬到新底色上, 假定本体与底色无关。
+    #[test]
+    fn erode_mask_fixes_antialiased_edge_on_dark_taskbar() {
+        const TW: u32 = 10;
+        const TH: u32 = 10;
+        const PALE: [u8; 3] = [212, 226, 249];
+        let body = |x: u32, y: u32| -> [u8; 3] {
+            [
+                (x * 20 + 10) as u8,
+                (y * 22 + 15) as u8,
+                ((x * 7 + y * 11) % 60 + 40) as u8,
+            ]
+        };
+        let in_body = |x: u32, y: u32| (2..=7).contains(&x) && (2..=7).contains(&y);
+        let on_edge = |x: u32, y: u32| {
+            (1..=8).contains(&x) && (1..=8).contains(&y) && !in_body(x, y)
+        };
+        let edge_src = |x: u32, y: u32| body(x.clamp(2, 7), y.clamp(2, 7));
+        let mix = |a: [u8; 3], b: [u8; 3]| -> [u8; 3] {
+            [
+                ((a[0] as u32 + b[0] as u32) / 2) as u8,
+                ((a[1] as u32 + b[1] as u32) / 2) as u8,
+                ((a[2] as u32 + b[2] as u32) / 2) as u8,
+            ]
+        };
+
+        // 模板: 浅色任务栏上的截图
+        let mut tpl_img = image::RgbaImage::new(TW, TH);
+        for y in 0..TH {
+            for x in 0..TW {
+                let px = if in_body(x, y) {
+                    body(x, y)
+                } else if on_edge(x, y) {
+                    mix(edge_src(x, y), PALE)
+                } else {
+                    PALE
+                };
+                tpl_img.put_pixel(x, y, image::Rgba([px[0], px[1], px[2], 255]));
+            }
+        }
+        let tpl_rgb = image::DynamicImage::ImageRgba8(tpl_img.clone()).to_rgb8();
+
+        let raw_mask = build_icon_mask(&tpl_img);
+        let raw_n = raw_mask.iter().filter(|&&m| m).count();
+        assert!(
+            raw_n > 36,
+            "原始遮罩必须含抗锯齿外圈 (> 本体 36), 实际 {}",
+            raw_n
+        );
+        let eroded = erode_mask(&raw_mask, TW, TH, 1);
+        assert!(eroded.iter().filter(|&&m| m).count() >= 8, "腐蚀后仍需 ≥8 像素");
+
+        // 深色任务栏 (客户环境): 本体像素逐像素一致, 抗锯齿环按深色底重新混合
+        let dark = [16u8, 16, 16];
+        let mut cap = RgbImage::new(24, 24);
+        for p in cap.pixels_mut() {
+            *p = image::Rgb(dark);
+        }
+        for y in 0..TH {
+            for x in 0..TW {
+                let px = if in_body(x, y) {
+                    Some(body(x, y))
+                } else if on_edge(x, y) {
+                    Some(mix(edge_src(x, y), dark))
+                } else {
+                    None // 底色本来就填好了
+                };
+                if let Some(c) = px {
+                    cap.put_pixel(7 + x, 7 + y, image::Rgb([c[0], c[1], c[2]]));
+                }
+            }
+        }
+
+        let (raw_score, _, _) = color_ccoeff_normed(&cap, &tpl_rgb, &raw_mask);
+        let (new_score, nx, ny) = color_ccoeff_normed(&cap, &tpl_rgb, &eroded);
+        assert!(
+            raw_score < 0.9,
+            "深色底上原始遮罩必须掉到阈值以下 (本缺陷的失效模式), 实际 {:.5}",
+            raw_score
+        );
+        assert!(
+            new_score > 0.99,
+            "深色底上腐蚀后遮罩必须恢复 (>0.99), 实际 {:.5} (原始 {:.5})",
+            new_score,
+            raw_score
+        );
+        assert_eq!((nx, ny), (7, 7), "腐蚀后匹配位置必须不变");
+
+        // 浅色底 (模板拍摄环境): 原始遮罩本来就好 —— 说明缺陷只在换主题后暴露
+        let mut cap2 = RgbImage::new(24, 24);
+        for p in cap2.pixels_mut() {
+            *p = image::Rgb(PALE);
+        }
+        for y in 0..TH {
+            for x in 0..TW {
+                let px = if in_body(x, y) {
+                    Some(body(x, y))
+                } else if on_edge(x, y) {
+                    Some(mix(edge_src(x, y), PALE))
+                } else {
+                    None
+                };
+                if let Some(c) = px {
+                    cap2.put_pixel(7 + x, 7 + y, image::Rgb([c[0], c[1], c[2]]));
+                }
+            }
+        }
+        let (pale_raw, _, _) = color_ccoeff_normed(&cap2, &tpl_rgb, &raw_mask);
+        assert!(
+            pale_raw > 0.95,
+            "浅色底上原始遮罩本来就该命中 (所以旧测试没抓到), 实际 {:.5}",
+            pale_raw
+        );
     }
 
 }

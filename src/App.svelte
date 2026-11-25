@@ -1066,15 +1066,15 @@
       .catch(e => { replyPace = prev; rulesNote = errText(e); });
   }
 
-  // 老板 9/8 拍板: 快递查询 = 专业版/无限版专属; 标准版/体验版点击 → 提示升级
+  // 老板 9/8 拍板: 快递查询 = 专业版/畅享版专属; 标准版/体验版点击 → 提示升级
   // 档位口径与后端 limits.rs tier_name 一致 (quota.tier 来自 limits_status)
   function planAllowsProFeature() {
     const t = quota?.tier;
-    return t === "专业版" || t === "无限版";
+    return t === "专业版" || t === "畅享版";
   }
   function requirePro(featureName) {
     if (planAllowsProFeature()) return true;
-    const go = confirm(`${featureName}为专业版 / 无限版专属功能。\n\n当前账号: ${quota?.tier || "标准版"}。是否前往升级？`);
+    const go = confirm(`${featureName}为专业版 / 畅享版专属功能。\n\n当前账号: ${quota?.tier || "标准版"}。是否前往升级？`);
     if (go) page = "plans";
     return false;
   }
@@ -1987,7 +1987,7 @@
     const s = String(raw || "").toLowerCase();
     if (!s) return "未购买";
     if (s.includes("trial")) return "体验版";
-    const tier = s.includes("unl") ? "无限版" : s.includes("pro") ? "专业版" : s.includes("std") ? "标准版" : "";
+    const tier = s.includes("unl") ? "畅享版" : s.includes("pro") ? "专业版" : s.includes("std") ? "标准版" : "";
     const period = s.includes("yearly") ? "年卡" : s.includes("quarterly") ? "季卡" : s.includes("monthly") ? "月卡" : "";
     if (tier && period) return tier + " · " + period;
     if (tier) return tier;
@@ -4642,14 +4642,14 @@
 
       <!-- 位置卡片自动发送(收藏定位): 9/11 老板拍板整功能移除 (坐标点击类, 增加出错概率) -->
 
-      <!-- 老板 9/8 拍板: 快递查询自动回复 — 专业版/无限版专属 (后端 express_query 门禁已内置) -->
+      <!-- 老板 9/8 拍板: 快递查询自动回复 — 专业版/畅享版专属 (后端 express_query 门禁已内置) -->
       <div class="rule-card">
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="cart" size={18} /></span>
           <span class="rule-card-title">快递查询自动回复</span>
           <span class="pro-badge">PRO</span>
         </div>
-        <p class="rule-card-desc">客户发来快递运单号时，自动查物流轨迹并回复最新物流状态，无需手动查询。专业版 / 无限版可用</p>
+        <p class="rule-card-desc">客户发来快递运单号时，自动查物流轨迹并回复最新物流状态，无需手动查询。专业版 / 畅享版可用</p>
         {#if planAllowsProFeature()}
           <p class="rule-card-desc" style="font-size:12px; color:var(--text-2);">当前账号已开通，客户发运单号即自动生效，无需设置</p>
         {:else}
@@ -5236,7 +5236,7 @@
         </div>
       {:else}
         {@const byId = Object.fromEntries(plans.map(p => [p.id, p]))}
-        {#if quota && quota.tier !== "无限版"}
+        {#if quota && quota.tier !== "畅享版"}
           <div class="quota-pack">
             <div>
               <b>加油包 ¥19.8 / 700 条</b>
@@ -5251,7 +5251,7 @@
             <tr><th>套餐</th><th>月付</th><th>季付</th><th>年付 · 只付半年钱</th></tr>
           </thead>
           <tbody>
-            {#each [["trial", "体验版", "免费 7 天"], ["std", "标准版", "2,800 条/月"], ["pro", "专业版", "12,000 条/月"], ["unl", "无限版", "不限量"]] as [tierKey, tierName, tierQuota]}
+            {#each [["trial", "体验版", "注册即可享受免费试用"], ["std", "标准版", "2,800 条/月"], ["pro", "专业版", "12,000 条/月"], ["unl", "畅享版", "不限量"]] as [tierKey, tierName, tierQuota]}
               <tr class:hot={tierKey === "pro"}>
                 <td class="pt-name">
                   {tierName}
@@ -5431,7 +5431,7 @@
           </span>
           <span class="hint">
             {#if !planAllowsProFeature()}
-              专业版 / 无限版专属
+              专业版 / 畅享版专属
             {:else if !voiceCable}
               <!-- v5.9.11 (客户实报"语音开关显示灰色关, 点了没反应"):
                    旧文案只说"需要虚拟声卡", 客户看不出开关为什么点不动、也不知道当前到底开没开。
@@ -6546,7 +6546,7 @@
             <li><strong>从容自然</strong>:按真人打字的节奏稍作停顿再回复,更像自然聊天</li>
             <li>点一下即保存;切换到别的页面再回来,仍显示当前选中的那一挡</li>
           </ul>
-          <p><strong>快递查询自动回复</strong>(专业版 / 无限版可用):</p>
+          <p><strong>快递查询自动回复</strong>(专业版 / 畅享版可用):</p>
           <ul>
             <li>打开后,客户发来运单号,软件自动查物流轨迹并回复最新状态,无需手动查询</li>
           </ul>
@@ -6597,8 +6597,8 @@
           <p><strong>套餐价格</strong>和时长以"购买套餐"页面显示为准。</p>
           <p><strong>重要提示</strong>:</p>
           <ul>
-            <li>四档套餐:<strong>体验版</strong>(免费 7 天)、<strong>标准版</strong>(2,800 条/月)、<strong>专业版</strong>(12,000 条/月,含语音回复/快递查询/天气)、<strong>无限版</strong>(月度不限量,单日上限 2,000 条防刷;含专业版全部功能)</li>
-            <li>每档都可以按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(标准/专业年付≈半年价;无限版年付为独立特惠)</li>
+            <li>四档套餐:<strong>体验版</strong>(注册即可享受免费试用)、<strong>标准版</strong>(2,800 条/月)、<strong>专业版</strong>(12,000 条/月,含语音回复/快递查询/天气)、<strong>畅享版</strong>(月度不限量,单日上限 2,000 条防刷;含专业版全部功能)</li>
+            <li>每档都可以按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(标准/专业年付≈半年价;畅享版年付为独立特惠)</li>
             <li>套餐含每月回复条数,<strong>用完了不会停止回复</strong>(自动转知识库直答,客户提问照常能答);着急可以买"加油包"补条数</li>
             <li>只计 AI 智能回复的条数:知识库直答、寒暄、留言模式、欢迎语<strong>都不扣</strong>条数</li>
             <li>详细规则见下面的"<strong>套餐说明</strong>"章节</li>
@@ -6618,7 +6618,7 @@
             <li><strong>开</strong>:人工智能回复后<strong>自动发送</strong>(默认)</li>
             <li><strong>关</strong>:人工智能回复后<strong>不发送</strong>,需要你手动确认</li>
           </ul>
-          <p><strong>语音回复</strong>(专业版/无限版专属):</p>
+          <p><strong>语音回复</strong>(专业版/畅享版专属):</p>
           <ul>
             <li>开启后,人工智能的回复会用<strong>语音消息</strong>发给客户(更像真人接待)</li>
             <li><strong>音色</strong>:8 种内置音色任选;也可以点"录制我的声音",用您自己的声音接待</li>
@@ -6626,7 +6626,7 @@
             <li><strong>计费</strong>:1 条语音按 3 条额度计</li>
             <li><strong>虚拟声卡</strong>:语音回复需要虚拟声卡 VB-CABLE。软件已随包带好时,点"<strong>一键安装语音声卡</strong>"即可(中途 Windows 会请您确认一次管理员权限,点"是"就行),装完点"<strong>重新检测</strong>";个别电脑需要重启一次电脑才生效</li>
           </ul>
-          <p><strong>天气查询</strong>(专业版/无限版专属):</p>
+          <p><strong>天气查询</strong>(专业版/畅享版专属):</p>
           <ul>
             <li>在"所在城市"里填入您的店铺城市, 客户聊到天气、冷暖、下雨、要不要带伞这类话题时, AI 会结合当地实时天气自然接话</li>
             <li>城市<strong>留空 = 这个功能关闭</strong>, 完全不影响其他任何功能; 填错了随时改, 改完立即生效</li>
@@ -6667,19 +6667,19 @@
           <h3 class="help-h2">七、套餐说明</h3>
           <p><strong>四档套餐</strong>:</p>
           <ul>
-            <li><strong>体验版</strong>:免费 7 天</li>
+            <li><strong>体验版</strong>:注册即可享受免费试用</li>
             <li><strong>标准版</strong>:2,800 条/月</li>
             <li><strong>专业版</strong>:12,000 条/月,含语音回复、快递查询、天气查询</li>
-            <li><strong>无限版</strong>:回复量不设月度上限(单日 2,000 条防刷上限,正常店铺无感),含专业版全部功能</li>
+            <li><strong>畅享版</strong>:回复量不设月度上限(单日 2,000 条防刷上限,正常店铺无感),含专业版全部功能</li>
           </ul>
-          <p>每档都可按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(标准/专业年付≈半年价;无限版年付为独立特惠)。具体价格看"购买套餐"页面。</p>
+          <p>每档都可按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(标准/专业年付≈半年价;畅享版年付为独立特惠)。具体价格看"购买套餐"页面。</p>
           <p><strong>条数怎么算</strong>:</p>
           <ul>
             <li>只计 <strong>AI 智能回复</strong>的条数;知识库直答、寒暄、留言模式、欢迎语<strong>都不扣</strong>条数</li>
             <li>每周额度按您的开通日每 7 天释放一次,当周没用完<strong>不滚存</strong>到下周</li>
             <li>月度套餐总额是硬顶:例如标准版 2,800 条/月 = 4 周 × 700 条/周</li>
             <li><strong>条数用完不会停止回复</strong> —— 软件自动转成知识库直答,客户提问照常能答,7 天后额度自动刷新</li>
-            <li>着急用可以买<strong>加油包</strong>(¥19.8 / 700 条):直接加额度,<strong>没用完不会清零</strong> —— 一直留到用完为止(无限版无需购买)</li>
+            <li>着急用可以买<strong>加油包</strong>(¥19.8 / 700 条):直接加额度,<strong>没用完不会清零</strong> —— 一直留到用完为止(畅享版无需购买)</li>
           </ul>
           <p><strong>资料学习</strong>(上传图片/文档让 AI 学):每学 1 份消耗若干条消息额度(以软件页面显示的条数为准),与 AI 回复共用同一个额度池。</p>
           <p><strong>推荐返佣</strong>:朋友用你的推荐码注册后买套餐,首单你拿 20%、之后续费拿 10%,满 ¥50 可以申请提现 (软件「账号」页查看和提现)。</p>
@@ -6753,7 +6753,7 @@
 
           <h4 class="help-h3">12. 想用语音回复客户,怎么弄?</h4>
           <ul>
-            <li>在设置页找到"<strong>语音回复</strong>",打开开关(专业版/无限版可用)</li>
+            <li>在设置页找到"<strong>语音回复</strong>",打开开关(专业版/畅享版可用)</li>
             <li>第一次用需要装"虚拟声卡"(VB-CABLE):软件会提示"<strong>一键安装语音声卡</strong>",点一下,中途点一次"是"就行,装完点"<strong>重新检测</strong>"</li>
             <li>选一个音色(或录自己的声音),点"<strong>试听</strong>"听效果,再点"<strong>测试一条</strong>"确认能发出去</li>
             <li>语音按 <strong>1 条扣 3 条额度</strong>计;默认"客户发语音时"才回语音,可在"语音回复时机"里改成"所有回复"</li>

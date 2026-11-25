@@ -18,15 +18,15 @@ function ensureDir(p) {
 // 客户端四档 (与 src-tauri/src/limits.rs 对齐, 改价/改额度只动这里)
 //   月池(条) = 一个月内可用回复条数; 1 条调用 = 1 quota
 const TIER_QUOTAS = {
-  trial:   { monthly: 500,    daily: 150,  tier_name: '体验版' },
+  trial:   { monthly: 100,    daily: 100,  tier_name: '体验版' },
   std:     { monthly: 2800,   daily: null, tier_name: '标准版' },
   pro:     { monthly: 12000,  daily: null, tier_name: '专业版' },
-  unl:     { monthly: Infinity, daily: 2000, tier_name: '无限版' },
+  unl:     { monthly: Infinity, daily: 6000, tier_name: '畅享版' }, // 10/13 boss: 2000 -> 6000
   // 兜底 (无 license / active=false / 认不出的档位) → 等同 trial, 防被未付费用户刷
   //   v5.8.18: 正常链路上"确定的到期/未激活"已被 server.js 的 licenseBlocked 硬拦 (402),
   //   这个兜底只剩两处用途: ①鉴权服务查不通时的降级放行 (绝不能让鉴权抖动停掉付费客户);
   //   ②认不出的档位字符串。两处都按最低档给, 避免"陌生档位白拿 2800 条"。
-  none:    { monthly: 500,    daily: 150,  tier_name: '未激活' },
+  none:    { monthly: 100,    daily: 100,  tier_name: '未激活' },
 };
 
 // 账期一律按北京时间切 (老板与客户都在国内)。

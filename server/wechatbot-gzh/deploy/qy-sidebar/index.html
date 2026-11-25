@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AI 回复助手</title>
+<style>
+  :root{--bg:#f5f6f8;--card:#fff;--line:#e3e6ea;--pri:#2f6fed;--txt:#1f2329;--sub:#8a9099}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--txt);font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;display:flex;flex-direction:column}
+  header{padding:12px 14px;background:var(--card);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  header .dot{width:8px;height:8px;border-radius:50%;background:#c9ced6;flex:0 0 auto}
+  header .dot.on{background:#34c759}
+  header .ttl{font-weight:600;font-size:15px}
+  header .who{margin-left:auto;color:var(--sub);font-size:12px;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  main{flex:1 1 auto;overflow-y:auto;padding:12px 14px 96px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+  .card h3{margin:0 0 8px;font-size:13px;color:var(--sub);font-weight:600}
+  textarea{width:100%;min-height:150px;border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;resize:vertical;outline:none;background:#fff}
+  textarea:focus{border-color:var(--pri)}
+  .row{display:flex;gap:8px;margin-top:10px}
+  button{flex:1;border:0;border-radius:8px;padding:11px 12px;font-size:15px;font-weight:600;cursor:pointer}
+  button.primary{background:var(--pri);color:#fff}
+  button.ghost{background:#eef1f5;color:var(--txt)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .hint{color:var(--sub);font-size:12px;margin:10px 2px 0}
+  .status{font-size:12px;color:var(--sub);margin-top:8px;min-height:18px}
+  .err{color:#d93025}
+  .copy{background:#eef7ee;color:#1d7a34}
+  .empty{color:var(--sub);text-align:center;padding:40px 10px;font-size:13px}
+  .spin{display:inline-block;width:12px;height:12px;border:2px solid #cfd6e0;border-top-color:var(--pri);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-1px;margin-right:6px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <span class="ttl">AI 回复助手</span>
+  <span class="who" id="who"></span>
+</header>
+<main>
+  <div id="msg" class="empty">正在确认身份…</div>
+  <div id="panel" style="display:none">
+    <div class="card">
+      <h3>客户</h3>
+      <div id="custName" style="font-size:14px">—</div>
+    </div>
+    <div class="card">
+      <h3>AI 草稿（可自行修改后再发）</h3>
+      <textarea id="draft" placeholder="点击下方「生成草稿」，AI 会依据本店知识库与近期对话给出建议回复"></textarea>
+      <div class="row">
+        <button class="ghost" id="btnGen">生成草稿</button>
+        <button class="primary" id="btnCopy">复制</button>
+      </div>
+      <div class="status" id="st"></div>
+      <div class="hint">草稿仅供你参考。请复制到下方聊天输入框，确认后手动发送。</div>
+    </div>
+  </div>
+</main>
+<script src="https://res.wx.qq.com/open/js/jweixin-1.2.0.js"></script>
+<script>
+(function () {
+  var API = "/wechatbot/auth/api/gzh/qy-sidebar";
+  var qs = new URLSearchParams(location.search);
+  // 参数约定: 租户 code 走 state (企微侧边栏会把 state 原样回传), 员工 OAuth code 走 code (企微注入)。
+  //   兼容手工/调试: t= 亦可作租户; oauth= 可显式覆盖 (便于本地联调)。
+  var tenantCode = (qs.get("state") || qs.get("t") || "").trim();
+  var oauthCode = (qs.get("oauth") || qs.get("code") || "").trim();
+  var $ = function (id) { return document.getElementById(id); };
+  function setMsg(html, isErr) { $("msg").style.display = "block"; $("msg").className = "empty" + (isErr ? " err" : ""); $("msg").innerHTML = html; }
+  function setSt(t, cls) { var s = $("st"); s.className = "status " + (cls || ""); s.textContent = t || ""; }
+  function pageUrl() { return location.href.split("#")[0]; }
+
+  if (!tenantCode) { setMsg("缺少租户参数，请从企业微信侧边栏内打开本页。", true); return; }
+
+  // 0) 自举: 侧边栏 home_url 直开时企微不注入 code —— 拿不到就用公开的 corpid/agentid 自跳 OAuth
+  //    (snsapi_base 静默授权, 授权后企微把 code 回注到 redirect_uri)。
+  if (!oauthCode) {
+    var redirect = pageUrl();
+    fetch(API + "/bootstrap?code=" + encodeURIComponent(tenantCode)).then(function (r) { return r.json(); }).then(function (b) {
+      if (!b || b.success !== true) { setMsg((b && b.error) || "初始化失败（租户未启用或应用未配置）", true); return; }
+      var au = "https://open.weixin.qq.com/connect/oauth2/authorize?appid=" + encodeURIComponent(b.corpid) +
+        "&redirect_uri=" + encodeURIComponent(redirect) + "&response_type=code&scope=snsapi_base&state=" +
+        encodeURIComponent(tenantCode) + "#wechat_redirect";
+      location.replace(au);
+    }).catch(function (e) { setMsg("网络异常：" + (e && e.message ? e.message : e), true); });
+    return;
+  }
+
+  // 1) 从企微拿当前外部联系人（需 agentConfig 授权）
+  function getExternalUserId() {
+    return new Promise(function (resolve) {
+      if (!window.wx || !wx.invoke) return resolve("");
+      wx.invoke("getCurExternalContact", {}, function (res) {
+        resolve((res && res.externalUserId) || "");
+      });
+    });
+  }
+
+  // 2) 拉签名 + 身份（服务端用 oauth code 换员工 userid）
+  function loadConfig() {
+    var u = API + "/config?code=" + encodeURIComponent(tenantCode) + "&oauth=" + encodeURIComponent(oauthCode) + "&url=" + encodeURIComponent(pageUrl());
+    return fetch(u).then(function (r) { return r.json(); });
+  }
+
+  function initWx(cfg) {
+    return new Promise(function (resolve) {
+      if (!window.wx) return resolve(false);
+      wx.config({
+        beta: true, debug: false, appId: cfg.corpid, timestamp: cfg.timestamp, nonceStr: cfg.noncestr,
+        signature: cfg.corp_signature, jsApiList: ["getCurExternalContact", "getContext", "sendChatMessage"]
+      });
+      wx.ready(function () {
+        wx.agentConfig({
+          corpid: cfg.corpid, agentid: cfg.agentid, timestamp: cfg.timestamp, nonceStr: cfg.noncestr,
+          signature: cfg.agent_signature, jsApiList: ["getCurExternalContact"],
+          success: function () { resolve(true); },
+          fail: function () { resolve(false); }
+        });
+      });
+      wx.error(function () { resolve(false); });
+    });
+  }
+
+  var extUserId = "", staffId = "";
+
+  loadConfig().then(function (cfg) {
+    if (!cfg || cfg.success !== true) {
+      // code 0 形状（success 字段） vs 401 —— 统一给出可读提示
+      var m = (cfg && (cfg.error || cfg.message)) || "初始化失败";
+      setMsg(m + "（请在企业微信客户端内打开，或确认已配置可信域名）", true);
+      return null;
+    }
+    staffId = cfg.staff_userid || "";
+    $("who").textContent = staffId ? ("工号 " + staffId) : "";
+    $("dot").className = "dot on";
+    return initWx(cfg).then(function () {
+      return getExternalUserId();
+    }).then(function (uid) {
+      extUserId = uid;
+      $("msg").style.display = "none";
+      $("panel").style.display = "block";
+      // 客户定位: 侧边栏 JS-SDK 取不到时留空, 交由服务端按"我在手的人工会话"反查 (draft 时解析)。
+      //   两者都空 → 生成草稿会回 409「当前没有正在人工接待的客户会话」, 前端直接展示该提示。
+      if (!extUserId) setSt("将按你当前接待的客户生成草稿（无需手动选择）", "");
+    });
+  }).catch(function (e) {
+    setMsg("网络异常：" + (e && e.message ? e.message : e), true);
+  });
+
+  // 3) 生成草稿
+  $("btnGen").addEventListener("click", function () {
+    var btn = $("btnGen");
+    btn.disabled = true; btn.textContent = "生成中…";
+    setSt("", "");
+    fetch(API + "/draft", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: tenantCode, oauth: oauthCode, external_userid: extUserId, url: pageUrl(), hint: "" })
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.success === true) {
+        if (j.blocked) { setSt(j.message || "当前无法生成草稿（服务或额度受限）", "err"); return; }
+        $("draft").value = j.draft || "";
+        if (j.customer_name) $("custName").textContent = j.customer_name;
+        setSt($("draft").value ? "已生成，可编辑后复制发送" : "没有可用的草稿内容", $("draft").value ? "copy" : "err");
+      } else {
+        setSt((j && (j.error || j.message)) || "生成失败，请稍后重试", "err");
+      }
+    }).catch(function (e) { setSt("网络异常：" + (e && e.message ? e.message : e), "err"); })
+      .finally(function () { btn.disabled = false; btn.textContent = "生成草稿"; });
+  });
+
+  // 4) 复制（侧边栏不允许 API 代发，员工手动粘贴到聊天框）
+  $("btnCopy").addEventListener("click", function () {
+    var v = $("draft").value || "";
+    if (!v) return;
+    var done = function () { setSt("已复制，请粘贴到聊天输入框手动发送", "copy"); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(v).then(done).catch(function () { fallbackCopy(v, done); });
+    } else { fallbackCopy(v, done); }
+  });
+  function fallbackCopy(v, done) {
+    var ta = document.createElement("textarea");
+    ta.value = v; ta.style.position = "fixed"; ta.style.left = "-9999px";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); done(); } catch (e) { setSt("复制失败，请长按文本框选择复制", "err"); }
+    document.body.removeChild(ta);
+  }
+})();
+</script>
+</body>
+</html>

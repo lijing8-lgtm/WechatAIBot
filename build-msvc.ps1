@@ -11,8 +11,28 @@
 $ErrorActionPreference = "Stop"
 $msvcVer = "14.44.35207"
 $msvcRoot = "C:\msvc\VC\Tools\MSVC\$msvcVer"
-$sdk = "C:\kits"
-$sdkVer = "10.0.22621.0"
+
+# SDK 路径不能写死: 本机的 Windows SDK 曾从 C:\kits\Lib\<ver>\ 迁到 C:\msvc\sdk-libs\ 的
+#   "include 与 lib 分开放"布局, 写死旧路径的症状是 cargo 编译到第一个 build script 就
+#   LNK1181 打不开 kernel32.lib (v5.9.59 出包实锤)。按候选表探测 kernel32.lib, 找不到立刻
+#   报清楚, 不让它跑到链接器才炸。
+$sdkCandidates = @(
+  @{ Name = "sdk-libs 26100"; Bin = "C:\msvc\sdk-libs\all\c\bin\10.0.26100.0\x64";
+     Inc = "C:\msvc\sdk-libs\all\c\Include\10.0.26100.0";
+     LibUm = "C:\msvc\sdk-libs\x64\c\um\x64"; LibUcrt = "C:\msvc\sdk-libs\x64\c\ucrt\x64" },
+  @{ Name = "kits 22621"; Bin = "C:\kits\bin\10.0.22621.0\x64";
+     Inc = "C:\kits\Include\10.0.22621.0";
+     LibUm = "C:\kits\Lib\10.0.22621.0\um\x64"; LibUcrt = "C:\kits\Lib\10.0.22621.0\ucrt\x64" }
+)
+$sdkPick = $null
+foreach ($cand in $sdkCandidates) {
+  if (Test-Path (Join-Path $cand.LibUm "kernel32.lib")) { $sdkPick = $cand; break }
+}
+if (-not $sdkPick) {
+  throw ("找不到可用的 Windows SDK (试过: {0}) — 链接器会因 kernel32.lib 失败" -f `
+    (($sdkCandidates | ForEach-Object { $_.LibUm }) -join ", "))
+}
+Write-Host ("[sdk] 使用 {0}: {1}" -f $sdkPick.Name, $sdkPick.Inc)
 
 # ---- 前端构建 (npm 不在 PATH, 用绝对 node) ----
 $ProjectRoot = "D:\minimax_backup\workspace\WechatAIBot-Rust"
@@ -59,9 +79,9 @@ Write-Host ("[frontend] OK: {0} ({1}) 新于 {2} ({3})" -f `
 
 # ---- Rust 构建 ----
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-msvc"
-$env:PATH = "$msvcRoot\bin\Hostx64\x64;$sdk\bin\$sdkVer\x64;$env:PATH"
-$env:INCLUDE = "$msvcRoot\include;$sdk\Include\$sdkVer\ucrt;$sdk\Include\$sdkVer\um;$sdk\Include\$sdkVer\shared;$sdk\Include\$sdkVer\winrt;$sdk\Include\$sdkVer\cppwinrt"
-$env:LIB = "$msvcRoot\lib\x64;$sdk\Lib\$sdkVer\ucrt\x64;$sdk\Lib\$sdkVer\um\x64"
+$env:PATH = "$msvcRoot\bin\Hostx64\x64;$($sdkPick.Bin);$env:PATH"
+$env:INCLUDE = "$msvcRoot\include;$($sdkPick.Inc)\ucrt;$($sdkPick.Inc)\um;$($sdkPick.Inc)\shared;$($sdkPick.Inc)\winrt;$($sdkPick.Inc)\cppwinrt"
+$env:LIB = "$msvcRoot\lib\x64;$($sdkPick.LibUcrt);$($sdkPick.LibUm)"
 
 Set-Location (Join-Path $ProjectRoot "src-tauri")
 cmd /c "cargo build --release > build_msvc.log 2>&1"

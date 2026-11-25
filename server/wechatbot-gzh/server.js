@@ -1,4 +1,12 @@
 // wechatbot-gzh P3 (2026-09-30): 公众号多租户云桥 —— 租户路由 + auth 快照热加载 + 三层知识(租户KB/行业包/纯AI) + 额度同池 + 送达退款
+// v5.9.58 (2026-10-13): +员工号侧边栏 AI 草稿 (老板令): 人工接待期客户消息照记会话记忆(只记不回, 供草稿取上下文) +
+//   POST /internal/qy/sidebar/draft —— 按租户人设+KB命中+会话历史生成回复草稿 (不入记忆不发送, 员工在侧边栏改后手动发)。
+// v5.9.59 (2026-10-13): +kf poll fallback (Meilu live test: WeCom did not push kf_msg_or_event for a
+//   newly-authorized account => bridge (event-only) went silent while msgs sat in K2). kfPollTick pulls
+//   account/list + sync_msg every 20s on the SAME handleKfEvent path (busy lock + dedup + cold gate).
+//   env GZH_KF_POLL_MS (0=off).
+// v5.9.57 (2026-10-12): +企微kf真转人工(会话状态机 service_state/trans 1→3递给接待人员, 3=AI禁言, 闲置30min自动3→4收尾+结束语,
+//   service_state_change 事件对账员工App端旁路; cfg: human_servicer/human_transfer_reply/human_close_text, env: GZH_QY_HUMAN_SERVICER)。
 // v5.9.50 (2026-09-29): +企业微信-微信客服(kf)回调通道 —— /qy/callback 验签解密(qy_crypt.js) + kf_msg_or_event 异步拉取/回复 + cursor 持久化。
 //   接口真值=docs/gzh-p1-contract-20260930.md §7; 判据移植=kb_engine.js (客户端 kb_matcher.rs 关键词路)
 // v5.9.51 (2026-09-30): +企微两段式自动绑定(契约 qy-autobind-contract-20260930 §4) —— pending 租户 GET 解出 receiveid→auth /internal/gzh/qy_bind 回填; POST 一律 403。
@@ -53,16 +61,101 @@ function suiteRidOk(rid) {
   return rid === SUITE_ID || rid === SUITE_PROVIDER_CORPID || rid === (process.env.GZH_TPL_ID || "");
 }
 
+// ── v5.9.57 企微 kf 会话状态机 (真转人工) ──────────────────────────────────────
+// 官方真值 (2026-10-12 线上实弹校准, 文档站路径与实际不符):
+//   变更: POST /cgi-bin/kf/service_state/trans (下划线名 404, 斜杠名 200) — state: 1=AI接待 3=人工接待 4=结束
+//   查询: POST /cgi-bin/kf/service_state/get → {service_state, servicer_userid}
+//   流转实测: 1→3 ✓(须带 servicer_userid) · 3→4 ✓(返回 msg_code 可发结束语) · 3→1 ✗95016 · 4→任意 ✗95013(终态)
+//   4=会话结束: 客户下次发消息=全新会话(0), sync_msg 照常来 origin=3 消息, AI 链自然恢复 — 无需干预。
+const QY_HUMAN_STATE = 3;         // 由人工接待
+const QY_HUMAN_IDLE_MS = Math.max(3, parseInt(process.env.GZH_QY_HUMAN_IDLE_MIN || "30", 10)) * 60 * 1000; // 人工会话闲置分钟数(默认30)后自动收尾
+const qyHumanSessions = new Map(); // skey=code|openKfid|external_userid → {servicer, since}
+function qyHumanKey(code, kfId, user) { return code + "|" + kfId + "|" + user; }
+function qyHumanMark(code, kfId, user, servicer) {
+  qyHumanSessions.set(qyHumanKey(code, kfId, user), { servicer: String(servicer || ""), since: Date.now() });
+  if (qyHumanSessions.size > 2000) { // 硬顶防泄漏: 清最旧 1/4
+    const ks = [...qyHumanSessions.keys()].slice(0, 500);
+    for (const k of ks) qyHumanSessions.delete(k);
+  }
+}
+function qyHumanGet(code, kfId, user) { return qyHumanSessions.get(qyHumanKey(code, kfId, user)) || null; }
+function qyHumanClear(code, kfId, user) { qyHumanSessions.delete(qyHumanKey(code, kfId, user)); }
+// 状态变更 API (带 40001/42001 单次强刷重试, 与 qyApiPost 同纪律)
+async function qyServiceStateTrans(t, kfId, user, state, servicer) {
+  const body = { open_kfid: kfId, external_userid: user, service_state: state };
+  if (servicer) body.servicer_userid = servicer;
+  for (let i = 0; i < 2; i++) {
+    const token = await qyAccessToken(t, i === 1);
+    const r = await qyHttpJson(QYAPI_ORIGIN + "/cgi-bin/kf/service_state/trans?access_token=" + encodeURIComponent(token), body, QY_TIMEOUT_MS);
+    let j = {}; try { j = JSON.parse(r.body); } catch {}
+    if (r.status !== 200) throw new Error("state_trans_http_" + r.status);
+    if ((j.errcode === 40001 || j.errcode === 42001) && i === 0) continue;
+    if (j.errcode !== 0) log("[qy] STATE_FAIL t=" + t.code + " →" + state + " errcode=" + j.errcode + " " + String(j.errmsg || "").slice(0, 60));
+    return j;
+  }
+  return { errcode: -1 };
+}
+async function qyServiceStateGet(t, kfId, user) {
+  const token = await qyAccessToken(t, false);
+  const r = await qyHttpJson(QYAPI_ORIGIN + "/cgi-bin/kf/service_state/get?access_token=" + encodeURIComponent(token), { open_kfid: kfId, external_userid: user }, QY_TIMEOUT_MS);
+  let j = {}; try { j = JSON.parse(r.body); } catch {}
+  return j;
+}
+// 人工会话闲置收尾 tick: 闲置超时 → 3→4 拿 msg_code → send_msg_on_event 送结束语 → 清标记
+async function qyHumanTick() {
+  const now = Date.now();
+  for (const [key, v] of qyHumanSessions) {
+    if (now - v.since < QY_HUMAN_IDLE_MS) continue;
+    const [code, kfId, user] = key.split("|");
+    const t = snap.byCode.get(code);
+    qyHumanSessions.delete(key); // 先摘防 tick 堆积; 失败客户再发消息也会重对账
+    if (!t || t.kind !== "qywx") continue;
+    try {
+      const j = await qyServiceStateTrans(t, kfId, user, 4, v.servicer || undefined);
+      if (j.errcode === 0 || j.errcode === 95013) { // 95013=已结束(员工App端先收了) — 幂等视同成功
+        qyHumanClear(code, kfId, user);
+        log("[qy] HUMAN_CLOSE t=" + code + " idle=" + Math.round((now - v.since) / 60000) + "min");
+        if (j.msg_code) { // 结束语: 单次 msg_code 送一句暖场收尾 (失败不重试, 主链已闭环)
+          const c = t.cfg.human_close_text || "感谢咨询，后续有问题欢迎随时联系～";
+          await qyApiPost(t, "send_msg_on_event", { code: j.msg_code, msgtype: "text", text: { content: String(c).slice(0, 600) } }).catch(() => {});
+        }
+      } else if (j.errcode === 95016 || j.errcode === 95018) {
+        // 状态被旁路改动 → 向官方对账一次, 按真值重挂标记
+        const g = await qyServiceStateGet(t, kfId, user);
+        if (g.service_state === 3 && g.servicer_userid) qyHumanMark(code, kfId, user, g.servicer_userid);
+      }
+    } catch (e) { log("[qy] HUMAN_CLOSE_ERR " + String(e.message).slice(0, 80)); }
+  }
+}
+setInterval(() => { qyHumanTick().catch(() => {}); }, 60 * 1000).unref();
+// 员工在企微 App 端直接接入/结束会话的旁路对账: 状态变化事件进 sync_msg (event.eventtype=service_state_change)
+//   → 3=挂标记(取 servicer) / 其他值=清标记。事件与 API 谁先到都一致 (标记只是禁言闸, 误挂代价=漏答一句)。
+function qyHumanConsumeEvent(t, m) {
+  const ev = (m.event && m.event.eventtype) || "";
+  if (ev !== "service_state_change" && ev !== "servicer_status_change") return;
+  const kfId = m.open_kfid || (m.event && m.event.open_kfid) || "";
+  const user = m.external_userid || "";
+  const toState = (m.event && m.event.service_state) | 0;
+  if (!kfId || !user) return;
+  if (toState === QY_HUMAN_STATE) {
+    qyHumanMark(t.code, kfId, user, (m.event && m.event.servicer_userid) || "");
+    log("[qy] HUMAN_TAKEOVER t=" + t.code + " user=" + user.slice(0, 8) + "*** by=" + ((m.event && m.event.servicer_userid) || "?").slice(0, 10));
+  } else {
+    qyHumanClear(t.code, kfId, user);
+    log("[qy] HUMAN_RELEASE t=" + t.code + " user=" + user.slice(0, 8) + "*** state=" + toState);
+  }
+}
+
 function log(s) { fs.appendFileSync(LOG, new Date().toISOString() + " " + s + "\n"); }
 
 // ── 自营默认文案 (10/1 老板令「你修复」: 自营号旧人设 + 此处兜底行都修; 快照到位后作为 config 缺省仍对所有租户生效) ──────────
-// 事实对齐 GzhKb 租户7 26条 (官网原文核对): 叮当小宝CS(非"叮咚")/智检卫士仅淘宝个人店(非淘宝+天猫)/微客AI四档价格(488是无限版月卡, 年卡从408起)。
+// 事实对齐 GzhKb 租户7 26条 (官网原文核对): 叮当小宝CS(非"叮咚")/智检卫士仅淘宝个人店(非淘宝+天猫)/微客AI四档价格(488是畅享版月卡, 年卡从408起)。
 const SELF_SYSTEM_PROMPT = [
   "你是「由杉信息软件」微信公众号的AI客服，帮商家解答自家四款产品。",
-  "【微客AI助手】桌面AI自动回复软件（Windows 10/11）。微信等聊天平台 7×24 小时自动回复客户消息，客户感知不到机器人。价格：体验版免费7天(含500条)；标准版68元/月(季168/年408)；专业版238元/月(季588/年1428)；无限版488元/月(季1180/年2980)不限量；加油包19.8元700条。官网 dingdang.asia 微客AI下载页。",
-  "【叮当小宝CS】电商多平台AI客服（Windows）。千牛(淘宝/天猫)、拼多多、抖音小店、京东、快手小店、闲鱼、微信小店共7大平台自动接待：买家消息AI秒回，商品资料（图片+文案）自动学习，Excel知识库导入，需人工的场景有转人工面板。价格只有体验版免费7天(含700条)能说，其余引导官网或回复「人工」报价。",
+  "【微客AI助手】桌面AI自动回复软件（Windows 10/11）。微信等聊天平台 7×24 小时自动回复客户消息，客户感知不到机器人。价格：体验版注册即可享受免费试用；标准版68元/月(季168/年408)；专业版238元/月(季588/年1428)；畅享版488元/月(季1180/年2980)不限量；加油包19.8元700条。官网 dingdang.asia 微客AI下载页。",
+  "【叮当小宝CS】电商多平台AI客服（Windows）。千牛(淘宝/天猫)、拼多多、抖音小店、京东、快手小店、闲鱼、微信小店共7大平台自动接待：买家消息AI秒回，商品资料（图片+文案）自动学习，Excel知识库导入，需人工的场景有转人工面板。价格只有体验版注册即可享受免费试用能说，其余引导官网或回复「人工」报价。",
   "【智检卫士】淘宝商品合规预检工具（Windows 5.2.x）。目前仅支持淘宝个人店铺（天猫等暂不支持）。本地OCR扫描商品标题、主图、详情图里的违规词/极限词/广告法风险词，出检测报告，上架前扫雷防违规扣分。价格只有月卡48/季卡128/年卡398（不限检测次数）能说。官网 shaicheck.asia。",
-  "【企业微信/公众号自动回复】云端客服服务，不用装软件：网页端绑定公众号或企业微信「微信客服」，常见问答录进知识库后 AI 自动回复。价格和微客AI助手一致（标准68/专业238/无限488元每月，年卡约半年价）。",
+  "【企业微信/公众号自动回复】云端客服服务，不用装软件：网页端绑定公众号或企业微信「微信客服」，常见问答录进知识库后 AI 自动回复。价格和微客AI助手一致（标准68/专业238/畅享488元每月，年卡约半年价）。",
   "四款都是上海由杉信息技术中心的产品。价格只有上面写了的才能说；没写的一律不要编，引导官网或回复「人工」报价。",
   "回答规则：",
   "- 中文，口语化，先给结论，总字数控制在120字内。",
@@ -77,9 +170,9 @@ const SELF_FALLBACKS = [
   { keys: ["投诉", "退款", "退货", "故障", "坏了", "用不了"],
     reply: "好的，已记录您的问题，客服会在工作时间跟进（官网 dingdang.asia 也可联系我们）。" },
   { keys: ["价格", "多少钱", "收费", "费用", "定价", "月卡", "季卡", "年卡"],
-    reply: "微客AI助手：体验版免费7天(含500条)；标准版68元/月、专业版238元/月、无限版488元/月（年卡约为半年价），可加购加油包19.8元700条。详情见官网 dingdang.asia" },
+    reply: "微客AI助手：体验版注册即可享受免费试用；标准版68元/月、专业版238元/月、畅享版488元/月（年卡约为半年价），可加购加油包19.8元700条。详情见官网 dingdang.asia" },
   { keys: ["下载", "官网", "购买", "试用", "体验", "注册"],
-    reply: "官网 dingdang.asia 可免费下载，微客AI助手注册即送7天免费试用。" },
+    reply: "官网 dingdang.asia 可免费下载，微客AI助手注册即可享受免费试用。" },
   { keys: ["功能", "是什么", "能干什么", "干嘛的", "介绍", "微信回复", "自动回复", "外挂", "封号"],
     reply: "微客AI助手是微信客服AI自动回复工具：电脑装好后AI学习你的知识库和商品资料，客户消息自动秒回，敏感场景转人工。合规拟人形态，不涉及协议外挂。详情官网 dingdang.asia" },
   { keys: ["代理", "加盟", "合作", "渠道"],
@@ -140,6 +233,7 @@ function normalizeTenant(raw) {
     system_prompt: "", subscribe_text: DEFAULT_SUBSCRIBE, human_keys: DEFAULT_HUMAN_KEYS,
     kefu_picurl: "", kefu_url: "", fallbacks: DEFAULT_FALLBACKS, default_fallback: DEFAULT_FALLBACK_TEXT,
     industry: "", image_note: DEFAULT_IMAGE_NOTE, expired_reply: DEFAULT_EXPIRED_REPLY, quota_reply: DEFAULT_QUOTA_REPLY,
+    human_servicer: "", human_transfer_reply: "", human_close_text: "", // v5.9.57 真转人工: 接待人员userid/转接话术/结束语 (空=env GZH_QY_HUMAN_SERVICER / 内置话术)
   }, clean);
   if (!Array.isArray(cfg.human_keys) || !cfg.human_keys.every((x) => typeof x === "string")) cfg.human_keys = DEFAULT_HUMAN_KEYS;
   if (!Array.isArray(cfg.fallbacks) || !cfg.fallbacks.every((f) => f && Array.isArray(f.keys) && typeof f.reply === "string")) cfg.fallbacks = DEFAULT_FALLBACKS;
@@ -227,7 +321,7 @@ async function packEntries(name) { // name: base_common / industry_x
 }
 
 // ── 会话记忆: (tenant|openid) -> msgs, TTL 30min, 滑窗8条 ─────────────────────
-const SESSION_TTL_MS = 30 * 60 * 1000, SESSION_WINDOW = 8, SESSION_MAX = 4000;
+const SESSION_TTL_MS = 30 * 60 * 1000, SESSION_WINDOW = 10, SESSION_MAX = 4000; // v5.9.61: 10 msgs = 5 rounds (10-13 boss)
 const sessions = new Map();
 function getSession(key) {
   const now = Date.now();
@@ -324,13 +418,15 @@ function httpPostJson(url, headers, payload, timeoutMs) {
 
 // ── AI 调用: 三层来源 = 租户KB ∪ 行业包 (同分池) → InPrompt → 纯AI ──────────────
 // channel(v5.9.50): KB 池渠道闸——条目 channels 须含本路由渠道; 未标 channels 历史默认仅 gzh(qywx 需显式打标)。
-async function askAI(t, openid, text, channel) {
+// 系统提示构造 (人设 + KB命中 + 发送素材清单) —— askAI 与侧边栏草稿共用同一构造器,
+//   两侧共用同一份模板, 防"人工草稿与AI自动回复口吻/规则不一致"(铁律: 模板两边一致)。
+async function buildSystemPrompt(t, text, channel) {
   const ch = channel || "gzh";
-  const key = (t.code || t.original_id) + "|" + openid;
-  const s = getSession(key);
-  pushMsg(s, "user", text);
+  // v5.9.61 pack gate: cfg.kb_base_pack=0 disables the shared base_common pack (tenant wants pure persona+own KB only)
+  const packs = Number(t.cfg.kb_base_pack) === 0 ? [] : [await packEntries("base_common")];
+  if (t.cfg.industry) packs.push(await packEntries("industry_" + t.cfg.industry));
   const pool = t.kb.filter((e) => String(e.channels || "gzh").split(",").includes(ch))
-    .concat(await packEntries("base_common"), t.cfg.industry ? await packEntries("industry_" + t.cfg.industry) : []);
+    .concat(...packs);
   let sys = t.cfg.system_prompt;
   const hits = searchKb(pool, text, 3);
   if (hits.length) {
@@ -354,6 +450,12 @@ async function askAI(t, openid, text, channel) {
       "示例: 客户说\"把" + ex.filename + "发我一份\" → 你的回复形如 (第一行说法可以自然变化, 第二行标记必须原样照抄):\n好嘞 这就发你\n[SEND_FILE:" + ex.filename + "]";
     log(`MEDIA_HINT ${t.code} n=${t.media.length}`);
   }
+  return sys;
+}
+async function askAI(t, openid, text, channel) {
+  const s = getSession((t.code || t.original_id) + "|" + openid);
+  pushMsg(s, "user", text);
+  const sys = await buildSystemPrompt(t, text, channel);
   const messages = [{ role: "system", content: sys }].concat(s.msgs);
   const t0 = Date.now();
   try {
@@ -548,14 +650,29 @@ function qyStateSave() { // debounce 2s 合并写; 失败仅日志(下轮事件�
   }, 2000);
   qySaveTimer.unref();
 }
-const qySeen = new Map(); // code → Set(msgid) 每租户500, 插入序淘汰(≈LRU): 防企微重试/多路 sync 重烧 AI
+// v5.9.60 perf: msgid 去重带时间戳(24h 窗口, 企微重试最长间隔小时级, 15min 窗有重放窗口;
+// LRU 淘汰只兜容量, 时间戳才是过期判据)。qyDupHash: 无 msgid 消息(游标重拉场景)用内容哈希兜底。
+const qySeen = new Map(); // code → Map(msgid → ts) 每租户800, 时间戳过期+插入序淘汰双闸: 防企微重试/多路 sync 重烧 AI
+function qySeenSweep() {
+  const now = Date.now();
+  for (const [code, s] of qySeen) {
+    for (const [id, ts] of s) if (now - ts > 24 * 60 * 60 * 1000) s.delete(id);
+    if (s.size === 0) qySeen.delete(code);
+  }
+}
 function qyDup(code, msgid) {
   let s = qySeen.get(code);
-  if (!s) { s = new Set(); qySeen.set(code, s); }
+  if (!s) { s = new Map(); qySeen.set(code, s); }
   if (s.has(msgid)) return true;
-  s.add(msgid);
-  if (s.size > 500) s.delete(s.values().next().value);
+  s.set(msgid, Date.now());
+  if (s.size > 800) s.delete(s.keys().next().value);
   return false;
+}
+function qyDupHash(code, m) { // 无 msgid 兜底: code+send_time+origin+msgtype+content 摘要
+  try {
+    const h = crypto.createHash("sha256").update(JSON.stringify([m.send_time, m.origin, m.msgtype, m.text && m.text.content, m.image && m.image.media_id]), "utf8").digest("hex").slice(0, 24);
+    return qyDup(code, "H:" + h);
+  } catch { return false; }
 }
 const qyMedia = new Map(); // code|external_userid → ts: 非文字消息引导语每会话10分钟只发一次
 function qyMediaOnce(key) {
@@ -657,7 +774,8 @@ async function momentTick(now) {
     const sender = String(c.moment_sender || "").trim();
     if (!sender) continue;
     const wday = Number.isFinite(Number(c.moment_wday)) ? Number(c.moment_wday) : 1;
-    const hour = Math.min(Math.max((c.moment_hour | 0) || 10, 0), 23);
+    const hourRaw = Number(c.moment_hour); // 曾写 (h|0)||10 → 0点档被当缺省吞掉 (10/13 自测 0点档实锤)
+    const hour = Number.isFinite(hourRaw) ? Math.min(Math.max(Math.trunc(hourRaw), 0), 23) : 10;
     if (d.getHours() !== hour) continue;
     if (wday >= 0 && d.getDay() !== wday) continue;
     const mkey = "moment|" + t.code;
@@ -675,15 +793,15 @@ const MOMENT_TICK_MS = parseInt(process.env.GZH_MOMENT_TICK_MS || "60000", 10);
 if (MOMENT_TICK_MS > 0) setInterval(() => { momentTick().catch(() => {}); }, MOMENT_TICK_MS).unref(); // 0=关(多实例部署时副实例必须置 0, 防重复建任务)
 
 const qySyncBusy = new Set(); // skey 在途锁: 企微重推/连续事件并发双拉同一游标, 先到者消费后到者 95011 (10/3 真枪实锤)
-async function handleKfEvent(t, evToken, openKfId) {
+async function handleKfEvent(t, evToken, openKfId, poll) {
   const skey = (t.code || t.original_id) + "|" + openKfId;
-  if (qySyncBusy.has(skey)) { log("[qy] SYNC_BUSY t=" + t.code + " 在途丢弃(在途轮会拉全量, 事件只当触发器)"); return; }
+  if (qySyncBusy.has(skey)) { if (poll) return true; log("[qy] SYNC_BUSY t=" + t.code + " 在途丢弃(在途轮会拉全量, 事件只当触发器)"); return; }
   qySyncBusy.add(skey);
   try {
-    let cold = !qyState[skey]; // 冷启动(无持久游标): 只认5分钟内新消息, 忽略企微重放的陈旧历史
+    let cold = poll ? true : !qyState[skey]; // poll=cold always: 5min freshness gate, never replays old msgs // 冷启动(无持久游标): 只认5分钟内新消息, 忽略企微重放的陈旧历史
     const nowSec = Math.floor(Date.now() / 1000);
-    let cursor = qyState[skey] || "";
-    for (let round = 0; round < 10 && cursor !== "END"; round++) { // "END" 哨兵=某轮没拿到 next_cursor, 防固定游标空转
+    let cursor = poll ? "" : (qyState[skey] || ""); // poll never touches persisted cursor (webhook owns it)
+    for (let round = 0; round < (poll ? 1 : 10) && cursor !== "END"; round++) { // poll = single page (head of window); webhook keeps 10-round drain; "END" sentinel = no next_cursor
       const body = { token: evToken, limit: 1000, open_kfid: openKfId };
       if (cursor) body.cursor = cursor;
       const j = await qyApiPost(t, "sync_msg", body);
@@ -693,30 +811,93 @@ async function handleKfEvent(t, evToken, openKfId) {
         cold = true; cursor = "";
         continue;
       }
-      if (j.errcode !== 0) { log("[qy] SYNC_FAIL t=" + t.code + " errcode=" + j.errcode); return; }
+      if (j.errcode !== 0) { log("[qy] SYNC_FAIL t=" + t.code + " errcode=" + j.errcode); return false; }
       const msgs = j.msg_list || [];
-      for (const m of msgs) await qyHandleMsg(t, m, openKfId, cold && (m.send_time | 0) < nowSec - 300);
+      for (const m of msgs) await qyTrack(qyHandleMsg(t, m, openKfId, cold && (m.send_time | 0) < nowSec - 300)); // v5.9.60: 在途计数供优雅停机
       if (msgs.length) log(`[qy] SYNC t=${t.code} n=${msgs.length} more=${j.has_more ? 1 : 0}`);
       cursor = j.next_cursor || "END";
-      if (j.next_cursor) { qyState[skey] = cursor; qyStateSave(); } // 每批落游标, 崩溃少重放
+      if (j.next_cursor && !poll) { qyState[skey] = cursor; qyStateSave(); } // 每批落游标, 崩溃少重放
+      if (poll && j.has_more) log("[poll] TRUNC t=" + t.code + " cold window >1000");
       if (!j.has_more) break;
     }
+    return true;
   } finally { qySyncBusy.delete(skey); }
 }
+// ── v5.9.59 kf poll fallback: WeCom kf_msg_or_event push can lag/not fire for a newly-authorized
+// account (2026-10-13 Meilu: msg sat in K2, zero pushes in window, bridge was event-only => silent AI).
+// Pure safety net on the SAME sync path: busy lock + msgid dedup + 95011 cursor-burn retry + 5min
+// cold gate (bootstrap never replays old msgs). GZH_KF_POLL_MS=0 disables (multi-instance secondary).
+const KF_POLL_MS = parseInt(process.env.GZH_KF_POLL_MS || "20000", 10);
+const qyKfPushed = new Map(); // code -> ts of latest kf_msg_or_event push; healthy push => webhook drives, poll stands down
+const qyKfAccts = new Map(); // code -> { list: [open_kfid], ts }; refresh 5min, on failure keep old list + retry in ~1min
+const qyPollSkip = new Map(); // code|open_kfid -> ts of last poll fail; 2min backoff (48007 = kfid not authorized to this app)
+async function kfPollTick() {
+  const now = Date.now();
+  for (const t of snap.byCode.values()) {
+    if (!t || t.kind !== "qywx") continue;
+    if (String(t.original_id || "").startsWith(QY_PENDING_PREFIX)) continue; // pending draft: no creds, nothing to pull
+    let acc = qyKfAccts.get(t.code);
+    if (!acc || now - acc.ts > 5 * 60 * 1000) {
+      acc = { list: acc ? acc.list : [], ts: now - 4 * 60 * 1000 };
+      qyKfAccts.set(t.code, acc);
+      try {
+        const j = await qyApiPost(t, "account/list", { cursor: "", limit: 100 });
+        if (j.errcode === 0) {
+          acc.list = (j.account_list || []).map((a) => String(a.open_kfid || "")).filter(Boolean);
+          acc.ts = now;
+          if (acc.list.length) log("[poll] ACCTS t=" + t.code + " n=" + acc.list.length);
+        }
+      } catch (e) { log("[poll] ACCT_ERR t=" + t.code + " " + String(e.message).slice(0, 60)); }
+    }
+    if (now - (qyKfPushed.get(t.code) || 0) < 10 * 60 * 1000) continue; // event push alive in last 10min => webhook drives; poll only for push-silent tenants
+    for (const kfId of acc.list) {
+      const pk = (t.code || t.original_id) + "|" + kfId;
+      if (qyPollSkip.has(pk) && now - qyPollSkip.get(pk) < 120 * 1000) continue;
+      handleKfEvent(t, "", kfId, true).then((ok) => { if (ok) qyPollSkip.delete(pk); else qyPollSkip.set(pk, Date.now()); }).catch(() => qyPollSkip.set(pk, Date.now()));
+    }
+  }
+}
+if (KF_POLL_MS > 0) setInterval(() => { kfPollTick().catch(() => {}); }, KF_POLL_MS).unref();
+
 function qyKfDataIngress(t, dec, tag, res) { // v5.9.56 suite/tpl 数据回调共用落点: 先 ACK success 再异步拉消息 (与直连 /qy/callback 同纪律)
   const ev = pick(dec.plainXml, "Event") || "";
   const kfId = pick(dec.plainXml, "OpenKfId") || "";
   const evToken = pick(dec.plainXml, "Token") || "";
   log(`[${tag}] CB t=${t.code} ev=${ev} kf=${kfId}`);
   res.end("success");
-  if (ev === "kf_msg_or_event" && evToken && kfId) handleKfEvent(t, evToken, kfId).catch((e) => log(`[${tag}] EVT_ERR ` + String(e.message).slice(0, 120)));
+  if (ev === "kf_msg_or_event" && evToken && kfId) { qyKfPushed.set(t.code, Date.now()); handleKfEvent(t, evToken, kfId).catch((e) => log(`[${tag}] EVT_ERR ` + String(e.message).slice(0, 120))); }
 }
+// ── v5.9.62 kf 连发合并 (2026-10-13 梅鹿令): 家长短时间连发多条 → 攒 6s 静默窗后并成一次 AI 回复。
+//   省企微 95001 额度 + 更像真人(真人不会逐条抢答)。人工关键词/非文字/限速本地答不走合并, 维持原路。
+//   GZH_QY_BATCH_MS=0 关闭。
+const QY_BATCH_MS = parseInt(process.env.GZH_QY_BATCH_MS || "6000", 10);
+const qyBatch = new Map(); // key=code|openKfId|user -> {texts:[], timer, t, openKfId, user}
+async function qyBatchFlush(key) {
+  const b = qyBatch.get(key);
+  if (!b) return;
+  qyBatch.delete(key);
+  clearTimeout(b.timer);
+  const merged = b.texts.join("\n");
+  log("[qy] BATCH_FLUSH t=" + b.t.code + " n=" + b.texts.length + " len=" + merged.length);
+  await qyAskAndReply(b.t, b.openKfId, b.user, merged);
+}
+function qyBatchAdd(t, openKfId, user, content) {
+  const key = (t.code || t.original_id) + "|" + openKfId + "|" + user;
+  let b = qyBatch.get(key);
+  if (!b) { b = { texts: [], t, openKfId, user, timer: null }; qyBatch.set(key, b); }
+  b.texts.push(content);
+  if (b.timer) clearTimeout(b.timer);
+  b.timer = setTimeout(() => { qyBatchFlush(key).catch((e) => log("[qy] BATCH_ERR " + String(e.message).slice(0, 80))); }, QY_BATCH_MS);
+  log("[qy] BATCH_HOLD t=" + t.code + " n=" + b.texts.length + ": " + content.slice(0, 40));
+}
+
 async function qyHandleMsg(t, m, openKfId, stale) {
   const user = String(m.external_userid || "");
-  if (m.msgid && qyDup(t.code, m.msgid)) return;
+  if (m.msgid ? qyDup(t.code, m.msgid) : qyDupHash(t.code, m)) return; // v5.9.60: 无 msgid 走内容哈希兜底
   if (stale) { log("[qy] STALE_SKIP t=" + t.code + " id=" + m.msgid); return; }
   if (m.msgtype === "event") {
     const ev = (m.event && m.event.eventtype) || "";
+    qyHumanConsumeEvent(t, m); // v5.9.57: 状态变化事件对账 (员工App端接入/结束的旁路)
     if (ev === "enter_session" && m.event.welcome_code && t.cfg.subscribe_text) {
       const j = await qyApiPost(t, "send_msg_on_event", { code: m.event.welcome_code, msgtype: "text", text: { content: String(t.cfg.subscribe_text).slice(0, 600) } });
       if (j.errcode === 0) log("[qy] WELCOME t=" + t.code + " user=" + user.slice(0, 6) + "***");
@@ -724,6 +905,15 @@ async function qyHandleMsg(t, m, openKfId, stale) {
     return;
   }
   if (m.origin !== 3) return; // 3=客户消息; 系统/接待员消息一律不接
+  const hs = qyHumanGet(t.code, openKfId, user); // v5.9.57: 人工接待中 → AI 绝不插话
+  if (hs) {
+    hs.since = Date.now(); // 客户还在说, 闲置计时刷新
+    // v5.9.58: 人工期只记不回 —— 客户消息照进会话记忆, 供员工号侧边栏 AI 草稿取上下文 (AI 仍禁言)。
+    const mc = m.msgtype === "text" ? String((m.text && m.text.content) || "").slice(0, 500) : "[客户发来" + (m.msgtype === "image" ? "图片" : "非文字消息") + "]";
+    if (mc) pushMsg(getSession((t.code || t.original_id) + "|" + user), "user", mc);
+    log("[qy] HUMAN_MUTE t=" + t.code + " user=" + user.slice(0, 8) + "*** (servicer=" + (hs.servicer || "?") + ")");
+    return;
+  }
   if (m.msgtype !== "text") {
     if (qyMediaOnce(t.code + "|" + user)) return;
     await qyReply(t, user, openKfId, "请直接用文字描述您的问题~");
@@ -732,13 +922,39 @@ async function qyHandleMsg(t, m, openKfId, stale) {
   const content = String((m.text && m.text.content) || "").slice(0, 500);
   if (!content) return;
   log("[qy] TEXT t=" + t.code + " " + user.slice(0, 6) + "***: " + content.slice(0, 60));
-  if (t.cfg.human_keys.some((k) => content.includes(k))) { // 人工不走 AI 不烧额度(与 gzh 路同铁律)
+  if (t.cfg.human_keys.some((k) => content.includes(k))) { // 人工不走 AI 不烧额度(与 gzh humanReply 对齐)
+    // v5.9.57 真转人工: 1→3 官方接口递给接待人员 (李工; servicer 可按租户 cfg.human_servicer 配), 不再只发二维码
+    const servicer = String(t.cfg.human_servicer || process.env.GZH_QY_HUMAN_SERVICER || "").trim();
+    let ok = false;
+    if (servicer) {
+      try {
+        const j = await qyServiceStateTrans(t, openKfId, user, QY_HUMAN_STATE, servicer);
+        if (j.errcode === 0) {
+          ok = true;
+          qyHumanMark(t.code, openKfId, user, servicer);
+          log("[qy] HUMAN_TRANS t=" + t.code + " user=" + user.slice(0, 8) + "*** → state=3 servicer=" + servicer);
+        } else if (j.errcode === 95013) { // 会话已结束(冷启重放等): 无会话可转, 走兜底话术
+          log("[qy] HUMAN_TRANS_SKIP t=" + t.code + " errcode=95013");
+        }
+      } catch (e) { log("[qy] HUMAN_TRANS_ERR " + String(e.message).slice(0, 80)); }
+    }
+    if (ok) {
+      const hr = t.cfg.human_transfer_reply || "好的，马上为您转接人工客服，请稍等～";
+      await qyReply(t, user, openKfId, hr);
+      return;
+    }
     const hr = t.cfg.human_reply || (t.cfg.kefu_picurl ? "长按识别二维码，加客服微信直接聊～" : "正在为您转接人工客服，请稍候。");
     await qyReply(t, user, openKfId, hr);
     await qySendKefuPic(t, user, openKfId); // 10/2 老板实令: 人工必发微信二维码 (与 gzh humanReply 对齐)
     return;
   }
   if (rlHit(t.code)) { log("[qy] RL_HIT " + t.code); await qyReply(t, user, openKfId, localAnswer(t, content) || t.cfg.default_fallback); return; }
+  if (QY_BATCH_MS > 0) { qyBatchAdd(t, openKfId, user, content); return; } // 连发合并: 6s 静默窗后一次问 AI
+  await qyAskAndReply(t, openKfId, user, content);
+}
+
+// v5.9.62: AI 问答+回复主体抽出 (原 qyHandleMsg 尾段), 供连发合并 flush 复用
+async function qyAskAndReply(t, openKfId, user, content) {
   const r = await askAI(t, user, content, "qywx"); // 复用现链: KB渠道闸+行业包+会话记忆+过期/额度话术
   const answer = (r && r.reply) || localAnswer(t, content) || t.cfg.default_fallback;
   let j;
@@ -781,6 +997,79 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         res.statusCode = 502; res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify({ success: false, error: String(e.message).slice(0, 100) }));
+      }
+    });
+    return;
+  }
+  // v5.9.58 GET /internal/qy/sidebar/active?code=&servicer= —— 侧边栏「我当前接待的客户」。
+  //   侧边栏若要靠 getCurExternalContact 取客户, 在微信客服(kf)会话里并不可靠; 桥本就知道
+  //   每个接待员在手的会话 (qyHumanSessions), 由服务端反查最稳: 员工 OAuth 出 userid 后直接问桥。
+  //   多会话取最近活跃 (since 最大); 无在手会话回空串 (前端提示"当前无人工会话")。
+  if (path === "/internal/qy/sidebar/active") {
+    if (req.method !== "GET") { res.statusCode = 405; res.end(); return; }
+    if (!bearerOk(req)) { res.statusCode = 401; res.end(); return; }
+    const code = String(u.searchParams.get("code") || "");
+    const servicer = String(u.searchParams.get("servicer") || "");
+    res.setHeader("Content-Type", "application/json");
+    const t = snap.byCode.get(code);
+    if (!t || t.kind !== "qywx") { res.statusCode = 400; res.end(JSON.stringify({ success: false, error: "bad_code" })); return; }
+    if (!servicer) { res.statusCode = 400; res.end(JSON.stringify({ success: false, error: "servicer 必填" })); return; }
+    let best = null;
+    for (const [key, v] of qyHumanSessions) {
+      if (v.servicer !== servicer) continue;
+      if (!key.startsWith(code + "|")) continue; // 只认本租户会话 (skey=code|openKfid|user)
+      if (!best || v.since > best.since) best = { key, since: v.since };
+    }
+    if (!best) return res.end(JSON.stringify({ success: true, external_userid: "", open_kfid: "" }));
+    const parts = best.key.split("|");
+    res.end(JSON.stringify({ success: true, external_userid: parts[2] || "", open_kfid: parts[1] || "" }));
+    return;
+  }
+  // v5.9.58 POST /internal/qy/sidebar/draft —— 员工号侧边栏 AI 草稿 (老板令「侧边栏加 AI 自动草稿」)。
+  //   只读会话记忆生成草稿, 绝不入记忆/绝不发送 (员工在侧边栏改完手动发) —— 所以不复用 askAI
+  //   (askAI 首行 pushMsg 会把客户消息写进记忆并当轮上下文, 草稿轮不该污染)。
+  //   body {code, external_userid, hint?}: 租户定位 + 客户定位; hint=员工附加指令(可选)。
+  //   计费口径=租户 user_id (与自动回复同池同价, 客户为 AI 用量付费); 失败退款由 ai 侧自负 (无送达, 桥不补退)。
+  if (path === "/internal/qy/sidebar/draft") {
+    if (req.method !== "POST") { res.statusCode = 405; res.end(); return; }
+    if (!bearerOk(req)) { res.statusCode = 401; res.end(); return; }
+    let b = "";
+    req.on("data", (c) => { b += c; if (b.length > 20000) { res.statusCode = 413; res.end(); req.destroy(); } });
+    req.on("end", async () => {
+      const jout = (code, obj) => { res.statusCode = code; res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(obj)); };
+      let j = {}; try { j = JSON.parse(b || "{}"); } catch {}
+      const t = snap.byCode.get(String(j.code || ""));
+      if (!t || t.kind !== "qywx") return jout(400, { success: false, error: "bad_code" });
+      const user = String(j.external_userid || "").trim();
+      if (!user) return jout(400, { success: false, error: "external_userid 必填" });
+      const hint = String(j.hint || "").slice(0, 500);
+      try {
+        const s = getSession((t.code || t.original_id) + "|" + user);
+        const hist = s.msgs.slice(-SESSION_WINDOW); // 只读快照, 不 push 不进记忆
+        const lastUser = [...hist].reverse().find((m) => m.role === "user");
+        const focus = hint || (lastUser && lastUser.content) || "";
+        if (!focus) return jout(200, { success: true, draft: "", empty: true }); // 无上下文无指令 → 无草稿可写
+        const sys = await buildSystemPrompt(t, focus, "qywx") +
+          (j.customer_name ? "\n\n【客户信息】对方备注名: " + String(j.customer_name).slice(0, 60) : "") +
+          "\n\n【当前任务】你现在在员工的企业微信「侧边栏」，正为一段【人工接待中】的会话起草回复。" +
+          "依据上面的会话记录与知识库，为客户最新消息起草一条可直接发送的回复。要求: 口语化、先给结论、不超过120字。" +
+          "只输出回复正文本身 —— 不要解释、不要加引号、不要写「草稿:」之类的前缀。";
+        const messages = [{ role: "system", content: sys }].concat(hist);
+        if (hint) messages.push({ role: "user", content: hint });
+        const r = await httpPostJson(AI_CHAT_URL, { Authorization: "Bearer " + INTERNAL_TOKEN }, { user_id: t.user_id, openid: user, messages, max_tokens: 220, temperature: 0.7 }, AI_DEADLINE_MS);
+        let aj = {}; try { aj = JSON.parse(r.body); } catch {}
+        if (r.status === 200 && aj.success && typeof aj.content === "string") {
+          const draft = splitMediaRefs(aj.content, t.media).stripped; // 草稿只给孩子文字, 素材标记剥掉(员工手动发文件)
+          log(`[qy] SIDEBAR_DRAFT t=${t.code} user=${user.slice(0, 8)}*** len=${draft.length} hist=${hist.length}`);
+          return jout(200, { success: true, draft });
+        }
+        if (r.status === 402 && aj.error === "license_expired") return jout(200, { success: true, draft: "", blocked: "license_expired", message: t.cfg.expired_reply });
+        if (r.status === 429 && /quota_/.test(String(aj.error))) return jout(200, { success: true, draft: "", blocked: "quota", message: t.cfg.quota_reply });
+        log(`[qy] SIDEBAR_DRAFT_FAIL t=${t.code} http=${r.status} err=${String(aj.error || "").slice(0, 60)}`);
+        return jout(502, { success: false, error: "ai_unavailable" });
+      } catch (e) {
+        log(`[qy] SIDEBAR_DRAFT_ERR ${String(e.message).slice(0, 100)}`);
+        return jout(502, { success: false, error: "ai_error" });
       }
     });
     return;
@@ -936,7 +1225,7 @@ const server = http.createServer(async (req, res) => {
         const evToken = pick(dec.plainXml, "Token") || "";
         log(`[qy] CB t=${t.code} ev=${ev} kf=${kfId}`);
         res.end("success");
-        if (ev === "kf_msg_or_event" && evToken && kfId) handleKfEvent(t, evToken, kfId).catch((e) => log("[qy] EVT_ERR " + String(e.message).slice(0, 120)));
+        if (ev === "kf_msg_or_event" && evToken && kfId) { qyKfPushed.set(t.code, Date.now()); handleKfEvent(t, evToken, kfId).catch((e) => log("[qy] EVT_ERR " + String(e.message).slice(0, 120))); }
         return;
       }
       const msgType = pick(body, "MsgType");
@@ -976,3 +1265,26 @@ const server = http.createServer(async (req, res) => {
 
 if (!INTERNAL_TOKEN) { console.error("[gzh] GZH_INTERNAL_TOKEN missing"); process.exit(1); }
 server.listen(PORT, "127.0.0.1", () => { log(`START P3 port=${PORT} auth=${AUTH_URL} ai=${AI_CHAT_URL}`); fetchSnapshot(); });
+
+// ── v5.9.60 perf: 优雅停机 —— 在途 AI 回复(askAI 链可能数秒)不被重启掐断, 客户消息零丢失。
+// systemd Restart=always + KillSignal 默认 SIGTERM; 停机时停止收新请求, 等在途任务收尾(上限 10s),
+// qy_state.json 游标已每批落盘 → 重启后不重放不漏拉。纯 SIGTERM 收尾兜底, 不影响正常运行路径。
+const qyInFlight = new Set();
+process.on("SIGTERM", () => {
+  log("[gzh] SIGTERM graceful: draining in-flight=" + qyInFlight.size + " (max 10s)");
+  server.close(() => log("[gzh] server closed"));
+  const deadline = Date.now() + 10 * 1000;
+  const tick = setInterval(() => { // 不 unref: 事件循环空时 Node 会先退, 收尾日志就没机会打了
+    if (qyInFlight.size === 0 || Date.now() > deadline) {
+      clearInterval(tick);
+      log("[gzh] exit graceful remaining=" + qyInFlight.size);
+      process.exit(0);
+    }
+  }, 200);
+  setTimeout(() => { log("[gzh] exit force"); process.exit(0); }, 10500).unref();
+});
+function qyTrack(promise) { // 包一层在途计数: qyHandleMsg 的 AI 全链(askAI→send_msg)都 await 在此
+  qyInFlight.add(promise);
+  promise.finally?.(() => qyInFlight.delete(promise)) || promise.then(() => qyInFlight.delete(promise), () => qyInFlight.delete(promise));
+  return promise;
+}

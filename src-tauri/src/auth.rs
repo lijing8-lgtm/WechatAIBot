@@ -495,18 +495,28 @@ impl AuthClient {
 
     fn login_inner(&self) -> Result<String, String> {
         self.ensure_config_loaded();
-        let cfg_lock = self.config.lock();
-        let cfg = cfg_lock.as_ref().ok_or("auth config missing (config.json ai.endpoint/auth_url/phone)")?;
-        if cfg.phone.is_empty() {
-            return Err("config.json ai.phone 为空, 请先注册/登录".into());
-        }
-        if cfg.password.is_empty() {
-            return Err("config.json ai.password 为空, 请先注册/登录".into());
-        }
-        let url = format!("{}/api/auth/login", cfg.auth_url.trim_end_matches('/'));
+        // 修复 2026-11-11 老板拍板 (11-06/11-11 两次「登录卡死」根因):
+        //   旧码 config.lock() 持锁横跨整个 HTTP 请求 —— 登录期间任何其他线程
+        //   (状态轮询/「开始运行」登录闸) 需要 config 锁就全部排队, 网络一慢
+        //   客户端整体冻结。改为先在紧作用域里把登录要用的三个值克隆出来,
+        //   锁立刻 drop, 再发 HTTP。与 account_info 2026-08-26 拆锁同款手法。
+        let (phone, password, auth_url) = {
+            let cfg_lock = self.config.lock();
+            let cfg = cfg_lock
+                .as_ref()
+                .ok_or("auth config missing (config.json ai.endpoint/auth_url/phone)")?;
+            if cfg.phone.is_empty() {
+                return Err("config.json ai.phone 为空, 请先注册/登录".into());
+            }
+            if cfg.password.is_empty() {
+                return Err("config.json ai.password 为空, 请先注册/登录".into());
+            }
+            (cfg.phone.clone(), cfg.password.clone(), cfg.auth_url.clone())
+        };
+        let url = format!("{}/api/auth/login", auth_url.trim_end_matches('/'));
         let body = serde_json::json!({
-            "phone": cfg.phone,
-            "password": cfg.password,
+            "phone": phone,
+            "password": password,
         });
         let resp = self
             .client

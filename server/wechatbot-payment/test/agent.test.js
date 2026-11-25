@@ -23,9 +23,9 @@ const PLANS = {
   pro_monthly:   { id: "pro_monthly",   tier: "专业版", price: 238,  days: 30,  quota: "12,000 条/月", label: "专业版 · ¥238/月" },
   pro_quarterly: { id: "pro_quarterly", tier: "专业版", price: 588,  days: 90,  quota: "12,000 条/月", label: "专业版 · ¥588/季 (省¥126)" },
   pro_yearly:    { id: "pro_yearly",    tier: "专业版", price: 1428, days: 365, quota: "12,000 条/月", label: "专业版 · ¥1,428/年 (只付半年钱)" },
-  unl_monthly:   { id: "unl_monthly",   tier: "无限版", price: 488,  days: 30,  quota: "不限量",       label: "无限版 · ¥488/月" },
-  unl_quarterly: { id: "unl_quarterly", tier: "无限版", price: 1180, days: 90,  quota: "不限量",       label: "无限版 · ¥1,180/季 (省¥284)" },
-  unl_yearly:    { id: "unl_yearly",    tier: "无限版", price: 2980, days: 365, quota: "不限量",       label: "无限版 · ¥2,980/年 (只付半年钱)" },
+  unl_monthly:   { id: "unl_monthly",   tier: "畅享版", price: 488,  days: 30,  quota: "不限量",       label: "畅享版 · ¥488/月" },
+  unl_quarterly: { id: "unl_quarterly", tier: "畅享版", price: 1180, days: 90,  quota: "不限量",       label: "畅享版 · ¥1,180/季 (省¥284)" },
+  unl_yearly:    { id: "unl_yearly",    tier: "畅享版", price: 2980, days: 365, quota: "不限量",       label: "畅享版 · ¥2,980/年 (只付半年钱)" },
   pack700:       { id: "pack700",       tier: "加油包", price: 19.8, days: 30,  quota: "+700 条",      label: "加油包 · ¥19.8/700条" },
 };
 

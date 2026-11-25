@@ -19,7 +19,7 @@ pub const STD_WEEK: u32 = 700; // = 100 条/天
 pub const PRO_MONTH: u32 = 12_000;
 pub const PRO_WEEK: u32 = 3_000;
 
-pub const UNL_DAILY: u32 = 2_000; // 无限版唯一闸: 防脚本
+pub const UNL_DAILY: u32 = 2_000; // 畅享版唯一闸: 防脚本
 
 /// v5.9.2 (老板 9/17 拍板): **学习不再有独立额度**, 改为消耗消息条数。
 ///   老板原话: "现在学习额度是单独的。不应该单独设置资料学习额度, 而是把学习额度与消息条数绑定。
@@ -59,14 +59,14 @@ fn plan_allows_express(plan: &str) -> bool {
     s.contains("unl") || s.contains("pro")
 }
 
-/// 快递查询是否对当前账号开放 (老板 9/8 拍板: **专业版 / 无限版专属**, 标准版和体验版没有)。
+/// 快递查询是否对当前账号开放 (老板 9/8 拍板: **专业版 / 畅享版专属**, 标准版和体验版没有)。
 /// 注意: tier() 读的是异步刷新的 plan 缓存, 首次启动未刷新时回落 Std → 门禁**默认关闭**(安全侧),
 ///   最坏是这一次不查; 宁可不查也不能让标准版白嫖付费接口。
 pub fn express_feature_enabled() -> bool {
     plan_allows_express(&crate::auth::account_plan_cached())
 }
 
-/// 声音复刻/语音回复是否开放 (老板 9/16 拍板: 与快递同档, **专业版 / 无限版专属**)。
+/// 声音复刻/语音回复是否开放 (老板 9/16 拍板: 与快递同档, **专业版 / 畅享版专属**)。
 /// 判档口径与 plan_allows_express 完全一致, 独立成函数是为了将来单独调档不牵连快递。
 pub fn plan_allows_voice(plan: &str) -> bool {
     plan_allows_express(plan)
@@ -76,7 +76,7 @@ pub fn voice_feature_enabled() -> bool {
     plan_allows_voice(&crate::auth::account_plan_cached())
 }
 
-/// 天气查询是否开放 (老板 9/17 拍板: 与语音/快递同档, **专业版 / 无限版专属**;
+/// 天气查询是否开放 (老板 9/17 拍板: 与语音/快递同档, **专业版 / 畅享版专属**;
 ///   高德 key 放云端, 标准版不能白嫖老板的免费额度)。
 /// 判档口径同样复用 plan_allows_express, 独立成函数是为了将来单独调档不牵连快递/语音。
 pub fn plan_allows_weather(plan: &str) -> bool {
@@ -111,7 +111,7 @@ fn caps() -> (u32, u32, Option<u32>) {
 /// v5.9.2: 学习余量只看消息额度 —— 学习并入消息额度后, 判断依据就是"还能不能付得起 5 条"。
 fn learn_shortfall() -> Option<u64> {
     if tier() == Tier::Unl {
-        return None; // 无限版月/周池无限, 只有日防刷 (学习不吃日防刷, 与回复口径一致)
+        return None; // 畅享版月/周池无限, 只有日防刷 (学习不吃日防刷, 与回复口径一致)
     }
     let (month_cap, week_cap, _daily) = caps();
     let s = QUOTA.read();
@@ -189,7 +189,7 @@ static LAST_TICK: AtomicI64 = AtomicI64::new(0);
 // ===== v5.6.0 (老板 9/6) 云端快照: 显示口径以云端为准, 本地只做撞墙拦截 =====
 //   云端 /api/ai/quota 7 天滚动权威账本 (v3 月池预扣+周池释放)
 //   后台 quota_tick_once 每 30 分钟拉一次; 老账本没值不影响, 新账本下完全替代本地显示
-//   无限版 (Unl) 不走云端覆盖 — 它月池无限, 云端 quota_info 字段可能是 0 / Infinity 噪声
+//   畅享版 (Unl) 不走云端覆盖 — 它月池无限, 云端 quota_info 字段可能是 0 / Infinity 噪声
 static CLOUD_SNAP: parking_lot::RwLock<Option<serde_json::Value>> = parking_lot::RwLock::new(None);
 
 /// 回复链路唯一入口: 无锁读标志 (后台 tick 每 30 分钟刷新)
@@ -483,7 +483,7 @@ pub fn reply_blocked() -> Option<&'static str> {
         }
     }
     if tier() == Tier::Unl {
-        return None; // 无限版: 只有防脚本闸
+        return None; // 畅享版: 只有防脚本闸
     }
     // 口径边界 (9/13 审计残留项, 有意保留): 本地 caps() 按本地 plan_type 估算, 可能比云端真实池
     // 宽松 —— 这里只做"撞墙拦截"的建议值闸, 真正扣额与硬闸在云端 quota.consume / license_gate;
@@ -707,7 +707,7 @@ pub fn status_json() -> serde_json::Value {
         Tier::Trial => "体验版",
         Tier::Std => "标准版",
         Tier::Pro => "专业版",
-        Tier::Unl => "无限版",
+        Tier::Unl => "畅享版",
     };
     let state = if reply_blocked_cached().is_some() {
         "blocked"
@@ -882,12 +882,12 @@ mod tests {
         assert_eq!(uniq.len(), 8, "8 连发应轮遍全部变体 (rot_pick 原子轮换): {picks:?}");
     }
 
-    /// 老板 9/8 拍板: 快递查询是专业版 / 无限版专属
+    /// 老板 9/8 拍板: 快递查询是专业版 / 畅享版专属
     #[test]
     fn express_gate_pro_and_unl_only() {
         // 放行
         for p in ["pro", "pro_monthly", "pro_yearly", "PRO", "unl", "unl_yearly", "UNL"] {
-            assert!(plan_allows_express(p), "专业/无限版应放行: {p}");
+            assert!(plan_allows_express(p), "专业/畅享版应放行: {p}");
         }
         // 拒绝
         for p in ["std", "std_monthly", "std_yearly", "trial", "monthly", "yearly", ""] {
@@ -899,7 +899,7 @@ mod tests {
     #[test]
     fn voice_gate_pro_and_unl_only() {
         for p in ["pro", "pro_monthly", "PRO", "unl", "unl_yearly", "UNL"] {
-            assert!(plan_allows_voice(p), "专业/无限版应放行: {p}");
+            assert!(plan_allows_voice(p), "专业/畅享版应放行: {p}");
         }
         for p in ["std", "std_monthly", "trial", "monthly", ""] {
             assert!(!plan_allows_voice(p), "标准/体验版应拒绝: {p}");

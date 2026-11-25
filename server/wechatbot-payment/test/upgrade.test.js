@@ -169,7 +169,7 @@ t("所有 quote message 不得含内部套餐代号 (std_/pro_/unl_/_yearly/pack
     }
   }
   const downgrade = U.computeSubscriptionAction(cur("unl_yearly", NOW + 100 * DAY, 2980, 365), std_yearly, NOW);
-  assert.ok(downgrade.message.includes("无限版"), "降级文案应含 无限版: " + downgrade.message);
+  assert.ok(downgrade.message.includes("畅享版"), "降级文案应含 畅享版: " + downgrade.message);
   const buyup = U.computeSubscriptionAction(cur("std_monthly", NOW + 10 * DAY, 68, 30), std_yearly, NOW);
   assert.ok(buyup.message.includes("标准版年付"), "补差文案应含 标准版年付: " + buyup.message);
 });

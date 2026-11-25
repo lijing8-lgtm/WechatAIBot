@@ -17,7 +17,9 @@ const before = s;
 const changelogHtml = vj.changelog;
 
 s = s.replace(new RegExp(`"softwareVersion":\\s*"\\d+\\.\\d+\\.\\d+"`), `"softwareVersion": "${ver}"`);
-s = s.replace(/v\d+\.\d+\.\d+ 更新: [\s\S]*?(?=<\/p>)/, changelogHtml);
+// 冒号有两种写法: 官网正文用全角「：」, 旧文案用半角「: 」。只认半角会静默漏替换 ——
+//   5.9.57 发版时就漏了, 线上更新说明一直停在 v5.9.20 (v5.9.59 发现)。
+s = s.replace(/v\d+\.\d+\.\d+ 更新[:：][\s\S]*?(?=<\/p>)/, changelogHtml);
 s = s.replace(new RegExp(`<h2>v\\d+\\.\\d+\\.\\d+ 安装包</h2>`), `<h2>v${ver} 安装包</h2>`);
 s = s.replace(/\/microai\/downloads\/WeikeAI-v\d+\.\d+\.\d+-setup\.zip/g, `/microai/downloads/WeikeAI-v${ver}-setup.zip`);
 s = s.replace(/(<p class="download-meta">SHA )[0-9a-f]{64}/, "$1" + sha);

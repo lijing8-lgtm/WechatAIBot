@@ -62,10 +62,11 @@ const PLANS = {
   pro_monthly:   { id: "pro_monthly",   tier: "专业版", price: 238,  days: 30,  quota: "12,000 条/月", label: "专业版 · ¥238/月" },
   pro_quarterly: { id: "pro_quarterly", tier: "专业版", price: 588,  days: 90,  quota: "12,000 条/月", label: "专业版 · ¥588/季 (省¥126)" },
   pro_yearly:    { id: "pro_yearly",    tier: "专业版", price: 1428, days: 365, quota: "12,000 条/月", label: "专业版 · ¥1,428/年 (只付半年钱)" },
-  unl_monthly:   { id: "unl_monthly",   tier: "无限版", price: 488,  days: 30,  quota: "不限量",       label: "无限版 · ¥488/月" },
-  unl_quarterly: { id: "unl_quarterly", tier: "无限版", price: 1180, days: 90,  quota: "不限量",       label: "无限版 · ¥1,180/季 (省¥284)" },
-  unl_yearly:    { id: "unl_yearly",    tier: "无限版", price: 2980, days: 365, quota: "不限量",       label: "无限版 · ¥2,980/年 (只付半年钱)" },
+  unl_monthly:   { id: "unl_monthly",   tier: "畅享版", price: 488,  days: 30,  quota: "不限量",       label: "畅享版 · ¥488/月" },
+  unl_quarterly: { id: "unl_quarterly", tier: "畅享版", price: 1180, days: 90,  quota: "不限量",       label: "畅享版 · ¥1,180/季 (省¥284)" },
+  unl_yearly:    { id: "unl_yearly",    tier: "畅享版", price: 2980, days: 365, quota: "不限量",       label: "畅享版 · ¥2,980/年 (只付半年钱)" },
   pack700:       { id: "pack700",       tier: "加油包", price: 19.8, days: 30,  quota: "+700 条",      label: "加油包 · ¥19.8/700条 (当月有效, 标准版一周用量)" },
+  access_fee:    { id: "access_fee",    tier: "接入费", price: 99,   days: 0,  quota: "一次性",       label: "接入费 ¥99（一次性）" },
 };
 
 // 渠道拿货价与 PLANS 的一致性闸 (PLANS 改名/删档时启动即炸, 不然回调会发不存在的套餐)
@@ -300,6 +301,14 @@ async function reconcileOneRetailOrder(o) {
   if (!userId) {
     console.error(`[RECONCILE] 网关=已支付但订单 uid 解析失败, 需人工处理 tradeNo=${o.HupijiaoTradeNo} hwid=${o.Hwid}`);
     return "unknown";
+  }
+  if (o.Plan === "access_fee") {
+    const [updF] = await pool.query(
+      "UPDATE Orders SET Status = 'PAID', PaidAt = NOW(6) WHERE HupijiaoTradeNo = ? AND Status = 'PENDING'",
+      [o.HupijiaoTradeNo]
+    );
+    if (updF.affectedRows > 0) console.log("[RECONCILE] 接入费补单 tradeNo=" + o.HupijiaoTradeNo + " userId=" + userId);
+    return "paid";
   }
   if (o.Plan === "pack700") {
     const [upd] = await pool.query(
@@ -569,7 +578,8 @@ app.get("/health", (req, res) => {
 
 // 套餐 (无需鉴权, 公开)
 app.get("/api/payment/plans", (req, res) => {
-  res.json(ok({ plans: Object.values(PLANS) }));
+  // 10/13 access_fee 是授权门槛费，只从门禁弹窗路径下单，不在订阅列表出现
+  res.json(ok({ plans: Object.values(PLANS).filter((p) => p.id !== "access_fee") }));
 });
 
 // ===========================================================================
@@ -597,8 +607,8 @@ app.get("/api/payment/quote", authMiddleware, async (req, res) => {
       conn.release();
     }
     // 加油包 = 加量包, 不参与升级/顺延计算: 原价直购, 有效期线不动
-    const q = plan === "pack700"
-      ? { action: "pack", pay: planObj.price, credit: 0, extendDays: 0, message: `加油包 +700 条 · 原价直购 ¥${planObj.price}，不动套餐到期时间` }
+    const q = plan === "pack700" || plan === "access_fee"
+      ? { action: "fee", pay: planObj.price, credit: 0, extendDays: 0, message: `加油包 +700 条 · 原价直购 ¥${planObj.price}，不动套餐到期时间` }
       : computeUpgradeQuote(current, planObj);
     res.json(ok({
       quote: q.rejected
@@ -632,7 +642,7 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
     // M3: 报价 (加油包不动订阅, 原价直购)
     let quote = null;
     let finalAmount = planObj.price;
-    if (plan !== "pack700") {
+    if (plan !== "pack700" && plan !== "access_fee") {
       const conn0 = await pool.getConnection();
       let current = null;
       try {
@@ -664,7 +674,7 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
         await connC.beginTransaction();
         await connC.query("SELECT Id FROM Commissions WHERE UserId = ? AND Status IN ('FROZEN','AVAILABLE') FOR UPDATE", [userId]);
         const avail = await referralAvailableBalance(connC, userId);
-        commissionUsed = round2(Math.min(Math.max(avail, 0), Math.max(0, finalAmount - 0.01)));
+        commissionUsed = (plan === "access_fee") ? 0 : round2(Math.min(Math.max(avail, 0), Math.max(0, finalAmount - 0.01)));
         if (commissionUsed > 0) finalAmount = round2(finalAmount - commissionUsed);
         await connC.query(
           "INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, LicenseId, Plan, Amount, Status, CreatedAt, Hwid, CommissionUsed) VALUES (?, ?, NULL, ?, ?, 'PENDING', NOW(6), ?, ?)",
@@ -820,6 +830,20 @@ app.post("/api/payment/notify", async (req, res) => {
     }
 
     // 5) 激活 License (M2: 加油包特例 — 不动 Licenses, 只标订单已支付 + 计入云端账本)
+    // 10/13 接入费: 一次性门槛费（拍板：不抵扣订阅、不返佣、不发License）
+    // PAID 落账即止；auth 门禁以 Orders(Hwid=uid:N, Plan=access_fee, Status=PAID) 为凭
+    if (order.Plan === "access_fee") {
+      const [updFee] = await pool.query(
+        "UPDATE Orders SET Status = 'PAID', PaidAt = NOW(6) WHERE HupijiaoTradeNo = ? AND Status = 'PENDING'",
+        [tradeNo]
+      );
+      if (updFee.affectedRows === 0) {
+        console.log("[NOTIFY] 接入费重复通知(非PENDING) tradeNo=" + tradeNo);
+        return res.send("success");
+      }
+      console.log("[NOTIFY] 接入费已收 tradeNo=" + tradeNo + " userId=" + userId);
+      return res.send("success");
+    }
     if (order.Plan === "pack700") {
       // 条件更新 + affectedRows 判断 = 幂等闸: 虎皮椒会重试回调, 只有把订单从 PENDING 改成 PAID
       // 的那一次才去加额度, 所以 +700 只会发生一次 (否则重试会把额度加多次)。

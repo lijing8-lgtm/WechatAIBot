@@ -103,3 +103,6 @@ release-artifacts/*.zip
 tests/last-run/
 src-tauri/build_msvc.log
 src-tauri/tools/build_installer.log
+
+# 本机安装包唯一副本存档 (3.7GB, 勿入库; 见目录内 README)
+src-tauri/_keep-*/
