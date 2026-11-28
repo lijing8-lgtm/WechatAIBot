@@ -76,6 +76,10 @@ pub fn is_ledger_stale(e: &LedgerEntry, now: i64) -> bool {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Profile {
     pub chat_id: String,
+    /// 11/26 老板复验: 联系人页显示裸 wxid 看不懂 — 由 profiles_list 每次用
+    /// 蒸馏扫描缓存 (wx_distill::cached_nick_map) 回填, 不落盘语义 (重载即覆盖)。
+    #[serde(default)]
+    pub display_name: String,
     #[serde(default)]
     pub ai_profile: String,
     #[serde(default)]
@@ -189,6 +193,9 @@ pub fn profile_get(chat_id: &str) -> Profile {
 pub fn profiles_list() -> Vec<Profile> {
     let m = PROFILES.read();
     let mut v: Vec<Profile> = m.values().cloned().collect();
+    // 11/26 老板令: 英文乱串联系人不应出现 — 空壳档案 (无备注无AI画像无台账, 只是
+    // OCR 触摸出来的 message_count) 不列入; 有任何实质内容照常显示。
+    v.retain(|p| !p.ai_profile.trim().is_empty() || !p.user_profile.trim().is_empty() || !p.ledger.is_empty());
     v.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     v
 }
@@ -582,6 +589,7 @@ mod tests {
     fn profile_serialize_roundtrip() {
         let p = Profile {
             chat_id: "x".into(),
+            display_name: String::new(),
             ai_profile: "a".into(),
             user_profile: "u".into(),
             ledger: vec![LedgerEntry {

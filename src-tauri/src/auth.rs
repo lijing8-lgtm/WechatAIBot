@@ -1354,8 +1354,8 @@ pub fn auth_logout_full() -> Result<(), String> {
 }
 
 // ===========================================================================
-// 推荐返佣 (老板 9/18 拍板: 首单20%/续费10%, 满¥50提现) — 走 wechatbot-auth 4460
-//   服务端的 400 message 是给用户看的行为指引 (如「满 ¥50 才能提现」), 与 call_wechatbot_auth
+// 推荐有礼 (现金返佣已下架, 注册成功双方各得 700 条) — 走 wechatbot-auth 4460
+//   服务端的 400 message 是给用户看的行为指引, 与 call_wechatbot_auth
 //   不同: 这里把中文 message 透传给界面; 英文/原始报错依旧只进日志 (v5.9.8 客户可见禁英文)。
 // ===========================================================================
 fn call_referral_api(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
@@ -1406,7 +1406,7 @@ fn call_referral_api(method: &str, path: &str, body: Option<&Value>) -> Result<V
     Ok(parsed)
 }
 
-/// 我的推荐码 + 佣金余额 + 明细 (GET /api/referral/summary)
+/// 我的推荐码 (GET /api/referral/summary)
 pub fn referral_summary() -> Result<Value, String> {
     call_referral_api("GET", "/api/referral/summary", None)
 }
@@ -1419,11 +1419,6 @@ pub fn referral_bind(code: &str) -> Result<Value, String> {
     }
     let body = serde_json::json!({ "code": trimmed });
     call_referral_api("POST", "/api/referral/bind", Some(&body))
-}
-
-/// 申请提现 (默认全额; 云端校验满 ¥50 且无进行中的申请)
-pub fn referral_withdraw() -> Result<Value, String> {
-    call_referral_api("POST", "/api/referral/withdraw", Some(&serde_json::json!({})))
 }
 
 #[cfg(test)]

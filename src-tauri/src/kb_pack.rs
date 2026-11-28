@@ -864,10 +864,10 @@ mod tests {
             assert!(wqs.contains(&need), "微客AI销售包缺产品知识条目: {}", need);
         }
         let price = wk.entries.iter().find(|e| e.q == "多少钱 / 价格表").unwrap();
-        for want in ["68", "238", "488", "408", "1,428", "2,980", "19.8"] {
+        for want in ["28", "88", "168", "280", "880", "1,680", "9.9"] {
             assert!(price.a.contains(want), "价目缺 {} → 可能报旧价", want);
         }
-        for bad in ["¥28", "¥98", "¥298"] {
+        for bad in ["¥68/月", "¥238", "¥488", "¥19.8", "不限量"] {
             assert!(!price.a.contains(bad), "价目出现已作废旧价 {}", bad);
         }
     }
@@ -888,10 +888,10 @@ mod tests {
         for e in &ms.examples {
             text.push_str(&format!(" {} {} {}", e.scene, e.q, e.a));
         }
-        for want in ["68", "238", "488"] {
+        for want in ["28", "88", "168"] {
             assert!(text.contains(want), "销售人设未提到封版价 {}", want);
         }
-        for bad in ["¥28", "¥98", "¥298"] {
+        for bad in ["¥68/月", "¥238", "¥488", "¥19.8", "不限量"] {
             assert!(!text.contains(bad), "销售人设出现已作废旧价 {} (会直接报给客户)", bad);
         }
     }

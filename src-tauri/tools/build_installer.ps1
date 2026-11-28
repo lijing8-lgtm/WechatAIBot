@@ -127,6 +127,10 @@ if (Test-Path $WebView2Dll) { Copy-Item $WebView2Dll $StagingDir } else { Write-
 Copy-Item $Ime32Dll $StagingDir
 Copy-Item $Ime64Dll $StagingDir
 
+# v5.9.64 (老板 11/25 拍板): 聊天记录蒸馏的读取器 chatlog-keeper **不随包分发** (上游 sjzar/chatlog 已被
+#   微信官方发函关停, 随包分发有合规风险)。客户端首次使用时引导用户自行放置到 data\tools\,
+#   详见 wx_distill.rs::guide_text()。此处刻意不打包含任何 chatlog* 文件。
+
 # v5.9.11 (老板 9/18 拍板 A+B): VB-CABLE 驱动包随装 (语音"一键安装"的材料)。
 #   官方 Pack45 原件未改动 (来源/许可见 src-tauri\vbcable\PROVENANCE.md)。
 #   供应链硬闸: 4 个文件逐一 SHA256 比对留档值, 被改动 = 拒绝打包 (内核驱动, 不能只 Test-Path)。

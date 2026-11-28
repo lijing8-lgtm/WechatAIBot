@@ -1,9 +1,9 @@
-// limits.rs - M2 分层限额引擎 (老板 9/4 定价封版: 体验¥0/标准¥58/专业¥238主推/无限¥488)
+// limits.rs - M2 分层限额引擎 (v3 11-25 定价: 免费版¥0永久30条/天/标准¥28/专业¥88/畅享¥168; 数字以云端 quota 为准)
 // 三闸: 月池(日历月硬顶) × 周释放(开通日锚定 7 天, 过期不滚存) × 日防刷(仅体验/无限)
 // 撞墙降级 (老板 9/4 拍板三级阶梯): KB 命中 → KB 直出(0 token); 未命中 → 留言模式。
 //   客户微信永不沉默; 客户侧永不出现"额度/套餐"字样。
 // 计数口径 (老板拍板): 只计真实 LLM 回复; 语义缓存命中/寒暄短路由/兜底/留言/KB直出/抽卡均不计数。
-// 加油包: 唯一 SKU ¥19.8/700 条 = 标准版一周用量, 全付费档通用, 当月有效, 绕开周窗口 (直接加到本周+本月剩余)。
+// 加油包: v3 三档 ¥9.9/700、¥28/3,000、¥48/7,500, 永久有效不清零, 全付费档通用 ...
 // 状态持久化: data/quota_state.json (本地计数, 云端按 userId 硬闸列 M3)
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -575,6 +575,70 @@ fn take_learn_cost() {
     });
 }
 
+// ══ v5.9.64 聊天记录蒸馏扣费 (老板 11/26 改令, 终口径: 500 字 = 1 条) ══
+//   口径: 付费层统一, 500 字原文 = 1 条 (不分档不打折, 畅享/专业额度高本来就充裕);
+//   免费层 (Trial/未激活) 无资格用蒸馏, 资格门禁在 wx_distill::gate_distill。
+//   扣费 = 学资料同一账本 (月池+周池已用数直接加, 立即落盘) —— 前端"剩余条数"当场反映。
+
+/// 纯函数: 预估扣条数 (⌈chars/500⌉, 单测锚点)
+pub fn distill_cost_msgs(chars: u64) -> u64 {
+    if chars == 0 { 0 } else { (chars + 499) / 500 }
+}
+
+/// 纯函数: 当前账本剩余 (月池与周池取小, 含加油包; 畅享版=None=不限)。
+///   与 learn_shortfall 同口径, 只是把"够不够 5 条"换成"够不够 cost"。
+pub fn distill_shortfall(cost: u64) -> Option<u64> {
+    if tier() == Tier::Unl {
+        return None; // 畅享版池子无限, 蒸馏也不扣日防刷 (与学习口径一致)
+    }
+    let (month_cap, week_cap, _daily) = caps();
+    let s = QUOTA.read();
+    let month_left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
+    let week_left = (week_cap as u64 + s.bonus as u64).saturating_sub(s.week_used as u64);
+    let left = month_left.min(week_left);
+    if left < cost { Some(left) } else { None }
+}
+
+/// 蒸馏资格门禁 (付费层专属, 老板 11/25 令: 免费层不享受) + 额度预检。
+///   返回 Err = 前端直接弹的文案 (引导加油包/升级)。
+pub fn gate_distill(cost: u64) -> Result<(), String> {
+    match tier() {
+        Tier::Trial => {
+            return Err("聊天记录蒸馏为付费版专属功能。升级任意付费套餐即可一键把历史聊天学进知识库。".into())
+        }
+        Tier::Unl => return Ok(()), // 畅享版: 池子无限, 不用预检额度
+        _ => {}
+    }
+    if let Some(left) = distill_shortfall(cost) {
+        return Err(format!(
+            "额度不够蒸馏这批聊天记录: 预计消耗 {cost} 条 (500 字 = 1 条), 当前还剩 {left} 条。\
+             可购买加油包或升级套餐, 额度每月 1 号自动刷新"
+        ));
+    }
+    Ok(())
+}
+
+/// 蒸馏成功落账: 每块扣完直接写月池+周池并落盘 (与 take_learn_cost 同模式)。
+pub fn record_distill(cost_msgs: u64) {
+    roll_if_needed();
+    let cost = cost_msgs.min(u32::MAX as u64) as u32;
+    load_mut(|s| {
+        s.month_used = s.month_used.saturating_add(cost);
+        s.week_used = s.week_used.saturating_add(cost);
+        persist(s);
+    });
+}
+
+/// 蒸馏全块失败 → 退还已扣额度 (老板口径"失败退还不计")。
+pub fn refund_distill(cost_msgs: u64) {
+    let cost = cost_msgs.min(u32::MAX as u64) as u32;
+    load_mut(|s| {
+        s.month_used = s.month_used.saturating_sub(cost);
+        s.week_used = s.week_used.saturating_sub(cost);
+        persist(s);
+    });
+}
+
 /// 加油包到账 (支付轮询确认 PAID 后调): 绕开周窗口, 直接加到本周+本月剩余
 /// 该订单号是否**应该**入账 (纯函数, 可单测)。
 ///
@@ -704,10 +768,17 @@ pub fn status_json() -> serde_json::Value {
     };
     let t = tier();
     let tier_name = match t {
-        Tier::Trial => "体验版",
+        Tier::Trial => "试用版",
         Tier::Std => "标准版",
         Tier::Pro => "专业版",
         Tier::Unl => "畅享版",
+    };
+    // v3 11-25: 新注册发永久 free 证, 本地 tier() 会把 free 归到 Std → 状态栏误报"标准版"。
+    //   额度数字由云端 quota overlay 覆盖, 这里只修档位显示名 (不动 caps/枚举, 零行为风险)。
+    let tier_name = if crate::auth::account_plan_cached().to_lowercase().contains("free") {
+        "免费版"
+    } else {
+        tier_name
     };
     let state = if reply_blocked_cached().is_some() {
         "blocked"

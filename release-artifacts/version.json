@@ -1,7 +1,7 @@
 {
-    "version": "5.9.60",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.60-setup.zip",
-    "sha256": "89946662108acc2c8d50801e0e98fbf563008aabed5703b5ca70135eddb2cd52",
-    "sig": "QrPvY7krtpIFlKxK3HLkxyEy5QEbB/3+4bxnR2A/+BfJild9OGfiqU0D5C0OPA8ykNeHYWGvce9er3zqXiPSBA==",
-    "changelog": "v5.9.60 更新：修复网络较慢时重新登录可能卡住不动的问题；修复部分电脑虚拟声卡安装失败后无法恢复的问题；声卡驱动需要管理员权限时会主动请求授权，失败原因明确提示。"
+    "version": "5.9.63",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.63-setup.zip",
+    "sha256": "5ad74309faed5fb39a821b9f56fcd31be02a4c0f62925b0d50e51b7fe3a0d5e9",
+    "sig": "/UUKuSTifunpLvbd6zA5+8g7qjDVdonovZRCIdJ1DrsvVisRmXqJREvqeyWP76o0jo3I8guVDoUssRmpkFViAg==",
+    "changelog": "v5.9.63 更新：修正套餐页与帮助中关于额度计数的说明（知识库命中同样计 1 条，额度用尽后直答与留言模式不扣）；其余功能不变。"
 }

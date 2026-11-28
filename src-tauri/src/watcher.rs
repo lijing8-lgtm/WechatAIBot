@@ -1831,7 +1831,7 @@ fn strip_voice_markers_with(bubble: &str, emoji_names: &[String]) -> String {
 ///   v5.9.3: Ok(String) = 剥离已知标记后的净文本 (合成语音用它, 别把 [微笑] 念出来)。
 fn voice_reply_gate(bubble: &str, in_voice: bool) -> Result<String, &'static str> {
     if !crate::limits::voice_feature_enabled() {
-        return Err("非专业/无限版");
+        return Err("非专业/畅享版");
     }
     let p = crate::voice::profile_load();
     if !p.enabled {

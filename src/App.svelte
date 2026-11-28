@@ -681,6 +681,17 @@
   let factBusyId = $state("");   // 正在确认/编辑的卡 id (按钮 busy)
   let factEditing = $state(null); // {id, topic, attr, value} 行内编辑草稿
   let factNote = $state("");
+
+  // ═══ v5.9.64 (老板 11/25 拍板): 聊天记录蒸馏 (付费层专属) ═══
+  //   流程: 扫描(免费统计) → 显示字数与预计条数(500字=1条) → 确认开蒸 → 进度 → 审批候选
+  let distScan = $state(null);        // ScanResult | null
+  let distJob = $state(null);         // JobState
+  let distBusy = $state("");          // "" | "scan" | "run"
+  let distNote = $state("");
+  let distQa = $state([]);            // DistillQa[] 待审批
+  let distStyles = $state([]);        // DistillStyle[]
+  let distBusyId = $state("");
+  let distErr = $state("");           // 门禁/额度错误原文 (含引导)
   let whitelist = $state([]);
   let whitelistInput = $state("");
   let listNote = $state(""); // 9/21: 名单页内联反馈 — settingNote 只在设置页渲染, 名单页点保存/添加原本毫无可见反馈
@@ -1702,6 +1713,8 @@
   async function initStatus() {
     // v5.8.16: 下载进度事件 (老板 9/14 客户反馈"一直下载中" —— 让进度实时可见)
     await listenTracked("updater-progress", (e) => onUpdaterProgress(e.payload));
+    // v5.9.64: 蒸馏进度事件 (扫描/蒸馏实时进度)
+    await listenTracked("distill-progress", (e) => { distJob = e.payload || null; });
     // v5.6.0 (9/6 老板拍板): 关于页用真实版本号 (不再硬编码 v5.4.0)
     try { appVersion = await getVersion(); } catch (_) { /* keep fallback */ }
     // A42: 真人老板介入通道 — Toast 之外, 首页红标 + 计数 (点开软件一眼看到谁在等)
@@ -1866,12 +1879,11 @@
   let authPwdInput = $state("");
   let authPwdInput2 = $state("");           // 老板 8/27 P3 拍板: 确认密码 (重置密码视图)
   let authSmsCode = $state("");
-  // v5.14 (老板 8/31 16:56+ 拍板): 注册推荐码 (选填, 云端绑定后按 9/18 规则返佣)
+  // 注册推荐码 (选填, 云端绑定后朋友注册成功双方各得 700 条)
   let authReferralCode = $state("");
   let authBusy = $state(false);
-  // 推荐返佣 + 激活码 (上市批 9/18): 账号页两卡片
-  let refData = $state(null);               // referral_summary 的 data: ref_code/balance/commissions/payouts
-  let refBusy = $state(false);
+  // 推荐有礼 + 激活码: 账号页两卡片
+  let refData = $state(null);               // referral_summary 的 data: ref_code/ref_link (推荐码与复制链接)
   let refNote = $state("");
   let bindCodeInput = $state("");
   let bindBusy = $state(false);
@@ -1986,7 +1998,8 @@
   function planDisplayName(raw) {
     const s = String(raw || "").toLowerCase();
     if (!s) return "未购买";
-    if (s.includes("trial")) return "体验版";
+    if (s.includes("free")) return "免费版";
+    if (s.includes("trial")) return "试用版";
     const tier = s.includes("unl") ? "畅享版" : s.includes("pro") ? "专业版" : s.includes("std") ? "标准版" : "";
     const period = s.includes("yearly") ? "年卡" : s.includes("quarterly") ? "季卡" : s.includes("monthly") ? "月卡" : "";
     if (tier && period) return tier + " · " + period;
@@ -2036,7 +2049,7 @@
 
   // 老板 8/26 12:59 拍板: 套餐激活状态 (未激活 → AI 走兜底, UI 显示横幅)
 // 老板 8/28 12:00+ 拍板: 启动 10 分钟静默期内不调云端 verify (避免启动期网络抖动污染缓存)
-  // ==================== 推荐返佣 + 激活码 (上市批 9/18) ====================
+  // ==================== 推荐有礼 + 激活码 ====================
   async function loadReferral() {
     try {
       const r = await invoke("referral_summary");
@@ -2070,21 +2083,6 @@
       refNote = errText(e);
     } finally {
       bindBusy = false;
-    }
-  }
-
-  async function withdrawReferral() {
-    if (refBusy) return;
-    refBusy = true; refNote = "";
-    try {
-      const r = await invoke("referral_withdraw");
-      const amount = r?.data?.requested ?? "";
-      refNote = amount !== "" ? `提现申请已提交 (¥${amount}), 转账后会直接到你的微信` : "提现申请已提交";
-      await loadReferral();
-    } catch (e) {
-      refNote = errText(e);
-    } finally {
-      refBusy = false;
     }
   }
 
@@ -2312,7 +2310,7 @@
         if (my) payOrderStatus = my.Status || "UNKNOWN";
       } catch (_) {}
       // 2) 加油包: 到账判据 = 本单 PAID。加油包不动 License, active 前后一样, 不能用 active 判。
-      if (payOrderedPlanId === "pack700") {
+      if (String(payOrderedPlanId||"").startsWith("pack")) {
         if (my && my.Status === "PAID") {
           payOrderStatus = "ACTIVATED";
           closeQrDialog();
@@ -2391,7 +2389,7 @@
         payLastCheck = Date.now();
         try {
           // M2: 加油包订单 → 查订单 PAID 即到账 (verify 信号对加油包无意义)
-          if (planId === "pack700") {
+          if (String(planId||"").startsWith("pack")) {
             const o = await invoke("pay_get_orders");
             const arr = o?.data?.orders ?? o?.data ?? o?.orders ?? [];
             const hit = (Array.isArray(arr) ? arr : []).find(x => (x.HupijiaoTradeNo || x.trade_no) === tradeNo && (x.Status || x.status) === "PAID");
@@ -3248,6 +3246,177 @@
     } catch (e) { factNote = "丢弃失败: " + errText(e); }
   }
 
+  // ===== v5.9.64: 聊天记录蒸馏 =====
+  // 会话选择 (老板 11/25 提噪音问题): 默认全不选, 群聊默认隐藏 (可展开),
+  // 搜索框过滤名字, 列表按字数降序 (后端已排)。用户自己点名要蒸馏谁。
+  let distShowGroups = $state(false); // 群聊显隐开关
+  let distQuery = $state("");         // 搜索框
+  let distSelected = $state({});      // {talker: true} 勾选集
+
+  function distSelectable(s) {
+    return s.char_count > 0 && (distShowGroups || !s.is_group);
+  }
+  // 可见会话: 先按开关/搜索过滤 (不区分大小写)
+  const distVisible = $derived.by(() => {
+    if (!distScan || !distScan.sessions) return [];
+    const q = distQuery.trim().toLowerCase();
+    return distScan.sessions.filter(s => {
+      if (!distSelectable(s)) return false;
+      if (!q) return true;
+      return s.name.toLowerCase().includes(q) || s.talker.toLowerCase().includes(q);
+    });
+  });
+
+  async function openDistill() {
+    distErr = ""; distNote = "";
+    try {
+      distJob = await invoke("distill_job_state");
+      distScan = await invoke("distill_last_scan");
+      distQa = await invoke("distill_qa_pending_list");
+      distStyles = await invoke("distill_styles_list");
+    } catch (e) { distErr = errText(e); }
+  }
+
+  async function distillScanNow() {
+    distBusy = "scan"; distErr = ""; distNote = "正在扫描本机微信聊天记录，首次可能需要几分钟…";
+    try {
+      distScan = await invoke("distill_scan");
+      distSelected = {}; // 默认全不选 — 用户自己点名
+      distNote = `扫描完成：${distScan.sessions.length} 个会话（含群聊），共 ${distScan.total_msgs} 条消息 / ${distScan.total_chars} 字。请勾选要蒸馏的会话。`;
+    } catch (e) { distErr = errText(e); distNote = ""; }
+    distBusy = "";
+  }
+
+  const distSelectedChars = $derived.by(() => {
+    if (!distScan || !distScan.sessions) return 0;
+    return distScan.sessions.reduce((n, s) => n + (distSelected[s.talker] ? s.char_count : 0), 0);
+  });
+  const distSelectedCost = $derived.by(() => {
+    const c = distSelectedChars;
+    return c === 0 ? 0 : Math.ceil(c / 500); // 500 字 = 1 条
+  });
+  const distSelectedCount = $derived.by(() => {
+    if (!distScan || !distScan.sessions) return 0;
+    return distScan.sessions.filter(s => distSelected[s.talker] && s.char_count > 0).length;
+  });
+
+  function toggleDist(talker) {
+    distSelected = { ...distSelected, [talker]: !distSelected[talker] };
+  }
+  function toggleAllDist(on) {
+    // 只作用于当前可见的会话 (群聊隐藏时"全选可见"不会把群聊卷进来)
+    const sel = { ...distSelected };
+    if (on) for (const s of distVisible) if (s.char_count > 0) sel[s.talker] = true;
+    else for (const s of distVisible) delete sel[s.talker];
+    distSelected = sel;
+  }
+
+  async function distillStartNow() {
+    const talkers = Object.keys(distSelected).filter(t => distSelected[t]);
+    if (talkers.length === 0) { distErr = "请先勾选要蒸馏的会话"; return; }
+    // 二次确认: 明确告知扣条数 (500 字 = 1 条)
+    if (!confirm(`将蒸馏 ${talkers.length} 个会话，共 ${distSelectedChars} 字。\n\n预计扣除 ${distSelectedCost} 条额度（500 字 = 1 条）。\n\n蒸馏会把聊天内容发给 AI 服务用于提取知识库。确认开始？`)) return;
+    distBusy = "run"; distErr = ""; distNote = "蒸馏进行中，请保持微信登录并不要关闭客户端…";
+    try {
+      const r = await invoke("distill_start", { talkers });
+      distNote = `蒸馏完成：问答候选 ${r.qa} 条，事实卡 ${r.cards} 张，风格画像 ${r.styles} 份。请在下方核对后采纳。`;
+      await openDistill();
+    } catch (e) { distErr = errText(e); distNote = ""; }
+    distBusy = "";
+  }
+
+  async function confirmDistQa(id) {
+    distBusyId = id;
+    try {
+      await invoke("distill_qa_confirm", { id });
+      distNote = "已采纳，进入知识库";
+      distQa = await invoke("distill_qa_pending_list");
+      await refreshKb();
+    } catch (e) { distErr = errText(e); }
+    distBusyId = "";
+    setTimeout(() => { if (distNote.startsWith("已采纳")) distNote = ""; }, 3000);
+  }
+  async function discardDistQa(id) {
+    distBusyId = id;
+    try {
+      await invoke("distill_qa_discard", { id });
+      distQa = await invoke("distill_qa_pending_list");
+    } catch (e) { distErr = errText(e); }
+    distBusyId = "";
+  }
+
+  // �─ 问答候选「改」(老板 11/26 令): 编辑 Q/A/关键词 → 写回 pending ──
+  let qaEditing = $state(null);   // 正在编辑的候选 id
+  let qaEditQ = $state("");
+  let qaEditA = $state("");
+  let qaEditKw = $state("");
+
+  function startQaEdit(q) {
+    qaEditing = q.id;
+    qaEditQ = q.q;
+    qaEditA = q.a;
+    qaEditKw = (q.keywords || []).join("、");
+  }
+
+  async function saveQaEdit(id) {
+    distBusyId = id;
+    try {
+      const kws = qaEditKw.split(/[、,，]/).map(s => s.trim()).filter(Boolean);
+      await invoke("distill_qa_edit", { id, q: qaEditQ, a: qaEditA, keywords: kws });
+      distQa = await invoke("distill_qa_pending_list");
+      distNote = "已修改";
+      setTimeout(() => { if (distNote === "已修改") distNote = ""; }, 2000);
+      qaEditing = null;
+    } catch (e) { distErr = errText(e); }
+    distBusyId = "";
+  }
+
+  // �─ 联系人画像草稿三操作 (老板 11/26 令): 采纳→联系人画像 / 改 / 删 ──
+  let styleEditing = $state(null);  // 正在编辑的画像草稿 id
+  let styleEditInput = $state("");
+
+  function startStyleEdit(st) {
+    styleEditing = st.id || st.talker;
+    styleEditInput = st.summary;
+  }
+
+  async function saveStyleEdit(id) {
+    distBusyId = id;
+    try {
+      await invoke("distill_style_edit", { id, summary: styleEditInput });
+      distStyles = await invoke("distill_styles_list");
+      styleEditing = null;
+      distNote = "已修改";
+      setTimeout(() => { if (distNote === "已修改") distNote = ""; }, 2000);
+    } catch (e) { distErr = errText(e); }
+    distBusyId = "";
+  }
+
+  async function adoptStyle(id) {
+    distBusyId = id;
+    try {
+      await invoke("distill_style_adopt", { id });
+      distStyles = await invoke("distill_styles_list");
+      distNote = "已采纳，写入联系人画像";
+      setTimeout(() => { if (distNote.startsWith("已采纳")) distNote = ""; }, 3000);
+    } catch (e) { distErr = errText(e); }
+    distBusyId = "";
+  }
+
+  async function discardStyle(id) {
+    distBusyId = id;
+    try {
+      await invoke("distill_style_discard", { id });
+      distStyles = await invoke("distill_styles_list");
+    } catch (e) { distErr = errText(e); }
+    distBusyId = "";
+  }
+
+  function fmtChars(n) {
+    if (n >= 10000) return (n / 10000).toFixed(1) + " 万字";
+    return n + " 字";
+  }
+
   // pending 卡按来源文档分组 (source_ref)
   const pendingGroups = $derived.by(() => {
     const g = new Map();
@@ -3258,6 +3427,15 @@
     }
     return [...g.entries()];
   });
+
+  // 蒸馏来源卡显示昵称 (老板 11/27 令: "distill:wxid_xxx:ts" 看不懂是哪个联系人)
+  let wxNicks = $state({});
+  function factSourceName(ref) {
+    const fname = (ref.split("/").pop() || ref).replace(/^doc:/, "").replace(/^image:/, "");
+    const m = ref.match(/^distill:(.+):\d+$/);
+    if (!m) return fname;
+    return wxNicks[m[1]] || m[1];
+  }
 
   async function uploadMedia(purpose = "learn") {
     try {
@@ -3559,6 +3737,8 @@
     refreshStats();
     // 加载我的昵称
     invoke("get_my_nickname").then(n => { myNickname = n || ""; }).catch(() => {});
+    // 蒸馏来源昵称表 (事实卡 "distill:wxid:ts" → 昵称, 老板 11/27 令)
+    invoke("wx_nick_map").then(m => { wxNicks = m || {}; }).catch(() => {});
     // v5.6: 启动读顶置状态 (恢复上次设置)
     invoke("get_always_on_top").then(v => { alwaysOnTop = !!v; }).catch(() => {});
     // 启动后台静默校准 (老板 17:45+ 拍板: 完全从用户视线移除, 不显示按钮/状态)
@@ -3965,7 +4145,7 @@
           </div>
           <!-- v5.14 (老板 8/31 16:56+ 拍板): 注册表单加推荐码输入框 -->
           <div class="auth-field">
-            <label>推荐码 (选填, 填上帮朋友拿返佣)</label>
+            <label>推荐码 (选填, 填上你和朋友各得 700 条)</label>
             <input type="text" placeholder="朋友的推荐码, 留空跳过" bind:value={authReferralCode} maxlength="32" />
           </div>
           <!-- 老板 8/26 16:46+ 拍板: 记住账号密码 (去"30天") -->
@@ -4039,15 +4219,11 @@
         <p class="qr-plan">套餐: {qrOrderedPlan().label}</p>
         <!-- M3: 实付金额 = 订单报价 (抵扣/补差后); 无报价回退本单牌价 -->
         <!-- 弹窗的套餐与金额一律取本单 (服务端 create-order 回传的 plan), 不能用 selectedPlan 兜底:
-             加油包(pack700)下单不会改 selectedPlan, 旧码会把 ¥19.8 显示成当前高亮档位的价 (如 ¥1,428) -->
+             加油包(pack*) 下单不会改 selectedPlan, 旧码会把加油包价显示成当前高亮档位的价 (如 ¥880) -->
         {#if orderResult?.quote && orderResult.quote.credit > 0}
           <p class="qr-price">金额: ¥{orderResult.pay_amount ?? orderResult.quote.pay} <s class="qr-list-strike">¥{qrOrderedPlan().price}</s> ({orderResult.quote.action === "buyup" ? "已付抵本金" : "剩余价值抵扣"} ¥{orderResult.quote.credit})</p>
         {:else}
           <p class="qr-price">金额: ¥{orderResult?.pay_amount ?? orderResult?.quote?.pay ?? qrOrderedPlan().price}</p>
-        {/if}
-        {#if orderResult?.commission_used > 0}
-          <!-- 9/23 审计: 9/18 起下单会自动用佣金抵扣, 旧弹窗只显示抵扣前价, 扫码实付比显示的少 -->
-          <p class="qr-tip subtle">已用推荐佣金抵扣 ¥{orderResult.commission_used}, 上面就是实际要付的</p>
         {/if}
         {#if orderResult.url_qrcode && !qrStale}
           <img class="qr-img" src={orderResult.url_qrcode} alt="支付二维码" onerror={() => (qrStale = true)} />
@@ -4446,7 +4622,7 @@
           {#each profiles.slice(0, 8) as p (p.chat_id)}
             <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profile || ""; profileAiInput = p.ai_profile || ""; profileNote = ""; }}>
               <div class="profile-info">
-                <span class="profile-name">{p.chat_id.replace(/^wechat:/, '')}</span>
+                <span class="profile-name">{p.display_name || p.chat_id.replace(/^wechat:/, '')}</span>
                 <span class="profile-count-tag">{p.message_count} 轮</span>
               </div>
               <div class="profile-preview">
@@ -4517,7 +4693,7 @@
           {#each profiles as p (p.chat_id)}
             <div class="card">
               <div class="card-icon"><Icon name="persona" size={20} /></div>
-              <div class="card-title">{p.chat_id.replace(/^wechat:/, '')}</div>
+              <div class="card-title">{p.display_name || p.chat_id.replace(/^wechat:/, '')}</div>
               <div class="card-desc">
                 {#if p.ai_profile}
                   AI: {p.ai_profile.slice(0, 60)}{p.ai_profile.length > 60 ? '...' : ''}
@@ -4676,27 +4852,16 @@
         <button class="btn btn-secondary" onclick={refreshLicense}>刷新状态</button>
       </div>
 
-      <!-- 推荐返佣 (上市批 9/18): 首单20%/续费10%, 冻结7天, 满¥50提现 -->
+      <!-- 推荐有礼: 注册成功双方各得 700 条回复额度 -->
       <div class="rule-card" style="margin-top: 12px;">
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="persona" size={18} /></span>
-          <span class="rule-card-title">推荐返佣</span>
+          <span class="rule-card-title">推荐有礼</span>
         </div>
-        <p class="rule-card-desc">把推荐码分享给朋友, 朋友买套餐后: 首单你拿 20%, 他续费你再拿 10%。佣金满 ¥50 可以申请提现 (加微信转账, 提交后 1~2 天到账)。</p>
+        <p class="rule-card-desc">把推荐码分享给朋友, TA 注册成功你俩<b>各得 700 条</b>回复额度。</p>
         <div class="account-row"><span class="account-label">我的推荐码</span><span class="mono">{refData?.ref_code ?? "—"}</span></div>
-        <div class="account-row"><span class="account-label">可提现余额</span><span>¥{refData?.balance?.available ?? "0.00"}</span></div>
-        <div class="account-row"><span class="account-label">解冻中</span><span>¥{refData?.balance?.frozen ?? "0.00"} (朋友付款 7 天后自动解冻)</span></div>
-        <div class="account-row"><span class="account-label">累计佣金</span><span>¥{refData?.balance?.total_earned ?? "0.00"}</span></div>
         <div class="row" style="margin-top: 8px;">
           <button class="btn btn-secondary btn-sm" onclick={copyRefLink}>复制推荐链接</button>
-          <!-- 9/23 审计: 旧码可用余额 >0 就亮按钮, 点了必然被服务端"满¥50"打回; 改为按门槛亮, 不足时按钮直说还差多少 -->
-          <button class="btn btn-primary btn-sm" onclick={withdrawReferral}
-            disabled={refBusy || !refData || !((refData?.balance?.available ?? 0) >= (refData?.withdraw_min ?? 50))}>
-            {refBusy ? "提交中..."
-              : (refData && (refData?.balance?.available ?? 0) < (refData?.withdraw_min ?? 50))
-                ? `满 ¥${refData?.withdraw_min ?? 50} 可提现`
-                : "申请提现"}
-          </button>
         </div>
         {#if !bindDone}
           <div class="row" style="margin-top: 8px;">
@@ -4706,12 +4871,6 @@
             </button>
           </div>
           <p class="hint" style="margin: 4px 0 0;">只在第一次付费前有效; 绑过或已付费后会提示绑不了</p>
-        {/if}
-        {#if refData?.commissions?.length}
-          <p class="hint" style="margin: 8px 0 2px;">最近佣金:</p>
-          {#each refData.commissions.slice(0, 3) as c}
-            <p class="hint" style="margin: 2px 0;">{String(c.CreatedAt || "").slice(0, 10)} · {c.FromPhone || "朋友"} · ¥{c.Amount} · {c.Status === "FROZEN" ? "解冻中" : c.Status === "AVAILABLE" ? "已解冻" : "已失效"}</p>
-          {/each}
         {/if}
         {#if refNote}
           <p class="hint" style="margin: 8px 0 0;">{refNote}</p>
@@ -4800,6 +4959,7 @@
       <div class="row" style="margin-bottom: 10px; gap: 6px;">
         <button class="btn btn-sm" class:btn-primary={kbTab === "library"} onclick={() => (kbTab = "library")}>知识库</button>
         <button class="btn btn-sm" class:btn-primary={kbTab === "learn"} onclick={() => { kbTab = "learn"; mediaKindFilter = "all"; refreshMedia(); }}>学习资料</button>
+        <button class="btn btn-sm" class:btn-primary={kbTab === "distill"} onclick={() => { kbTab = "distill"; openDistill(); }}>蒸馏聊天记录</button>
         <button class="btn btn-sm" class:btn-primary={kbTab === "send"} onclick={() => { kbTab = "send"; mediaKindFilter = "all"; refreshMedia(); }}>发送素材</button>
       </div>
       <!-- v5.6.1: 每 tab 顶部一句说明 (老板 9/6 ①要求重写) -->
@@ -4811,10 +4971,174 @@
         <p class="hint">
           上传图片 / PDF / Word 等资料, AI 自动拆成一条条事实卡 (一卡一个价格 / 规格 / 时间), 您核对确认后才用于回复。数字对不上的卡会红字提醒。
         </p>
+      {:else if kbTab === "distill"}
+        <p class="hint">
+          一键把本机微信的历史聊天记录学进知识库：AI 自动整理出问答对和价格/政策类事实卡，您核对确认后才用于回复。<b>付费版专属功能</b>，按原文 <b>500 字 = 1 条</b>额度计费。聊天内容只在本机读取，仅发送给微客AI 的 AI 服务用于提取知识。
+        </p>
+        <div class="note" style="margin-top: 8px;">
+          <b>怎么用（首次只需多一步授权，之后全程自动）：</b><br/>
+          ① 登录微客AI，电脑微信保持登录状态（先后顺序都可以）；<br/>
+          ② 点下面「扫描本机聊天记录」—— <b>第一次使用</b>会自动弹出微信登录窗口，请在 <b>10 分钟内</b>重新登录一次微信完成授权（只需这一次）；<br/>
+          ③ 授权完成后回到这里点「重新扫描」，勾选要学习的会话（群聊默认隐藏），确认扣条数后开始。
+        </div>
       {:else if kbTab === "send"}
         <p class="hint">
           客户索要资料 (公司介绍 / 产品彩页 / 公开价格表 / 客户须知等) 时, AI 自动从这里调取文件发给客户。<b>发送素材不参与学习</b>。最多 10 个文件, 单文件上限 50MB。
         </p>
+      {/if}
+
+      {#if kbTab === "distill"}
+        <!-- v5.9.64 (老板 11/25 拍板): 聊天记录蒸馏面板 -->
+        {#if distErr}
+          <div class="note" style="border-color: var(--danger); color: var(--danger); max-height: 120px; overflow-y: auto; word-break: break-all;">
+            {distErr}
+            {#if /加油包|升级/.test(distErr)}
+              <div class="row" style="margin-top: 8px; gap: 8px;">
+                <button class="btn btn-primary btn-sm" onclick={() => (page = "plans")}>看套餐 / 加油包</button>
+              </div>
+            {/if}
+          </div>
+        {/if}
+        {#if distNote}<div class="note">{distNote}</div>{/if}
+
+        <!-- 进度条 -->
+        {#if distJob && (distBusy || distJob.running) && distJob.stage !== "idle"}
+          <div class="card" style="padding: 12px; margin-bottom: 12px;">
+            <div class="card-title" style="margin: 0 0 6px;">{distJob.stage === "done" ? "已完成" : "进行中"}</div>
+            <div class="hint" style="margin: 0 0 8px;">{distJob.msg}</div>
+            {#if distJob.total > 0}
+              <div class="learn-bar"><i style="width: {Math.min(100, Math.round((distJob.done / distJob.total) * 100))}%"></i></div>
+              <div class="hint" style="margin: 4px 0 0;">{distJob.done} / {distJob.total}</div>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- 第一步: 扫描 -->
+        <div class="row" style="gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+          <button class="btn btn-primary" onclick={distillScanNow} disabled={distBusy !== ""}>
+            {distBusy === "scan" ? "扫描中…" : (distScan ? "重新扫描" : "① 扫描本机聊天记录")}
+          </button>
+          {#if distScan}
+            <span class="hint" style="margin: 0; align-self: center;">
+              {distScan.sessions.length} 个会话 · {distScan.total_msgs} 条消息 · {fmtChars(distScan.total_chars)}
+            </span>
+          {/if}
+        </div>
+
+        <!-- 第二步: 勾选会话 + 预估扣条 -->
+        {#if distScan && distScan.sessions && distScan.sessions.length > 0}
+          <div class="card" style="padding: 12px; margin-bottom: 12px;">
+            <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <div class="card-title" style="margin: 0;">② 选择要蒸馏的会话</div>
+              <div class="row" style="gap: 6px;">
+                <button class="btn btn-sm" onclick={() => toggleAllDist(true)} disabled={distBusy !== ""}>全选可见</button>
+                <button class="btn btn-sm" onclick={() => toggleAllDist(false)} disabled={distBusy !== ""}>全不选</button>
+              </div>
+            </div>
+            <div class="row" style="gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
+              <input class="input" style="flex: 1; min-width: 180px;" placeholder="搜索会话名或微信号…" bind:value={distQuery} disabled={distBusy !== ""} />
+              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap;">
+                <input type="checkbox" style="flex: 0 0 auto; width: 15px; height: 15px; padding: 0; margin: 0; cursor: pointer;" checked={distShowGroups} onchange={(e) => { distShowGroups = e.currentTarget.checked; if (!distShowGroups) { for (const s of distScan.sessions) if (s.is_group && distSelected[s.talker]) toggleDist(s.talker); } }} disabled={distBusy !== ""} />
+                <span class="hint" style="margin: 0;">显示群聊</span>
+              </label>
+            </div>
+            <div style="max-height: 260px; overflow-y: auto;">
+              {#each distVisible as s (s.talker)}
+                <label class="list-item" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                  <!-- 显式定尺寸: 全局 input{flex:1;padding:8px} 会把 checkbox 拉成横条 (11/26 老板复验) -->
+                  <input type="checkbox" style="flex: 0 0 auto; width: 15px; height: 15px; padding: 0; margin: 0; cursor: pointer;" checked={!!distSelected[s.talker]} onchange={() => toggleDist(s.talker)} disabled={distBusy !== ""} />
+                  <span style="flex: 1;">{s.is_group ? "👥 " : ""}{s.name}</span>
+                  <span class="hint" style="margin: 0;">{s.msg_count} 条 · {fmtChars(s.char_count)}</span>
+                </label>
+              {/each}
+              {#if distVisible.length === 0}
+                <div class="empty" style="padding: 16px;">没有匹配的会话 — 换个关键词或打开「显示群聊」。</div>
+              {/if}
+            </div>
+            <div class="row" style="justify-content: space-between; align-items: center; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);">
+              <div class="hint" style="margin: 0;">
+                已选 <b>{distSelectedCount}</b> 个会话 · <b>{distSelectedChars}</b> 字 · 预计扣 <b style="color: var(--danger);">{distSelectedCost}</b> 条
+              </div>
+              <button class="btn btn-primary" onclick={distillStartNow} disabled={distBusy !== "" || distSelectedCount === 0}>
+                {distBusy === "run" ? "蒸馏中…" : "③ 开始蒸馏"}
+              </button>
+            </div>
+          </div>
+        {:else if distScan}
+          <div class="empty">没有扫描到有文字内容的聊天记录。请确认本机微信已登录并翻看过聊天。</div>
+        {/if}
+
+        <!-- 联系人画像草稿 (老板 11/26 改名: 说话风格画像 → 联系人画像; 采纳/改/删) -->
+        {#if distStyles && distStyles.length > 0}
+          <div class="card" style="padding: 12px; margin-bottom: 12px;">
+            <div class="card-title" style="margin: 0 0 4px;">联系人画像 ({distStyles.length})</div>
+            <p class="hint" style="margin: 0 0 8px;">点「采纳」写入该联系人的画像（联系人 tab 可查看）；也可先「改」再采纳。</p>
+            {#each distStyles as st}
+              <div class="list-item" style="flex-direction: column; align-items: stretch;">
+                <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 8px;">
+                  <div style="flex: 1;">
+                    <div class="hint" style="margin: 0 0 4px;">{st.name}</div>
+                    {#if styleEditing === (st.id || st.talker)}
+                      <textarea class="input" style="width: 100%; min-height: 80px; font-size: 13px; line-height: 1.5;" bind:value={styleEditInput} disabled={distBusyId === (st.id || st.talker)}></textarea>
+                      <div class="row" style="gap: 6px; margin-top: 6px;">
+                        <button class="btn btn-primary btn-sm" onclick={() => saveStyleEdit(st.id || st.talker)} disabled={distBusyId === (st.id || st.talker)}>保存</button>
+                        <button class="btn btn-sm" onclick={() => { styleEditing = null; }}>取消</button>
+                      </div>
+                    {:else}
+                      <div style="font-size: 13px; line-height: 1.6;">{st.summary}</div>
+                    {/if}
+                  </div>
+                  {#if styleEditing !== (st.id || st.talker)}
+                    <div class="row" style="gap: 6px;">
+                      <!-- st.id||st.talker: 旧草稿 (加 id 字段前蒸馏的) id 为空串, 空串===空串会让全部按钮恒灰 -->
+                      <button class="btn btn-primary btn-sm" onclick={() => adoptStyle(st.id || st.talker)} disabled={distBusyId === (st.id || st.talker)}>采纳</button>
+                      <button class="btn btn-sm" onclick={() => startStyleEdit(st)} disabled={distBusyId === (st.id || st.talker)}>改</button>
+                      <button class="btn btn-danger btn-sm" onclick={() => discardStyle(st.id || st.talker)} disabled={distBusyId === (st.id || st.talker)}>删</button>
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <!-- 待审批问答对 -->
+        {#if distQa && distQa.length > 0}
+          <div class="section-title" style="margin-top: 16px;">待核对问答 ({distQa.length})</div>
+          <p class="hint">逐条确认后才进知识库；确认即用于自动回复。</p>
+          <div class="list">
+            {#each distQa as q}
+              <div class="list-item" style="flex-direction: column; align-items: stretch;">
+                <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 8px;">
+                  <div style="flex: 1;">
+                    {#if qaEditing === q.id}
+                      <div class="row" style="gap: 6px; align-items: stretch; flex-direction: column;">
+                        <input class="input" style="font-size: 13px;" bind:value={qaEditQ} placeholder="问题" disabled={distBusyId === q.id} />
+                        <textarea class="input" style="min-height: 60px; font-size: 13px; line-height: 1.5;" bind:value={qaEditA} placeholder="答案" disabled={distBusyId === q.id}></textarea>
+                        <input class="input" style="font-size: 13px;" bind:value={qaEditKw} placeholder="关键词（顿号或逗号分隔，可留空）" disabled={distBusyId === q.id} />
+                      </div>
+                      <div class="row" style="gap: 6px; margin-top: 6px;">
+                        <button class="btn btn-primary btn-sm" onclick={() => saveQaEdit(q.id)} disabled={distBusyId === q.id}>保存</button>
+                        <button class="btn btn-sm" onclick={() => { qaEditing = null; }}>取消</button>
+                      </div>
+                    {:else}
+                      <strong>问：</strong>{q.q}
+                      <div style="margin-top: 4px;"><strong>答：</strong>{q.a}</div>
+                      {#if q.keywords && q.keywords.length}<div class="hint" style="margin: 4px 0 0;">关键词: {q.keywords.join("、")}</div>{/if}
+                    {/if}
+                  </div>
+                  {#if qaEditing !== q.id}
+                    <div class="row" style="gap: 6px;">
+                      <button class="btn btn-primary btn-sm" onclick={() => confirmDistQa(q.id)} disabled={distBusyId === q.id}>采纳</button>
+                      <button class="btn btn-sm" onclick={() => startQaEdit(q)} disabled={distBusyId === q.id}>改</button>
+                      <button class="btn btn-danger btn-sm" onclick={() => discardDistQa(q.id)} disabled={distBusyId === q.id}>删</button>
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
       {/if}
 
       {#if kbTab === "library"}
@@ -5052,10 +5376,9 @@
         <p class="hint">逐条确认后才能用于自动回复；数字存疑的卡必须先修正才能采纳。</p>
         {#if factNote}<div class="note">{factNote}</div>{/if}
         {#each pendingGroups as [ref, cards]}
-          {@const fname = (ref.split('/').pop() || ref).replace(/^doc:/, '').replace(/^image:/, '')}
           <div class="card" style="margin-bottom: 12px; padding: 12px;">
             <div class="row" style="justify-content: space-between; align-items: center;">
-              <div class="card-title" style="margin: 0;">来源: {fname}</div>
+              <div class="card-title" style="margin: 0;">来源: {factSourceName(ref)}</div>
               <button class="btn btn-danger btn-sm" onclick={() => discardDoc(ref)}>整份丢弃</button>
             </div>
             <div class="list" style="margin-top: 8px;">
@@ -5227,7 +5550,7 @@
       <div class="section-title">购买套餐</div>
       <!-- v5.6.0 (老板 9/6 拍板): 重新组织说明 — 先讲"怎么算额度", 再讲"套餐怎么选", 末尾 FAQ -->
       <p class="hint">
-        套餐按 <b>7 天循环</b> 自动释放周额度, 从你激活时刻起算 (不管周几)。额度只是 AI 智能回复的计数 — 知识库直接命中、话术兜底、寒暄短路由一律不扣条数。微信扫码支付, 一般几分钟内到账, 以页面状态为准, 无须重启。
+        套餐按 <b>7 天循环</b> 自动释放周额度, 从你激活时刻起算 (不管周几)。额度按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 知识库命中在正常状态下也由 AI 组织回复、同样计 1 条, 只有额度用尽后的直答与留言模式才不扣。微信扫码支付, 一般几分钟内到账, 以页面状态为准, 无须重启。
       </p>
       {#if plans.length === 0}
         <div class="empty">
@@ -5239,19 +5562,19 @@
         {#if quota && quota.tier !== "畅享版"}
           <div class="quota-pack">
             <div>
-              <b>加油包 ¥19.8 / 700 条</b>
-              <div class="hint">直接加可用额度 · <b>没用完不会清零</b>, 留到用完为止 · 约等于标准版一周用量 · 救急够厚</div>
+              <b>加油包 ¥9.9 / 700 条起</b>
+              <div class="hint">永久有效 · <b>没用完不会清零</b> · ¥9.9/700、¥28/3,000、¥48/7,500 · 救急够厚</div>
             </div>
-            <button class="btn btn-primary btn-sm" disabled={payBusy} onclick={() => buyPlan("pack700")}>购买加油包</button>
+            <button class="btn btn-primary btn-sm" disabled={payBusy} onclick={() => buyPlan("pack700_std")}>购买加油包</button>
           </div>
         {/if}
         <!-- v5.6.0 (9/6 老板反馈"眼花缭乱"): 年卡3卡+月季6卡收成 4档×3周期套餐表, 点格选中, 后端 plans 零改动 -->
         <table class="plan-table">
           <thead>
-            <tr><th>套餐</th><th>月付</th><th>季付</th><th>年付 · 只付半年钱</th></tr>
+            <tr><th>套餐</th><th>月付</th><th>季付</th><th>年付 · 充10送2</th></tr>
           </thead>
           <tbody>
-            {#each [["trial", "体验版", "注册即可享受免费试用"], ["std", "标准版", "2,800 条/月"], ["pro", "专业版", "12,000 条/月"], ["unl", "畅享版", "不限量"]] as [tierKey, tierName, tierQuota]}
+            {#each [["trial", "免费版", "永久免费 · 每天 30 条"], ["std", "标准版", "2,800 条/月"], ["pro", "专业版", "12,000 条/月"], ["unl", "畅享版", "3万条/月 · 日万条可加急"]] as [tierKey, tierName, tierQuota]}
               <tr class:hot={tierKey === "pro"}>
                 <td class="pt-name">
                   {tierName}
@@ -5289,10 +5612,10 @@
           <summary>额度规则说明</summary>
           <p>· 每周额度按开通日每 7 天循环释放, 当周未用完不滚存到下周</p>
           <p>· 月度套餐总额是硬顶 — 例如标准版 2,800 条/月 = 4 周 × 700 条/周 (超额时按月池剩余自动收敛)</p>
-          <p>· 只计 AI 智能回复条数; 知识库直答、寒暄、留言模式、欢迎语均不扣条数</p>
+          <p>· 按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语不扣条数</p>
           <p>· 额度用完自动转知识库直答, 客户提问照常回答, 7 天后自动刷新</p>
           <p>· 资料学习 (上传图片/PDF 让 AI 学): 每学 1 份资料消耗 5 条消息额度 (与回复共用同一个额度池)</p>
-          <p>· 推荐返佣: 朋友用你的推荐码注册, 他买套餐你拿首单 20%、续费 10%, 满 ¥50 可提现 (「账号」页查看)</p>
+          <p>· 推荐有礼: 朋友用你的推荐码注册成功, 你俩各得 700 条回复额度 (「账号」页查看)</p>
           <p>· 年卡 7 天内且用量未超 50 条可退</p>
         </details>
         <p class="plans-tip">支付完成后套餐自动激活, 无须刷新页面; 未激活前回复走兜底话术 (知识库命中即直出, 未命中即友好留言)</p>
@@ -6597,10 +6920,10 @@
           <p><strong>套餐价格</strong>和时长以"购买套餐"页面显示为准。</p>
           <p><strong>重要提示</strong>:</p>
           <ul>
-            <li>四档套餐:<strong>体验版</strong>(注册即可享受免费试用)、<strong>标准版</strong>(2,800 条/月)、<strong>专业版</strong>(12,000 条/月,含语音回复/快递查询/天气)、<strong>畅享版</strong>(月度不限量,单日上限 2,000 条防刷;含专业版全部功能)</li>
-            <li>每档都可以按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(标准/专业年付≈半年价;畅享版年付为独立特惠)</li>
+            <li>四档套餐:<strong>免费版</strong>(注册即用 · 永久免费 · 每天 30 条)、<strong>标准版</strong>(2,800 条/月)、<strong>专业版</strong>(12,000 条/月,含语音回复/快递查询/天气)、<strong>畅享版</strong>(3 万条/月 · 单日上限 1 万条可自助加急;含专业版全部功能)</li>
+            <li>每档都可以按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)</li>
             <li>套餐含每月回复条数,<strong>用完了不会停止回复</strong>(自动转知识库直答,客户提问照常能答);着急可以买"加油包"补条数</li>
-            <li>只计 AI 智能回复的条数:知识库直答、寒暄、留言模式、欢迎语<strong>都不扣</strong>条数</li>
+            <li>按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语<strong>不扣</strong>条数</li>
             <li>详细规则见下面的"<strong>套餐说明</strong>"章节</li>
           </ul>
 
@@ -6667,22 +6990,22 @@
           <h3 class="help-h2">七、套餐说明</h3>
           <p><strong>四档套餐</strong>:</p>
           <ul>
-            <li><strong>体验版</strong>:注册即可享受免费试用</li>
+            <li><strong>免费版</strong>:注册即用 · 永久免费 · 每天 30 条</li>
             <li><strong>标准版</strong>:2,800 条/月</li>
             <li><strong>专业版</strong>:12,000 条/月,含语音回复、快递查询、天气查询</li>
-            <li><strong>畅享版</strong>:回复量不设月度上限(单日 2,000 条防刷上限,正常店铺无感),含专业版全部功能</li>
+            <li><strong>畅享版</strong>:3 万条/月(单日 1 万条,用满可自助加急),含专业版全部功能</li>
           </ul>
-          <p>每档都可按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(标准/专业年付≈半年价;畅享版年付为独立特惠)。具体价格看"购买套餐"页面。</p>
+          <p>每档都可按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)。具体价格看"购买套餐"页面。</p>
           <p><strong>条数怎么算</strong>:</p>
           <ul>
-            <li>只计 <strong>AI 智能回复</strong>的条数;知识库直答、寒暄、留言模式、欢迎语<strong>都不扣</strong>条数</li>
+            <li>按 <strong>每条 AI 成功生成的回复</strong>计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语<strong>不扣</strong>条数</li>
             <li>每周额度按您的开通日每 7 天释放一次,当周没用完<strong>不滚存</strong>到下周</li>
             <li>月度套餐总额是硬顶:例如标准版 2,800 条/月 = 4 周 × 700 条/周</li>
             <li><strong>条数用完不会停止回复</strong> —— 软件自动转成知识库直答,客户提问照常能答,7 天后额度自动刷新</li>
-            <li>着急用可以买<strong>加油包</strong>(¥19.8 / 700 条):直接加额度,<strong>没用完不会清零</strong> —— 一直留到用完为止(畅享版无需购买)</li>
+            <li>着急用可以买<strong>加油包</strong>(¥9.9 / 700 条起,另有 ¥28/3,000、¥48/7,500):直接加额度,<strong>永久有效 · 没用完不会清零</strong> —— 一直留到用完为止(畅享版无需购买)</li>
           </ul>
           <p><strong>资料学习</strong>(上传图片/文档让 AI 学):每学 1 份消耗若干条消息额度(以软件页面显示的条数为准),与 AI 回复共用同一个额度池。</p>
-          <p><strong>推荐返佣</strong>:朋友用你的推荐码注册后买套餐,首单你拿 20%、之后续费拿 10%,满 ¥50 可以申请提现 (软件「账号」页查看和提现)。</p>
+          <p><strong>推荐有礼</strong>:朋友用你的推荐码注册成功,你俩各得 700 条回复额度 (软件「账号」页查看)。</p>
           <p><strong>退款说明</strong>:购买后 7 天内、且还没有产生任何 AI 回复的,可联系客服申请全额退款(以官网退款页说明为准)。</p>
           <p><strong>套餐状态</strong>:</p>
           <p>"账号"按钮上的小徽章显示当前套餐:</p>
