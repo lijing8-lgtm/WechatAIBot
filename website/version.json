@@ -1,7 +1,7 @@
 {
-    "version": "5.9.16",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.16-setup.zip",
-    "sha256": "c43e1aea2827cbcd63ec0115de2ef979deab752a7fd294189e342003bb30e113",
-    "changelog": "v5.9.16 更新：长时间连续运行的稳定性大幅升级 — 界面不再卡住，开始与停止消息识别更顺滑；微信未登录或窗口被隐藏时，提示更清楚，一眼就知道该做什么。上一版 v5.9.15: 看图能力大幅升级。",
-    "mandatory": true
+    "version": "5.9.62",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.62-setup.zip",
+    "sha256": "47332c880e3de5470b64d44d5806f3b90f53d02f400f1b252f5ef271c9835e05",
+    "sig": "O+1hNTwwOdLy4LFSxbE/ySNDwo71+vi8s5YudOlguOW6QHit48D9MQu2KwydwOYA3+etz1LXzNBeyxpKxE8mDw==",
+    "changelog": "v5.9.62 更新：套餐与价格全面更新（永久免费层每天 30 条、标准 28 元/月起、年付=月价×10、加油包永久有效）；推荐有礼统一为注册成功双方各得 700 条；修复若干界面文案与显示问题。"
 }

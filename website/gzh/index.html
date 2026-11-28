@@ -2909,7 +2909,7 @@ async function loadIndustries() {
 /* =====================================================================
  * 会员与续费 (2026-10-01 老板令: 企微/公众号用户不装桌面客户端, 网页端管理+续费)
  * 事实源: 套餐/价格一律来自接口 (plans/quote/create-order), 前端零写死;
- *   金额只显示服务端给的 quote.pay / pay_amount (佣金抵扣后实付), 绝不本地计算。
+ *   金额只显示服务端给的 quote.pay / pay_amount (实付), 绝不本地计算。
  * 支付: create-order → 二维码 data URL 弹窗 + H5 链接同屏 → 轮询单笔订单 3s;
  *   PAID → 刷新会员状态 (AI 侧缓存 60s 内生效)。
  * ===================================================================== */
@@ -3165,7 +3165,7 @@ async function buySelected() {
   $("btn-m-buy").disabled = true;
   try {
     var o = await payReq("/create-order", { method: "POST", body: { plan: mSel } });
-    $("pay-amt").textContent = "实付 ¥" + fmtMoney(o.pay_amount) + (o.commission_used ? "（佣金抵扣 ¥" + fmtMoney(o.commission_used) + "）" : "") + "　·　" + planName(mSel);
+    $("pay-amt").textContent = "实付 ¥" + fmtMoney(o.pay_amount) + "　·　" + planName(mSel);
     $("pay-qr").src = o.url_qrcode || "";
     var h5 = $("pay-h5");
     if (o.url) { h5.href = o.url; h5.style.display = "inline-block"; } else { h5.style.display = "none"; }
