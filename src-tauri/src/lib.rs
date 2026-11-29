@@ -35,7 +35,6 @@ mod kb_context_builder; // v5.2 Phase 2
 pub mod kb_matcher;  // v5.2 Phase 2 (A43: pub 化供 example 集成验证)
 mod kb_embedding;     // A40(老板 9/4 拍板): 词库坐标检索 — 远程 DashScope text-embedding-v3 双路并行
 mod limits;           // M2(老板 9/4 拍板): 分层限额引擎 — 月池+周释放+加油包, 撞墙 KB直出/留言模式
-mod wx_distill;       // v5.9.64 (老板 11/25 拍板): 聊天记录蒸馏 — chatlog 本地解密→扫描→扣费→LLM 蒸馏→审批入库
 mod main_loop;
 mod media;
 mod ocr;
@@ -1280,67 +1279,6 @@ fn fact_discard(id: String) -> Result<(), String> { fact_card::discard_card(&id)
 #[tauri::command]
 fn fact_discard_doc(source_ref: String) -> Result<usize, String> { fact_card::discard_doc(&source_ref) }
 
-// ══ v5.9.64 (老板 11/25 拍板): 聊天记录蒸馏 (付费层专属一键功能) ══
-// 前端契约: distill_scan()→ScanResult (免费扫描, 统计字数+预估条数),
-//   distill_job_state()→JobState (进度轮询兜底; 主进度走 "distill-progress" 事件),
-//   distill_start(talkers: string[])→{qa, cards, styles} (先 gate 付费资格+额度, 再跑管线),
-//   distill_last_scan()→Option<ScanResult>, distill_qa_pending_list()→DistillQa[],
-//   distill_qa_confirm(id)→KbEntry, distill_qa_discard(id)→usize, distill_styles_list()→DistillStyle[]
-#[tauri::command]
-fn distill_scan(app: tauri::AppHandle) -> Result<wx_distill::ScanResult, String> {
-    // 付费层门禁先挡住 (免费层连扫描资格都没有, 老板 11/25 令)
-    crate::limits::gate_distill(0)?;
-    wx_distill::scan(&app)
-}
-
-#[tauri::command]
-fn distill_last_scan() -> Option<wx_distill::ScanResult> { wx_distill::last_scan() }
-
-#[tauri::command]
-fn distill_job_state() -> wx_distill::JobState { wx_distill::job_state() }
-
-#[tauri::command]
-async fn distill_start(app: tauri::AppHandle, talkers: Vec<String>) -> Result<serde_json::Value, String> {
-    // 付费门禁 + 额度预检在 run_distill 内 (以扫描统计为准)
-    tauri::async_runtime::spawn_blocking(move || {
-        let (qa, cards, styles) = wx_distill::run_distill(&app, &talkers)?;
-        Ok(serde_json::json!({"qa": qa, "cards": cards, "styles": styles.len()}))
-    })
-    .await
-    .map_err(|e| format!("蒸馏线程异常: {e}"))?
-}
-
-#[tauri::command]
-fn distill_qa_pending_list() -> Vec<wx_distill::DistillQa> { wx_distill::qa_pending_list() }
-
-/// wxid → 可读名 (蒸馏扫描缓存; 事实卡/画像等 UI 显示昵称用, 不跑 keeper)
-#[tauri::command]
-fn wx_nick_map() -> std::collections::HashMap<String, String> { wx_distill::cached_nick_map() }
-
-#[tauri::command]
-fn distill_qa_pending_count() -> usize { wx_distill::qa_pending_count() }
-
-#[tauri::command]
-fn distill_qa_confirm(id: String) -> Result<kb::KbEntry, String> { wx_distill::qa_confirm(&id) }
-
-#[tauri::command]
-fn distill_qa_discard(id: String) -> Result<usize, String> { wx_distill::qa_discard(&id) }
-
-#[tauri::command]
-fn distill_styles_list() -> Vec<wx_distill::DistillStyle> { wx_distill::styles_list() }
-
-// 画像/问答草稿三操作 (老板 11/26 令: 采纳/改/删)
-#[tauri::command]
-fn distill_style_adopt(id: String) -> Result<crate::profile::Profile, String> { wx_distill::style_adopt(&id) }
-#[tauri::command]
-fn distill_style_edit(id: String, summary: String) -> Result<(), String> { wx_distill::style_edit(&id, summary) }
-#[tauri::command]
-fn distill_style_discard(id: String) -> Result<usize, String> { wx_distill::style_discard(&id) }
-#[tauri::command]
-fn distill_qa_edit(id: String, q: String, a: String, keywords: Vec<String>) -> Result<wx_distill::DistillQa, String> {
-    wx_distill::qa_edit(&id, q, a, keywords)
-}
-
 // A30-D12(老板 9/3 拍板): 语义缓存 UI 命令 — 概况/清空 (商家改价保底)
 #[tauri::command]
 fn cache_stats() -> semantic_cache::CacheStats { semantic_cache::stats() }
@@ -1355,6 +1293,25 @@ fn cache_clear() -> usize { semantic_cache::clear_all() }
 async fn trace_recent(limit: Option<usize>) -> Result<Vec<crate::history_store::MsgTrace>, String> {
     let n = limit.unwrap_or(50).min(300);
     crate::history_store::HISTORY.trace_recent(n)
+}
+
+// ══ 11/29 (老板令): 首页 AI 看板 — 问答卡片 / 改答 / 存知识库 ══
+#[tauri::command]
+fn feed_cards(limit: Option<usize>) -> Result<Vec<crate::history_store::FeedCard>, String> {
+    let n = limit.unwrap_or(50).min(200);
+    crate::history_store::HISTORY.feed_cards(n)
+}
+
+/// 人工优化某条 AI 回答 (只改留档, 不改已发出的消息; 想影响以后就再存知识库)
+#[tauri::command]
+fn feed_update_reply(id: i64, reply: String) -> Result<usize, String> {
+    crate::history_store::HISTORY.update_reply(id, &reply)
+}
+
+/// 把一张看板卡的问答存进手写知识库 (同题覆盖; 存完后续回复立即参考)
+#[tauri::command]
+fn feed_save_kb(q: String, a: String) -> Result<kb::KbEntry, String> {
+    kb::kb_general_add(q, a)
 }
 
 // A16(老板 9/3 拍板): 套包条目编辑命令 (前端契约: entries(industry)→KbEntry[], entry_edit/add→1, entry_delete→删除数)
@@ -2355,21 +2312,10 @@ fn media_delete(source_ref: String) -> Result<(), String> {
 
 // ====== Phase E: CRM 会话画像 ======
 
-/// 列出所有画像 (display_name 用蒸馏扫描缓存回填: wechat:wxid_xxx → 昵称,
-/// 11/26 老板复验 — 联系人页不能显示裸 wxid)
+/// 列出所有画像
 #[tauri::command]
 fn profiles_list() -> Vec<crate::profile::Profile> {
-    let mut out = crate::profile::profiles_list();
-    let nick = crate::wx_distill::cached_nick_map();
-    if !nick.is_empty() {
-        for p in out.iter_mut() {
-            let raw = p.chat_id.strip_prefix("wechat:").unwrap_or(&p.chat_id);
-            if let Some(n) = nick.get(raw) {
-                p.display_name = n.clone();
-            }
-        }
-    }
-    out
+    crate::profile::profiles_list()
 }
 
 /// 获取单会话画像
@@ -3186,27 +3132,16 @@ pub fn run() {
             kb_suggest_ignore,
             fact_pending_list,
             fact_pending_count,
-            wx_nick_map,
             fact_confirm,
             fact_edit,
             fact_discard,
             fact_discard_doc,
-            distill_scan,
-            distill_last_scan,
-            distill_job_state,
-            distill_start,
-            distill_qa_pending_list,
-            distill_qa_pending_count,
-            distill_qa_confirm,
-            distill_qa_discard,
-            distill_styles_list,
-            distill_style_adopt,
-            distill_style_edit,
-            distill_style_discard,
-            distill_qa_edit,
             cache_stats,
             cache_clear,
             trace_recent,
+            feed_cards,
+            feed_update_reply,
+            feed_save_kb,
             sched_list,
             sched_save,
             sched_delete,
@@ -3587,8 +3522,6 @@ pub fn run() {
                 }
                 // A29: pending 事实卡 (核对向导数据源)
                 crate::fact_card::pending_load();
-                // v5.9.64: 蒸馏 QA 候选加载 (知识库页审批队列)
-                crate::wx_distill::qa_load();
                 // A30-D12: 语义缓存加载 (过期条目启动即清)
                 crate::semantic_cache::load();
 

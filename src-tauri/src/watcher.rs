@@ -139,7 +139,7 @@ impl WatcherState {
 
     #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     pub fn set_error(&self, e: String) {
-        *self.last_error.lock().unwrap() = e;
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = e;
     }
 }
 
@@ -1105,7 +1105,7 @@ fn is_voice_duration_marker(t: &str) -> bool {
     if n == 0 || n > 5 {
         return false;
     }
-    matches!(t.chars().last().unwrap(), '"' | '”' | '″' | '˝' | '\'' | '’')
+    matches!(t.chars().last(), Some('"' | '”' | '″' | '˝' | '\'' | '’'))
 }
 
 /// v5.9.5 (老板 9/17 晚 "语音稍长就读不到转写"根因配套): 从时长角标里抠出秒数。
@@ -1324,7 +1324,7 @@ fn answered_inbound_state(hwnd: HWND, text: &str) -> Option<bool> {
     if n.chars().count() < 2 {
         return None;
     }
-    let m = WATCHER.answered_inbound.lock().unwrap();
+    let m = WATCHER.answered_inbound.lock().unwrap_or_else(|e| e.into_inner());
     let e = m.get(&(hwnd.0 as i64))?;
     if e.texts.is_empty() {
         return None;
@@ -1448,7 +1448,7 @@ fn transcribe_voice_at(
     //   可能仍以 OCR 抖动形态挂在 vy±110 内 (identity 的窗口/颜色判据比这里严)。
     //   命中 → 直接采用, 绝不右键: 已转文字的气泡再右键, 菜单第一项是"收起文字" = 折叠。
     {
-        let done: Vec<String> = WATCHER.voice_done.lock().unwrap()
+        let done: Vec<String> = WATCHER.voice_done.lock().unwrap_or_else(|e| e.into_inner())
             .get(&(hwnd.0 as i64)).cloned().unwrap_or_default();
         if !done.is_empty() {
             if let Some(tr) = find_transcription_near_voice(blocks, &cap.bgr, w, h, target_y)
@@ -1531,7 +1531,7 @@ fn ocr_h_of(title_band_h: i32, split_y: i32, roi_bottom: i32) -> i32 {
 fn remember_answered_inbound(hwnd: HWND, chat_title: &str, text: &str) {
     let n = normalize_inbound(text);
     let now = std::time::Instant::now();
-    let mut m = WATCHER.answered_inbound.lock().unwrap();
+    let mut m = WATCHER.answered_inbound.lock().unwrap_or_else(|e| e.into_inner());
     let e = m.entry(hwnd.0 as i64).or_default();
     e.last_send = Some(now);
     e.last_chat = Some(chat_title.to_string());
@@ -1550,7 +1550,7 @@ fn remember_transcription(hwnd: HWND, text: &str) {
     if t.chars().count() < 2 {
         return;
     }
-    let mut done = WATCHER.voice_done.lock().unwrap();
+    let mut done = WATCHER.voice_done.lock().unwrap_or_else(|e| e.into_inner());
     let e = done.entry(hwnd.0 as i64).or_default();
     if !e.contains(&t) {
         e.push(t);
@@ -1585,14 +1585,14 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
     crate::runtime_log::info("[watcher] handle_new_message START");
     // v5.3 统计埋点: fire 触发
     crate::stats::record_fire();
-    let mut trigger_count = WATCHER.trigger_count.lock().unwrap();
+    let mut trigger_count = WATCHER.trigger_count.lock().unwrap_or_else(|e| e.into_inner());
     *trigger_count += 1;
     crate::runtime_log::info(&format!("[watcher] trigger_count={}", *trigger_count));
     drop(trigger_count);
 
     // 1) 找微信主窗口 (缓存失效才重找, 对标 alpha9 L229-238)
     let hwnd = {
-        let cached = WATCHER.wechat_hwnd.lock().unwrap();
+        let cached = WATCHER.wechat_hwnd.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = *cached {
             let hwnd = HWND(h as *mut _);
             // v5.9.58: 缓存命中也必须复验进程+标题。用户机实锤教训: 只验 IsWindow 挡不住
@@ -1618,7 +1618,7 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
                 "找不到微信主窗口".to_string()
             })?;
             crate::runtime_log::info(&format!("[watcher] 找到主窗口 hwnd=0x{:X}", found.0 as usize));
-            *WATCHER.wechat_hwnd.lock().unwrap() = Some(found.0 as i64);
+            *WATCHER.wechat_hwnd.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.0 as i64);
             found
         }
     };
@@ -1901,13 +1901,13 @@ fn image_png_fingerprint(png: &[u8]) -> u64 {
 /// 这张图是不是刚回过 (指纹相同且 5 分钟窗口内)。
 fn image_recently_answered(hwnd: HWND, png: &[u8]) -> bool {
     let fp = image_png_fingerprint(png);
-    let m = LAST_IMAGE_ANSWERED.lock().unwrap();
+    let m = LAST_IMAGE_ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
     matches!(m.get(&(hwnd.0 as i64)), Some((f, t)) if *f == fp && t.elapsed().as_secs() < 300)
 }
 
 /// 图片轮真的发出去之后记账 (在发送链里调用, 与 remember_answered_inbound 同位置语义)。
 fn remember_image_answered(hwnd: HWND, png: &[u8]) {
-    let mut m = LAST_IMAGE_ANSWERED.lock().unwrap();
+    let mut m = LAST_IMAGE_ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
     m.insert(hwnd.0 as i64, (image_png_fingerprint(png), std::time::Instant::now()));
 }
 
@@ -2339,7 +2339,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 //   → 2 次 OCR 无新文字 → 旧逻辑整轮中止 → 语音后面的文字消息全连坐不回复。
                 //   修: 按窗口记住已转换过的转写文本; 转写仍在展开态 (当前 blocks 能匹配到) → 跳过右键,
                 //   直接带着当前 blocks 走步骤 5 (后面的文字消息正常被提取回复)。
-                let already_done: Vec<String> = WATCHER.voice_done.lock().unwrap()
+                let already_done: Vec<String> = WATCHER.voice_done.lock().unwrap_or_else(|e| e.into_inner())
                     .get(&(hwnd.0 as i64)).cloned().unwrap_or_default();
                 // v5.6.1 (老板 9/6 晚反馈 "有语音没有转换文字"): 旧判定全屏任意块命中已转写文本就算"已展开" —
                 //   但老语音的转写一直挂在聊天记录里 (张女士会话 23:29-23:31 四轮全部误判跳过右键, runtime.log 铁证),
@@ -2647,7 +2647,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                                 //   落空 → 占位文案 → AI 回"没听清" (08:26/08:27/08:29 三轮 runtime.log 铁证)。
                                 //   修: 转文字成功 = 本帧最高置信来源, 直接设为步骤5 的转写 override。
                                 voice_transcription_override = Some(t.clone());
-                                let mut done = WATCHER.voice_done.lock().unwrap();
+                                let mut done = WATCHER.voice_done.lock().unwrap_or_else(|e| e.into_inner());
                                 let e = done.entry(hwnd.0 as i64).or_default();
                                 if !e.contains(&t) {
                                     e.push(t);
@@ -3791,7 +3791,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   记两帧: ①发送前 (这条客户消息的画面) ②**发送后** (我们自己气泡也画上了的画面) ——
     //   ②才是下一轮真正会看到的; 只记①的话, 我方气泡一出画面就变, 闸门永远失效 (老板实测重复回复的根因)。
     {
-        let mut m = WATCHER.last_replied_frame.lock().unwrap();
+        let mut m = WATCHER.last_replied_frame.lock().unwrap_or_else(|e| e.into_inner());
         let e = m.entry(hwnd.0 as i64).or_default();
         e.push((frame_hash.clone(), std::time::Instant::now()));
         if e.len() > 4 {
@@ -3825,7 +3825,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     ) {
                         Ok(post) => {
                             let post_hash = format!("{:x}", md5::compute(&post));
-                            let mut mm = WATCHER.last_replied_frame.lock().unwrap();
+                            let mut mm = WATCHER.last_replied_frame.lock().unwrap_or_else(|e| e.into_inner());
                             let e = mm.entry(hwnd_raw as i64).or_default();
                             if !e.iter().any(|(h, _)| *h == post_hash) {
                                 e.push((post_hash, std::time::Instant::now()));
@@ -3961,8 +3961,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   历史已发卡片的回环剔除保留 (防线 3)。
 
     // 10) 计数
-    *WATCHER.reply_sent_count.lock().unwrap() += 1;
-    crate::runtime_log::info(&format!("[watcher] reply_sent_count={}", *WATCHER.reply_sent_count.lock().unwrap()));
+    *WATCHER.reply_sent_count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    crate::runtime_log::info(&format!("[watcher] reply_sent_count={}", *WATCHER.reply_sent_count.lock().unwrap_or_else(|e| e.into_inner())));
 
     // v5.3 统计埋点: reply 成功 + 延迟 (用 fire → now 的毫秒数)
     let latency_ms = crate::stats::millis_since_last_fire().unwrap_or(0);

@@ -309,28 +309,6 @@ pub fn extract_and_stage(text: &str, doc_label: &str, source_ref: &str) -> Resul
     Ok(all)
 }
 
-/// v5.9.64 (老板 11/25 拍板): 聊天记录蒸馏产出的候选事实卡并入同一核对队列。
-///   talker 仅用于日志; source_ref 已由 wx_distill 打 "distill:<talker>:<ts>"。
-///   同 source_ref 的旧卡先清 (重蒸 = 替换), 与 extract_and_stage 同语义。
-pub fn stage_distill_cards(talker: &str, cards: Vec<FactCard>) -> usize {
-    if cards.is_empty() {
-        return 0;
-    }
-    let n = cards.len();
-    let src = cards[0].source_ref.clone();
-    {
-        let mut g = PENDING.write();
-        g.cards.retain(|c| c.source_ref != src);
-        g.cards.extend(cards);
-    }
-    if let Err(e) = pending_save() {
-        crate::runtime_log::warn(&format!("[fact_card] staging 蒸馏卡失败: {e}"));
-        return 0;
-    }
-    crate::runtime_log::info(&format!("[fact_card] staging 蒸馏卡 OK: talker={talker} {n} 张待核对"));
-    n
-}
-
 fn sanitize_label(s: &str) -> String {    s.chars()
         .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' || ('\u{4e00}'..='\u{9fff}').contains(&c) { c } else { '_' })
         .take(24)

@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS history (
     user_msg TEXT NOT NULL,
     bot_reply TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'auto',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0,
+    edited INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_history_user_msg ON history(user_msg);
 -- 9/20 老板拍板(排障地基): 轮次轨迹表 —— history 只记成功发出的回复, 于是
@@ -59,6 +61,19 @@ pub struct HistoryItem {
     pub user_msg: String,
     pub bot_reply: String,
     pub source: String,
+    pub created_at: String,
+}
+
+/// AI 看板卡片 (11/29 老板令: 首页信息流改 AI 看板; 一卡 = 一问一答)
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FeedCard {
+    pub id: i64,
+    pub chat: String,
+    pub q: String,
+    pub a: String,
+    pub source: String,
+    pub confidence: f64,
+    pub edited: bool,
     pub created_at: String,
 }
 
@@ -139,7 +154,23 @@ impl HistoryStore {
         let conn = self.connect()?;
         conn.execute_batch(CREATE_SCHEMA_SQL)
             .map_err(|e| format!("初始化 history 表失败: {}", e))?;
-        self.migrate_add_chat_title(&conn)
+        self.migrate_add_chat_title(&conn)?;
+        self.migrate_add_feed_cols(&conn)
+    }
+
+    /// 11/29: AI 看板用 — 置信度与"人工改过"标记 (老库补列, 容忍并发)
+    fn migrate_add_feed_cols(&self, conn: &Connection) -> Result<(), String> {
+        for sql in [
+            "ALTER TABLE history ADD COLUMN confidence REAL NOT NULL DEFAULT 0",
+            "ALTER TABLE history ADD COLUMN edited INTEGER NOT NULL DEFAULT 0",
+        ] {
+            if let Err(e) = conn.execute_batch(sql) {
+                if !e.to_string().to_lowercase().contains("duplicate column name") {
+                    return Err(format!("迁移 history 看板列失败: {}", e));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 历史保留裁剪 (v5.8.9 根治"history 表无限增长 → 最终撑爆磁盘")。
@@ -336,6 +367,59 @@ impl HistoryStore {
         )
         .map_err(|e| format!("保存 history 失败: {}", e))?;
         Ok(())
+    }
+
+    /// 11/29 AI 看板: 带置信度落库 (0~1; 缺省走 save 的老路径)
+    pub fn save_with_meta(&self, chat_title: &str, user_msg: &str, bot_reply: &str, source: &str, confidence: f64) -> Result<(), String> {
+        let conn = self.connect()?;
+        let now = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, confidence) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![user_msg, bot_reply, source, now, chat_title, confidence],
+        )
+        .map_err(|e| format!("保存 history 失败: {}", e))?;
+        Ok(())
+    }
+
+    /// 11/29 AI 看板: 最近 limit 张问答卡 (新→旧)
+    pub fn feed_cards(&self, limit: usize) -> Result<Vec<FeedCard>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, chat_title, user_msg, bot_reply, source, confidence, edited, created_at \
+                 FROM history WHERE user_msg != '' AND bot_reply != '' ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(|e| format!("查询看板失败: {}", e))?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok(FeedCard {
+                    id: row.get(0)?,
+                    chat: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    q: row.get(2)?,
+                    a: row.get(3)?,
+                    source: row.get(4)?,
+                    confidence: row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                    edited: row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
+                    created_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| format!("读取看板失败: {}", e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("解析看板行失败: {}", e))
+    }
+
+    /// 11/29 AI 看板: 人工修改某条 AI 回答 (留档 edited=1; 不影响已发出的消息)
+    pub fn update_reply(&self, id: i64, new_reply: &str) -> Result<usize, String> {
+        if new_reply.trim().is_empty() {
+            return Err("回答不能为空".into());
+        }
+        let conn = self.connect()?;
+        conn.execute(
+            "UPDATE history SET bot_reply = ?1, edited = 1 WHERE id = ?2",
+            params![new_reply.trim(), id],
+        )
+        .map_err(|e| format!("修改回答失败: {}", e))
     }
 
     /// 方案B (老板 9/22 拍板"上"): 该联系人最近 n 条我方回复 (新→旧), 带 created_at。

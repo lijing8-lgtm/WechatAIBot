@@ -76,8 +76,7 @@ pub fn is_ledger_stale(e: &LedgerEntry, now: i64) -> bool {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Profile {
     pub chat_id: String,
-    /// 11/26 老板复验: 联系人页显示裸 wxid 看不懂 — 由 profiles_list 每次用
-    /// 蒸馏扫描缓存 (wx_distill::cached_nick_map) 回填, 不落盘语义 (重载即覆盖)。
+    /// 联系人显示名 (历史数据可能为空, 由客户档案维护)
     #[serde(default)]
     pub display_name: String,
     #[serde(default)]

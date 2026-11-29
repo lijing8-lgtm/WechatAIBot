@@ -459,7 +459,11 @@ impl ReplyPipeline {
         //   只提示不发送), 并让店主在软件里看到明确原因。
         //   判定源 = limits::license_blocked(): 只认云端**确定**的到期(见 limits.rs 注释),
         //   鉴权服务查不通一律放行, 绝不因为抖动停掉付费客户。
-        if let Some(why) = crate::limits::license_blocked() {
+        // 2026-11-28 安全加固：双保险校验 —— 除了 limits::license_blocked()，
+        // 生产构建同时检查 auth::license_active_cached()（受 24h 离线宽限期约束），
+        // 未激活/超宽限期直接阻断整个 pipeline，禁止离线白嫖本地 KB 直答或自动发送。
+        let auth_active = if cfg!(test) { true } else { crate::auth::license_active_cached() };
+        if let Some(why) = should_block_for_license(crate::limits::license_blocked(), auth_active) {
             result.action = "block".to_string();
             result.reason = format!("license_expired: {}", why);
             result.latency_ms = sw.elapsed().as_millis() as u64;
@@ -1690,6 +1694,18 @@ fn kb_reason_name(ctx: &KbContext) -> String {
     }
 }
 
+/// 2026-11-28 安全加固：双保险授权阻断判定，同时拦截 limits 到期与 auth 离线超宽限/未激活，
+/// 彻底封死离线白嫖本地 KB 直答或自动发送的通道。
+pub(crate) fn should_block_for_license(limits_why: Option<String>, auth_active: bool) -> Option<String> {
+    if let Some(why) = limits_why {
+        return Some(why);
+    }
+    if !auth_active {
+        return Some("套餐未激活或离线已超 24 小时宽限期".to_string());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2132,5 +2148,12 @@ mod tests {
         let items = h.search_similar("发货", 5).unwrap();
         assert!(!items.is_empty());
         assert_eq!(items[0].bot_reply, "3天内");
+    }
+
+    #[test]
+    fn license_block_prevents_offline_kb_free_ride() {
+        assert!(should_block_for_license(Some("已到期".into()), true).is_some());
+        assert!(should_block_for_license(None, false).is_some());
+        assert!(should_block_for_license(None, true).is_none());
     }
 }

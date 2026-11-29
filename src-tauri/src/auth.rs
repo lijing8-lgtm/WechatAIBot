@@ -96,6 +96,35 @@ impl AuthConfig {
         String::from_utf8_lossy(&base64_decode(s)).into_owned()
     }
 
+    /// 2026-11-28 安全加固：生产构建锁死官方后端域名，防止通过修改 config.json 指向本地假服务器绕过授权。
+    /// 仅当 URL 属于官方 https://dingdang.asia 域（或处于 debug_assertions 开发测试模式）时才允许覆盖。
+    pub(crate) fn resolve_service_urls(
+        cfg_endpoint: Option<String>,
+        cfg_auth_url: Option<String>,
+        allow_custom: bool,
+    ) -> (String, String) {
+        let def_ep = Self::decode_b64(Self::DEFAULT_ENDPOINT_B64);
+        let def_auth = Self::decode_b64(Self::DEFAULT_AUTH_URL_B64);
+        let is_official = |u: &str| u.starts_with("https://dingdang.asia/");
+        let ep = match cfg_endpoint {
+            Some(u) if allow_custom || is_official(&u) => u,
+            Some(_) => {
+                crate::runtime_log::warn("[security] 生产构建拦截非官方 endpoint 配置，已强制锁定官方地址");
+                def_ep
+            }
+            None => def_ep,
+        };
+        let auth = match cfg_auth_url {
+            Some(u) if allow_custom || is_official(&u) => u,
+            Some(_) => {
+                crate::runtime_log::warn("[security] 生产构建拦截非官方 auth_url 配置，已强制锁定官方地址");
+                def_auth
+            }
+            None => def_auth,
+        };
+        (ep, auth)
+    }
+
     pub fn from_config_json() -> Option<Self> {
         let path = crate::screenshot::data_path("config.json");
         let s = std::fs::read_to_string(&path).ok()?;
@@ -126,9 +155,14 @@ impl AuthConfig {
         };
         // v5.9 老板 8/31 12:26 反馈修复: ai 字段缺失时也返回 cfg (不再 None 导致 AUTH_CLIENT.config
         //   永远为 None → account_info 抛 "auth config missing" → doLogin "登录成功"但没跳转)
+        let (endpoint, auth_url) = Self::resolve_service_urls(
+            g_str(ai, "endpoint"),
+            g_str(ai, "auth_url"),
+            cfg!(debug_assertions),
+        );
         Some(Self {
-            endpoint: g_str(ai, "endpoint").unwrap_or_else(|| Self::decode_b64(Self::DEFAULT_ENDPOINT_B64)),
-            auth_url: g_str(ai, "auth_url").unwrap_or_else(|| Self::decode_b64(Self::DEFAULT_AUTH_URL_B64)),
+            endpoint,
+            auth_url,
             // v5.42+ (老板 9/3 17:55+ 拍板): credentials 字段从 auth 子对象读, 旧版写进了 ai 但启动也读 ai → ai 被反复覆写, phone/password 从来没真存过
             //   兼容回退: 老用户 ai 里若残留 phone/password 字段也读一次, 保证老数据不被丢
             phone: g_str(auth, "phone").or_else(|| g_str(ai, "phone")).unwrap_or_default(),
@@ -1151,6 +1185,14 @@ pub fn fallback_reply() -> &'static str {
 
 static LICENSE_CACHE: once_cell::sync::Lazy<Mutex<Option<(bool, i64)>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(None));
+/// 最近一次服务端明确返回 active=true 的时间戳（24h 离线宽限期基准，防改 hosts 永久白嫖）
+static LAST_VERIFIED_ACTIVE_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+const OFFLINE_GRACE_SECS: i64 = 24 * 3600;
+
+/// 纯函数判定：当服务端校验失败时，是否仍在 24 小时离线宽限期内（未曾成功校验过或超时则拒绝）。
+pub(crate) fn within_offline_grace(last_verified_at: i64, now: i64) -> bool {
+    last_verified_at > 0 && now.saturating_sub(last_verified_at) <= OFFLINE_GRACE_SECS
+}
 
 /// M2: 档位缓存 (limits.rs 四档额度依据) — 随 license verify 顺带刷新, 60s 一轮
 /// plan 取值 = Licenses.Plan 原文 (trial / std_* / pro_* / unl_*; 老值 monthly/yearly 归标准档)
@@ -1243,7 +1285,7 @@ pub fn license_active_cached() -> bool {
                         .or_else(|| payload.get("account").cloned())
                         .unwrap_or(serde_json::Value::Null);
                     let raw_active = acct.get("active").cloned().unwrap_or(serde_json::Value::Null);
-                    let parsed = acct.get("active").map(json_truthy).unwrap_or(true);
+                    let parsed = acct.get("active").map(json_truthy).unwrap_or(false);
                     crate::runtime_log::info(&format!(
                         "[license] async verify acct.active raw={} ({}) → parsed={} | acct keys={:?}",
                         raw_active,
@@ -1256,10 +1298,19 @@ pub fn license_active_cached() -> bool {
                             *PLAN_CACHE.lock() = Some((plan.to_lowercase(), now));
                         }
                     }
+                    if parsed {
+                        LAST_VERIFIED_ACTIVE_AT.store(now, std::sync::atomic::Ordering::Relaxed);
+                    }
                     *LICENSE_CACHE.lock() = Some((parsed, now));
                 }
                 Err(e) => {
-                    crate::runtime_log::err(&format!("[license] async verify FAIL → 沿用缓存/乐观 true: {}", e));
+                    let last_ok = LAST_VERIFIED_ACTIVE_AT.load(std::sync::atomic::Ordering::Relaxed);
+                    if !within_offline_grace(last_ok, now) {
+                        *LICENSE_CACHE.lock() = Some((false, now));
+                        crate::runtime_log::err(&format!("[license] async verify FAIL 且已超 24h 宽限期 → 收紧为未激活: {}", e));
+                    } else {
+                        crate::runtime_log::err(&format!("[license] async verify FAIL (24h 宽限期内沿用缓存): {}", e));
+                    }
                 }
             }
             PLAN_REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1499,5 +1550,36 @@ mod dpapi_tests {
         assert_eq!(dpapi_unprotect("old_plain_pwd"), "old_plain_pwd");
         assert_eq!(dpapi_unprotect(""), "");
         assert_eq!(dpapi_protect(""), "");
+    }
+}
+
+#[cfg(test)]
+mod security_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn release_mode_blocks_non_official_custom_urls() {
+        let (ep, auth) = AuthConfig::resolve_service_urls(
+            Some("http://127.0.0.1:9999/fake".into()),
+            Some("http://127.0.0.1:9999/auth".into()),
+            false,
+        );
+        assert!(ep.starts_with("https://dingdang.asia/"), "生产模式必须拒绝本地假 endpoint: {ep}");
+        assert!(auth.starts_with("https://dingdang.asia/"), "生产模式必须拒绝本地假 auth_url: {auth}");
+
+        let (ep_dev, auth_dev) = AuthConfig::resolve_service_urls(
+            Some("http://127.0.0.1:9999/fake".into()),
+            Some("http://127.0.0.1:9999/auth".into()),
+            true,
+        );
+        assert_eq!(ep_dev, "http://127.0.0.1:9999/fake");
+        assert_eq!(auth_dev, "http://127.0.0.1:9999/auth");
+    }
+
+    #[test]
+    fn offline_grace_enforces_24h_window_and_rejects_unverified() {
+        assert!(!within_offline_grace(0, 100_000), "从未成功校验过不得放行");
+        assert!(within_offline_grace(100_000, 100_000 + 3600), "24h 内允许宽限");
+        assert!(!within_offline_grace(100_000, 100_000 + OFFLINE_GRACE_SECS + 1), "超过 24h 必须收紧");
     }
 }
