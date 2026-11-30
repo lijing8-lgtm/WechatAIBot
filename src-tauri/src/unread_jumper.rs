@@ -93,12 +93,9 @@ fn tpl_path(name: &str) -> std::path::PathBuf {
 /// v5.2.4 (老板 8/25 17:04+ 拍板): 入口加 ensure_in_foreground
 ///   - 之前依赖 "caller 已激活前台" 假设, 但 run_now / fire 链路有时窗口不在前台 → SendInput 鼠标事件落到错误位置
 ///   - 用 SwitchToThisWindow + BringWindowToTop 把窗口提到 z-order 顶层 (不抢焦点, 不走任务栏 click)
-pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
-    // MERGE-20261130 阶段1c: 个微旧入口 = Weixin 包装, 行为逐像素不变 (母线既有调用点零改动)。
-    // 阶段2 watcher 接线后改调 switch_to_unread_for(hwnd, target)。
-    switch_to_unread_for(hwnd, Target::Weixin)
-}
-
+///
+/// MERGE-20261130 阶段2d: 旧个微包装 `switch_to_unread(hwnd)` 已删 —— watcher 消息链
+///   统一改调 `switch_to_unread_for(hwnd, round_target())`, 单线转发入口再无调用方。
 /// per-target 主入口 (MERGE-20261130 阶段1c): 绿圆/row1/badge ROI 全部取自 target.rs。
 /// - Weixin: msg_icon_offset (30,112), badge (0,70,60,60), 模板 wechat_chat_tab_circle.png
 /// - WeCom:  msg_icon_offset (30,144) ← 11-30 事故修正 (原 193 误点频道图标),
@@ -134,7 +131,9 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
     //   在 125%/150% 屏落到头像/搜索框边缘 = 未读切换整链失真 (与 watcher.rs:4606 同类漏网)。
     // MERGE-20261130 阶段1c: 动态边界没探到时的兜底列宽也 per-target (个微 280 / 企微 411),
     //   不再让企微帧回落到个微的 280 → row1 点进头像。
-    let row1_dx = crate::roi_detector::current_list_boundary_opt()
+    // 阶段2d: 动态边界本身也改读 **target 分槽** —— 双端并发时个微轮的 switch_to_unread
+    //   跑在 ROI detect 之前, 若还读全局单槽会吃到上一轮企微残留的 411 → row1 点偏。
+    let row1_dx = crate::roi_detector::current_list_boundary_opt_for(target)
         .unwrap_or_else(|| crate::roi_detector::scaled_cur(target.chat_list_width_fallback()))
         - crate::roi_detector::scaled_cur(60);
     let (gdx, gdy) = target.msg_icon_offset();
@@ -391,7 +390,8 @@ fn gray_tpl_as_rgb_for(target: Target) -> RgbImage {
 ///   与 switch_to_unread_for 的几何逐像素一致 = hash 不脱节。
 pub fn row1_hash_roi_for(target: Target) -> (i32, i32, i32, i32) {
     let half = crate::roi_detector::scaled_cur(30);
-    let cx = crate::roi_detector::current_list_boundary_opt()
+    // 阶段2d: 读 target 分槽 (与 switch_to_unread_for 同几何, hash 不脱节)
+    let cx = crate::roi_detector::current_list_boundary_opt_for(target)
         .unwrap_or_else(|| crate::roi_detector::scaled_cur(target.chat_list_width_fallback()))
         - crate::roi_detector::scaled_cur(60);
     let cy = crate::roi_detector::scaled_cur(target.row1_offset().1);
@@ -400,11 +400,8 @@ pub fn row1_hash_roi_for(target: Target) -> (i32, i32, i32, i32) {
 
 /// row1 区域截图 hash (对标 .NET IsRow1Repeated L310-330; 中心几何见 row1_hash_roi_for)
 /// 多轮循环退出判定: 跟历史任一 hash 一样 = 双击循环回起点 = 全部未读处理完
-pub fn row1_hash(cap: &crate::capture::WindowCapture) -> Option<String> {
-    row1_hash_for(cap, Target::Weixin)
-}
-
-/// per-target 版 (阶段2 watcher 接线用): 旧签名已转发 Weixin, 本函数是唯一实现。
+/// MERGE-20261130 阶段2d: 旧个微包装已删 —— watcher 改调 `row1_hash_for(&cap, target)`。
+/// per-target 版: 旧签名转发 Weixin 已移除, 本函数是唯一实现。
 pub fn row1_hash_for(cap: &crate::capture::WindowCapture, target: Target) -> Option<String> {
     let (x, y, w, h) = row1_hash_roi_for(target);
     let iw = cap.width as i32;
@@ -505,12 +502,32 @@ mod tests {
 
     #[test]
     fn row1_hash_roi_for_tracks_boundary_when_probed() {
-        // 探到动态边界时两线共用当帧值 (per-hwnd 收口在阶段2), 仅兜底分叉。
+        // 探到动态边界时按线读各自槽 (阶段2d 双槽): 两槽都钉 360 → 两线同值 270。
         crate::roi_detector::set_current_dpi_scale(1.0);
-        crate::roi_detector::set_current_list_boundary(360);
+        crate::roi_detector::set_current_list_boundary_for(Target::Weixin, 360);
+        crate::roi_detector::set_current_list_boundary_for(Target::WeCom, 360);
         assert_eq!(row1_hash_roi_for(Target::Weixin), (270, 82, 60, 60));
         assert_eq!(row1_hash_roi_for(Target::WeCom), (270, 82, 60, 60));
-        crate::roi_detector::set_current_list_boundary(0);
+        crate::roi_detector::set_current_list_boundary_for(Target::Weixin, 0);
+        crate::roi_detector::set_current_list_boundary_for(Target::WeCom, 0);
+    }
+
+    #[test]
+    fn boundary_slots_are_independent_per_target() {
+        // MERGE-20261130 阶段2d 核心回归: 双端并发时两窗边界互不串台 ——
+        //   个微轮读到企微残留的 411 = row1 点偏 (本测试钉死分槽语义)。
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        crate::roi_detector::set_current_list_boundary_for(Target::Weixin, 280);
+        crate::roi_detector::set_current_list_boundary_for(Target::WeCom, 411);
+        assert_eq!(crate::roi_detector::current_list_boundary_opt_for(Target::Weixin), Some(280));
+        assert_eq!(crate::roi_detector::current_list_boundary_opt_for(Target::WeCom), Some(411));
+        // row1 兜底几何各读各槽
+        assert_eq!(row1_hash_roi_for(Target::Weixin), (190, 82, 60, 60)); // 280-60-30=190
+        assert_eq!(row1_hash_roi_for(Target::WeCom), (321, 82, 60, 60)); // 411-60-30=321
+        // 旧入口 = Weixin 转发 (母线既有引用零改动)
+        assert_eq!(crate::roi_detector::current_list_boundary_opt(), Some(280));
+        crate::roi_detector::set_current_list_boundary_for(Target::Weixin, 0);
+        crate::roi_detector::set_current_list_boundary_for(Target::WeCom, 0);
     }
 
     // ==== 角标判据 · 真机像素回归 (老板 9/11 钉死: 只判"干净绿圆能否匹配") ====

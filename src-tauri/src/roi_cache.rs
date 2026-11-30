@@ -16,16 +16,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::GrayImage;
 
-use crate::roi_detector::{detect, RoiInfo};
+use crate::roi_detector::RoiInfo;
+use crate::target::Target;
 use windows::Win32::Foundation::HWND;
 
 /// 30 分钟兜底失效 (老板拍板照搬 alpha9)
 const MAX_AGE_SECS: u64 = 30 * 60;
 
 /// Chat area ROI session 缓存
+/// MERGE-20261130 阶段2d: 加 target 字段 —— 双端并发时两窗各持一个实例,
+///   detect 按线取几何 (nav/输入框/边框/兜底列宽), 边界回写进 target 分槽,
+///   不再互相冲掉 (旧单槽实例两窗交替 hwnd 不等 → 每帧重跑 detect 50-100ms)。
 pub struct RoiCache {
     lock: Mutex<Option<RoiEntry>>,
     contacts_template: Option<String>,
+    target: Target,
 }
 
 struct RoiEntry {
@@ -37,14 +42,22 @@ struct RoiEntry {
 }
 
 impl RoiCache {
+    /// 个微既有构造 (单测锚点): 转发 Weixin。生产链走 new_for / roi_cache_for (阶段2d 双实例)。
+    #[allow(dead_code)] // 9/16 发布体检同款: 测试锚点保留, 生产走 new_for
     pub fn new(contacts_template: Option<String>) -> Self {
+        Self::new_for(Target::Weixin, contacts_template)
+    }
+
+    /// per-target 构造 (阶段2d): 企微实例用 WeCom 几何跑 detect_for。
+    pub fn new_for(target: Target, contacts_template: Option<String>) -> Self {
         Self {
             lock: Mutex::new(None),
             contacts_template,
+            target,
         }
     }
 
-    /// 拿 ROI — 命中缓存直接返回, 否则跑 v11 detect
+    /// 拿 ROI — 命中缓存直接返回, 否则跑 v11 detect (按本实例 target 取几何)
     /// 对标 alpha9 ChatAreaSessionCache.GetOrDetect
     pub fn get_or_detect(&self, gray: &GrayImage, hwnd: i64) -> Result<RoiInfo, String> {
         let now = now_secs();
@@ -55,12 +68,17 @@ impl RoiCache {
                 // v5.9.41 (老板 9/28 拍板): 拖动会话列表分隔线不改变 hwnd/宽高 → 三个旧失效
                 //   条件都感知不到。垂直度量照用缓存; 左边界每帧重扫 (亚毫秒) 并回写缓存,
                 //   置信度不足则保留上一次的 left (与 detect() 的降级链一致)。
+                // 阶段2d: 回写走 target 分槽 (两实例各写各的, 不互踩)。
                 let dpi_scale = entry.info.dpi_scale;
                 if let Some((bx, conf)) =
-                    crate::roi_detector::detect_chat_list_boundary(gray, dpi_scale)
+                    crate::roi_detector::detect_chat_list_boundary_for(
+                        gray,
+                        dpi_scale,
+                        self.target,
+                    )
                 {
                     if conf >= crate::roi_detector::BOUNDARY_MIN_CONF {
-                        crate::roi_detector::set_current_list_boundary(bx);
+                        crate::roi_detector::set_current_list_boundary_for(self.target, bx);
                         let e = guard.as_mut().unwrap();
                         e.info.left = bx;
                         e.info.rect.0 = bx;
@@ -77,8 +95,13 @@ impl RoiCache {
         // v5.8.9: 把窗口 DPI 缩放系数注入 (96 DPI = 1.0 → 与修复前完全一致;
         //   125%/150% 时那组 100% DPI 实测常量才按比例放大, 根治硬编码 DPI 的错位)
         let dpi_scale = crate::capture::dpi_scale_for_window(HWND(hwnd as *mut _));
-        let info = detect(gray, self.contacts_template.as_deref(), dpi_scale)
-            .ok_or_else(|| "v11 ChatAreaAutoDetector.Detect 失败".to_string())?;
+        let info = crate::roi_detector::detect_for(
+            gray,
+            self.contacts_template.as_deref(),
+            dpi_scale,
+            self.target,
+        )
+        .ok_or_else(|| "v11 ChatAreaAutoDetector.Detect 失败".to_string())?;
 
         *guard = Some(RoiEntry {
             info: info.clone(),
@@ -120,10 +143,33 @@ fn now_secs() -> u64 {
 }
 
 /// 全局 ROI 缓存实例 (watcher/sender 共享, 对标 alpha9 ChatAreaSessionCache 单例)
+/// MERGE-20261130 阶段2d: 个微实例名不变 (既有引用零改动), 企微加第二实例;
+/// 轮内消费方经 `roi_cache_for(round_target())` 取对应实例。
 pub static ROI_CACHE: once_cell::sync::Lazy<RoiCache> =
     once_cell::sync::Lazy::new(|| {
-        RoiCache::new(Some(crate::roi_detector::CONTACTS_TEMPLATE_PATH.to_string()))
+        RoiCache::new_for(
+            Target::Weixin,
+            Some(crate::roi_detector::CONTACTS_TEMPLATE_PATH.to_string()),
+        )
     });
+
+/// 企微线 ROI 缓存 (阶段2d): 同一张 contacts 模板 (B 仓 CONTACTS_TEMPLATE_PATH 与 A 相同),
+/// 差异全在 detect_for 的几何参数上。
+pub static ROI_CACHE_WECOM: once_cell::sync::Lazy<RoiCache> =
+    once_cell::sync::Lazy::new(|| {
+        RoiCache::new_for(
+            Target::WeCom,
+            Some(crate::roi_detector::CONTACTS_TEMPLATE_PATH.to_string()),
+        )
+    });
+
+/// 按线取 ROI 缓存实例 (阶段2d 接线入口)。
+pub fn roi_cache_for(target: Target) -> &'static RoiCache {
+    match target {
+        Target::Weixin => &ROI_CACHE,
+        Target::WeCom => &ROI_CACHE_WECOM,
+    }
+}
 
 #[cfg(test)]
 mod tests {

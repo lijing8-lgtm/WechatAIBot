@@ -28,16 +28,23 @@
 ///     * NAV_BAR_HEIGHT = 32 (旧 30 漏算 2px)
 ///     * RIGHT_BORDER_WIDTH = 4 (旧 2 漏算 2px chrome 拖影)
 ///     * BOTTOM_BORDER_HEIGHT = 5 (保持)
+// MERGE-20261130 阶段2d: 以下个微裸常量在生产路径已由 detect_for 改读 target.rs 访问器
+//   (单一真相源), 这里保留是给单测锚点 (constants_are_correct / synthetic 帧构造) 与老板实测史。
+#[allow(dead_code)] // 9/16 发布体检同款: 遗留未引用, 测试锚点保留
 pub const INPUT_BOX_HEIGHT: i32 = 138;       // 老板 8/15 01:19+ 实测 + 8/27 22:35+ 拍板确认
 /// v5.9.41 起降级为**兜底值**: 新版微信 (实测 4.1.15.13) 放开会话列表宽度拖动,
 /// 8/27 拍板"列表宽 280 永远不变"的前提被打破 —— 左边界改为每帧逐列台阶扫描
 /// (detect_chat_list_boundary), 探不到时才回落本常量 (与旧行为逐像素一致)。
+#[allow(dead_code)] // 阶段2d: 生产走 target.chat_list_width_fallback (个微仍=280)
 pub const CHAT_LIST_WIDTH: i32 = 280;        // 老板 8/27 22:33+ 三图实测 279-280
+#[allow(dead_code)] // 阶段2d: 生产走 target.nav_bar_height (个微仍=32)
 pub const NAV_BAR_HEIGHT: i32 = 32;          // 老板 8/27 22:33+ 三图实测 30-33
-pub const RIGHT_BORDER_WIDTH: i32 = 4;       // 老板 8/27 22:33+ 三图实测 3-4
+pub const RIGHT_BORDER_WIDTH: i32 = 4;       // 老板 8/27 22:33+ 三图实测 3-4 (两线共用, 生产仍读)
+#[allow(dead_code)] // 阶段2d: 生产走 target.bottom_border_height (个微仍=5)
 pub const BOTTOM_BORDER_HEIGHT: i32 = 5;     // 保持
 /// nav bar 文字区下边界 (含 "李先生" 标题), 给 extract_chat_title 单独 OCR 用
 /// 老板 8/27 22:33+ 三图实测: nav bar 文字区 y=32..70
+#[allow(dead_code)] // 阶段2d: 生产走 target.nav_bar_text_bottom (个微仍=70)
 pub const NAV_BAR_TEXT_BOTTOM: i32 = 70;
 
 /// 老板 8/28 17:58+ 拍板 B: chat_title 提取区域 (按老板画框实测)
@@ -156,43 +163,99 @@ pub const DIVIDER_MIN_FRAC: f64 = 0.80;            // 且该列 ≥80% 采样行
 pub const DIVIDER_MAX_NEIGHBOR_FRAC: f64 = 0.30;   // 邻列(±1..3)必须不暗 → 只认 1-3px 窄线, 拒绝整块深色区
 
 /// 当帧动态左边界 (物理像素)。0 = 还没探到过。
-/// 为什么用进程级原子: 本进程只监控一个微信窗口, 全局只有一个左边界成立 (同 CURRENT_DPI_SCALE);
-/// 消费方 (气泡左右判定/标题 X 锚/row1 点击) 零改签名地拿到它。
-static CURRENT_LIST_BOUNDARY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// MERGE-20261130 阶段2d: **per-target 双槽** [Weixin, WeCom]。
+///   单槽时双端并发会互相冲掉: 个微轮的 switch_to_unread 若读到上一轮企微残留的 411,
+///   row1 兜底 x 直接点偏 (411-60 落在企微列表, 对个微窗是错误列)。PROCESS_LOCK 只保证
+///   串行执行, 不保证"边界值归属正确" —— 归属靠 target 索引分槽。
+///   消费方 (气泡左右判定/标题 X 锚/row1 点击) 全在轮内 (round_target 已钉), 读当轮槽即可。
+static CURRENT_LIST_BOUNDARY: [std::sync::atomic::AtomicI32; 2] = [
+    std::sync::atomic::AtomicI32::new(0),
+    std::sync::atomic::AtomicI32::new(0),
+];
 
-/// 只在扫描置信度达标时写入; 失败保留上一帧值 (列表宽度在窗口缩放间不变, 上帧值仍是对的)。
-pub fn set_current_list_boundary(x: i32) {
-    CURRENT_LIST_BOUNDARY.store(x, std::sync::atomic::Ordering::Release);
+fn boundary_slot(t: crate::target::Target) -> usize {
+    match t {
+        crate::target::Target::Weixin => 0,
+        crate::target::Target::WeCom => 1,
+    }
 }
 
-/// 探到过的左边界; 没探到过 → None。engine_status/测试用。
-pub fn current_list_boundary_opt() -> Option<i32> {
-    match CURRENT_LIST_BOUNDARY.load(std::sync::atomic::Ordering::Acquire) {
+/// 只在扫描置信度达标时写入; 失败保留上一帧值 (列表宽度在窗口缩放间不变, 上帧值仍是对的)。
+/// per-target 版 (阶段2d): 写归属线的那一槽。
+pub fn set_current_list_boundary_for(t: crate::target::Target, x: i32) {
+    CURRENT_LIST_BOUNDARY[boundary_slot(t)].store(x, std::sync::atomic::Ordering::Release);
+}
+
+/// 个微既有写入口 (测试锚点): 转发 Weixin 槽。生产链已统一走 _for (阶段2d 分槽)。
+#[allow(dead_code)] // 9/16 发布体检同款: 测试锚点保留, 生产走 _for
+pub fn set_current_list_boundary(x: i32) {
+    set_current_list_boundary_for(crate::target::Target::Weixin, x);
+}
+
+/// 探到过的左边界; 没探到过 → None。per-target 版 (阶段2d)。
+pub fn current_list_boundary_opt_for(t: crate::target::Target) -> Option<i32> {
+    match CURRENT_LIST_BOUNDARY[boundary_slot(t)].load(std::sync::atomic::Ordering::Acquire) {
         0 => None,
         x => Some(x),
     }
 }
 
-/// 消费方统一入口: 当帧动态边界; 没探到过 → CHAT_LIST_WIDTH 按 DPI 缩放 (与旧行为逐像素一致)。
+/// 个微既有读入口 (engine_status/测试): 转发 Weixin 槽。
+/// ⚠ engine_status 的 roi_boundary 字段目前只报个微线; 双端各自边界的全量上报留到 UI 阶段。
+pub fn current_list_boundary_opt() -> Option<i32> {
+    current_list_boundary_opt_for(crate::target::Target::Weixin)
+}
+
+/// 消费方统一入口: **当轮归属线**的动态边界; 没探到过 → 该线兜底列宽按 DPI 缩放。
+/// 读 round_target() 的槽 —— 所有调用点都在 PROCESS_LOCK 轮内 (归属已钉), 与旧单槽行为
+/// 对个微逐像素一致 (个微槽 = 旧全局槽); 企微轮则读自己的 411 系边界, 不再串到个微。
 pub fn chat_list_left_cur() -> i32 {
-    current_list_boundary_opt().unwrap_or_else(|| scaled_cur(CHAT_LIST_WIDTH))
+    let t = crate::target::round_target();
+    current_list_boundary_opt_for(t).unwrap_or_else(|| scaled_cur(t.chat_list_width_fallback()))
+}
+
+/// 当轮归属线的 nav bar 高度 (物理像素, 已 scaled_cur)。
+/// 个微 32 / 企微 64 —— 气泡过滤 (collect_peer_blocks 的 nav_text_top) 必须按线取,
+/// 否则企微轮用个微的 32 会把 y∈[32,64) 的企微标题栏当成聊天区 → 误判 peer。
+pub fn nav_bar_height_cur() -> i32 {
+    scaled_cur(crate::target::round_target().nav_bar_height())
+}
+
+/// 当轮归属线的 nav bar 文字区下边界 (物理像素, 已 scaled_cur)。个微 70 / 企微 60。
+pub fn nav_bar_text_bottom_cur() -> i32 {
+    scaled_cur(crate::target::round_target().nav_bar_text_bottom())
+}
+
+/// 逐列"底色占比"台阶扫描 → Some((边界 x 物理像素, 置信度 0..1))。
+/// 个微既有入口 (测试锚点): 转发 Weixin 行带 (70/138/5), 行为逐像素不变。
+/// 生产链已改调 detect_chat_list_boundary_for (roi_cache/detect_for 带 target)。
+#[allow(dead_code)] // 9/16 发布体检同款: 测试锚点保留, 生产走 _for
+pub fn detect_chat_list_boundary(gray: &image::GrayImage, dpi_scale: f64) -> Option<(i32, f64)> {
+    detect_chat_list_boundary_for(gray, dpi_scale, crate::target::Target::Weixin)
 }
 
 /// 逐列"底色占比"台阶扫描 → Some((边界 x 物理像素, 置信度 0..1))。
 /// 算法 (9/28 以真帧钉过, 常数即真帧实测值):
-///   1. 行带 = 标题带之下、输入框之上 (避开窗口 chrome 与输入框杂区)
+///   1. 行带 = 标题带之下、输入框之上 (避开窗口 chrome 与输入框杂区) —— **行带按 target 取**
+///      (个微 nav_text_bottom=70/输入框=138/下边框=5; 企微 60/137/17, MERGE 阶段2d)
 ///   2. 聊天区底色 = 行带右半亮度的众数 (主题自适应: 亮色 250, 暗色主题同理)
 ///   3. 逐列统计 |亮度-底色| ≤ 4 的像素占比 (列表灰底/头像/文字全偏离底色)
 ///   4. 边界 = 相邻 ±3 列占比台阶最大处; 置信度 = 台阶值 (真帧 1.0)
-pub fn detect_chat_list_boundary(gray: &image::GrayImage, dpi_scale: f64) -> Option<(i32, f64)> {
+pub fn detect_chat_list_boundary_for(
+    gray: &image::GrayImage,
+    dpi_scale: f64,
+    target: crate::target::Target,
+) -> Option<(i32, f64)> {
     let (w, h) = (gray.width() as i32, gray.height() as i32);
     let min_x = scaled(BOUNDARY_SEARCH_MIN, dpi_scale);
     let max_x = w - scaled(BOUNDARY_MIN_CONTENT, dpi_scale);
     if max_x - min_x < 40 {
         return None; // 窗口太窄, 搜索区间不存在 (调用方另有最小窗口闸)
     }
-    let y_top = scaled(NAV_BAR_TEXT_BOTTOM, dpi_scale) + scaled(20, dpi_scale);
-    let y_bot = h - scaled(INPUT_BOX_HEIGHT + BOTTOM_BORDER_HEIGHT, dpi_scale) - scaled(20, dpi_scale);
+    let y_top = scaled(target.nav_bar_text_bottom(), dpi_scale) + scaled(20, dpi_scale);
+    let y_bot = h
+        - scaled(target.input_box_height() + target.bottom_border_height(), dpi_scale)
+        - scaled(20, dpi_scale);
     if y_bot - y_top < 60 {
         return None;
     }
@@ -278,21 +341,23 @@ pub fn detect_chat_list_boundary(gray: &image::GrayImage, dpi_scale: f64) -> Opt
 /// 老板 8/27 01:57+ 拍板: 纯算术 ROI detect (v5.3.9)
 /// 老板 8/27 02:07+ 拍板: **不要 fallback**, 小窗口直接报错, 提示用户把窗口拉大
 ///
-/// ## 策略 (老板 8/27 02:07+ 拍板):
-///
-/// **大窗口 (≥ 500x500)**: 纯算术
-/// - left=311, top=30, right=W-2, bottom=H-5-138
-/// - 适合: 联系人列可见的标准窗口
-///
-/// **小窗口 (< 500x500)**: 直接返回 None, 推送 STATUS 警告
-/// - 老板原话: "不要fallback。改为提示用户把窗口拉大。"
-/// - 失败冒泡到 watcher.rs, 整轮消息处理终止
-/// - 用户在 dashboard 看到警告: "微信窗口太小 (xxx), 请拉到 ≥500x500"
-///
-/// **DPI**: 常量仍是 100% DPI 实测值, 但通过 `dpi_scale` 等比缩放 (v5.8.9)。
-///   96 DPI 时 scale=1.0 → 结果与修复前**完全一致**; 125%/150% 时才放大。
-///   缩放系数的唯一来源是 `capture::dpi_scale_for_window(hwnd)` (roi_cache 里注入)。
-pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>, dpi_scale: f64) -> Option<RoiInfo> {
+/// MERGE-20261130 阶段2d: 个微既有入口 = Weixin 包装 (单测零回归锚点)。
+/// 生产链 (roi_cache 双实例) 已统一走 detect_for(gray, tpl, dpi, target)。
+#[allow(dead_code)] // 9/16 发布体检同款: 测试锚点保留, 生产走 detect_for
+pub fn detect(gray: &image::GrayImage, template_path: Option<&str>, dpi_scale: f64) -> Option<RoiInfo> {
+    detect_for(gray, template_path, dpi_scale, crate::target::Target::Weixin)
+}
+
+/// per-target 主实现 (阶段2d): 垂直度量 / 行带 / 兜底列宽 / 边界槽 / 报错文案全按 target 取。
+/// - 个微: nav 32 / 输入框 138 / 下边框 5 / 兜底列宽 280 / 文案「微信」
+/// - 企微: nav 64 / 输入框 137 / 下边框 17 / 兜底列宽 411 / 文案「企业微信」
+///   (RIGHT_BORDER_WIDTH=4 与 MIN_WINDOW=700x500 两线相同, 沿用常量)
+pub fn detect_for(
+    gray: &image::GrayImage,
+    _template_path: Option<&str>,
+    dpi_scale: f64,
+    target: crate::target::Target,
+) -> Option<RoiInfo> {
     let (w, h) = (gray.width() as i32, gray.height() as i32);
     // 记录本次会话的缩放系数, 供 watcher 里直接读常量的地方 (标题带 Y/X 等) 使用
     set_current_dpi_scale(dpi_scale);
@@ -302,44 +367,50 @@ pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>, dpi_scale: 
 
     // 大窗口: 垂直度量纯算术 (老板 8/27 01:57+ 拍板) + 左边界当帧动态扫描 (v5.9.41 老板 9/28 拍板)
     if w >= min_w && h >= min_h {
-        // v5.9.41: 左边界逐列台阶扫描; 没探到 → 上一帧成功值 → 再不行 CHAT_LIST_WIDTH。
+        // v5.9.41: 左边界逐列台阶扫描; 没探到 → 上一帧成功值 → 再不行该线兜底列宽。
         //   降级链 fail-open 不挡回复链; method/confidence 落日志与 engine_status 供远程排障。
-        let (left, method, confidence) = match detect_chat_list_boundary(gray, dpi_scale) {
-            Some((bx, conf)) => {
-                set_current_list_boundary(bx);
-                (bx, "v41_dynamic", conf)
-            }
-            None => {
-                // R2 观测项 (二轮审计 9/29): 降级在 release 下 info no-op, 客户机长期跑兜底值
-                //   远程零证据 (engine_status 只有数值没有原因)。60s 节流 warn 留痕。
-                let (left, method, how) = match current_list_boundary_opt() {
-                    Some(prev) => (prev, "v41_fallback_last", "沿用上一帧值"),
-                    None => (scaled(CHAT_LIST_WIDTH, dpi_scale), "v41_fallback_default", "默认宽度"),
-                };
-                static LAST_DEGRADE_WARN: std::sync::atomic::AtomicI64 =
-                    std::sync::atomic::AtomicI64::new(0);
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                if now - LAST_DEGRADE_WARN.load(std::sync::atomic::Ordering::Relaxed) >= 60 {
-                    LAST_DEGRADE_WARN.store(now, std::sync::atomic::Ordering::Relaxed);
-                    crate::runtime_log::warn(&format!(
-                        "[roi] ⚠ 边界扫描未命中 → 降级: {} — 长期出现 = 换肤/壁纸/遮挡在干扰扫描, OCR 左界可能混入联系人列",
-                        how
-                    ));
+        //   边界读写走 target 分槽 (阶段2d): 个微槽 = 旧全局槽, 企微槽独立, 两窗交替不互冲。
+        let (left, method, confidence) =
+            match detect_chat_list_boundary_for(gray, dpi_scale, target) {
+                Some((bx, conf)) => {
+                    set_current_list_boundary_for(target, bx);
+                    (bx, "v41_dynamic", conf)
                 }
-                (left, method, 0.0)
-            }
-        };
-        let top = scaled(NAV_BAR_HEIGHT, dpi_scale);
+                None => {
+                    // R2 观测项 (二轮审计 9/29): 降级在 release 下 info no-op, 客户机长期跑兜底值
+                    //   远程零证据 (engine_status 只有数值没有原因)。60s 节流 warn 留痕。
+                    let (left, method, how) = match current_list_boundary_opt_for(target) {
+                        Some(prev) => (prev, "v41_fallback_last", "沿用上一帧值"),
+                        None => (
+                            scaled(target.chat_list_width_fallback(), dpi_scale),
+                            "v41_fallback_default",
+                            "默认宽度",
+                        ),
+                    };
+                    static LAST_DEGRADE_WARN: std::sync::atomic::AtomicI64 =
+                        std::sync::atomic::AtomicI64::new(0);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    if now - LAST_DEGRADE_WARN.load(std::sync::atomic::Ordering::Relaxed) >= 60 {
+                        LAST_DEGRADE_WARN.store(now, std::sync::atomic::Ordering::Relaxed);
+                        crate::runtime_log::warn(&format!(
+                            "[roi] ⚠ 边界扫描未命中 → 降级: {} — 长期出现 = 换肤/壁纸/遮挡在干扰扫描, OCR 左界可能混入联系人列",
+                            how
+                        ));
+                    }
+                    (left, method, 0.0)
+                }
+            };
+        let top = scaled(target.nav_bar_height(), dpi_scale);
         let right = w - scaled(RIGHT_BORDER_WIDTH, dpi_scale);
-        let input_box_bottom_y = h - scaled(BOTTOM_BORDER_HEIGHT, dpi_scale);
-        let bottom = input_box_bottom_y - scaled(INPUT_BOX_HEIGHT, dpi_scale);
+        let input_box_bottom_y = h - scaled(target.bottom_border_height(), dpi_scale);
+        let bottom = input_box_bottom_y - scaled(target.input_box_height(), dpi_scale);
 
         crate::runtime_log::info(&format!(
-            "[roi] ✅ ROI: window={}x{}, dpi_scale={:.3}, left={} (conf={:.2} {}), top={}, right={}, ibb={}, bottom={}",
-            w, h, dpi_scale, left, confidence, method, top, right, input_box_bottom_y, bottom
+            "[roi] ✅ ROI({}): window={}x{}, dpi_scale={:.3}, left={} (conf={:.2} {}), top={}, right={}, ibb={}, bottom={}",
+            target.key(), w, h, dpi_scale, left, confidence, method, top, right, input_box_bottom_y, bottom
         ));
 
         return Some(RoiInfo {
@@ -359,15 +430,25 @@ pub fn detect(gray: &image::GrayImage, _template_path: Option<&str>, dpi_scale: 
     }
 
     // 小窗口: 不要 fallback (老板 8/27 02:07+ 拍板), 直接报错 + 信息流提示
+    // 阶段2d: 主语按线换 (个微「微信」逐字保留, 企微「企业微信」) — C8 客户文案禁英文代号
+    let app_word = match target {
+        crate::target::Target::Weixin => "微信",
+        crate::target::Target::WeCom => "企业微信",
+    };
     let msg = format!(
-        "微信窗口太小 ({}x{}), 请把窗口拉大到 ≥{}x{} (侧边栏联系人列表要可见)",
-        w, h, min_w, min_h
+        "{}窗口太小 ({}x{}), 请把窗口拉大到 ≥{}x{} (侧边栏联系人列表要可见)",
+        app_word, w, h, min_w, min_h
     );
     crate::runtime_log::err(&format!("[roi] ❌ {}", msg));
     // 老板 8/27 02:11+ + 02:13+ + 02:25+ 拍板:
     //   - 信息流提示 (STATUS.publish 推到 dashboard 显示, 不弹窗)
     //   - 用 BotStage::WindowTooSmall (kind=Error), 关联 5 秒节流, 不刷屏
-    crate::status::STATUS.publish(crate::status::BotStage::WindowTooSmall, "", msg);
+    crate::status::STATUS.publish_for(
+        target,
+        crate::status::BotStage::WindowTooSmall,
+        "",
+        msg,
+    );
 
     None
 }
@@ -653,6 +734,54 @@ mod tests {
         let roi = detect(&gray, None, 1.25).expect("976x1028@125% 必须放行 (客户实报形态)");
         assert_eq!(roi.left, 350); // 280 * 1.25
         assert_eq!(roi.right, 971); // 976 - 5 (4 * 1.25 = 5)
+    }
+
+    // ===== MERGE-20261130 阶段2d: detect_for per-target 几何 =====
+
+    #[test]
+    fn detect_for_wecom_uses_wecom_geometry() {
+        // 企微 5.x 标定 (B 仓 roi_detector.rs:45-52): nav=64, 输入框=137, 下边框=17,
+        //   兜底列宽=411。黑合成图无底色差 → 边界扫描 None → 全走兜底, 逐值可断言。
+        set_current_list_boundary_for(crate::target::Target::WeCom, 0);
+        let gray = image::GrayImage::new(1342, 831);
+        let roi = detect_for(&gray, None, 1.0, crate::target::Target::WeCom)
+            .expect("1342x831 >= 700x500");
+        assert_eq!(roi.left, 411, "企微兜底列宽 411 (非个微 280)");
+        assert_eq!(roi.top, 64, "企微 nav=64 (非个微 32)");
+        assert_eq!(roi.right, 1338, "1342 - 4 (RIGHT_BORDER_WIDTH 两线相同)");
+        assert_eq!(roi.input_box_bottom_y, 814, "831 - 17 (企微下边框 17)");
+        assert_eq!(roi.bottom, 677, "814 - 137 (企微输入框 137)");
+        assert_eq!(roi.method, "v41_fallback_default");
+        // 个微槽不受影响 (双槽独立性)
+        assert_eq!(current_list_boundary_opt_for(crate::target::Target::Weixin), None);
+    }
+
+    #[test]
+    fn detect_for_wecom_boundary_scan_finds_divider_with_wecom_band() {
+        // 企微合成帧 (分隔线 411) 经 detect_for(WeCom): 行带上沿=60 (企微 nav_text_bottom),
+        //   竖分隔线主路径命中 → RoiInfo.left=411 且写入 **企微槽** (个微槽保持空)。
+        set_current_list_boundary_for(crate::target::Target::Weixin, 0);
+        set_current_list_boundary_for(crate::target::Target::WeCom, 0);
+        let img = synthetic_wecom_frame(1342, 831, 411);
+        let roi = detect_for(&img, None, 1.0, crate::target::Target::WeCom).expect("过最小闸");
+        assert_eq!(roi.left, 411);
+        assert_eq!(roi.method, "v41_dynamic");
+        assert!(roi.confidence >= 0.9);
+        assert_eq!(current_list_boundary_opt_for(crate::target::Target::WeCom), Some(411));
+        assert_eq!(current_list_boundary_opt_for(crate::target::Target::Weixin), None);
+        set_current_list_boundary_for(crate::target::Target::WeCom, 0);
+    }
+
+    #[test]
+    fn detect_wrapper_still_uses_weixin_geometry() {
+        // 零回归锚: detect() = detect_for(Weixin) 逐像素一致 (黑图全兜底链)
+        set_current_list_boundary(0);
+        let gray = image::GrayImage::new(1236, 916);
+        let a = detect(&gray, None, 1.0).expect("个微兜底");
+        let b = detect_for(&gray, None, 1.0, crate::target::Target::Weixin).expect("显式个微");
+        assert_eq!((a.left, a.top, a.right, a.input_box_bottom_y, a.bottom),
+                   (b.left, b.top, b.right, b.input_box_bottom_y, b.bottom));
+        set_current_list_boundary(0);
     }
 
     // ===== v5.8.13 收尾: 非 100% DPI 离线验证补全 (125%/150%/200% = 120/144/192 DPI) =====

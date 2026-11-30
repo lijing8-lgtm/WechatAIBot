@@ -88,6 +88,9 @@ pub struct WatcherState {
     last_peer_latest: Mutex<String>,
     /// 微信主窗口 hwnd (raw i64, 对标 alpha9 _wechatHwnd L50)
     wechat_hwnd: Mutex<Option<i64>>,
+    /// MERGE-20261130 阶段2d: 企业微信主窗口 hwnd 缓存 (双端并发监控各锚各窗,
+    /// 单槽会让两窗交替互相冲掉 → 每帧重找窗 + 复验串窗风险)
+    wecom_hwnd: Mutex<Option<i64>>,
     /// 触发次数计数
     pub trigger_count: Mutex<u32>,
     /// 发送成功计数
@@ -128,6 +131,7 @@ impl WatcherState {
         Self {
             last_peer_latest: Mutex::new(String::new()),
             wechat_hwnd: Mutex::new(None),
+            wecom_hwnd: Mutex::new(None),
             trigger_count: Mutex::new(0),
             reply_sent_count: Mutex::new(0),
             last_error: Mutex::new(String::new()),
@@ -339,14 +343,17 @@ pub(crate) fn login_size_ok(w: i32, h: i32) -> bool {
     w >= 400 && h >= 300
 }
 
-/// v5.9.58: 缓存 hwnd 复验 —— 进程名仍须 Weixin 且标题仍过 title_is_wechat_main。
-///   Windows 会复用句柄值: 微信退出后同值 HWND 可能落在企微 (或其他) 窗口上,
-///   旧缓存路径只验 IsWindow → 企微被当微信 (用户机实锤的叠加向量之一)。
+/// v5.9.58: 缓存 hwnd 复验 —— 进程名 + 标题双闸, 挡 Windows 句柄复用串窗
+///   (微信退出后同值 HWND 可能落在企微或其他窗口上; 只验 IsWindow 挡不住, 用户机实锤)。
 ///   IsWindow 失败/查询失败 → 返回 false (让上层重走 EnumWindows, 宁可慢不可错)。
-fn cached_hwnd_still_wechat(hwnd: HWND) -> bool {
+/// MERGE-20261130 阶段2d: per-target 化 —— 进程归属 + 标题判据都按线取:
+///   个微 owns_process(Weixin/WeChat) + title_is_main(微信, 不含企业);
+///   企微 owns_process(WXWork) + title_is_main(企业微信/WeCom)。
+///   (旧 cached_hwnd_still_wechat 单线包装已删: 找窗缓存点统一走本函数 + target 分槽。)
+fn cached_hwnd_still_target(hwnd: HWND, target: crate::target::Target) -> bool {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if get_process_name(pid) != WECHAT_PROCESS {
+    if !target.owns_process(&get_process_name(pid)) {
         return false;
     }
     let mut title_buf = [0u16; 256];
@@ -356,7 +363,7 @@ fn cached_hwnd_still_wechat(hwnd: HWND) -> bool {
     } else {
         String::new()
     };
-    title_is_wechat_main(&title)
+    target.title_is_main(&title)
 }
 
 pub fn wechat_login_state() -> WechatLoginState {
@@ -796,7 +803,8 @@ pub fn newest_bubble_is_own(
     blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, chat_left: i32, roi_bottom: i32,
     peer_image_top: Option<i32>,
 ) -> bool {
-    let nav_top = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_TEXT_BOTTOM);
+    // MERGE-20261130 阶段2d: nav 文字区下界按本轮归属线取 (个微 70 / 企微 60)。
+    let nav_top = crate::roi_detector::nav_bar_text_bottom_cur();
     let mut bottom: Option<&OcrLine> = None;
     for b in blocks.iter() {
         if is_timestamp_text(&b.text) || b.text.trim().is_empty() {
@@ -948,8 +956,10 @@ pub struct PeerMsg {
 ///   返回 (块下标, 块 y), 按 y **升序** (老 → 新)。
 fn collect_peer_blocks(blocks: &[OcrLine], bgr: &[u8], w: i32, h: i32, roi_bottom: i32) -> Vec<(usize, i32)> {
     let chat_left = crate::roi_detector::chat_list_left_cur(); // v5.9.41: 动态左边界
-    let nav_text_top = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_HEIGHT);
-    let nav_text_bot = crate::roi_detector::scaled_cur(crate::roi_detector::NAV_BAR_TEXT_BOTTOM);
+    // MERGE-20261130 阶段2d: nav 高度/文字下界按线取 (个微 32/70, 企微 64/60) ——
+    //   企微轮若沿用个微 32, y∈[32,64) 的企微标题栏会被当成聊天区 → peer 误判。
+    let nav_text_top = crate::roi_detector::nav_bar_height_cur();
+    let nav_text_bot = crate::roi_detector::nav_bar_text_bottom_cur();
     let mut out: Vec<(usize, i32)> = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
         if is_timestamp_text(&b.text) {
@@ -1678,19 +1688,34 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
     crate::runtime_log::info(&format!("[watcher] trigger_count={}", *trigger_count));
     drop(trigger_count);
 
-    // 1) 找微信主窗口 (缓存失效才重找, 对标 alpha9 L229-238)
+    // 1) 找主窗口 (缓存失效才重找, 对标 alpha9 L229-238)
+    //    MERGE-20261130 阶段2d: 本轮归属 target (process_once_for 已在 PROCESS_LOCK 内钉好),
+    //    hwnd 缓存按线分双槽, 复验/找窗/报错文案全 per-target。单目标轮 (target=Weixin)
+    //    行为与旧代码逐像素一致 (个微槽 = 旧全局槽, find/复验等价)。
+    let target = crate::target::round_target();
+    let app_word = match target {
+        crate::target::Target::Weixin => "微信",
+        crate::target::Target::WeCom => "企业微信",
+    };
     let hwnd = {
-        let cached = WATCHER.wechat_hwnd.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = match target {
+            crate::target::Target::Weixin =>
+                WATCHER.wechat_hwnd.lock().unwrap_or_else(|e| e.into_inner()),
+            crate::target::Target::WeCom =>
+                WATCHER.wecom_hwnd.lock().unwrap_or_else(|e| e.into_inner()),
+        };
         if let Some(h) = *cached {
             let hwnd = HWND(h as *mut _);
             // v5.9.58: 缓存命中也必须复验进程+标题。用户机实锤教训: 只验 IsWindow 挡不住
             //   Windows 句柄复用 —— 微信退出后同值 HWND 被企微窗口拿到, 缓存就把企微当微信
             //   用了一整天 (此 bug 与"进程闸拦不住的企微形态"叠加, 任何一堵墙都别省)。
-            if unsafe { IsWindow(hwnd) }.as_bool() && cached_hwnd_still_wechat(hwnd) {
+            if unsafe { IsWindow(hwnd) }.as_bool() && cached_hwnd_still_target(hwnd, target) {
                 crate::runtime_log::debug(&format!("[watcher] 用缓存 hwnd=0x{:X}", h as usize));
                 Some(hwnd)
             } else {
-                crate::runtime_log::warn("[watcher] 缓存 hwnd 已失效或不再是微信窗口, 重新找");
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 缓存 hwnd 已失效或不再是{}窗口, 重新找", app_word
+                ));
                 None
             }
         } else {
@@ -1701,12 +1726,18 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
     let hwnd = match hwnd {
         Some(h) => h,
         None => {
-            let found = find_wechat_main_window().ok_or_else(|| {
-                crate::runtime_log::err("[watcher] 找不到微信主窗口 (微信没开?)");
-                "找不到微信主窗口".to_string()
+            let found = find_target_main_window(target).ok_or_else(|| {
+                crate::runtime_log::err(&format!("[watcher] 找不到{}主窗口 (没开?)", app_word));
+                format!("找不到{}主窗口", app_word)
             })?;
             crate::runtime_log::info(&format!("[watcher] 找到主窗口 hwnd=0x{:X}", found.0 as usize));
-            *WATCHER.wechat_hwnd.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.0 as i64);
+            let mut slot = match target {
+                crate::target::Target::Weixin =>
+                    WATCHER.wechat_hwnd.lock().unwrap_or_else(|e| e.into_inner()),
+                crate::target::Target::WeCom =>
+                    WATCHER.wecom_hwnd.lock().unwrap_or_else(|e| e.into_inner()),
+            };
+            *slot = Some(found.0 as i64);
             found
         }
     };
@@ -1795,7 +1826,7 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
                 break;
             }
             if let Ok(cap) = crate::capture::capture_window(hwnd) {
-                if let Some(h) = crate::unread_jumper::row1_hash(&cap) {
+                if let Some(h) = crate::unread_jumper::row1_hash_for(&cap, target) {
                     if row1_hashes.contains(&h) {
                         crate::runtime_log::info(&format!(
                             "[watcher] 循环退出: row1 hash 重复 (双击回起点, 全部未读处理完, 老板 8/17 17:42+ 拍板)"
@@ -2107,6 +2138,9 @@ fn emit_render_recovered() {
 fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // A27: 记录本轮开始时刻 (秒回禁令用: 首条气泡发出时刻 - 本轮开始 ≥ 2s)
     let round_start = std::time::Instant::now();
+    // MERGE-20261130 阶段2d: 本轮归属 (process_once_for 已在 PROCESS_LOCK 内钉, 轮内不变)。
+    //   切未读 / ROI 缓存 / 几何全按线取, 双端并发不串窗。
+    let target = crate::target::round_target();
     // v5.9.1 (老板 9/17 拍板): 本轮对方来的是不是语音消息 — "语音回复时机"闸的判定输入
     //   置位点: 步骤4.5 声波图标命中 / 步骤5 时长角标或占位文案
     let mut in_voice = false;
@@ -2142,7 +2176,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //      v3.1.2 老板 8/28 12:25+ 拍板: switch_to_unread 内部已调 taskbar_actuator (纯鼠标点击), 这里不再重复
     //      对标 .NET SwitchToUnreadChat v10 4 步 (ClientWindowHelper L126-249)
     //      NoBadge = 已在最新消息 (继续 OCR 当前 chat); Switched = 切到未读会话
-    match crate::unread_jumper::switch_to_unread(hwnd) {
+    match crate::unread_jumper::switch_to_unread_for(hwnd, target) {
         Ok(crate::unread_jumper::SwitchResult::Switched) => {
             crate::runtime_log::info("[watcher] 步骤2.5: 已切到未读会话");
         }
@@ -2174,7 +2208,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 crate::runtime_log::err("[watcher] GrayImage::from_raw 失败");
                 "GrayImage::from_raw 失败".to_string()
             })?;
-        let roi = crate::roi_cache::ROI_CACHE.get_or_detect(&gray, hwnd.0 as i64)
+        let roi = crate::roi_cache::roi_cache_for(target).get_or_detect(&gray, hwnd.0 as i64)
             .map_err(|e| {
                 crate::runtime_log::err(&format!("[roi] ROI detect 失败 (老板 8/27 02:01+ 拍板: 不要再用错 ROI fallback): {}", e));
                 format!("ROI detect 失败: {}", e)

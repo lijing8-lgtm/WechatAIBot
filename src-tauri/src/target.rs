@@ -172,10 +172,22 @@ impl Target {
     }
 
     /// 窗口底部 chrome 边框高度。
+    /// - Weixin：老板 8/27 22:33 实拍 = 5
+    /// - WeCom：企微 5.x 标定 = 17（输入框下分隔线 y=814 → ibb=831-17）
     pub fn bottom_border_height(self) -> i32 {
         match self {
             Target::Weixin => 5,
             Target::WeCom => 17,
+        }
+    }
+
+    /// nav bar 文字区下边界（会话列表边界扫描 / 标题带 OCR 的行带上沿）。
+    /// - Weixin：老板 8/27 22:33 实拍 nav 文字区 y=32..70 = 70
+    /// - WeCom：企微 5.x 标题文字 y=31..46，落在既有标题带内，行带上沿用 60
+    pub fn nav_bar_text_bottom(self) -> i32 {
+        match self {
+            Target::Weixin => 70,
+            Target::WeCom => 60,
         }
     }
 
