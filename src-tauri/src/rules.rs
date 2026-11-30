@@ -315,9 +315,12 @@ mod tests {
         let wc_before = rules_get_for(Target::WeCom);
         let mut flipped = wc_before.clone();
         flipped.strict_whitelist = !flipped.strict_whitelist;
+        // 断言值先取: RulesConfig 非 Copy, 下一行 flipped 即被 move 进 store。
+        // (cargo check --lib 不编 #[cfg(test)] → 借用顺序错误只在跑测试时暴露)
+        let expect_wc = flipped.strict_whitelist;
         // 只写内存档案, 不碰磁盘 (save_for 会写文件 → 这里直接走 store 锁)
         *store(Target::WeCom).write() = flipped;
-        assert_eq!(is_strict_whitelist_mode_for(Target::WeCom), flipped.strict_whitelist);
+        assert_eq!(is_strict_whitelist_mode_for(Target::WeCom), expect_wc);
         assert_eq!(is_strict_whitelist_mode_for(Target::Weixin), wx_before.strict_whitelist,
             "个微档案不得被企微写入扰动");
         // 还原
