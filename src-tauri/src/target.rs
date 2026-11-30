@@ -64,6 +64,26 @@ impl Target {
             .any(|a| name.eq_ignore_ascii_case(a))
     }
 
+    /// 进程**全路径** → 线归属（心跳重解析用；`get_process_name` 返回的是
+    /// GetModuleFileNameExW 全路径，`owns_process` 的裸名相等判据不适用）。
+    /// 大小写不敏感子串判据。⚠ 顺序敏感: 先企微后个微 ——
+    /// WXWork 装在 D:\WXWork\WXWork.exe, 个微装在 D:\微信\weixin\Weixin.exe,
+    /// 两条路径互不含对方关键词, 但先判 wxwork 可防未来目录名串扰。
+    /// 空串 (进程已退) / 都不含 → None。
+    pub fn classify_process_path(path: &str) -> Option<Target> {
+        let lower = path.to_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        if lower.contains("wxwork") || lower.contains("wecom") {
+            return Some(Target::WeCom);
+        }
+        if lower.contains("weixin") || lower.contains("wechat") {
+            return Some(Target::Weixin);
+        }
+        None
+    }
+
     /// 另一条线（黑名单/互斥判据用：找 A 窗时排除 B 的进程）
     pub fn other(self) -> Target {
         match self {
@@ -358,6 +378,19 @@ mod tests {
         assert!(!Target::Weixin.owns_process("WXWork"));
         assert!(Target::WeCom.owns_process("wxwork"));
         assert!(!Target::WeCom.owns_process("Weixin"));
+    }
+
+    #[test]
+    fn classify_process_path_lines() {
+        // 心跳重解析判据: 老板机实测安装路径 (大小写混合) + 无关进程
+        assert_eq!(Target::classify_process_path("D:\\WXWork\\WXWork.exe"), Some(Target::WeCom));
+        assert_eq!(Target::classify_process_path("d:\\微信\\weixin\\Weixin.exe"), Some(Target::Weixin));
+        assert_eq!(
+            Target::classify_process_path("C:\\Program Files (x86)\\Tencent\\WeChat\\WeChat.exe"),
+            Some(Target::Weixin)
+        );
+        assert_eq!(Target::classify_process_path(""), None);
+        assert_eq!(Target::classify_process_path("C:\\Windows\\explorer.exe"), None);
     }
 
     #[test]

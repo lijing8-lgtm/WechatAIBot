@@ -17,7 +17,7 @@
 // 阈值 (老板 8/16 16:33+ 拍板 v1, 真实数据 1 条消息=1 次 fire, peak=0.16 dur=490ms):
 //   loud >= 0.05, quiet < 0.01, dur 80-800ms, poll 50ms
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -34,6 +34,7 @@ use windows::Win32::System::Com::{
 use windows_core::{GUID, Interface};
 
 use crate::event_trigger::TriggerEvent;
+use crate::target::Target;
 
 /// MMDeviceEnumerator coclass CLSID {BCDE0395-E52F-467C-8E3D-C4579291692E}
 /// (windows crate 没导出这个常量, 自己定义, 跟 Python 验证脚本同源)
@@ -66,7 +67,10 @@ struct TriggerState {
     stop: Arc<AtomicBool>,
     #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     weixin_pids: Arc<Mutex<HashSet<u32>>>,
-    meter: Arc<Mutex<Option<SendMeter>>>,
+    // MERGE-20261130 阶段2: 单槽 Option<SendMeter> → pid→meter 多槽。
+    // 双端并发监控下个微/企微各有一个发声进程, 单槽会被后绑者顶掉
+    // (企微通知音漏检 = 老板实测症状)。每个 pid 独立边沿检测状态机。
+    meters: Arc<Mutex<HashMap<u32, SendMeter>>>,
     polls: Arc<AtomicI64>,
     fires: Arc<AtomicI64>,
     // 持有 COM 对象的线程句柄 (COM 线程 + poll 线程)
@@ -81,7 +85,7 @@ static STATE: once_cell::sync::Lazy<Mutex<Option<TriggerState>>> =
 #[windows_core::implement(IAudioSessionNotification)]
 struct SessionCreatedHandler {
     weixin_pids: Arc<Mutex<HashSet<u32>>>,
-    meter: Arc<Mutex<Option<SendMeter>>>,
+    meters: Arc<Mutex<HashMap<u32, SendMeter>>>,
 }
 
 impl windows::Win32::Media::Audio::IAudioSessionNotification_Impl for SessionCreatedHandler_Impl {
@@ -105,14 +109,24 @@ impl windows::Win32::Media::Audio::IAudioSessionNotification_Impl for SessionCre
         crate::runtime_log::info(&format!(
             "[core] 目标进程活动 pid={}{}",
             pid,
-            if is_weixin { " ← 微信! 已挂接" } else { "" }
+            if is_weixin { " ← 监控目标! 已挂接" } else { "" }
         ));
         if is_weixin {
-            // QI meter 接口并绑定 (对标 NAudio L178)
+            // QI meter 接口并按 pid 挂槽 (对标 NAudio L178; MERGE 阶段2 多槽:
+            // 同进程多 session (语音通话+通知音) 时**不覆盖**已挂的旧槽 ——
+            // 通知音 session 一闪即灭, 若被长驻通话 session 顶掉就漏检, 反之保留旧槽)
             match ctl2.cast::<IAudioMeterInformation>() {
                 Ok(meter) => {
-                    *self.meter.lock().unwrap() = Some(SendMeter(meter));
-                    crate::runtime_log::info(&format!("[core] 目标进程已挂接 (pid={}), 开始监控", pid));
+                    let mut map = self.meters.lock().unwrap();
+                    let fresh = !map.contains_key(&pid);
+                    if fresh {
+                        map.insert(pid, SendMeter(meter));
+                    }
+                    crate::runtime_log::info(&format!(
+                        "[core] 目标进程已挂接 (pid={}, {})",
+                        pid,
+                        if fresh { "新槽" } else { "已有槽, 保留旧 meter" }
+                    ));
                 }
                 Err(e) => {
                     crate::runtime_log::warn(&format!("[core] 内部组件挂接失败: {}", e));
@@ -171,38 +185,38 @@ pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, Str
     let stop = Arc::new(AtomicBool::new(false));
     let weixin_pids: HashSet<u32> = pids.iter().map(|&p| p as u32).collect();
     let weixin_pids = Arc::new(Mutex::new(weixin_pids));
-    let meter: Arc<Mutex<Option<SendMeter>>> = Arc::new(Mutex::new(None));
+    let meters: Arc<Mutex<HashMap<u32, SendMeter>>> = Arc::new(Mutex::new(HashMap::new()));
     let polls = Arc::new(AtomicI64::new(0));
     let fires = Arc::new(AtomicI64::new(0));
 
     // ============ COM 线程: 订阅 OnSessionCreated + 枚举现有 session ============
     let com_stop = stop.clone();
     let com_pids = weixin_pids.clone();
-    let com_meter = meter.clone();
+    let com_meters = meters.clone();
     let com_thread = std::thread::Builder::new()
         .name("es-com".into())
         .spawn(move || {
-            com_thread_main(com_stop, com_pids, com_meter);
+            com_thread_main(com_stop, com_pids, com_meters);
         })
         .map_err(|e| format!("spawn com thread: {}", e))?;
 
     // ============ Poll 线程: 50ms 读 peak + 边沿检测 + fire ============
     let poll_stop = stop.clone();
-    let poll_meter = meter.clone();
+    let poll_meters = meters.clone();
     let poll_pids = weixin_pids.clone();
     let poll_polls = polls.clone();
     let poll_fires = fires.clone();
     let poll_thread = std::thread::Builder::new()
         .name("es-poll".into())
         .spawn(move || {
-            poll_thread_main(poll_stop, poll_meter, poll_pids, poll_polls, poll_fires, tx);
+            poll_thread_main(poll_stop, poll_meters, poll_pids, poll_polls, poll_fires, tx);
         })
         .map_err(|e| format!("spawn worker: {}", e))?;
 
     *guard = Some(TriggerState {
         stop,
         weixin_pids,
-        meter,
+        meters,
         polls,
         fires,
         threads: vec![com_thread, poll_thread],
@@ -259,7 +273,7 @@ pub fn stats() -> (i64, i64) {
 fn com_thread_main(
     stop: Arc<AtomicBool>,
     weixin_pids: Arc<Mutex<HashSet<u32>>>,
-    meter: Arc<Mutex<Option<SendMeter>>>,
+    meters: Arc<Mutex<HashMap<u32, SendMeter>>>,
 ) {
     unsafe {
         // COINIT_MULTITHREADED (对标 C++ DLL StartPids, NAudio 也兼容 MTA)
@@ -306,7 +320,7 @@ fn com_thread_main(
         // 微信通知音 session 只活几百 ms, 只有事件驱动能抓到
         let handler = SessionCreatedHandler {
             weixin_pids: weixin_pids.clone(),
-            meter: meter.clone(),
+            meters: meters.clone(),
         };
         let notification: IAudioSessionNotification = handler.into();
         if let Err(e) = session_mgr.RegisterSessionNotification(&notification) {
@@ -317,7 +331,7 @@ fn com_thread_main(
         crate::runtime_log::info("[core] 智能监控已就绪");
 
         // 启动时枚举现有 session 找微信 (对标 NAudio TryFindClientSession L189)
-        find_existing_session(&session_mgr, &weixin_pids, &meter);
+        find_existing_session(&session_mgr, &weixin_pids, &meters);
 
         // 心跳循环: 30s 检查微信进程死活 + PID refresh (对标 NAudio CheckClientProcessAlive L133)
         let mut last_heartbeat = Instant::now();
@@ -336,11 +350,13 @@ fn com_thread_main(
     }
 }
 
-/// 启动时枚举现有 session 找微信 (对标 NAudio TryFindClientSession)
+/// 启动时枚举现有 session 找监控目标 (对标 NAudio TryFindClientSession)
+/// MERGE-20261130 阶段2: 不再"找到第一个就 return" —— 双端并发时个微/企微两个 pid
+/// 都要各挂各的槽, 否则后起的那端永远漏检。
 fn find_existing_session(
     session_mgr: &IAudioSessionManager2,
     weixin_pids: &Arc<Mutex<HashSet<u32>>>,
-    meter: &Arc<Mutex<Option<SendMeter>>>,
+    meters: &Arc<Mutex<HashMap<u32, SendMeter>>>,
 ) {
     unsafe {
         let enumerator = match session_mgr.GetSessionEnumerator() {
@@ -355,6 +371,7 @@ fn find_existing_session(
             Err(_) => return,
         };
         let pids = weixin_pids.lock().unwrap().clone();
+        let mut bound = 0usize;
         for i in 0..count {
             let ctl: IAudioSessionControl = match enumerator.GetSession(i) {
                 Ok(c) => c,
@@ -370,133 +387,209 @@ fn find_existing_session(
             };
             if pids.contains(&pid) {
                 if let Ok(m) = ctl2.cast::<IAudioMeterInformation>() {
-                    *meter.lock().unwrap() = Some(SendMeter(m));
-                    crate::runtime_log::info(&format!(
-                        "[core] 已挂接现有目标 (pid={})",
-                        pid
-                    ));
-                    return;
+                    // 同 pid 多 session: 保留先挂的 (与 OnSessionCreated 同策略)
+                    let mut map = meters.lock().unwrap();
+                    if !map.contains_key(&pid) {
+                        map.insert(pid, SendMeter(m));
+                        bound += 1;
+                    }
                 }
             }
         }
-        crate::runtime_log::info("[core] 未发现现有目标 (正常, 等待触发)");
+        if bound > 0 {
+            crate::runtime_log::info(&format!("[core] 已挂接现有目标 {} 个 (pids={:?})", bound, pids));
+        } else {
+            crate::runtime_log::info("[core] 未发现现有目标 (正常, 等待触发)");
+        }
     }
 }
 
-/// 30s 心跳: 微信主窗口死了 → 清 PID; 重启/换了 → 更新 PID (对标 NAudio CheckClientProcessAlive)
+/// 30s 心跳: 目标主窗口死了 → 清 PID; 重启/换了 → 更新 PID (对标 NAudio CheckClientProcessAlive)
 /// v5.4.4 (老板 17:27+ 铁令): 不再枚举全部 weixin.exe 进程 — 老板机器 6 个实例 (多开),
 ///   旧逻辑会把副号的 PID 也塞进监听集合 → 副号来消息发声也触发 → 激活主窗口实例 (老板无感)
 ///   改为: 只跟随"被 bot 操作的主窗口"的 PID
+/// MERGE-20261130 阶段2: 集合里可能同时有个微 pid 与企微 pid (双端并发), 逐 pid 按其
+///   进程归属分别重解析各线主窗口 —— 个微重启不再把企微槽一起清掉。
+///   单目标发布零回归: try_start 只传个微 pid 时, 集合里永远只有个微 pid。
 fn heartbeat(weixin_pids: &Arc<Mutex<HashSet<u32>>>) {
     let old = weixin_pids.lock().unwrap().clone();
-    let mut new_set = HashSet::new();
-    let Some(hwnd) = crate::watcher::find_wechat_main_window() else {
-        // 微信主窗口没了 (微信关了) → 清空监听集合, 等下次 OnSessionCreated / 重启
-        if !old.is_empty() {
-            crate::runtime_log::warn("[core] 心跳: 微信主窗口消失, 清空监听 PID");
-            *weixin_pids.lock().unwrap() = HashSet::new();
-        }
+    if old.is_empty() {
         return;
-    };
-    let mut pid: u32 = 0;
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if pid != 0 {
-        new_set.insert(pid);
     }
-    if new_set != old && !new_set.is_empty() {
-        crate::runtime_log::info(&format!(
-            "[core] 心跳: 主窗口 PID 变化 old={:?} new={:?}",
-            old, new_set
-        ));
+    let mut new_set = HashSet::new();
+    let mut dropped = false;
+    for &pid in &old {
+        match pid_target_line(pid) {
+            Some(Target::Weixin) => {
+                if let Some(hw) = crate::watcher::find_wechat_main_window() {
+                    if let Some(p) = hwnd_pid(hw) {
+                        new_set.insert(p);
+                        continue;
+                    }
+                }
+                dropped = true;
+            }
+            Some(Target::WeCom) => {
+                if let Some(hw) = crate::watcher::find_wecom_main_window() {
+                    if let Some(p) = hwnd_pid(hw) {
+                        new_set.insert(p);
+                        continue;
+                    }
+                }
+                dropped = true;
+            }
+            None => {
+                // 进程已退 / 不认识 → 丢槽 (OnSessionCreated 会按 pid 集合重新把关)
+                dropped = true;
+            }
+        }
+    }
+    if dropped {
+        crate::runtime_log::warn("[core] 心跳: 有目标主窗口消失, 已清对应 PID");
+    }
+    if new_set != old {
+        if !new_set.is_empty() {
+            crate::runtime_log::info(&format!(
+                "[core] 心跳: 主窗口 PID 变化 old={:?} new={:?}",
+                old, new_set
+            ));
+        }
         *weixin_pids.lock().unwrap() = new_set;
     }
 }
 
+/// hwnd → pid (0 = 失败)
+fn hwnd_pid(hwnd: windows::Win32::Foundation::HWND) -> Option<u32> {
+    let mut pid: u32 = 0;
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+/// pid 属于哪条线 (进程路径判据, 复用 target.rs 单一真相源)。进程没了/不认识 → None。
+fn pid_target_line(pid: u32) -> Option<Target> {
+    Target::classify_process_path(&crate::watcher::get_process_name(pid))
+}
+
 // ============ Poll 线程: 边沿检测 + fire (对标 NAudio PollLoopAsync + PollOnce) ============
+
+/// MERGE-20261130 阶段2: 每 pid 一份独立边沿检测状态机 (旧版全局单份 → 双端并发时
+/// 个微上升沿未落, 企微的 peak 会污染 rising_at / is_loud, 产生漏报+串报)。
+struct EdgeState {
+    is_loud: bool,
+    rising_at: Instant,
+    peak_at_rising: f32,
+    last_alive: Instant,
+}
 
 fn poll_thread_main(
     stop: Arc<AtomicBool>,
-    meter: Arc<Mutex<Option<SendMeter>>>,
-    _weixin_pids: Arc<Mutex<HashSet<u32>>>,
+    meters: Arc<Mutex<HashMap<u32, SendMeter>>>,
+    weixin_pids: Arc<Mutex<HashSet<u32>>>,
     polls: Arc<AtomicI64>,
     fires: Arc<AtomicI64>,
     tx: Sender<TriggerEvent>,
 ) {
-    crate::runtime_log::info("[core] 检测线程启动: 50ms 采样 (0.05/0.01/80-800ms)");
-    let mut is_loud = false;
-    let mut rising_at = Instant::now();
-    let mut peak_at_rising = 0.0f32;
-    let mut last_meter_alive = Instant::now();
+    crate::runtime_log::info("[core] 检测线程启动: 50ms 采样 (0.05/0.01/80-800ms), 每 pid 独立状态机");
+    let mut edges: HashMap<u32, EdgeState> = HashMap::new();
 
     while !stop.load(Ordering::SeqCst) {
         polls.fetch_add(1, Ordering::Relaxed);
-
-        // 读 peak (meter 可能还没绑定 → 0)
-        let peak = {
-            let guard = meter.lock().unwrap();
-            match guard.as_ref() {
-                Some(m) => {
-                    match unsafe { m.0.GetPeakValue() } {
-                        Ok(p) => {
-                            last_meter_alive = Instant::now();
-                            p
-                        }
-                        Err(_) => {
-                            // meter 死了 (session 销毁) → 清掉等下次 OnSessionCreated 重绑
-                            0.0
-                        }
-                    }
-                }
-                None => 0.0,
-            }
-        };
-        // meter 死检测: 10 秒没读到有效值 → 清空 (等 OnSessionCreated 重绑)
-        // 注意: GetPeakValue 返回 Err 才是死; 静音时返回 Ok(0.0)
-        if last_meter_alive.elapsed().as_secs() > 3600 {
-            // 兜底: meter 引用挂死 (理论不会), 清空
-            *meter.lock().unwrap() = None;
-            last_meter_alive = Instant::now();
-        }
-
         let now = Instant::now();
 
-        // 边沿检测状态机 (对标 NAudio PollOnce L327-356, v1 阈值 - 老板确认"之前音频检测很准确")
-        // v5.4.4 (老板 8/29 20:25 铁令: 回滚): 绝不再加预热期/平顶检测, 恒定峰值 ≠ 噪音.
-        // A39 (9/4 老板拍板): 不加 rising_speed_ok 检查 — 对手不知道微信 pid 检测, 不知道语音触发, 防御过度
-        if peak >= LOUD_THRESHOLD && !is_loud {
-            // 上升沿
-            is_loud = true;
-            rising_at = now;
-            peak_at_rising = peak;
-            crate::runtime_log::debug(&format!("[core] 信号上升 v={:.3}", peak));
-        } else if peak < QUIET_THRESHOLD && is_loud {
-            // 下降沿
-            let dur = now.duration_since(rising_at).as_millis() as u64;
-            is_loud = false;
-            if dur >= MIN_DURATION_MS && dur <= MAX_DURATION_MS {
-                // ★ FIRE! 通知音特征命中 (80-800ms 持续)
-                let n = fires.fetch_add(1, Ordering::Relaxed) + 1;
-                crate::runtime_log::info(&format!(
-                    "[core] ★ 触发 #{} v={:.3} t={}ms",
-                    n, peak_at_rising, dur
-                ));
-                let _ = tx.send(TriggerEvent {
-                    kind: "fire".to_string(),
-                    peak: peak_at_rising,
-                    duration_ms: dur as i32,
-                    pid: 0,
-                    msg: format!("v={:.3} t={}ms", peak_at_rising, dur),
-                });
-            } else {
-                crate::runtime_log::debug(&format!(
-                    "[core] 信号时长 {}ms 不在范围, 忽略",
-                    dur
-                ));
+        // 快照当前挂接的 pid→meter (锁内只取值, COM 调用在锁外, 不拖慢 OnSessionCreated)
+        let snapshot: Vec<(u32, IAudioMeterInformation)> = {
+            meters
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(p, m)| (*p, m.0.clone()))
+                .collect()
+        };
+
+        // 目标集合变化 (心跳换了主窗口 pid) → 清掉不再监听 pid 的槽与状态
+        let wanted = weixin_pids.lock().unwrap().clone();
+        edges.retain(|pid, _| wanted.contains(pid));
+        {
+            let mut map = meters.lock().unwrap();
+            map.retain(|pid, _| wanted.contains(pid));
+        }
+
+        for (pid, meter) in snapshot {
+            let st = edges.entry(pid).or_insert_with(|| EdgeState {
+                is_loud: false,
+                rising_at: now,
+                peak_at_rising: 0.0,
+                last_alive: now,
+            });
+
+            // 读 peak。⚠ 通知音 session 响完即销毁 (几百 ms 生命周期), 销毁后
+            // GetPeakValue 返回 Err —— 旧版按 peak=0 处理, 让下降沿照常 fire。
+            // 多槽版同语义: Err 时若还在 is_loud 必须走 0.0 完成 fire, 之后才清槽
+            // (清槽让 OnSessionCreated 为新 session 重绑; 立即清会吞掉 fire = 漏回复)。
+            let mut dead = false;
+            let peak = match unsafe { meter.GetPeakValue() } {
+                Ok(p) => {
+                    st.last_alive = now;
+                    p
+                }
+                Err(_) => {
+                    dead = true;
+                    0.0
+                }
+            };
+            // 兜底: 1 小时没读到有效值 → 清槽 (理论不会, 与旧版同语义)
+            if st.last_alive.elapsed().as_secs() > 3600 {
+                meters.lock().unwrap().remove(&pid);
+                edges.remove(&pid);
+                continue;
             }
-        } else if is_loud && now.duration_since(rising_at).as_millis() as u64 > MAX_DURATION_MS {
-            // 超时重置 (音乐/人声 >800ms 排除)
-            is_loud = false;
-            crate::runtime_log::debug("[core] 信号超时重置");
+
+            // 边沿检测状态机 (对标 NAudio PollOnce L327-356, v1 阈值 - 老板确认"之前音频检测很准确")
+            // v5.4.4 (老板 8/29 20:25 铁令: 回滚): 绝不再加预热期/平顶检测, 恒定峰值 ≠ 噪音.
+            // A39 (9/4 老板拍板): 不加 rising_speed_ok 检查 — 对手不知道微信 pid 检测, 不知道语音触发, 防御过度
+            if peak >= LOUD_THRESHOLD && !st.is_loud {
+                // 上升沿
+                st.is_loud = true;
+                st.rising_at = now;
+                st.peak_at_rising = peak;
+                crate::runtime_log::debug(&format!("[core] 信号上升 pid={} v={:.3}", pid, peak));
+            } else if peak < QUIET_THRESHOLD && st.is_loud {
+                // 下降沿
+                let dur = now.duration_since(st.rising_at).as_millis() as u64;
+                st.is_loud = false;
+                if dur >= MIN_DURATION_MS && dur <= MAX_DURATION_MS {
+                    // ★ FIRE! 通知音特征命中 (80-800ms 持续)
+                    let n = fires.fetch_add(1, Ordering::Relaxed) + 1;
+                    crate::runtime_log::info(&format!(
+                        "[core] ★ 触发 #{} pid={} v={:.3} t={}ms",
+                        n, pid, st.peak_at_rising, dur
+                    ));
+                    let _ = tx.send(TriggerEvent {
+                        kind: "fire".to_string(),
+                        peak: st.peak_at_rising,
+                        duration_ms: dur as i32,
+                        pid: pid as i32,
+                        msg: format!("v={:.3} t={}ms", st.peak_at_rising, dur),
+                    });
+                } else {
+                    crate::runtime_log::debug(&format!(
+                        "[core] 信号时长 {}ms 不在范围, 忽略 (pid={})",
+                        dur, pid
+                    ));
+                }
+            } else if st.is_loud && now.duration_since(st.rising_at).as_millis() as u64 > MAX_DURATION_MS {
+                // 超时重置 (音乐/人声 >800ms 排除)
+                st.is_loud = false;
+                crate::runtime_log::debug("[core] 信号超时重置");
+            }
+
+            // 槽回收: meter 已死且本轮状态机已走完 (fire 或 reset) → 清槽,
+            // 让下一个新 session 的 OnSessionCreated 能重新挂接 (keep-first 策略下
+            // 不清 = 死槽永久挡住重绑 = 该端从此漏检)。
+            if dead && !st.is_loud {
+                meters.lock().unwrap().remove(&pid);
+                edges.remove(&pid);
+            }
         }
 
         std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
@@ -518,5 +611,24 @@ mod tests {
         assert_eq!(MIN_DURATION_MS, 80);
         assert_eq!(MAX_DURATION_MS, 800);
         assert_eq!(POLL_INTERVAL_MS, 50);
+    }
+
+    #[test]
+    fn edge_state_is_per_pid_independent() {
+        // 多槽语义冒烟: 两个 pid 各自独立状态机, 个微 loud 期间企微 quiet 不串扰。
+        // (完整 fire 链要真 COM, 这里只钉状态机隔离性 —— 模拟 poll 循环核心分支)
+        let now = Instant::now();
+        let mut edges: HashMap<u32, EdgeState> = HashMap::new();
+        edges.insert(100, EdgeState { is_loud: true, rising_at: now, peak_at_rising: 0.16, last_alive: now });
+        edges.insert(200, EdgeState { is_loud: false, rising_at: now, peak_at_rising: 0.0, last_alive: now });
+        // 个微读到 quiet → 正常 fire 路径 (is_loud 翻转)
+        let wx = edges.get_mut(&100).unwrap();
+        assert!(wx.is_loud);
+        wx.is_loud = false;
+        // 企微槽不受个微影响
+        assert!(!edges.get(&200).unwrap().is_loud, "企微槽不受个微影响");
+        // 槽回收只清对应 pid
+        edges.remove(&100);
+        assert!(edges.contains_key(&200), "回收个微不带走企微");
     }
 }
