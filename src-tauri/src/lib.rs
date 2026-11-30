@@ -298,6 +298,46 @@ async fn trigger_stop() -> Result<(), String> {
     event_trigger::try_stop()
 }
 
+// ============ MERGE-20261130 阶段2e: 双端独立监控开关 (首页两个开关, 无切换下拉) ============
+// 老板 11-30 形态令: 单 App 同时监控个微+企微 (并发监控 + 串行执行)。
+// 实现 = 单触发引擎 + 单消费者循环 + per-line 开关集合 (见 core_trigger::start_for/stop_for):
+//   两开关只增删 ACTIVE_LINES 并同步监听 pid, 不起第二个引擎; 串行由 PROCESS_LOCK 保证。
+// 一律 async (9/20 冻死铁令): 内部要拿 SWITCH_LOCK/STATE 锁, 不得占主线程。
+
+/// 开一条线的监控 (target: "weixin" | "wecom")。幂等。
+/// 引擎已在跑 (另一线开着) → 只把本线并进监听集合; 没跑 → 起消费者循环 + 触发器。
+#[tauri::command]
+async fn monitor_start(_app: tauri::AppHandle, target: String) -> Result<String, String> {
+    login_gate()?;
+    let t: crate::target::Target = target
+        .parse()
+        .map_err(|_| "未知监控目标".to_string())?;
+    crate::runtime_log::warn(&format!(
+        "[monitor] monitor_start target={} (阶段2e 双开关)",
+        t.key()
+    ));
+    event_source::start_for(t)
+}
+
+/// 关一条线的监控。幂等; 所有线都关 → 整体停 (触发器 + 循环随通道关闭退出)。
+#[tauri::command]
+async fn monitor_stop(_app: tauri::AppHandle, target: String) -> Result<(), String> {
+    let t: crate::target::Target = target
+        .parse()
+        .map_err(|_| "未知监控目标".to_string())?;
+    crate::runtime_log::warn(&format!("[monitor] monitor_stop target={}", t.key()));
+    event_source::stop_for(t)
+}
+
+/// 当前已开启监控的线 (前端双卡片状态对账; 返回 ["weixin","wecom"] 子集)。
+#[tauri::command]
+async fn monitor_lines() -> Result<Vec<String>, String> {
+    Ok(event_source::active_lines()
+        .iter()
+        .map(|t| t.key().to_string())
+        .collect())
+}
+
 // v5.9.16: 同 trigger_status — stats() 要拿 STATE 锁, offload 出主线程。
 #[tauri::command]
 async fn trigger_stats() -> Result<serde_json::Value, String> {
@@ -3094,6 +3134,10 @@ pub fn run() {
             trigger_start,
             trigger_start_pids,
             trigger_stop,
+            // MERGE-20261130 阶段2e: 双端独立监控开关
+            monitor_start,
+            monitor_stop,
+            monitor_lines,
             trigger_stats,
             find_wechat_pids,
             ocr_init,
