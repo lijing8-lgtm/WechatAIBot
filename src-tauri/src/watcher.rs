@@ -247,7 +247,6 @@ pub fn find_wechat_main_window() -> Option<HWND> {
 ///   - 标题判定走 `Target::WeCom.title_is_main` (以「企业微信」/「WeCom」开头)。
 /// 注意: 本函数**不**依赖 `WXWORK_PROCESS_BLACKLIST` (那是个微侧的反向排除闸);
 /// 企微侧只需正向确认进程 == WXWork。合并版双 watcher 并发监控时, 两找窗函数各锚各的窗。
-#[allow(dead_code)] // MERGE-20261130 阶段1a: 阶段2 双循环接入 find_target_main_window 后移除
 pub fn find_wecom_main_window() -> Option<HWND> {
     crate::runtime_log::debug("[watcher] find_wecom_main_window 扫描开始");
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::BOOL {
@@ -312,7 +311,6 @@ pub fn find_wecom_main_window() -> Option<HWND> {
 /// target 统一找窗调度器 — 双端监控的唯一入口。
 /// 微信路径仍走原 `find_wechat_main_window` (含 WXWORK_PROCESS_BLACKLIST, 个微零回归);
 /// 企微路径走新 `find_wecom_main_window`。阶段2 合并双循环后, 调用方一律经此函数按 target 取窗。
-#[allow(dead_code)] // MERGE-20261130 阶段1a: 阶段2 双循环接入后移除
 pub fn find_target_main_window(t: crate::target::Target) -> Option<HWND> {
     match t {
         crate::target::Target::Weixin => find_wechat_main_window(),
@@ -362,8 +360,15 @@ fn cached_hwnd_still_wechat(hwnd: HWND) -> bool {
 }
 
 pub fn wechat_login_state() -> WechatLoginState {
+    login_state_for(crate::target::Target::Weixin)
+}
+
+/// MERGE-20261130 阶段2c: per-target 登录态判定。个微走 find_wechat_main_window,
+/// 企微走 find_wecom_main_window (阶段1a 已搬入, 进程闸=WXWork + 标题闸=企业微信/WeCom)。
+/// 除找窗函数外逻辑逐行相同 (B 仓 wechat_login_state 即同款)。
+pub fn login_state_for(target: crate::target::Target) -> WechatLoginState {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
-    let Some(hwnd) = find_wechat_main_window() else {
+    let Some(hwnd) = find_target_main_window(target) else {
         return WechatLoginState::NotFound;
     };
     let mut p = WINDOWPLACEMENT::default();
@@ -380,7 +385,8 @@ pub fn wechat_login_state() -> WechatLoginState {
         WechatLoginState::LoggedIn(hwnd)
     } else {
         crate::runtime_log::info(&format!(
-            "[watcher] 微信还原尺寸 {}x{} < 400x300 → 判定为扫码窗 (未登录)", w, h
+            "[watcher] {} 还原尺寸 {}x{} < 400x300 → 判定为扫码窗 (未登录)",
+            target, w, h
         ));
         WechatLoginState::ScanQr
     }

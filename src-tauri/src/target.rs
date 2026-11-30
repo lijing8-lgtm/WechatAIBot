@@ -310,6 +310,66 @@ impl std::str::FromStr for Target {
     }
 }
 
+// ===== 本轮归属 (阶段2c 路由缝) =====
+//
+// 为什么用进程级全局而不是把 target 一路透传进 handle_new_message:
+//   1) PROCESS_LOCK 整轮持锁 (老板 11-30 裁决②) → 同一时刻只有一轮在跑, 全局值
+//      不会有两轮互相踩踏 (与 roi_detector::CURRENT_LIST_BOUNDARY 同一安全前提)。
+//   2) watcher.rs 7000+ 行里找窗/登录态/几何的分支极多, 透传参数要动几十个函数签名,
+//      且 lib.rs:2457 run_now 等调用点全在脏文件 —— 全局态让签名零改动, 回归面最小。
+//   3) 未设置 (0) → 一律按个微: 单目标发布 / 手动「立即回复」路径行为逐像素不变。
+static ROUND_TARGET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// 钉本轮归属 (main_loop 按 fire 事件 pid 分类后调用)。返回钉之前的旧值 (调试用)。
+pub fn set_round_target(t: Target) -> Target {
+    let prev = round_target();
+    ROUND_TARGET.store(if t == Target::WeCom { 1 } else { 0 }, std::sync::atomic::Ordering::Release);
+    prev
+}
+
+/// 本轮归属。没钉过 (手动轮/旧链) → 个微 (零回归默认)。
+pub fn round_target() -> Target {
+    match ROUND_TARGET.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Target::WeCom,
+        _ => Target::Weixin,
+    }
+}
+
+/// 清钉 → 恢复默认个微 (防下一轮读到上一轮残留)。
+pub fn clear_round_target() {
+    ROUND_TARGET.store(0, std::sync::atomic::Ordering::Release);
+}
+
+/// RAII: 本轮归属守卫 —— process_once **拿到 PROCESS_LOCK 后**进入 (两线 fire 背靠背时
+/// 锁外钉会互相踩, 锁内钉则安全: PROCESS_LOCK 整轮持锁 = 同一时刻只有一轮), Drop 自动清钉。
+/// 早退 (跨进程锁超时/未运行/任何 Err 分支) 都不会漏清, 与 ManualRoundGuard 同款。
+pub struct RoundTargetGuard;
+
+impl RoundTargetGuard {
+    /// 进入本轮: 钉归属为 target。
+    pub fn enter(target: Target) -> Self {
+        set_round_target(target);
+        Self
+    }
+}
+
+impl Drop for RoundTargetGuard {
+    fn drop(&mut self) {
+        clear_round_target();
+    }
+}
+
+impl Target {
+    /// fire 事件 pid → 线归属 (进程路径判据)。进程已退/不认识 → None。
+    /// 单一真相源: 复用 [classify_process_path] + watcher 的取路径实现。
+    pub fn for_pid(pid: u32) -> Option<Target> {
+        if pid == 0 {
+            return None;
+        }
+        Self::classify_process_path(&crate::watcher::get_process_name(pid))
+    }
+}
+
 // ===== 32 位进程判定（从企微仓 watcher.rs:49-65 搬入，母线原无等价物） =====
 
 /// 检测目标进程是否为运行在 64 位 Windows 上的 32 位进程（如 32 位 WXWork.exe）。
@@ -444,5 +504,22 @@ mod tests {
         }
         assert!("企微".parse::<Target>().unwrap() == Target::WeCom);
         assert!("bogus".parse::<Target>().is_err());
+    }
+
+    #[test]
+    fn round_target_defaults_to_weixin_and_roundtrips() {
+        // 未钉过 → 个微 (零回归默认: 手动轮/旧链不受影响)
+        clear_round_target();
+        assert_eq!(round_target(), Target::Weixin);
+        // 钉企微 → 读到企微
+        set_round_target(Target::WeCom);
+        assert_eq!(round_target(), Target::WeCom);
+        // 清钉 → 回到个微 (防残留污染下一轮)
+        clear_round_target();
+        assert_eq!(round_target(), Target::Weixin);
+        // 钉个微也走通 (显式)
+        set_round_target(Target::Weixin);
+        assert_eq!(round_target(), Target::Weixin);
+        clear_round_target();
     }
 }

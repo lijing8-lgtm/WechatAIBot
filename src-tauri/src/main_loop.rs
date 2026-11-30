@@ -148,9 +148,21 @@ impl Drop for ProactiveRoundGuard {
 }
 
 pub fn process_once(manual: bool) -> Result<(String, String), String> {
+    // 个微既有入口 (lib.rs run_now 手动轮调它): 本轮归属=个微, 行为零改动。
+    process_once_for(manual, crate::target::Target::Weixin)
+}
+
+/// MERGE-20261130 阶段2c: per-target 轮次入口。
+/// 归属钉在 PROCESS_LOCK **拿到之后** (两线 fire 背靠背时锁外钉会互相踩),
+/// RAII guard 保证任何早退路径 (锁超时/未运行/Err) 都清钉。
+pub fn process_once_for(
+    manual: bool,
+    target: crate::target::Target,
+) -> Result<(String, String), String> {
     crate::runtime_log::info(&format!(
-        "[loop] process_once START (manual={}, v5.2.4 排队串行)",
-        manual
+        "[loop] process_once START (manual={}, target={}, v5.2.4 排队串行)",
+        manual,
+        target.key()
     ));
     // v5.9.7: 挂"手动轮"标记 —— 必须覆盖整轮 (含 watcher 发送), 退出/提前 return 都要清掉 (RAII)
     let _manual_guard = ManualRoundGuard::enter(manual);
@@ -160,7 +172,8 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
     //   不再永久堵死队列, 强制放弃本轮并接管 (配合 call_llm 45s 硬超时, 正常轮远小于 180s)
     let _guard = PROCESS_LOCK.try_lock_for(std::time::Duration::from_secs(180)).ok_or_else(|| {
         crate::runtime_log::err("[loop] 上轮处理 >180s 未结束 (线程卡死), 强制放弃本轮并接管队列");
-        STATUS.publish(
+        STATUS.publish_for(
+            target,
             crate::status::BotStage::Skipped,
             "",
             "上一条消息处理异常, 已恢复接收新消息",
@@ -176,6 +189,9 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
         );
         "processing_lock_stale".to_string()
     })?;
+    // MERGE-20261130 阶段2c: 归属钉在锁内 (PROCESS_LOCK 整轮持锁 = 同一时刻只有一轮,
+    // 锁内钉无踩踏; watcher 全链经 target::round_target() 读取), Drop 自动清钉。
+    let _target_guard = crate::target::RoundTargetGuard::enter(target);
     crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
     crate::reply_pipeline::stage_mark(1); // A45 看门狗埋点: 本轮开始
 
@@ -184,28 +200,35 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
     // v5.37 (9/9 目标模式 R2 "出错有温度"): 区分「微信没开」和「没登录只挂着扫码窗」——
     //   扫码窗同标题会被 find_wechat_main_window 找到, 旧版从此空转截二维码还显示
     //   "等待消息中" (假活)。现在明确告诉用户"扫码后自动开始"。
-    match crate::watcher::wechat_login_state() {
+    // MERGE-20261130 阶段2c: 登录态按本轮归属判定 (个微锚微信窗 / 企微锚企业微信窗)。
+    // 文案: 个微线逐字保留既有客户可见串 (零回归), 企微线同款句式换主语。
+    let (app_word, enter_hint) = match target {
+        crate::target::Target::Weixin => ("微信", "在微信窗口点「进入微信」(或手机扫码)"),
+        crate::target::Target::WeCom => ("企业微信", "在企业微信窗口扫码登录"),
+    };
+    match crate::watcher::login_state_for(target) {
         crate::watcher::WechatLoginState::NotFound => {
-            crate::runtime_log::warn("[loop] 微信未运行, 中止 process_once (老板铁令: 微信没开不得回复)");
-            STATUS.publish(BotStage::Skipped, "", "微信未运行, 无法处理");
-            return Err("微信未运行".to_string());
+            crate::runtime_log::warn(&format!("[loop] {} 未运行, 中止 process_once", app_word));
+            STATUS.publish_for(target, BotStage::Skipped, "", format!("{}未运行, 无法处理", app_word));
+            return Err(format!("{}未运行", app_word));
         }
         crate::watcher::WechatLoginState::ScanQr => {
-            crate::runtime_log::warn("[loop] 微信停在登录窗 (未登录), 中止 process_once");
+            crate::runtime_log::warn(&format!("[loop] {} 停在登录窗 (未登录), 中止 process_once", app_word));
             // v5.9.16 (9/20 微信卡登录窗一整天): 新版微信记住账号后点「进入微信」即可,
             //   未必要扫码 —— 文案两种路径都给出, 别再让老板满屏幕找二维码。
-            STATUS.publish(
+            STATUS.publish_for(
+                target,
                 BotStage::Skipped,
                 "",
-                "微信还没登录: 在微信窗口点「进入微信」(或手机扫码) 登录后就会自动开始回复",
+                format!("{}还没登录: {} 登录后就会自动开始回复", app_word, enter_hint),
             );
-            return Err("微信未登录(登录窗)".to_string());
+            return Err(format!("{}未登录(登录窗)", app_word));
         }
         crate::watcher::WechatLoginState::LoggedIn(_) => {}
     }
 
     // 老板 8/28 07:12+ 拍板: 文案细化 (chat 还没拿到, 留空; watcher 内部已发带 chat 的 Skipped, 这里只是兜底)
-    STATUS.publish(BotStage::MessageReceived, "", "收到消息, 正在处理...");
+    STATUS.publish_for(target, BotStage::MessageReceived, "", "收到消息, 正在处理...");
     // v5.8.4 (老板 9/12 "锁的问题一并解决"): 这里**不再**持有 PIPELINE。
     //   旧写法: process_once 开头 try_lock_for(PIPELINE) 一直攥到整轮结束 → 那把锁被
     //   截图/OCR/AI/发送 + 键鼠空闲闸(最长3分钟)占着, 保存设置的人被整轮挡住 = 界面卡死。
@@ -223,7 +246,7 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
             // 老板 9/9 P0 反馈根因: 旧版只看 process_one_round Ok 就 publish Replied,
             //   实际素材 (CF_HDROP/CF_BITMAP) 在步骤 9.5 静默吞掉 → 用户看到 Replied 但啥都没发
             //   现在 watcher 步骤 9.5 send fail 必须 return Err, 这里看到的 Ok 就是真发完了
-            STATUS.publish(BotStage::Replied, chat.clone(), format!("\"{}\"", reply));
+            STATUS.publish_for(target, BotStage::Replied, chat.clone(), format!("\"{}\"", reply));
             crate::runtime_log::info(&format!("[loop] 已回复 chat={} reply={}", chat, reply));
             // 9/20 排障地基: 成功轮也落一行轨迹 (与失败行同表, 用来对账"客户说没回"时到底哪边对)
             let _ = crate::history_store::HISTORY.trace_add(
@@ -237,7 +260,7 @@ pub fn process_once(manual: bool) -> Result<(String, String), String> {
         Err(e) => {
             // watcher 内部已经发了带 chat 的 Skipped, 这里只兜底 (5 秒节流避免重复刷屏)
             // 仅当 chat 信息没拿到时这条才出现在事件流
-            STATUS.publish(BotStage::Skipped, "", humanize_skip_err(&e));
+            STATUS.publish_for(target, BotStage::Skipped, "", humanize_skip_err(&e));
             crate::runtime_log::warn(&format!("[loop] 处理结束(跳过或失败): {}", e));
             // 9/20 排障地基: 未回复的原因落库 —— 旧实现只写了内存事件流 (重启即无),
             //   "客户说没回"时无据可查。终审 9/22: 落库存人话 (原始串上面 runtime.log 已留;
@@ -448,6 +471,12 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                 crate::runtime_log::debug(&format!("[loop] 收到非 fire 事件: kind={}", event.kind));
                 continue;
             }
+            // MERGE-20261130 阶段2c: fire 带真实 pid (core_trigger 多槽化后) → 按进程
+            // 路径分类本轮归属。认不出 (进程已退/未知) → 个微兜底 (单目标零回归)。
+            // ⚠ 只分类不钉全局: 两线 fire 背靠背时, 若在锁外钉, 后到的会踩掉前一轮
+            //   正在用的归属 → 钉必须发生在 PROCESS_LOCK 拿到之后 (process_once 内部)。
+            let round_t = crate::target::Target::for_pid(event.pid as u32)
+                .unwrap_or(crate::target::Target::Weixin);
             // 老板 8/27 02:21+ 拍板: 不暴露内部细节
             // v5.4.5 上线审计 P0-3: 格式串中性化 (release 下字符串会编进 exe, 不得含机制字样)
             crate::runtime_log::info(
@@ -460,7 +489,7 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
             std::thread::Builder::new()
                 .name("process-once".into())
                 .spawn(move || {
-                    let r = process_once(false);
+                    let r = process_once_for(false, round_t);
                     let _ = done_tx.send(r);
                 })
                 .ok();
