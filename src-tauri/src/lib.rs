@@ -329,12 +329,19 @@ async fn monitor_stop(_app: tauri::AppHandle, target: String) -> Result<(), Stri
     event_source::stop_for(t)
 }
 
-/// 当前已开启监控的线 (前端双卡片状态对账; 返回 ["weixin","wecom"] 子集)。
+/// 当前已开启监控的线 + 是否已挂上窗口 (阶段2f 结构化, 前端双卡片状态对账):
+/// [{target:"weixin", attached:true}, ...] —— attached=false = 开关开着但窗口没开,
+/// 心跳补挂后自动转真 (前端据此显示「已开启 · 等窗口打开」而非「正在等待消息」)。
 #[tauri::command]
-async fn monitor_lines() -> Result<Vec<String>, String> {
+async fn monitor_lines() -> Result<Vec<serde_json::Value>, String> {
     Ok(event_source::active_lines()
         .iter()
-        .map(|t| t.key().to_string())
+        .map(|t| {
+            serde_json::json!({
+                "target": t.key(),
+                "attached": event_source::line_attached(*t),
+            })
+        })
         .collect())
 }
 
