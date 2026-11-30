@@ -80,6 +80,11 @@
   let trayReason = $state("tray");
   let trayDialog = $state(false);      // 强提醒弹窗
   let trayDialogShown = false;         // 本次托盘态只弹一次 (不反复打断)
+  // MERGE-20261130 阶段4-4: 企业微信线同款托盘/登录窗强提醒 (个微既有状态零改动)。
+  let wcTrayNeeded = $state(false);
+  let wcTrayReason = $state("tray");
+  let wcTrayDialog = $state(false);
+  let wcTrayDialogShown = false;
   // v5.9.17 (9/20 微信渲染挂死事故: 聊天区白屏十几轮, AI 零读傻转无人知晓):
   //   后端"零读连击≥3轮"推 wechat-render-stuck, 聊天区重新读到东西推 wechat-render-ok 自动撤。
   let wechatRenderStuck = $state(false);
@@ -204,6 +209,16 @@
       text: trayReason === "login"
         ? "微信还没登录 — 请在微信窗口点「进入微信」(或手机扫码) 完成登录, 之后会自动继续回复"
         : "微信被收进托盘了 — AI 找不到微信窗口。请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复",
+      btns: [],
+    });
+    // MERGE-20261130 阶段4-4: 企微收进托盘 = 该线完全不工作, 说到脸上 (同 9/18 个微待遇;
+    //   双卡片"等窗口打开"盖不住托盘态 —— 企微窗收托盘后 find_wecom_main_window 仍解析得到,
+    //   attached 恒真, 必须靠本事件单独喊)。
+    if (wcOn && wcTrayNeeded) list.push({
+      level: "red",
+      text: wcTrayReason === "login"
+        ? "企业微信还没登录 — 请在企业微信窗口扫码登录, 之后会自动继续回复"
+        : "企业微信被收进托盘了 — 找不到企业微信窗口。请点开企业微信窗口 (别点 × 收进托盘), 之后会自动继续回复",
       btns: [],
     });
     // v5.9.17: 聊天区持续零读 (微信渲染挂死级, 9/20 白屏事故) — 恢复读到内容后自动消失
@@ -1748,6 +1763,26 @@
             : "找不到微信窗口: 微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复" },
         ...flow
       ].slice(0, 14);
+    });
+    // MERGE-20261130 阶段4-4: 企微被收进托盘/卡登录页 → 后端 taskbar_actuator 按线推
+    //   wecom-tray-needed (个微事件名逐字不变, 双端并发下两线提醒互不吞)。
+    await listenTracked("wecom-tray-needed", (e) => {
+      wcTrayReason = (e && e.payload === "login") ? "login" : "tray";
+      wcTrayNeeded = true;
+      if (!wcTrayDialogShown) {
+        wcTrayDialogShown = true;
+        wcTrayDialog = true;
+      }
+      flow = [
+        { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+          kind: "error", stage: "need_boss",
+          text: wcTrayReason === "login"
+            ? "企业微信还没登录: 请在企业微信窗口扫码登录, 之后会自动继续回复"
+            : "找不到企业微信窗口: 企业微信被收进托盘了, 请点开企业微信窗口 (别点 × 收进托盘), 之后会自动继续回复" },
+        ...flow
+      ].slice(0, 14);
+      // 红条 10 秒后收 (与个微 wechatPids 复位同节奏; 弹窗留到用户点「知道了」)
+      setTimeout(() => { wcTrayNeeded = false; wcTrayDialogShown = false; }, 10000);
     });
     // v5.9.17: 聊天区持续零读 = 微信渲染疑似挂死 (9/20 下午白屏十几轮实锤, 当时老板毫不知情)
     await listenTracked("wechat-render-stuck", () => {
@@ -6002,6 +6037,27 @@
         </div>
         <div class="close-actions">
           <button class="btn btn-primary close-btn" onclick={() => trayDialog = false}>知道了</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+  {#if wcTrayDialog}
+    <div class="close-overlay" onclick={() => wcTrayDialog = false}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()}>
+        <div class="close-title">{wcTrayReason === "login" ? "企业微信还没登录，暂时无法自动回复" : "找不到企业微信窗口，暂时无法自动回复"}</div>
+        <div class="close-text" style="text-align:left;">
+          {#if wcTrayReason === "login"}
+          企业微信停在<b>登录页</b>（登录页不占任务栏图标，本软件找不到可操作的窗口）。<br /><br />
+          请在企业微信窗口里<b>扫码登录</b>。<br /><br />
+          登录完成后会自动继续回复，<b>不用重启软件</b>。
+          {:else}
+          企业微信被收进托盘了（任务栏上看不到企业微信图标）。<br /><br />
+          请<b>点开企业微信窗口</b>，让它显示在桌面上（<b>不要点窗口右上角的 ×</b>，那个会把企业微信收进托盘）。<br /><br />
+          企业微信窗口恢复后会自动继续回复，<b>不用重启软件</b>。
+          {/if}
+        </div>
+        <div class="close-actions">
+          <button class="btn btn-primary close-btn" onclick={() => wcTrayDialog = false}>知道了</button>
         </div>
       </div>
     </div>
