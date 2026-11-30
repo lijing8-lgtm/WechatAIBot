@@ -195,6 +195,28 @@ pub fn process_once_for(
     crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
     crate::reply_pipeline::stage_mark(1); // A45 看门狗埋点: 本轮开始
 
+    // MERGE-20261130 阶段4-3 (企微仓 v0.2.x 风控实证搬入, per-target 化):
+    //   安全验证/风控弹窗熔断 —— 企微弹出「安全验证/安全中心/设备验证/风险提示/异常登录」
+    //   窗口时继续模拟操作是封号高危动作, 必须立即停轮等人处理。
+    //   判据: target.rs::detect_security_prompt (EnumWindows×可见×本线进程×标题熔断词表,
+    //   只读不动窗口)。个微 has_security_prompt_fuse()=false 直接短路 (无实测证据端不接,
+    //   接了只会误停)。位置与 B 仓同款: 两把锁都拿到之后、任何键鼠动作之前。
+    if target.has_security_prompt_fuse() {
+        if let Some(sec_title) = target.detect_security_prompt() {
+            crate::runtime_log::warn(&format!(
+                "[loop] 检测到企业微信安全验证窗 '{}'，触发风控熔断，中止本轮操作",
+                sec_title
+            ));
+            STATUS.publish_for(
+                target,
+                BotStage::Skipped,
+                "",
+                "检测到企业微信安全验证，已自动暂停自动操作，请先在企业微信完成验证",
+            );
+            return Err("企业微信安全验证熔断".to_string());
+        }
+    }
+
     // v5.4.4 (老板 8/29 14:26 反馈铁令): 微信未运行直接中止, 不发"收到消息"误导事件流
     //   覆盖 run_now (手动) + 音频触发 (事件) 两条路径的共同入口
     // v5.37 (9/9 目标模式 R2 "出错有温度"): 区分「微信没开」和「没登录只挂着扫码窗」——

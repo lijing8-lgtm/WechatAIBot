@@ -371,6 +371,16 @@ impl Drop for RoundTargetGuard {
     }
 }
 
+// ===== 安全验证页熔断探测（MERGE-20261130 阶段4-3，从企微仓 watcher.rs 搬入 per-target 化） =====
+
+/// 本线进程是否拥有该窗口 (裸进程名比对, 大小写不敏感, 含别名)。
+/// get_process_name 返回 GetModuleFileNameExW 全路径, 取文件名部分再比。
+fn owns_hwnd_process(name: &str, aliases: &[&'static str]) -> bool {
+    let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    aliases.iter().any(|a| stem.eq_ignore_ascii_case(a))
+}
+
 impl Target {
     /// fire 事件 pid → 线归属 (进程路径判据)。进程已退/不认识 → None。
     /// 单一真相源: 复用 [classify_process_path] + watcher 的取路径实现。
@@ -379,6 +389,60 @@ impl Target {
             return None;
         }
         Self::classify_process_path(&crate::watcher::get_process_name(pid))
+    }
+
+    /// 标题是否命中本线熔断词表 (个微词表空 → 恒 false, 天然不接)。
+    pub fn security_prompt_title_hit(self, title: &str) -> bool {
+        self.security_prompt_needles().iter().any(|kw| title.contains(kw))
+    }
+
+    /// 扫描本线进程的可见窗口, 若出现安全验证/风控弹窗则返回其标题 (触发风控熔断)。
+    /// 判据 (B 仓 v0.2.x 实证口径, 老板 10/28 夜): EnumWindows × IsWindowVisible ×
+    ///   进程归属 × 标题含熔断词。仅对 has_security_prompt_fuse()=true 的线有意义
+    ///   (个微词表空, 调了也恒 None, 但调用点仍按开关短路, 省一次 EnumWindows)。
+    /// 红线: 只读探测, 绝不动窗口 (无 SW_RESTORE/无点击), 熔断后由上层停轮等人处理。
+    pub fn detect_security_prompt(self) -> Option<String> {
+        use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        };
+
+        struct Ctx {
+            found: Option<String>,
+            aliases: &'static [&'static str],
+            target: Target,
+        }
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam.0 as *mut Ctx);
+            if ctx.found.is_some() {
+                return BOOL(0);
+            }
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if !owns_hwnd_process(&crate::watcher::get_process_name(pid), ctx.aliases) {
+                return BOOL(1);
+            }
+            let mut title_buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, &mut title_buf);
+            if len > 0 {
+                let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+                if ctx.target.security_prompt_title_hit(&title) {
+                    ctx.found = Some(title);
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+
+        let mut ctx = Ctx { found: None, aliases: self.process_aliases(), target: self };
+        unsafe {
+            let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut Ctx as isize));
+        }
+        ctx.found
     }
 }
 
@@ -496,6 +560,29 @@ mod tests {
         assert!(!Target::Weixin.has_security_prompt_fuse());
         assert!(Target::Weixin.security_prompt_needles().is_empty());
         assert!(Target::WeCom.security_prompt_needles().contains(&"安全验证"));
+    }
+
+    #[test]
+    fn security_prompt_title_hit_matches_needles() {
+        // 企微: 命中任一熔断词即真; 个微: 词表空恒假 (天然不接)。
+        for t in ["安全验证", "企业微信安全中心", "设备验证提示", "风险提示", "异常登录告警"] {
+            assert!(Target::WeCom.security_prompt_title_hit(t), "企微应命中熔断标题: {t}");
+        }
+        assert!(!Target::WeCom.security_prompt_title_hit("企业微信"));
+        assert!(!Target::WeCom.security_prompt_title_hit("张三"));
+        // 个微端不接熔断 (无实测证据): 即便标题含词也恒假。
+        assert!(!Target::Weixin.security_prompt_title_hit("安全验证"));
+    }
+
+    #[test]
+    fn owns_hwnd_process_matches_by_stem() {
+        // 全路径 / 裸名 / 大小写 / 带不带 .exe 都要认; 别的进程不认。
+        assert!(owns_hwnd_process("D:\\WXWork\\WXWork.exe", Target::WeCom.process_aliases()));
+        assert!(owns_hwnd_process("wxwork", Target::WeCom.process_aliases()));
+        assert!(owns_hwnd_process("C:\\x\\Weixin.exe", Target::Weixin.process_aliases()));
+        assert!(owns_hwnd_process("WeChat.exe", Target::Weixin.process_aliases()));
+        assert!(!owns_hwnd_process("explorer.exe", Target::WeCom.process_aliases()));
+        assert!(!owns_hwnd_process("", Target::Weixin.process_aliases()));
     }
 
     #[test]
