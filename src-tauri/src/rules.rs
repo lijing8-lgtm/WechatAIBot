@@ -6,10 +6,15 @@
 //        但用 local-first 架构，不依赖 SaaS 后端
 // 关键问题修复: App.svelte 里的 rules 只存 localStorage, 后端 reply_pipeline 没读, 用户配了不生效
 //   修法: 同步到 data/rules.json, 后端 reply_pipeline 步骤 0.6 读 RULES, 命中即返回
+// MERGE-20261130 阶段3a: per-target 双档案 —— 老板 11-30 裁决① strict_whitelist
+//   个微默认 true / 企微默认 false (per-target 两套)。个微沿用 data/rules.json
+//   (存量用户零迁移), 企微独立 data/rules_wecom.json。旧 API 全部保留为个微包装。
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use chrono::Timelike;  // 老板 8/30 18:59 P12-B: is_in_time_window() 要 hour()/minute()
+
+use crate::target::Target;
 
 /// 单个关键词规则
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -78,8 +83,34 @@ impl Default for RulesConfig {
     }
 }
 
+impl RulesConfig {
+    /// per-target 出厂默认 (MERGE 阶段3a, 老板 11-30 裁决①):
+    /// - Weixin: strict_whitelist=true (微信私人聊天铁律, 仅白名单回复)
+    /// - WeCom:  strict_whitelist=false (企微是客服场景, 默认全回)
+    /// whitelist_migrated 一律 true: 企微无"旧版无功能历史默认"要归一, 迁移安全网只属个微。
+    pub fn default_for(target: Target) -> Self {
+        Self {
+            keyword: KeywordRule::default(),
+            strict_whitelist: target.default_strict_whitelist(),
+            time_window: TimeWindow::default(),
+            whitelist_migrated: true,
+        }
+    }
+}
+
+// 两条线各一份档案 (个微=既有 RULES 语义不变, 企微=新档 rules_wecom.json)
 static RULES: once_cell::sync::Lazy<Arc<RwLock<RulesConfig>>> =
     once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(RulesConfig::default())));
+static RULES_WECOM: once_cell::sync::Lazy<Arc<RwLock<RulesConfig>>> =
+    once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(RulesConfig::default_for(Target::WeCom))));
+
+/// 取本线档案锁 (内部统一入口)
+fn store(target: Target) -> &'static RwLock<RulesConfig> {
+    match target {
+        Target::Weixin => &RULES,
+        Target::WeCom => &RULES_WECOM,
+    }
+}
 
 /// v5.7.5 升级安全网 (纯函数, 可单测): 存量 rules.json 里的 strict_whitelist=false 是
 /// "旧版无功能的历史默认", 不代表用户主动选了全部回复。首次读到未迁移标记 → 强制归一回 true
@@ -96,10 +127,36 @@ fn apply_whitelist_migration(cfg: &mut RulesConfig) -> bool {
 }
 
 pub fn rules_load(path: &str) -> Result<(), String> {
-    let data = std::fs::read_to_string(path).map_err(|e| format!("read: {}", e))?;
+    // 个微既有入口 (main_loop 启动时调, 路径 data/rules.json 不变)
+    rules_load_for(Target::Weixin, path)
+}
+
+/// per-target 加载 (MERGE 阶段3a): 企微走 data/rules_wecom.json。
+/// ⚠ 迁移安全网 (apply_whitelist_migration) 只属个微历史 —— 企微新档无旧默认问题,
+///   但保留同一逻辑无害 (whitelist_migrated 缺键 → false → 归一 true 会覆盖
+///   企微"默认 false"裁决!) → 故企微线**跳过**迁移归一, 缺键直接按 serde default_true
+///   处理的前提是文件存在; 文件不存在 → default_for(WeCom) (strict=false)。
+pub fn rules_load_for(target: Target, path: &str) -> Result<(), String> {
+    let data = match std::fs::read_to_string(path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // 首启无档案 → 出厂默认 (企微 = strict false, 老板裁决①)
+            let mut w = store(target).write();
+            *w = RulesConfig::default_for(target);
+            crate::runtime_log::info(&format!(
+                "[rules] {} 线无档案 ({}), 用出厂默认 strict_whitelist={}",
+                target.key(),
+                path,
+                target.default_strict_whitelist()
+            ));
+            return Ok(());
+        }
+        Err(e) => return Err(format!("read: {}", e)),
+    };
     let mut parsed: RulesConfig = serde_json::from_str(&data).map_err(|e| format!("parse: {}", e))?;
     // 一次性升级归一 (见 apply_whitelist_migration) → 命中则回写标记, 使迁移幂等。
-    if apply_whitelist_migration(&mut parsed) {
+    // 仅个微线执行: 企微的 strict=false 是产品默认不是历史脏值, 不得被归一翻成 true。
+    if target == Target::Weixin && apply_whitelist_migration(&mut parsed) {
         match serde_json::to_string_pretty(&parsed) {
             Ok(s) => {
                 if let Err(e) = std::fs::write(path, s) {
@@ -109,28 +166,43 @@ pub fn rules_load(path: &str) -> Result<(), String> {
             Err(e) => crate::runtime_log::warn(&format!("[rules] 迁移序列化失败: {}", e)),
         }
     }
-    let mut w = RULES.write();
+    let mut w = store(target).write();
     *w = parsed;
     Ok(())
 }
 
 pub fn rules_save(path: &str, rules: RulesConfig) -> Result<(), String> {
+    rules_save_for(Target::Weixin, path, rules)
+}
+
+/// per-target 保存 (阶段3 UI 双卡片接线用)
+pub fn rules_save_for(target: Target, path: &str, rules: RulesConfig) -> Result<(), String> {
     let data = serde_json::to_string_pretty(&rules).map_err(|e| format!("serialize: {}", e))?;
     std::fs::write(path, data).map_err(|e| format!("write: {}", e))?;
-    let mut w = RULES.write();
+    let mut w = store(target).write();
     *w = rules;
     Ok(())
 }
 
-/// 前端 GET 时读全局
+/// 前端 GET 时读全局 (个微)
 pub fn rules_get() -> RulesConfig {
-    RULES.read().clone()
+    rules_get_for(Target::Weixin)
+}
+
+/// per-target 读 (阶段3 UI 双卡片接线用)
+pub fn rules_get_for(target: Target) -> RulesConfig {
+    store(target).read().clone()
 }
 
 /// 检查 user_text 是否命中关键词规则, 返回 Some(fixed_reply) / None
 /// 老板 8/30 18:59 P0: 命中即跳过 LLM 直接返回 fixed_reply (节省 token, WePulse 同款设计)
 pub fn check_keyword_match(user_text: &str) -> Option<String> {
-    let r = RULES.read();
+    check_keyword_match_for(Target::Weixin, user_text)
+}
+
+/// per-target 关键词命中 (阶段2c 分流后 reply_pipeline 按消息来源线调用)
+pub fn check_keyword_match_for(target: Target, user_text: &str) -> Option<String> {
+    let r = store(target).read();
     if !r.keyword.enabled {
         return None;
     }
@@ -143,8 +215,10 @@ pub fn check_keyword_match(user_text: &str) -> Option<String> {
         // 关键词匹配: 子串包含 (微信里"价格"通常以"价格" "多少钱" 等形态出现)
         if user_lower.contains(&kw_lower) {
             crate::runtime_log::info(&format!(
-                "[rules] 关键词命中: '{}' → '{}' (跳过 LLM)",
-                entry.kw, entry.reply
+                "[rules] 关键词命中({}): '{}' → '{}' (跳过 LLM)",
+                target.key(),
+                entry.kw,
+                entry.reply
             ));
             return Some(entry.reply.clone());
         }
@@ -154,7 +228,12 @@ pub fn check_keyword_match(user_text: &str) -> Option<String> {
 
 /// 检查严格白名单模式: 如果开启且白名单为空, 一律不回复
 pub fn is_strict_whitelist_mode() -> bool {
-    RULES.read().strict_whitelist
+    is_strict_whitelist_mode_for(Target::Weixin)
+}
+
+/// per-target 白名单开关 (老板 11-30 裁决①: 个微 true / 企微 false 各管各的档案)
+pub fn is_strict_whitelist_mode_for(target: Target) -> bool {
+    store(target).read().strict_whitelist
 }
 
 /// A27: 把 "9:00" 这类无前导零输入规整成 "HH:MM" (越界按 23:59 截断)
@@ -193,7 +272,12 @@ pub fn hhmm_in_window(now: &str, start: &str, end: &str) -> bool {
 /// 检查当前时间是否在工作时段内 (HH:MM 24h 比较)
 ///   true = 在时段内 (允许回复) / false = 时段外 (静默)
 pub fn is_in_time_window() -> bool {
-    let r = RULES.read();
+    is_in_time_window_for(Target::Weixin)
+}
+
+/// per-target 时段闸 (各线档案独立 time_window)
+pub fn is_in_time_window_for(target: Target) -> bool {
+    let r = store(target).read();
     if !r.time_window.enabled {
         return true;  // 未启用时段限制, 默认通过
     }
@@ -212,6 +296,52 @@ mod tests {
         // v5.7.5: 全新配置默认严格白名单开 (仅白名单回复)
         assert!(RulesConfig::default().strict_whitelist);
         assert!(RulesConfig::default().whitelist_migrated);
+    }
+
+    #[test]
+    fn per_target_defaults_follow_boss_ruling() {
+        // 老板 11-30 裁决①: 个微 strict=true / 企微 strict=false 两套出厂默认
+        assert!(RulesConfig::default_for(Target::Weixin).strict_whitelist);
+        assert!(!RulesConfig::default_for(Target::WeCom).strict_whitelist);
+        // 两线都视为已迁移 (企微无历史脏值; 个微新装也免归一)
+        assert!(RulesConfig::default_for(Target::WeCom).whitelist_migrated);
+    }
+
+    #[test]
+    fn stores_are_isolated_per_target() {
+        // 双档案互不串: 改企微不影响个微, 反之亦然。
+        // ⚠ 用非破坏性读-改-还原 (全局 static 跨测试共享, 不得留残留)。
+        let wx_before = rules_get_for(Target::Weixin);
+        let wc_before = rules_get_for(Target::WeCom);
+        let mut flipped = wc_before.clone();
+        flipped.strict_whitelist = !flipped.strict_whitelist;
+        // 只写内存档案, 不碰磁盘 (save_for 会写文件 → 这里直接走 store 锁)
+        *store(Target::WeCom).write() = flipped;
+        assert_eq!(is_strict_whitelist_mode_for(Target::WeCom), flipped.strict_whitelist);
+        assert_eq!(is_strict_whitelist_mode_for(Target::Weixin), wx_before.strict_whitelist,
+            "个微档案不得被企微写入扰动");
+        // 还原
+        *store(Target::WeCom).write() = wc_before;
+    }
+
+    #[test]
+    fn wecom_load_skips_migration_flip() {
+        // 迁移安全网只属个微: 企微档案里 strict=false + migrated=false (模拟手改文件)
+        // 不得被归一翻成 true (那是老板裁决①的产品默认, 不是历史脏值)。
+        let dir = std::env::temp_dir().join(format!("weike_rules_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("rules_wecom.json");
+        std::fs::write(&f, r#"{"strict_whitelist":false,"whitelist_migrated":false}"#).unwrap();
+        rules_load_for(Target::WeCom, f.to_string_lossy().as_ref()).unwrap();
+        assert!(!is_strict_whitelist_mode_for(Target::WeCom), "企微线不得触发迁移归一");
+        // 个微同内容必须触发归一 (对照)
+        let fw = dir.join("rules.json");
+        std::fs::write(&fw, r#"{"strict_whitelist":false,"whitelist_migrated":false}"#).unwrap();
+        rules_load_for(Target::Weixin, fw.to_string_lossy().as_ref()).unwrap();
+        assert!(is_strict_whitelist_mode_for(Target::Weixin), "个微线迁移安全网照常生效");
+        // 还原个微内存档案 (防污染其它测试) + 清临时目录
+        *store(Target::Weixin).write() = RulesConfig::default();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
