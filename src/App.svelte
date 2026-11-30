@@ -57,6 +57,15 @@
   let lastCalibOk = $state(false);      // 后台静默校准最近一次成功 (UI 不显示)
   let lastCalibAt = $state(0);          // 上次校准时间戳 (用于状态栏小字)
   let wechatPids = $state([]);
+  // MERGE-20261130 阶段3 (老板 11-30 形态令): 双端独立监控开关。
+  //   running = 个微线开关 (沿用旧变量, 全部既有消费方零改动);
+  //   wcOn/wcAttached = 企微线开关 / 是否已挂上窗口 (monitor_lines 对账);
+  //   wxAttached = 个微线是否已挂上窗口 (开关开着但窗口没开 = "等窗口打开", 防假活);
+  //   wcBusy = 企微开关请求中 (C14 老板 11-30 令: 禁止同一位置连点两次)。
+  let wcOn = $state(false);
+  let wcAttached = $state(false);
+  let wxAttached = $state(false);
+  let wcBusy = $state(false);
 
   // ── v5.3 CURRENT FLOW 时间线 (老板 8/25 17:45+ 拍板) ──
   // 滚动画: 最近 8 条 bot-status 事件
@@ -162,12 +171,15 @@
   const licenseExpired = $derived(!!account && !licenseActive);
   const bannerText = $derived(
     licenseExpired ? "套餐已到期 — 自动回复已停止, 续费后自动恢复"
-    : !running ? "已停止 — 点「开始接消息」让 AI 上岗"
-    : !wechatOk ? "运行中 · 微信离线 — 请打开微信并登录"
+    : !running && !wcOn ? "已停止 — 点「开始接消息」让 AI 上岗"
+    : running && !wechatOk ? "运行中 · 微信离线 — 请打开微信并登录"
+    : running && !wxAttached ? "运行中 · 微信窗口没找到 — 请点开微信窗口"
+    : wcOn && !wcAttached ? "运行中 · 企业微信窗口没找到 — 请打开企业微信并登录"
     : bossNeededCount > 0 ? `运行中 · 有 ${bossNeededCount} 条消息需人工处理`
-    : "运行中 · 微信在线, 等待新消息"
+    : "运行中 · 等待新消息"
   );
-  const bannerKind = $derived(licenseExpired ? "warn" : !running ? "idle" : (!wechatOk || bossNeededCount > 0) ? "warn" : "success");
+  const bannerKind = $derived(licenseExpired ? "warn" : (!running && !wcOn) ? "idle"
+    : ((running && (!wechatOk || !wxAttached)) || (wcOn && !wcAttached) || bossNeededCount > 0) ? "warn" : "success");
   // 待办: 群聊昵称没配 → 群消息被跳过 (可操作: 直达群聊@设置)
   // 老板 9/10: 点"跳过" = 本次运行不再提示 (重启复位; 只是不想现在配, 不代表永远不配)
   let groupNicknameSkipped = $state(false);
@@ -201,6 +213,8 @@
       btns: [],
     });
     if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btns: [] });
+    // MERGE 阶段3: 企微开关开着但窗口没挂上 = 该线完全不工作, 说到脸上 (同 9/18 微信托盘待遇)
+    if (wcOn && !wcAttached) list.push({ level: "red", text: "企业微信窗口没找到 — 请打开企业微信并登录, 之后会自动继续回复", btns: [] });
     // v5.9.11 (老板 9/18 拍板 A+B): 语音已开启但虚拟声卡缺失 = 开了个寂寞 (客户实报灰开关场景)。
     //   只在"开着语音"时挂待办 —— 从没用过语音的人不骚扰; 「马上装」直调一键安装, 零跳转。
     if (planAllowsProFeature() && !voiceCable && voiceProfile?.enabled) list.push({
@@ -2650,20 +2664,26 @@
       //   界面却显示"已停止")。于是点按钮 → 后端拒"已在运行" → 走 catch → 只报失败、
       //   不修正 running → 按钮永远卡在"开始运行", 老板怎么点都不动。
       //   修: 启动前先对账 —— 后端已在跑就直接把界面同步成运行态, 不重复启动、不报假失败。
-      const live = await invoke("trigger_status");
-      if (live === "running") {
+      // MERGE 阶段3: 对账/启动全走 monitor_* (单引擎双开关)。旧 trigger_status 判不得
+      //   双端态 —— 企微在跑时它也返回 running, 拿它给个微线对账会把没开的个微标成已开。
+      const lines = await invoke("monitor_lines");
+      const wxLine = (lines || []).find((l) => l.target === "weixin");
+      if (wxLine) {
         running = true;
+        wxAttached = !!wxLine.attached;
         statusKind = "idle";
-        statusText = "正在等待消息...";
+        statusText = wxAttached ? "正在等待消息..." : "已开启 · 等微信窗口打开";
         pushFlow("success", "启动", "消息识别已在运行");
         return;
       }
-      await invoke("trigger_start_pids", { pids: wechatPids });
+      await invoke("monitor_start", { target: "weixin" });
+      // 以后端为准回读挂接态 (返回值可能是 already-active 竞态, attached 真值只认 monitor_lines)
+      await syncLines();
       running = true;
       statusKind = "idle";
-      statusText = "正在等待消息...";
+      statusText = wxAttached ? "正在等待消息..." : "已开启 · 等微信窗口打开";
       // 老板 8/28 07:12+ 拍板 E7: 启动成功 → 推一条 flow 项
-      pushFlow("success", "启动", "消息识别已启动");
+      pushFlow("success", "启动", wxAttached ? "消息识别已启动" : "微信监控已开启, 等微信窗口打开后自动接上");
     } catch (e) {
       // v5.9.10: 后端已经在跑 (前端状态漏同步) 不是真失败 —— 同步成运行态, 否则界面
       //   永远停在"已停止" (9/18 老板实报的正是这个)。
@@ -2682,10 +2702,13 @@
 
   async function stopBot() {
     try {
-      await invoke("trigger_stop");
+      // MERGE 阶段3: monitor_stop 只摘个微线 —— 企微开关还开着时引擎照跑 (旧 trigger_stop
+      //   会连企微一起停, 双端形态下等于误关另一条线)。
+      await invoke("monitor_stop", { target: "weixin" });
       running = false;
+      wxAttached = false;
       statusKind = "idle";
-      statusText = "已停止运行";
+      statusText = wcOn ? "个人微信已停止 · 企业微信仍在监控" : "已停止运行";
       // 老板 8/28 07:12+ 拍板: 停止成功 → 推一条 flow 项 (后端 main_loop.rs:138 也会发 Waiting "已停止运行", 5秒节流内合并为 1 条)
       pushFlow("idle", "停止", "消息识别已停止");
     } catch (e) {
@@ -2693,6 +2716,50 @@
       statusText = "停止失败: " + errText(e);
       pushFlow("error", "停止", "停止失败: " + errText(e));
     }
+  }
+
+  // ── MERGE-20261130 阶段3: 企业微信线开关 (与个微同引擎同额度同规则体系, 老板 11-30 合并令) ──
+  async function startWecom() {
+    if (wcBusy) return;
+    wcBusy = true;
+    try {
+      await invoke("monitor_start", { target: "wecom" });
+      await syncLines(); // wcOn/wcAttached 以后端为准
+      pushFlow("success", "企业微信", wcAttached ? "企业微信监控已启动" : "企业微信监控已开启, 等企业微信窗口打开后自动接上");
+    } catch (e) {
+      pushFlow("error", "企业微信", "企业微信启动失败: " + errText(e));
+      await syncLines();
+    } finally {
+      wcBusy = false;
+    }
+  }
+  async function stopWecom() {
+    if (wcBusy) return;
+    wcBusy = true;
+    try {
+      await invoke("monitor_stop", { target: "wecom" });
+      wcOn = false;
+      wcAttached = false;
+      pushFlow("idle", "企业微信", "企业微信监控已停止");
+    } catch (e) {
+      pushFlow("error", "企业微信", "企业微信停止失败: " + errText(e));
+      await syncLines();
+    } finally {
+      wcBusy = false;
+    }
+  }
+  // 以后端为准对账两条线 (开关态 + 挂接态)。后端 ACTIVE_LINES 是唯一真相:
+  //   窗口没开时线在"已开启待挂接"态, 心跳补挂后 attached 转真 —— 5s 轮询自然跟上。
+  async function syncLines() {
+    try {
+      const lines = await invoke("monitor_lines");
+      const wx = (lines || []).find((l) => l.target === "weixin");
+      const wc = (lines || []).find((l) => l.target === "wecom");
+      running = !!wx;
+      wxAttached = !!wx && !!wx.attached;
+      wcOn = !!wc;
+      wcAttached = !!wc && !!wc.attached;
+    } catch (_) { /* IPC 偶发失败: 保留当前显示, 下轮轮询再对账 */ }
   }
 
   // 老板 8/28 07:12+ 拍板: 启动/停止/手动等场景手动推一条 flow 项 (后端 stage 留空, kind 直接给)
@@ -3528,15 +3595,11 @@
     //   (实测 9/18 10:48 发生过一次), Svelte 的 running 会被重置为初始 false, 而后端
     //   监控线程还在跑 → 界面"已停止"/按钮"开始运行", 点下去被后端拒"已在运行" →
     //   怎么点都不动。挂载时向后端对账一次真状态, 是 running 就把界面同步过来。
-    invoke("trigger_status")
-      .then((s) => {
-        if (s === "running" && !running) {
-          running = true;
-          statusKind = "idle";
-          statusText = "正在等待消息...";
-        }
-      })
-      .catch((e) => console.warn("[boot] trigger_status 查询失败:", e));
+    // MERGE 阶段3: 挂载对账改走 monitor_lines (双端真状态)。旧 trigger_status 单端判据
+    //   在双端并发下失真 (企微在跑=running, 个微却没开 → 个微按钮假亮)。
+    syncLines().then(() => {
+      if (running && !statusText) { statusKind = "idle"; statusText = "正在等待消息..."; }
+    });
     initStatus();
     // 终审 9/22: 启动加载统一 catch — 旧写法裸调, 偶发 IPC 失败 = 人设/资料卡片空白
     //   且 bootStarted 闸保证本次运行不再重试, 客户结论只会是"软件坏了"。失败时留一行可点重试。
@@ -3576,6 +3639,8 @@
       await refreshWechat();
       await refreshStats();
       if (authed) refreshLicense();
+      // MERGE 阶段3: 双端开关态/挂接态以后端为准回刷 (心跳补挂 pending 线 → 卡片自动转真)
+      syncLines();
     }, 5000);
     startCleanups.push(() => clearInterval(tWechat));
     // 老板 8/26 14:48 拍板: 30 秒轮询自动校准 (替换原 5 秒 check_rect_changed→silentCalibrate)
@@ -4358,13 +4423,35 @@
         </div>
       {/if}
 
-      <!-- 主操作 (开始/停止/立即回复) — v5.9.30 小白化定稿: 按钮说"会发生什么", 不说"运行"这种机器话 -->
+      <!-- 主操作 — v5.9.30 小白化定稿 + MERGE-20261130 阶段3 (老板 11-30 形态令):
+           双端独立监控开关, 无切换下拉; 两线并发监控, 回复串行执行 -->
       <div class="actions">
-        {#if running}
-          <button class="btn btn-cta-danger" onclick={stopBot} title="点一下, AI 立刻停止读消息和回复, 随时可以再开始">先歇会儿</button>
-        {:else}
-          <button class="btn btn-cta-primary" onclick={startBot} title="点一下, AI 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
-        {/if}
+        <div class="line-card" class:line-card-on={running}>
+          <div class="line-card-top">
+            <span class="line-card-name">个人微信</span>
+            <span class="line-card-state" class:ok={running && wxAttached} class:pend={running && !wxAttached}>
+              {running ? (wxAttached ? "监控中" : "等窗口打开") : "未监控"}
+            </span>
+          </div>
+          {#if running}
+            <button class="btn btn-cta-danger btn-sm" onclick={stopBot} title="点一下, 立刻停止读微信消息和回复, 随时可以再开始">先歇会儿</button>
+          {:else}
+            <button class="btn btn-cta-primary btn-sm" onclick={startBot} title="点一下, 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
+          {/if}
+        </div>
+        <div class="line-card" class:line-card-on={wcOn}>
+          <div class="line-card-top">
+            <span class="line-card-name">企业微信</span>
+            <span class="line-card-state" class:ok={wcOn && wcAttached} class:pend={wcOn && !wcAttached}>
+              {wcOn ? (wcAttached ? "监控中" : "等窗口打开") : "未监控"}
+            </span>
+          </div>
+          {#if wcOn}
+            <button class="btn btn-cta-danger btn-sm" onclick={stopWecom} disabled={wcBusy} title="点一下, 立刻停止读企业微信消息和回复, 随时可以再开始">先歇会儿</button>
+          {:else}
+            <button class="btn btn-cta-primary btn-sm" onclick={startWecom} disabled={wcBusy} title="点一下, 开始盯着企业微信, 名单里的人来消息就自动回">开始接消息</button>
+          {/if}
+        </div>
         <button class="btn btn-secondary" onclick={runNow} disabled={runNowCooldown > 0} title={runNowCooldown > 0 ? `${runNowCooldown}s 冷却中` : '立即回复 (强制触发一次 AI 回复)'}>
           {runNowCooldown > 0 ? `冷却 ${runNowCooldown}s` : '立即回复'}
         </button>
@@ -7355,6 +7442,14 @@
 
   /* 主操作 */
   .actions { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; flex-shrink: 0; }
+  /* MERGE-20261130 阶段3: 双端监控开关卡片 (个微/企微各一张, 状态一眼可辨) */
+  .line-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); transition: border-color var(--motion-fast); }
+  .line-card-on { border-color: var(--success); }
+  .line-card-top { display: flex; align-items: baseline; gap: 8px; }
+  .line-card-name { font-weight: 600; color: var(--fg); }
+  .line-card-state { font-size: 12px; color: var(--text-3); }
+  .line-card-state.ok { color: var(--success); }
+  .line-card-state.pend { color: var(--warn); }
   /* v5.4.4 (老板 8/29 13:56+ 拍板): 首页重排版 — 锁定一屏高, 事件流弹性伸缩,
      画像卡固定上限内部滚动, 状态条钉底; 修复画像卡被挤出只剩标题条 */
   .home { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; }
