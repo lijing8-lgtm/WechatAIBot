@@ -244,6 +244,21 @@ pub fn stop_for(target: Target) -> Result<(), String> {
     Ok(())
 }
 
+/// MERGE-20261130 阶段2f: 某线是否已真正挂上监听 (开关开着 ≠ 挂上 —— 窗口没开时
+/// 线处于"已开启待挂接", 心跳补挂后才算真在盯)。首页双卡片用它区分
+/// 「等待消息」和「已开启 · 等窗口打开」, 防止假活 (9/17 实锤: 看着活着其实啥都没干)。
+/// 判据 = 引擎在跑 且 监听 pid 集合里有归属本线的 pid。
+pub fn line_attached(target: Target) -> bool {
+    let g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_ref() {
+        Some(s) => {
+            let pids = s.weixin_pids.lock().unwrap_or_else(|e| e.into_inner());
+            !pids_of_line(&pids, target).is_empty()
+        }
+        None => false,
+    }
+}
+
 // ============ OnSessionCreated COM 回调 (核心! 对标 NAudio _sessionMgr.OnSessionCreated) ============
 
 #[windows_core::implement(IAudioSessionNotification)]
