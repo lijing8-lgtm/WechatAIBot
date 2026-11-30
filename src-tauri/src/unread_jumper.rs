@@ -18,6 +18,9 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetCursorPos};
 use image::{GrayImage, RgbImage};
+// MERGE-20261130 阶段1c: 几何常量改由 target.rs per-target 提供 (个微/企微两套),
+//   本文件的运行时函数拆出 *_for(target) 变体, 旧签名保留为 Target::Weixin 包装 (零回归)。
+use crate::target::Target;
 // P2 老板 8/29 23:47+ 拍板 A: 灰度 match_template 路径已废弃, 改走 taskbar_actuator::color_ccoeff_normed (彩色)
 
 /// 绿圆在窗口内的固定坐标 (老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点)
@@ -34,11 +37,8 @@ pub const ROW1_DY: i32 = 112;
 pub const ROW1_DX_FOR_DEBUG: i32 = ROW1_DX;
 pub const ROW1_DY_FOR_DEBUG: i32 = ROW1_DY;
 
-/// 绿圆无角标检查 ROI (老板 8/28 01:06+ 拍板"改": (0,85,60,45) → (0,70,60,60))
-/// 旧 y=85 切掉红点上半 (红点 y≈76-88, 框 y 从 85 起 → maxVal=1.0 永远判无角标)
-/// 新 y=70: 上扩 15px 完整盖住红点, 下边 130 不变 (70+60=130), 左右不变 x 0→60
-/// 逻辑不变: 永远双击 → 双击后检查 → 有角标点 row1 → 无角标结束
-const BADGE_ROI: (i32, i32, i32, i32) = (0, 70, 60, 60);
+/// 绿圆无角标检查 ROI 现由 target.rs per-target 提供 (个微 (0,70,60,60) 老板 8/28 01:06 拍板 /
+/// 企微 (5,114,55,60) 11-30 随图标位重锚), 见 Target::badge_roi()。原裸常量已移除。
 /// 角标匹配阈值 (老板 8/28 02:03 拍板 0.99, 8/29 23:57+ 老板拍板改 0.9, P2 改走彩色 CCOEFF_NORMED 后红点差异放大):
 ///   灰度版实测 (PrintWindow + Rec.709):
 ///     - 无角标 maxVal = 1.0000, 有角标 '1' maxVal = 0.9865 (差 0.0135)
@@ -94,7 +94,21 @@ fn tpl_path(name: &str) -> std::path::PathBuf {
 ///   - 之前依赖 "caller 已激活前台" 假设, 但 run_now / fire 链路有时窗口不在前台 → SendInput 鼠标事件落到错误位置
 ///   - 用 SwitchToThisWindow + BringWindowToTop 把窗口提到 z-order 顶层 (不抢焦点, 不走任务栏 click)
 pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
-    crate::runtime_log::info("[jumper] switch_to_unread START (v11 硬编码坐标 + v3.1.2 taskbar_actuator)");
+    // MERGE-20261130 阶段1c: 个微旧入口 = Weixin 包装, 行为逐像素不变 (母线既有调用点零改动)。
+    // 阶段2 watcher 接线后改调 switch_to_unread_for(hwnd, target)。
+    switch_to_unread_for(hwnd, Target::Weixin)
+}
+
+/// per-target 主入口 (MERGE-20261130 阶段1c): 绿圆/row1/badge ROI 全部取自 target.rs。
+/// - Weixin: msg_icon_offset (30,112), badge (0,70,60,60), 模板 wechat_chat_tab_circle.png
+/// - WeCom:  msg_icon_offset (30,144) ← 11-30 事故修正 (原 193 误点频道图标),
+///           badge (5,114,55,60), 模板 wecom_msg_tab.png (B 仓 ef70f6d0 搬入)
+/// 列表边界兜底也 per-target: 个微 280 / 企微 411 (动态边界没探到时不再用错列宽)。
+pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, String> {
+    crate::runtime_log::info(&format!(
+        "[jumper] switch_to_unread START target={} (v11 硬编码坐标 + v3.1.2 taskbar_actuator)",
+        target.key()
+    ));
 
     // 0) v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一门卫 prepare_wechat_foreground
     //    替换旧 click_wechat_taskbar_icon 调用 (消除双重激活竞态: 第二次任务栏点击会把刚弹前台的窗口再最小化)
@@ -118,10 +132,15 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     //   固定 165 在拖窄后会落到头像上 (点开资料卡而不是切换会话); 边界-60 恒在文字区。
     // R2-P1-K5 (二轮审计 9/29): 60 的内缩与绿圆/row1 的 y 全部过 scaled_cur — 旧裸物理常量
     //   在 125%/150% 屏落到头像/搜索框边缘 = 未读切换整链失真 (与 watcher.rs:4606 同类漏网)。
-    let row1_dx = crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
-    let green_dx = crate::roi_detector::scaled_cur(GREEN_CIRCLE_DX);
-    let green_dy = crate::roi_detector::scaled_cur(GREEN_CIRCLE_DY);
-    let row1_dy = crate::roi_detector::scaled_cur(ROW1_DY);
+    // MERGE-20261130 阶段1c: 动态边界没探到时的兜底列宽也 per-target (个微 280 / 企微 411),
+    //   不再让企微帧回落到个微的 280 → row1 点进头像。
+    let row1_dx = crate::roi_detector::current_list_boundary_opt()
+        .unwrap_or_else(|| crate::roi_detector::scaled_cur(target.chat_list_width_fallback()))
+        - crate::roi_detector::scaled_cur(60);
+    let (gdx, gdy) = target.msg_icon_offset();
+    let green_dx = crate::roi_detector::scaled_cur(gdx);
+    let green_dy = crate::roi_detector::scaled_cur(gdy);
+    let row1_dy = crate::roi_detector::scaled_cur(target.row1_offset().1);
     crate::runtime_log::info(&format!(
         "[jumper] 窗口 rect=({},{})-({},{}), 绿圆=({},{}) row1=dx({},{} y)",
         rect.left, rect.top, rect.right, rect.bottom,
@@ -159,7 +178,7 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     //    日志 info 级被静默无证据。修法: 判"有角标"后等 350ms 重截图重判, **两次都判有角标
     //    才点 row1**; 灰区分数 (0.70~0.95) 走 WARN 留证据 (release 可见)。
     let cap = crate::capture::capture_window(hwnd)?;
-    if check_no_badge(&cap) {
+    if check_no_badge_for(&cap, target) {
         crate::runtime_log::info("[jumper] 角标消失 (无未读), 等 500ms 让 caller 直接 OCR");
         std::thread::sleep(std::time::Duration::from_millis(500));
         return Ok(SwitchResult::NoBadge);
@@ -167,7 +186,7 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
     // 第一次判"有角标" → 二次确认 (瞬态污染在这里被过滤)
     std::thread::sleep(std::time::Duration::from_millis(350));
     let cap2 = crate::capture::capture_window(hwnd)?;
-    if check_no_badge(&cap2) {
+    if check_no_badge_for(&cap2, target) {
         crate::runtime_log::warn(
             "[jumper] 二次确认翻案: 首判有角标, 350ms 后复查无角标 → 按无未读处理 (不点 row1)",
         );
@@ -191,7 +210,12 @@ pub fn switch_to_unread(hwnd: HWND) -> Result<SwitchResult, String> {
 ///   - 有角标 → 红角标覆盖绿圆右上角 → maxVal 下降 (~0.7)
 /// 阈值 0.9 (老板 8/27 23:49+ 拍板)
 /// 旧 ROI (15,95,30,30) 错位 (落在紫色 sidebar, 老板 8/27 23:54+ 截图实测证伪)
-fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
+/// per-target 角标检查 (MERGE-20261130 阶段1c; 原 check_no_badge 的个微裸常量版
+///   已并入本函数 —— 转发 Target::Weixin 后取值逐像素一致, 不留死代码):
+///   ROI 取自 target.badge_roi() (个微 (0,70,60,60) / 企微 (5,114,55,60)),
+///   模板取自 target.msg_tab_template() (个微 wechat_chat_tab_circle.png / 企微 wecom_msg_tab.png)。
+///   ROI 过 scaled_cur (B 仓 v42 已对企微高 DPI 标定, 合并版两条线统一按 DPI 缩放)。
+fn check_no_badge_for(cap: &crate::capture::WindowCapture, target: Target) -> bool {
     // R2-P1-K5 观测留痕: BADGE_ROI 与 24x24 模板都是 100% DPI 实拍几何, 高 DPI 下 ROI 与
     //   绿圆物理位置错位 → 匹配分不可信。本机无高 DPI 屏无法标定 (v5.39.2 教训: 敏感度判据
     //   必须真机像素), 先把风险显性化, 判定行为不变 — 拿到高 DPI 真机采帧后一并标定。
@@ -202,7 +226,11 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
             scale
         ));
     }
-    let (rx, ry, rw, rh) = BADGE_ROI;
+    let (rx0, ry0, rw0, rh0) = target.badge_roi();
+    let rx = crate::roi_detector::scaled_cur(rx0);
+    let ry = crate::roi_detector::scaled_cur(ry0);
+    let rw = crate::roi_detector::scaled_cur(rw0).max(1);
+    let rh = crate::roi_detector::scaled_cur(rh0).max(1);
     let w = cap.width as i32;
     let h = cap.height as i32;
 
@@ -236,7 +264,8 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
 
     // 单模板: 绿圆头像 (无角标版本) 匹配分数
     // P2: 模板转 RgbImage 走彩色 CCOEFF_NORMED (跟 .NET ImRead(Color) 算法对齐)
-    let tpl_color = match image::open(tpl_path("wechat_chat_tab_circle.png")) {
+    // MERGE-20261130 阶段1c: 模板名 per-target (个微 wechat_chat_tab_circle.png / 企微 wecom_msg_tab.png)
+    let tpl_color = match image::open(tpl_path(target.msg_tab_template())) {
         Ok(t) => t.to_rgb8(),
         Err(e) => {
             crate::runtime_log::warn(&format!("[jumper] 绿圆模板读取失败: {} (保守判有角标)", e));
@@ -256,7 +285,7 @@ fn check_no_badge(cap: &crate::capture::WindowCapture) -> bool {
     //   取 max 只会新增"无角标"结论(消除误判乱跳), 不会新增"有角标"结论 → 不会吞掉真未读。
     let (score_gray, _, _) = crate::taskbar_actuator::color_ccoeff_normed_full(
         &gray_as_rgb(&cap.gray, w, h, rx, ry, rw, rh),
-        &gray_tpl_as_rgb(),
+        &gray_tpl_as_rgb_for(target),
     );
     let score_no = score_color.max(score_gray);
 
@@ -332,10 +361,13 @@ fn gray_as_rgb(gray: &[u8], w: i32, _h: i32, rx: i32, ry: i32, rw: i32, rh: i32)
 }
 
 /// v5.8.0: 绿圆模板的灰度版 (Rec.709, 与 capture.rs 的 gray 同权重) → RGB
-fn gray_tpl_as_rgb() -> RgbImage {
-    static TPL: std::sync::OnceLock<RgbImage> = std::sync::OnceLock::new();
-    TPL.get_or_init(|| {
-        let luma = image::open(tpl_path("wechat_chat_tab_circle.png"))
+/// MERGE-20261130 阶段1c: per-target 缓存 (个微 wechat_chat_tab_circle.png / 企微 wecom_msg_tab.png),
+///   两槽独立 OnceLock, 各自只解码一次。
+fn gray_tpl_as_rgb_for(target: Target) -> RgbImage {
+    static TPL: [std::sync::OnceLock<RgbImage>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    let slot = if target == Target::Weixin { 0 } else { 1 };
+    TPL[slot].get_or_init(|| {
+        let luma = image::open(tpl_path(target.msg_tab_template()))
             .map(|t| t.to_luma8())
             .unwrap_or_else(|_| GrayImage::new(24, 24));
         let (tw, th) = (luma.width(), luma.height());
@@ -355,17 +387,26 @@ fn gray_tpl_as_rgb() -> RgbImage {
 /// R3 (9/29): 旧裸 (135,82,60,60) 在 125%/150% 高 DPI 与动态边界 (5.9.41 只改了点击没改 hash,
 /// 点击点与 hash 脱节) 下盯错区域 → "hash 重复=绕一圈"退出判据提前触发 = 其余未读漏回。
 /// 边界=225 (老板 8/26 实测旧窗口形态) 且 100% DPI 时与旧值逐像素一致。
-pub fn row1_hash_roi() -> (i32, i32, i32, i32) {
+/// MERGE-20261130 阶段1c: per-target 实现 (个微/企微兜底列宽分叉 280/411),
+///   与 switch_to_unread_for 的几何逐像素一致 = hash 不脱节。
+pub fn row1_hash_roi_for(target: Target) -> (i32, i32, i32, i32) {
     let half = crate::roi_detector::scaled_cur(30);
-    let cx = crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
-    let cy = crate::roi_detector::scaled_cur(ROW1_DY);
+    let cx = crate::roi_detector::current_list_boundary_opt()
+        .unwrap_or_else(|| crate::roi_detector::scaled_cur(target.chat_list_width_fallback()))
+        - crate::roi_detector::scaled_cur(60);
+    let cy = crate::roi_detector::scaled_cur(target.row1_offset().1);
     (cx - half, cy - half, half * 2, half * 2)
 }
 
-/// row1 区域截图 hash (对标 .NET IsRow1Repeated L310-330; 中心几何见 row1_hash_roi)
+/// row1 区域截图 hash (对标 .NET IsRow1Repeated L310-330; 中心几何见 row1_hash_roi_for)
 /// 多轮循环退出判定: 跟历史任一 hash 一样 = 双击循环回起点 = 全部未读处理完
 pub fn row1_hash(cap: &crate::capture::WindowCapture) -> Option<String> {
-    let (x, y, w, h) = row1_hash_roi();
+    row1_hash_for(cap, Target::Weixin)
+}
+
+/// per-target 版 (阶段2 watcher 接线用): 旧签名已转发 Weixin, 本函数是唯一实现。
+pub fn row1_hash_for(cap: &crate::capture::WindowCapture, target: Target) -> Option<String> {
+    let (x, y, w, h) = row1_hash_roi_for(target);
     let iw = cap.width as i32;
     let ih = cap.height as i32;
     if x < 0 || y < 0 || x + w > iw || y + h > ih {
@@ -404,7 +445,7 @@ mod tests {
         //   逐像素一致 (行为兼容锚点)。测试开头显式清零全局 (5.9.41 教训: 残留污染隔壁测试)。
         crate::roi_detector::set_current_dpi_scale(1.0);
         crate::roi_detector::set_current_list_boundary(225);
-        assert_eq!(row1_hash_roi(), (135, 82, 60, 60));
+        assert_eq!(row1_hash_roi_for(Target::Weixin), (135, 82, 60, 60));
     }
 
     #[test]
@@ -413,7 +454,7 @@ mod tests {
         //   修复前这里恒 (135,82,60,60) = 高 DPI 盯侧栏图标带 → 提前判绕圈漏回未读。
         crate::roi_detector::set_current_dpi_scale(1.25);
         crate::roi_detector::set_current_list_boundary(350);
-        let (x, y, w, h) = row1_hash_roi();
+        let (x, y, w, h) = row1_hash_roi_for(Target::Weixin);
         assert_eq!((x, y, w, h), (237, 102, 76, 76));
         crate::roi_detector::set_current_dpi_scale(1.0);
         crate::roi_detector::set_current_list_boundary(0);
@@ -422,8 +463,54 @@ mod tests {
     #[test]
     fn badge_roi_matches_boss_measure() {
         // 老板 8/28 01:06+ 拍板"改": (0,85,60,45) → (0,70,60,60)
-        // 旧框切掉红点上半 (红点 y≈76-88), 上扩到 y=70 完整盖住
-        assert_eq!(BADGE_ROI, (0, 70, 60, 60));
+        // 旧框切掉红点上半 (红点 y≈76-88), 上扩到 y=70 完整盖住。
+        // MERGE-20261130 阶段1c: 值已迁到 target.rs, 这里钉个微侧不变。
+        assert_eq!(Target::Weixin.badge_roi(), (0, 70, 60, 60));
+    }
+
+    // ==== MERGE-20261130 阶段1c: per-target 几何接线 ====
+
+    #[test]
+    fn weixin_runtime_geometry_unchanged() {
+        // 零回归锚点: 个微运行时取值必须与既有裸常量逐像素一致
+        //   (旧入口 switch_to_unread/check_no_badge/row1_hash_roi 全部转发 Target::Weixin)
+        assert_eq!(Target::Weixin.msg_icon_offset(), (GREEN_CIRCLE_DX, GREEN_CIRCLE_DY));
+        assert_eq!(Target::Weixin.row1_offset(), (ROW1_DX, ROW1_DY));
+        assert_eq!(Target::Weixin.badge_roi(), (0, 70, 60, 60));
+        assert_eq!(Target::Weixin.msg_tab_template(), "wechat_chat_tab_circle.png");
+        assert_eq!(Target::Weixin.chat_list_width_fallback(), 280);
+    }
+
+    #[test]
+    fn wecom_geometry_uses_b_repo_calibration() {
+        // 企微 5.x 标定 (B 仓 unread_jumper.rs:29/44 + 11-30 事故修正):
+        //   绿圆 dy=144 (193 会误点频道图标打开频道窗), badge (5,114,55,60),
+        //   模板 wecom_msg_tab.png, 列表兜底 411 (台阶法失效帧)
+        assert_eq!(Target::WeCom.msg_icon_offset(), (30, 144));
+        assert_eq!(Target::WeCom.badge_roi(), (5, 114, 55, 60));
+        assert_eq!(Target::WeCom.msg_tab_template(), "wecom_msg_tab.png");
+        assert_eq!(Target::WeCom.chat_list_width_fallback(), 411);
+    }
+
+    #[test]
+    fn row1_hash_roi_for_falls_back_per_target() {
+        // 动态边界没探到 (=0) 时, 兜底列宽必须 per-target: 个微 280 → cx=220,
+        //   企微 411 → cx=351。两线 hash 区不再共用个微的 280 (企微帧会点进头像)。
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        crate::roi_detector::set_current_list_boundary(0);
+        assert_eq!(row1_hash_roi_for(Target::Weixin), (190, 82, 60, 60));
+        assert_eq!(row1_hash_roi_for(Target::WeCom), (321, 82, 60, 60));
+        crate::roi_detector::set_current_list_boundary(0);
+    }
+
+    #[test]
+    fn row1_hash_roi_for_tracks_boundary_when_probed() {
+        // 探到动态边界时两线共用当帧值 (per-hwnd 收口在阶段2), 仅兜底分叉。
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        crate::roi_detector::set_current_list_boundary(360);
+        assert_eq!(row1_hash_roi_for(Target::Weixin), (270, 82, 60, 60));
+        assert_eq!(row1_hash_roi_for(Target::WeCom), (270, 82, 60, 60));
+        crate::roi_detector::set_current_list_boundary(0);
     }
 
     // ==== 角标判据 · 真机像素回归 (老板 9/11 钉死: 只判"干净绿圆能否匹配") ====
