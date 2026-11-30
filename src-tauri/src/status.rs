@@ -5,10 +5,14 @@
 //   - 小窗口 (>700x500) 才提示用户拉大 (v5.9.40 放宽, 原 800x600)
 // E1: status.text 关联消息内容 (chat title + 消息片段)
 // E2: 节流 (同一 stage 5 秒内不重复 publish)
+// MERGE-20261130 阶段2b: 事件带 target (weixin/wecom), 节流 per-target 独立计数 ——
+//   双端并发监控下两条线的状态流互不吞事件; 旧 publish() 保留为个微包装 (零回归)。
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use tauri::Emitter;
+
+use crate::target::Target;
 
 /// 状态种类 (前端映射颜色) — 颜色, 不变
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -76,6 +80,8 @@ impl BotStage {
 }
 
 /// 状态事件 (E1: 加 chat 字段关联消息内容)
+/// MERGE-20261130 阶段2b: 加 target 字段 ("weixin"/"wecom") —— 前端双列信息流按线分流;
+/// 旧前端忽略未知字段, 单目标发布零影响。
 #[derive(Clone, Debug, Serialize)]
 pub struct BotStatusEvent {
     pub kind: BotStatusKind,
@@ -83,6 +89,7 @@ pub struct BotStatusEvent {
     pub chat: String,    // chat title ("李先生" / "飞虹北村") — 空 = 无上下文
     pub text: String,    // 详细文本
     pub ts: i64,         // unix timestamp (秒)
+    pub target: &'static str, // 事件归属线 (Target::key)
 }
 
 /// 信息流历史 (E2: 最近 100 条, 前端可滚动查看)
@@ -95,7 +102,9 @@ const THROTTLE_MS: i64 = 5000;
 pub struct StatusBus {
     tx: std::sync::mpsc::Sender<BotStatusEvent>,
     history: Mutex<VecDeque<BotStatusEvent>>,
-    last_publish: Mutex<Option<(BotStage, i64)>>, // (stage, unix_ms)
+    // MERGE 阶段2b: 节流 per-target 独立计数 (旧全局单槽会让个微刚发过 Waiting,
+    // 企微同 stage 事件 5s 内被吞 → 双端并发下状态流缺线)。
+    last_publish: Mutex<HashMap<&'static str, (BotStage, i64)>>, // (target_key → (stage, unix_ms))
 }
 
 impl StatusBus {
@@ -114,26 +123,37 @@ impl StatusBus {
         Self {
             tx,
             history: Mutex::new(VecDeque::with_capacity(HISTORY_MAX)),
-            last_publish: Mutex::new(None),
+            last_publish: Mutex::new(HashMap::new()),
         }
     }
 
-    /// E2: 节流发布
-    /// 同 stage + 同 chat + 5 秒内 → 跳过 (避免刷屏)
+    /// E2: 节流发布 (个微旧入口, 全部既有调用点零改动)
     pub fn publish(&self, stage: BotStage, chat: impl Into<String>, text: impl Into<String>) {
+        self.publish_for(Target::Weixin, stage, chat, text);
+    }
+
+    /// per-target 发布 (MERGE 阶段2b): 节流键 = (target, stage), 两线互不吞事件。
+    pub fn publish_for(
+        &self,
+        target: Target,
+        stage: BotStage,
+        chat: impl Into<String>,
+        text: impl Into<String>,
+    ) {
         let chat = chat.into();
         let text = text.into();
         let now_ms = now_unix_ms();
+        let tk = target.key();
 
-        // 节流: 同一 stage 5 秒内不重复 (避免主循环空闲时刷屏)
+        // 节流: 同线同 stage 5 秒内不重复 (避免主循环空闲时刷屏)
         {
             let mut last = self.last_publish.lock().unwrap();
-            if let Some((s, t)) = last.as_ref() {
+            if let Some((s, t)) = last.get(tk) {
                 if *s == stage && now_ms - *t < THROTTLE_MS {
                     return; // 节流跳过
                 }
             }
-            *last = Some((stage.clone(), now_ms));
+            last.insert(tk, (stage.clone(), now_ms));
         }
 
         let ev = BotStatusEvent {
@@ -142,6 +162,7 @@ impl StatusBus {
             chat,
             text,
             ts: now_ms / 1000,
+            target: tk,
         };
 
         // 入历史缓冲
@@ -163,10 +184,12 @@ impl StatusBus {
         self.history.lock().unwrap().iter().cloned().collect()
     }
 
-    /// 清空历史 (测试用)
+    /// 清空历史 (测试用)。MERGE 阶段2b: 一并清节流态 —— 节流表跨测试残留会让
+    /// 后续测试的首条 publish 被误吞 (旧版全局单槽靠 stage 轮换侥幸避开)。
     #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
     pub fn clear_history(&self) {
         self.history.lock().unwrap().clear();
+        self.last_publish.lock().unwrap().clear();
     }
 }
 
@@ -220,6 +243,22 @@ mod tests {
         STATUS.publish(BotStage::Waiting, "", "test 2 (应被节流)");
         let after = STATUS.history_snapshot().len();
         assert_eq!(after - before, 1, "节流应只 publish 1 条");
+    }
+
+    #[test]
+    fn throttle_is_per_target_independent() {
+        // MERGE 阶段2b: 同 stage 但不同 target 的两条事件不得互相节流
+        // (双端并发下企微 Waiting 不能被个微刚发的 Waiting 吞掉)。
+        STATUS.clear_history();
+        STATUS.publish_for(Target::Weixin, BotStage::Waiting, "", "wx");
+        STATUS.publish_for(Target::WeCom, BotStage::Waiting, "", "wecom");
+        let hist = STATUS.history_snapshot();
+        assert_eq!(hist.len(), 2, "两条线各自独立, 都应入历史");
+        assert_eq!(hist[0].target, "weixin");
+        assert_eq!(hist[1].target, "wecom");
+        // 同线重复才被吞
+        STATUS.publish_for(Target::WeCom, BotStage::Waiting, "", "wecom-again");
+        assert_eq!(STATUS.history_snapshot().len(), 2, "同线同 stage 应被节流");
     }
 
     #[test]
