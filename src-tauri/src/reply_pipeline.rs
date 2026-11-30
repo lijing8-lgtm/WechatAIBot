@@ -359,6 +359,11 @@ impl ReplyPipeline {
     ) -> ReplyResult {
         let sw = std::time::Instant::now();
         let mut result = ReplyResult::new();
+        // MERGE-20261130 阶段4 (老板 11-30 裁决①): 本轮归属线 (process_once_for 已在
+        //   PROCESS_LOCK 内钉, 轮内不变)。名单/关键词/时段三闸全按线取各自档案 ——
+        //   旧代码读全局 is_strict_whitelist_mode() 恒为个微 true, 企微轮会被个微严格白名单
+        //   误拦成"几乎不回" (企微默认全回)。
+        let round_t = crate::target::round_target();
         crate::runtime_log::info(&format!(
             "[pipeline] process START chat='{}' user='{}'",
             chat_title, user_text
@@ -402,7 +407,7 @@ impl ReplyPipeline {
         //   strict_whitelist = false (全部回复): 不套白名单闸, 名单外也回 (用户明确要求全部回复)
         //   旧版此开关只在 0.3 打日志、步骤 0 无条件 skip, 名不副实; 现按开关分支, 行为与文案对齐。
         let (in_list, persona) = self.lookup_auto_reply(chat_title);
-        let strict = crate::rules::is_strict_whitelist_mode();
+        let strict = crate::rules::is_strict_whitelist_mode_for(round_t);
         if whitelist_blocks(strict, in_list) {
             let mode = if self.auto_reply_list.is_empty() {
                 "empty (most strict, v2.2.2 boss)"
@@ -502,7 +507,7 @@ impl ReplyPipeline {
         // 0.6 关键词规则 (P12-B 老板 8/30 18:59 拍板 A+B+C)
         //   借鉴 WePulse "single_host_fixed_reply": 某些触发条件用固定回复, 不调 LLM
         //   命中即返回 fixed_reply, 跳过后续 KB/RAG/LLM 全链路, 节省 token
-        if let Some(fixed_reply) = crate::rules::check_keyword_match(user_text) {
+        if let Some(fixed_reply) = crate::rules::check_keyword_match_for(round_t, user_text) {
             result.action = "kb_direct".to_string();  // 复用 reply 已有的发送路径
             result.reply = Some(strip_trailing_periods(&fixed_reply));
             result.reason = format!("keyword_match: '{}' (跳过 LLM, 节省 token)", fixed_reply);
@@ -518,7 +523,7 @@ impl ReplyPipeline {
 
         // 0.7 工作时段 (P12-B 老板 8/30 18:59 拍板)
         //   借鉴 WePulse "auto_pause": 时段外静默, 不打扰
-        if !crate::rules::is_in_time_window() {
+        if !crate::rules::is_in_time_window_for(round_t) {
             result.action = "block".to_string();
             result.reason = "time_window: 当前不在工作时段, 静默不回复".to_string();
             result.latency_ms = sw.elapsed().as_millis() as u64;
