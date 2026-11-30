@@ -189,6 +189,66 @@ pub fn set_expected_foreground(hwnd: HWND) {
     EXPECTED_HWND.store(hwnd.0 as usize, std::sync::atomic::Ordering::Relaxed);
 }
 
+// ===== v0.3.1 (老板 11-30 明令): 原语级同位置点击禁令 =====
+// 血证: 11-30 实机 — 消息图标坐标误标 (193 实指频道 202), 每轮重试都双击同一处 →
+//   企微识别"重复点击同一位置"为远程操控特征 → 强制踢下线。
+// 修法单一咽喉: click_at/double_click_at/right_click_at 原语级记最近若干点击点,
+//   30s 内距历史任一点 ≤12px 的再次点击一律拒绝 (宁可不点)。用历史缓冲而非"仅最近一点":
+//   事故里两次频道双击之间还夹着别的点击 (会话行/输入框), 单点模型会漏判。
+//   豁免 (显式, 窄, 均"合法重点"): ① 任务栏图标 (TaskbarClickGuard);
+//   ② 搜索框失败重试链 (RepeatClickAllowGuard); ③ 发送/语音链的输入框聚焦点击
+//   (每次发送都要点同一输入框拿焦点, 是正常人行为, 不是风暴)。
+//   12px 半径: 拟人化 jitter (±3~8px) 落在同一元素内 = 同一点, 正是要拦的模式。
+//   (本模块从企微仓 0cbea01 搬入, 跨线通用风控资产 — 个微线同样适用)
+static CLICK_HISTORY: std::sync::Mutex<std::collections::VecDeque<(i32, i32, std::time::Instant)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+thread_local! {
+    static ALLOW_REPEAT_CLICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub struct RepeatClickAllowGuard;
+impl RepeatClickAllowGuard {
+    /// 显式豁免同位置禁令 (RAII, 仅本线程本区间): 搜索框重试 / 输入框聚焦等"合法重点"路径用。
+    pub fn enter() -> Self { ALLOW_REPEAT_CLICK.with(|c| c.set(true)); RepeatClickAllowGuard }
+}
+impl Drop for RepeatClickAllowGuard {
+    fn drop(&mut self) { ALLOW_REPEAT_CLICK.with(|c| c.set(false)); }
+}
+
+const REPEAT_CLICK_RADIUS_PX: i32 = 12;
+const REPEAT_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+const CLICK_HISTORY_CAP: usize = 16;
+
+/// 同位置点击禁令检查: 30s 内距历史任一点 ≤12px 的再次点击 → Err (调用方按失败处理, 绝不注入)。
+/// 通过 (或豁免) 则登记本次点。豁免窗口内直接放行但仍登记 (供后续非豁免点击比对)。
+fn guard_no_repeat_click(cx: i32, cy: i32, tag: &str) -> Result<(), String> {
+    let exempt = TASKBAR_CLICK_BYPASS.with(|c| c.get()) || ALLOW_REPEAT_CLICK.with(|c| c.get());
+    let mut h = CLICK_HISTORY.lock().unwrap_or_else(|p| p.into_inner());
+    // 清理过期
+    while let Some(front) = h.front() {
+        if front.2.elapsed() >= REPEAT_CLICK_WINDOW { h.pop_front(); } else { break; }
+    }
+    if !exempt {
+        if let Some((lx, ly, t)) = h.iter().find(|(lx, ly, _)| {
+            (cx - *lx).abs() <= REPEAT_CLICK_RADIUS_PX && (cy - *ly).abs() <= REPEAT_CLICK_RADIUS_PX
+        }) {
+            crate::runtime_log::warn(&format!(
+                "[input] {tag} 同位置点击禁令: ({cx},{cy}) 距 {t0:.1}s 前已点过 ({lx},{ly}) (≤{R}px) — 拒绝 (老板 11-30 明令, 防重复点击被风控识别为远程操控)",
+                t0 = t.elapsed().as_secs_f32(), R = REPEAT_CLICK_RADIUS_PX
+            ));
+            return Err(format!("同位置点击禁令: {tag} ({cx},{cy}) 30s 内已点过"));
+        }
+    }
+    if h.len() >= CLICK_HISTORY_CAP { h.pop_front(); }
+    h.push_back((cx, cy, std::time::Instant::now()));
+    Ok(())
+}
+
+/// 测试/维护用: 清空同位置禁令历史 (如窗口尺寸变化后坐标体系整体重排, 或单测隔离)
+#[allow(dead_code)] // 维护 API: 坐标体系重排时手动清历史; 生产靠 30s 窗口自动过期
+pub fn reset_repeat_click_guard() {
+    if let Ok(mut h) = CLICK_HISTORY.lock() { h.clear(); }
+}
+
 /// α″ 支柱②: 任务栏图标点击专用原语 — 自带前台闸豁免。
 ///   点任务栏微信图标的语义 = "把微信从后台切到前台", 此刻前台**必然还不是**微信,
 ///   若走带闸的 click_at 会被误杀 → 门卫自锁。故任务栏点击必须显式豁免。
@@ -984,6 +1044,7 @@ pub fn set_cursor_pos(x: i32, y: i32) -> Result<(), String> {
 pub fn right_click_at(x: i32, y: i32) -> Result<(), String> {
     let (cx, cy) = ensure_on_screen(x, y);
     guard_expected_foreground()?; // α″: 右键菜单点击也在微信窗口内, 同左键加前台闸
+    guard_no_repeat_click(cx, cy, "right_click_at")?; // v0.3.1 老板 11-30 明令: 同位置点击禁令 (右键同受保护 — 声波图标重复右键会触发"收起文字"折叠事故)
     unsafe {
         if SetCursorPos(cx, cy).is_err() {
             return Err(format!("SetCursorPos failed: ({},{})", cx, cy));
@@ -1018,6 +1079,7 @@ pub fn click_at(x: i32, y: i32) -> Result<(), String> {
     //   老板 Alt+Tab 切走, 微信内坐标点击 (切会话/点输入框) 会落到当时前台的 ZCode/其他窗口。
     //   未登记 EXPECTED_HWND (独立工具/校准/任务栏自身点击路径) 时 guard 直接放行, 零回归。
     guard_expected_foreground()?;
+    guard_no_repeat_click(cx, cy, "click_at")?; // v0.3.1 老板 11-30 明令: 同位置点击禁令
     crate::runtime_log::info(&format!("[input] click_at ({},{})", cx, cy));
     unsafe {
         // 1) SetCursorPos 真实坐标 (不走 ABSOLUTE 归一化, 对齐 .NET v10 修法)
@@ -1051,6 +1113,7 @@ pub fn click_at(x: i32, y: i32) -> Result<(), String> {
 pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
     let (cx, cy) = ensure_on_screen(x, y);
     guard_expected_foreground()?; // α″: 双击 (切会话/绿圆) 也落微信窗内, 同闸
+    guard_no_repeat_click(cx, cy, "double_click_at")?; // v0.3.1 老板 11-30 明令: 同位置点击禁令 (切消息图标每轮重试的根因)
     crate::runtime_log::info(&format!("[input] double_click_at ({},{})", cx, cy));
     unsafe {
         // 1) SetCursorPos 真实坐标 (对齐 .NET L411)
@@ -1440,4 +1503,69 @@ pub fn release_all_modifiers() {
     // v5.8.14: 这批 KEYUP 同样会刷新系统"最后输入时间" (keybd_event 不分谁发的) ——
     //   不登记的话, 启动后 5s 内到达的第一轮会把"我们自己的补键"误判成真人在动。
     mark_bot_input_activity();
+}
+
+// ===== v0.3.1 同位置点击禁令单测 (老板 11-30 明令; 从企微仓 0cbea01 搬入) =====
+#[cfg(test)]
+mod repeat_click_guard_tests {
+    use super::*;
+
+    // CLICK_HISTORY 是进程级全局 — cargo test 并行线程下必须串行化本模块测试,
+    // 且每条测试开头 reset 隔离 (run-tests.ps1 已 --test-threads=1, 此锁是双保险)。
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn same_point_within_radius_is_banned() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_repeat_click_guard();
+        assert!(guard_no_repeat_click(1000, 500, "t").is_ok(), "首次点击应放行");
+        let r = guard_no_repeat_click(1005, 503, "t"); // +5,+3 = jitter 幅度, 同一点
+        assert!(r.is_err(), "30s 内 ≤12px 第二次点击必须拒绝, got {r:?}");
+        assert!(r.unwrap_err().contains("同位置点击禁令"));
+    }
+
+    #[test]
+    fn far_point_is_allowed() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_repeat_click_guard();
+        assert!(guard_no_repeat_click(1000, 500, "t").is_ok());
+        assert!(guard_no_repeat_click(1000, 560, "t").is_ok(), "60px 外 (相邻图标间距) 应放行");
+        assert!(guard_no_repeat_click(1013, 500, "t").is_ok(), "恰在半径外 (13px) 应放行");
+    }
+
+    #[test]
+    fn history_buffer_catches_storm_between_other_clicks() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        // 事故形态复刻: 双击频道 → 中间点会话行/输入框 → 再双击频道。
+        // 单点模型会漏 (最近点是会话行), 历史缓冲必须抓住。
+        reset_repeat_click_guard();
+        assert!(guard_no_repeat_click(331, 283, "double_click_at").is_ok()); // 频道 (11-30 误标位)
+        assert!(guard_no_repeat_click(466, 193, "click_at").is_ok()); // 会话行
+        assert!(guard_no_repeat_click(900, 850, "click_at").is_ok()); // 输入框
+        assert!(
+            guard_no_repeat_click(329, 285, "double_click_at").is_err(),
+            "隔着其他点击再回点同一处仍须拒绝 (历史缓冲)"
+        );
+    }
+
+    #[test]
+    fn exempt_guard_allows_repeat_but_still_records() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_repeat_click_guard();
+        {
+            let _a = RepeatClickAllowGuard::enter();
+            assert!(guard_no_repeat_click(700, 400, "t").is_ok());
+            assert!(guard_no_repeat_click(700, 400, "t").is_ok(), "豁免内重点应放行");
+        }
+        // 出块后: 豁免期间的点击已登记 → 非豁免的同点被拦 (防豁免被用来给风暴开道)
+        assert!(guard_no_repeat_click(702, 399, "t").is_err());
+    }
+
+    #[test]
+    fn radius_boundary_is_inclusive() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_repeat_click_guard();
+        assert!(guard_no_repeat_click(2000, 1000, "t").is_ok());
+        assert!(guard_no_repeat_click(2012, 1000, "t").is_err(), "恰 12px 在半径内应拒");
+    }
 }

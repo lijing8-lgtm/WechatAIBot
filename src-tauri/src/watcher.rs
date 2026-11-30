@@ -238,6 +238,88 @@ pub fn find_wechat_main_window() -> Option<HWND> {
     }
 }
 
+// ===== MERGE-20261130 阶段1a: 企微找窗 + target 统一调度 (纯增量, 微信路径零改动) =====
+
+/// 找企业微信主窗口 — 从企微仓 watcher.rs:202 `find_wecom_main_window` 搬入。
+///
+/// 与 `find_wechat_main_window` 同款 EnumWindows 骨架, 差异只在两道闸:
+///   - 进程名必须 WXWork (个人微信/本程序自身天然不匹配);
+///   - 标题判定走 `Target::WeCom.title_is_main` (以「企业微信」/「WeCom」开头)。
+/// 注意: 本函数**不**依赖 `WXWORK_PROCESS_BLACKLIST` (那是个微侧的反向排除闸);
+/// 企微侧只需正向确认进程 == WXWork。合并版双 watcher 并发监控时, 两找窗函数各锚各的窗。
+#[allow(dead_code)] // MERGE-20261130 阶段1a: 阶段2 双循环接入 find_target_main_window 后移除
+pub fn find_wecom_main_window() -> Option<HWND> {
+    crate::runtime_log::debug("[watcher] find_wecom_main_window 扫描开始");
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::BOOL {
+        let mut cls_buf = [0u16; 256];
+        let cls_len = unsafe { GetClassNameW(hwnd, &mut cls_buf) };
+        if cls_len == 0 {
+            return true.into();
+        }
+        let _cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+
+        // 进程名必须 WXWork (企微主进程; 个人微信 Weixin/WeChat 天然不匹配)
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        let proc_name = get_process_name(pid);
+        if !crate::target::Target::WeCom.owns_process(&proc_name) {
+            return true.into();
+        }
+
+        // 标题判定收口到 target::Target::title_is_main (单一真相源)
+        let mut title_buf = [0u16; 256];
+        let title_len = unsafe { GetWindowTextW(hwnd, &mut title_buf) };
+        let title = if title_len > 0 {
+            String::from_utf16_lossy(&title_buf[..title_len as usize])
+        } else {
+            String::new()
+        };
+        if !crate::target::Target::WeCom.title_is_main(&title) {
+            return true.into();
+        }
+
+        // 取面积最大 (多个候选时)
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+            let area = (rect.right - rect.left) * (rect.bottom - rect.top);
+            if area > 0 {
+                unsafe {
+                    let ptr = lparam.0 as *mut (i32, isize);
+                    if !ptr.is_null() {
+                        let state = &mut *ptr;
+                        if area > state.0 {
+                            state.0 = area;
+                            state.1 = hwnd.0 as isize;
+                        }
+                    }
+                }
+            }
+        }
+        true.into()
+    }
+
+    let mut state: (i32, isize) = (0, 0);
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), windows::Win32::Foundation::LPARAM(&mut state as *mut _ as isize));
+    }
+    if state.1 == 0 {
+        None
+    } else {
+        Some(HWND(state.1 as *mut _))
+    }
+}
+
+/// target 统一找窗调度器 — 双端监控的唯一入口。
+/// 微信路径仍走原 `find_wechat_main_window` (含 WXWORK_PROCESS_BLACKLIST, 个微零回归);
+/// 企微路径走新 `find_wecom_main_window`。阶段2 合并双循环后, 调用方一律经此函数按 target 取窗。
+#[allow(dead_code)] // MERGE-20261130 阶段1a: 阶段2 双循环接入后移除
+pub fn find_target_main_window(t: crate::target::Target) -> Option<HWND> {
+    match t {
+        crate::target::Target::Weixin => find_wechat_main_window(),
+        crate::target::Target::WeCom => find_wecom_main_window(),
+    }
+}
+
 /// v5.37 微信登录态三态 (9/9 目标模式 R2):
 ///   find_wechat_main_window 只认 title 含"微信" (老板 8/25 拍板, 不动),
 ///   但未登录时屏幕上是 296x388 扫码窗, 同标题 → 被当成主窗 → 截图/OCR 全程空转,
@@ -4661,10 +4743,14 @@ pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
         //    同口径: roi_detector::scaled_cur 在全项目里就是"物理像素=基准值×缩放"的唯一来源。
         //    9/28 审计修: 原裸 157/55 在高 DPI 客户机物理偏移不同 → 点空 → 整条切换失败。
         //    Ctrl+F 在焦点位于会话时是"聊天记录搜索", 全局搜索必须点搜索框本体)
-        crate::input::click_at(
-            rect.left + crate::roi_detector::scaled_cur(157),
-            rect.top + crate::roi_detector::scaled_cur(55),
-        )?;
+        //    v0.3.1 老板 11-30 明令: 搜索框重试链显式豁免同位置点击禁令 (合法重点)
+        {
+            let _repeat = crate::input::RepeatClickAllowGuard::enter();
+            crate::input::click_at(
+                rect.left + crate::roi_detector::scaled_cur(157),
+                rect.top + crate::roi_detector::scaled_cur(55),
+            )?;
+        }
         std::thread::sleep(std::time::Duration::from_millis(700));
         if attempt > 1 {
             // 上次尝试可能在搜索框留了字: 全选删除再粘贴
@@ -4885,7 +4971,11 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     //   而旧的宽松闸对未登记一律放行 = 老板 Alt+Tab 之后, Enter 就交给了 ZCode/千牛。
     //   现在: 中途切窗 → Ctrl+V/Enter 被严格闸拒绝 (这一轮回复失败但绝不灌错窗口)。
     let _fg = crate::input::ForegroundScope::arm(hwnd);
-    crate::input::click_at(input_x, input_y)?;
+    // v0.3.1 老板 11-30 明令: 发送链输入框聚焦点击显式豁免同位置点击禁令 (每次发送都点同一输入框 = 正常人行为)
+    {
+        let _repeat = crate::input::RepeatClickAllowGuard::enter();
+        crate::input::click_at(input_x, input_y)?;
+    }
     crate::runtime_log::info("[send] 步骤3: click_at OK");
     std::thread::sleep(std::time::Duration::from_millis(300));
 

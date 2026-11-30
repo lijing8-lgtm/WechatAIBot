@@ -307,7 +307,11 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
     let player = PreparedPlayer::prepare(&dev_name)?;
 
     // 1) 点输入框拿焦点 (与文字发送链同款坐标纪律: 右下角偏移 100,100)
-    crate::input::click_at(input_x, input_y)?;
+    //    v0.3.1 老板 11-30 明令: 语音链输入框聚焦点击显式豁免同位置点击禁令
+    {
+        let _repeat = crate::input::RepeatClickAllowGuard::enter();
+        crate::input::click_at(input_x, input_y)?;
+    }
     std::thread::sleep(Duration::from_millis(CLICK_SETTLE_MS));
 
     // 2) v5.9.2 根治"语音有气泡没声音": 微信「按住说话」是从**系统默认录音设备**取音的,

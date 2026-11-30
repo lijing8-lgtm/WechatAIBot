@@ -1,0 +1,403 @@
+//! target.rs — 双端目标应用抽象层（MERGE-20261130 阶段0 地基）
+//!
+//! 老板 11-30 形态令：单 App **同时**监控个人微信（Weixin）与企业微信（WXWork），
+//! 并发监控 + 串行执行，首页两个独立监控开关，不做切换下拉。
+//!
+//! 本模块是"每线一份档案"的单一真相源：进程名 / 窗口标题判据 / 几何常量 /
+//! 模板文件名 / 32 位通道开关 / 风控熔断开关。后续 watcher / roi_detector /
+//! unread_jumper / taskbar_actuator 的双化改造一律从这里取值，**禁止再散落硬编码**。
+//!
+//! 值来源（全部实测，非拍脑袋）：
+//! - Weixin 侧 = 母线 5.9.71 现值（老板 8/26–9/11 实拍标定，见各常量注释）
+//! - WeCom 侧 = 企微仓 0cbea01 现值（含 11-30 事故修正：消息图标 193→144）
+
+use std::time::Duration;
+
+/// 监控目标。序列化为小写串（config / status / 日志前缀通用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// 个人微信（Weixin.exe / WeChat.exe）
+    Weixin,
+    /// 企业微信（WXWork.exe）
+    WeCom,
+}
+
+impl Target {
+    pub const ALL: [Target; 2] = [Target::Weixin, Target::WeCom];
+
+    /// 稳定字符串键（config 段名 / 日志前缀 / status 流名）
+    pub fn key(self) -> &'static str {
+        match self {
+            Target::Weixin => "weixin",
+            Target::WeCom => "wecom",
+        }
+    }
+
+    /// 对客展示名（中文，禁英文代号——C8 红线）
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Target::Weixin => "个人微信",
+            Target::WeCom => "企业微信",
+        }
+    }
+
+    /// 进程名（不含 .exe；EnumProcesses 比对用，大小写不敏感）
+    pub fn process_name(self) -> &'static str {
+        match self {
+            Target::Weixin => "Weixin",
+            Target::WeCom => "WXWork",
+        }
+    }
+
+    /// 兼容旧进程名（微信部分版本仍报 WeChat.exe；企微无别名）
+    pub fn process_aliases(self) -> &'static [&'static str] {
+        match self {
+            Target::Weixin => &["Weixin", "WeChat"],
+            Target::WeCom => &["WXWork"],
+        }
+    }
+
+    /// 进程名是否属于本 target（大小写不敏感，含别名）
+    pub fn owns_process(self, name: &str) -> bool {
+        self.process_aliases()
+            .iter()
+            .any(|a| name.eq_ignore_ascii_case(a))
+    }
+
+    /// 另一条线（黑名单/互斥判据用：找 A 窗时排除 B 的进程）
+    pub fn other(self) -> Target {
+        match self {
+            Target::Weixin => Target::WeCom,
+            Target::WeCom => Target::Weixin,
+        }
+    }
+
+    /// 窗口标题是否为本 target 主窗。
+    ///
+    /// 判据必须**互斥**：同一个标题最多命中一个 target（单测钉死，见 tests）。
+    /// - Weixin：标题以「微信」开头（含未读角标形态「微信(1)」），
+    ///   且**整串不含「企业」**（老板 2026-10-15 拍板口径，防「xxx-企业微信」合成标题
+    ///   误锚——与母线 `watcher.rs::title_is_wechat_main` 完全同判）。
+    /// - WeCom：标题以「企业微信」或「WeCom」开头（含角标形态「企业微信(1)」）。
+    pub fn title_is_main(self, title: &str) -> bool {
+        let t = title.trim_start();
+        if t.is_empty() {
+            return false;
+        }
+        match self {
+            Target::WeCom => t.starts_with("企业微信") || t.starts_with("WeCom"),
+            Target::Weixin => t.starts_with("微信") && !t.contains("企业"),
+        }
+    }
+
+    // ===== per-target 几何常量（unread_jumper / roi_detector 取值） =====
+
+    /// 左侧「消息」图标中心相对窗口左上的偏移 (dx, dy)。
+    /// - Weixin：老板 8/26 15:14 实拍 = (30,112)
+    /// - WeCom：11-30 事故修正 = (30,144)（原 193 实指「频道」图标 y=202，误点开频道窗）
+    pub fn msg_icon_offset(self) -> (i32, i32) {
+        match self {
+            Target::Weixin => (30, 112),
+            Target::WeCom => (30, 144),
+        }
+    }
+
+    /// 消息图标角标检查 ROI (x, y, w, h)（相对窗口左上）。
+    /// - Weixin：老板 8/28 01:06 拍板 = (0,70,60,60)
+    /// - WeCom：11-30 随图标位重锚 = (5,114,55,60)
+    pub fn badge_roi(self) -> (i32, i32, i32, i32) {
+        match self {
+            Target::Weixin => (0, 70, 60, 60),
+            Target::WeCom => (5, 114, 55, 60),
+        }
+    }
+
+    /// 会话列表第一行中心相对窗口左上的偏移 (dx, dy)。
+    /// 注意：实际点击 x 仍跟随 chat_list_left（per-hwnd 动态边界），此值仅作兜底/调试。
+    pub fn row1_offset(self) -> (i32, i32) {
+        match self {
+            Target::Weixin => (165, 112),
+            Target::WeCom => (165, 112),
+        }
+    }
+
+    /// 会话列表宽度**兜底值**（动态边界探不到时回落）。
+    /// - Weixin：老板 8/27 22:33 实拍 = 280
+    /// - WeCom：企微 5.x v42 重标定 = 411
+    pub fn chat_list_width_fallback(self) -> i32 {
+        match self {
+            Target::Weixin => 280,
+            Target::WeCom => 411,
+        }
+    }
+
+    /// 顶部导航栏高度。
+    /// - Weixin：老板 8/27 实拍 = 32
+    /// - WeCom：企微 5.x = 64
+    pub fn nav_bar_height(self) -> i32 {
+        match self {
+            Target::Weixin => 32,
+            Target::WeCom => 64,
+        }
+    }
+
+    /// 输入框高度。
+    /// - Weixin：老板 8/27 22:35 拍板 = 138
+    /// - WeCom：企微 5.x 标定 = 137
+    pub fn input_box_height(self) -> i32 {
+        match self {
+            Target::Weixin => 138,
+            Target::WeCom => 137,
+        }
+    }
+
+    /// 窗口底部 chrome 边框高度。
+    pub fn bottom_border_height(self) -> i32 {
+        match self {
+            Target::Weixin => 5,
+            Target::WeCom => 17,
+        }
+    }
+
+    /// 是否需要竖分隔线检测定位列表边界。
+    /// 企微列表底色与聊天区仅差 4 灰阶，台阶法失效，必须找暗缝；微信台阶法有效。
+    pub fn needs_divider_scan(self) -> bool {
+        match self {
+            Target::Weixin => false,
+            Target::WeCom => true,
+        }
+    }
+
+    // ===== per-target 模板文件名（src-tauri/data/templates/ 下） =====
+
+    /// 未读跳转用的「消息」图标干净态模板。
+    /// - Weixin：wechat_chat_tab_circle.png（无角标绿圆，母线既有）
+    /// - WeCom：wecom_msg_tab.png（企微仓 ef70f6d0…，随合并搬入）
+    pub fn msg_tab_template(self) -> &'static str {
+        match self {
+            Target::Weixin => "wechat_chat_tab_circle.png",
+            Target::WeCom => "wecom_msg_tab.png",
+        }
+    }
+
+    /// 任务栏图标模板。
+    /// - Weixin：wechat_taskbar.png（A=df271155…）
+    /// - WeCom：wecom_taskbar.png（B 重截的企微图标，**改名**搬入，防覆盖 A 版）
+    pub fn taskbar_template(self) -> &'static str {
+        match self {
+            Target::Weixin => "wechat_taskbar.png",
+            Target::WeCom => "wecom_taskbar.png",
+        }
+    }
+
+    /// 任务栏未读态模板（两仓 md5 相同，共享同一张）。
+    pub fn taskbar_unread_template(self) -> &'static str {
+        "wechat_taskbar_unread.png"
+    }
+
+    /// UIA 任务栏按钮名过滤词（Win11 形如「企业微信 - 1 个运行窗口」）。
+    pub fn taskbar_uia_needle(self) -> &'static str {
+        match self {
+            Target::Weixin => "微信",
+            Target::WeCom => "企业微信",
+        }
+    }
+
+    // ===== per-target 行为开关 =====
+
+    /// 是否启用「安全验证页」熔断（检测到即中止本轮轮询）。
+    /// 仅企微有同款风控窗证据；微信端不接（无实测证据，接了只会误停）。
+    pub fn has_security_prompt_fuse(self) -> bool {
+        match self {
+            Target::Weixin => false,
+            Target::WeCom => true,
+        }
+    }
+
+    /// 安全验证页标题熔断词表（title 含任一即熔断）。仅 WeCom 生效。
+    pub fn security_prompt_needles(self) -> &'static [&'static str] {
+        match self {
+            Target::WeCom => &["安全验证", "安全中心", "设备验证", "风险提示", "异常登录"],
+            Target::Weixin => &[],
+        }
+    }
+
+    /// 发送通道：是否**强制**逐字 unicode 键入（跳过 TSF）。
+    /// 32 位企微进程 TSF 通道不可用，必须走 unicode；64 位仍 TSF 优先。
+    /// 运行时还要叠加 `is_process_wow64_32bit(pid)` 实判，本函数只表达"该线有此需求"。
+    pub fn may_need_unicode_forced(self) -> bool {
+        match self {
+            Target::Weixin => false,
+            Target::WeCom => true, // 本机 D:\WXWork\WXWork.exe 实测 32 位
+        }
+    }
+
+    /// strict_whitelist 默认值（per-target 两套，老板 11-30 裁决）：
+    /// - Weixin：true（严格白名单，只回名单内）
+    /// - WeCom：false（自动回复新用户，仅黑名单不回）
+    pub fn default_strict_whitelist(self) -> bool {
+        match self {
+            Target::Weixin => true,
+            Target::WeCom => false,
+        }
+    }
+
+    /// IME LanguageProfile GUID（合并版统一注册个微 E7；企微 B83D5A46 不再注册，
+    /// 由 legacy_cleanup 增量清理老独立版残留）。
+    pub fn ime_profile_guid(self) -> &'static str {
+        match self {
+            Target::Weixin => "{E7CBEB67-C058-48CA-B5D9-F13037B8E194}",
+            Target::WeCom => "{E7CBEB67-C058-48CA-B5D9-F13037B8E194}", // 共用，见 §5 IME 结论
+        }
+    }
+
+    /// 语音「按住说话」占用桌面的预估时长上限（进程内桌面调度排队权重用）。
+    /// 企微语音链含虚拟声卡切换 + 按住时长，占桌面更久。
+    pub fn voice_hold_budget(self) -> Duration {
+        match self {
+            Target::Weixin => Duration::from_secs(70),
+            Target::WeCom => Duration::from_secs(90),
+        }
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.key())
+    }
+}
+
+impl std::str::FromStr for Target {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "weixin" | "wechat" | "个微" | "微信" => Ok(Target::Weixin),
+            "wecom" | "wxwork" | "企微" | "企业微信" => Ok(Target::WeCom),
+            other => Err(format!("未知监控目标: {other}")),
+        }
+    }
+}
+
+// ===== 32 位进程判定（从企微仓 watcher.rs:49-65 搬入，母线原无等价物） =====
+
+/// 检测目标进程是否为运行在 64 位 Windows 上的 32 位进程（如 32 位 WXWork.exe）。
+/// 32 位进程的 TSF 注入通道不可用 → 发送必须走 `type_text_only` 逐字 unicode 键入。
+pub fn is_process_wow64_32bit(pid: u32) -> bool {
+    use windows::Win32::Foundation::{BOOL, CloseHandle};
+    use windows::Win32::System::Threading::{
+        IsWow64Process, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        if h.is_invalid() {
+            return false;
+        }
+        let mut wow64 = BOOL(0);
+        let ok = IsWow64Process(h, &mut wow64).is_ok();
+        let _ = CloseHandle(h);
+        ok && wow64.as_bool()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_judgement_is_mutually_exclusive() {
+        // 钉死：同一标题最多命中一个 target，且常见形态各归其位。
+        let cases = [
+            ("微信", Target::Weixin),
+            ("微信(1)", Target::Weixin),
+            ("微信(99+)", Target::Weixin),
+            ("企业微信", Target::WeCom),
+            ("企业微信(1)", Target::WeCom),
+            ("WeCom", Target::WeCom),
+            ("WeCom (2)", Target::WeCom),
+        ];
+        for (title, expect) in cases {
+            for t in Target::ALL {
+                let hit = t.title_is_main(title);
+                assert_eq!(
+                    hit,
+                    t == expect,
+                    "target={t} title={title:?} 判据={hit} 应={}",
+                    t == expect
+                );
+            }
+        }
+        // 空/杂标题两边都不认
+        for junk in ["", "   ", "ZCode", "文件资源管理器"] {
+            for t in Target::ALL {
+                assert!(!t.title_is_main(junk), "{t} 不该认 {junk:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn process_names_do_not_cross_match() {
+        assert!(Target::Weixin.owns_process("Weixin"));
+        assert!(Target::Weixin.owns_process("wechat")); // 别名 + 大小写不敏感
+        assert!(!Target::Weixin.owns_process("WXWork"));
+        assert!(Target::WeCom.owns_process("wxwork"));
+        assert!(!Target::WeCom.owns_process("Weixin"));
+    }
+
+    #[test]
+    fn wecom_geometry_matches_incident_fix() {
+        // 11-30 事故修正值钉死：消息图标 (30,144)，不是 193（频道位）
+        assert_eq!(Target::WeCom.msg_icon_offset(), (30, 144));
+        assert_eq!(Target::WeCom.badge_roi(), (5, 114, 55, 60));
+        // 个微侧维持母线实拍值
+        assert_eq!(Target::Weixin.msg_icon_offset(), (30, 112));
+        assert_eq!(Target::Weixin.badge_roi(), (0, 70, 60, 60));
+    }
+
+    #[test]
+    fn templates_are_distinct_for_wecom() {
+        // 企微模板必须与个微不同名，防打包互相覆盖
+        assert_ne!(Target::WeCom.msg_tab_template(), Target::Weixin.msg_tab_template());
+        assert_ne!(Target::WeCom.taskbar_template(), Target::Weixin.taskbar_template());
+        assert_eq!(Target::WeCom.taskbar_template(), "wecom_taskbar.png");
+    }
+
+    #[test]
+    fn strict_whitelist_defaults_follow_boss_ruling() {
+        // 老板 11-30 裁决：个微 true / 企微 false
+        assert!(Target::Weixin.default_strict_whitelist());
+        assert!(!Target::WeCom.default_strict_whitelist());
+    }
+
+    #[test]
+    fn security_fuse_only_on_wecom() {
+        assert!(Target::WeCom.has_security_prompt_fuse());
+        assert!(!Target::Weixin.has_security_prompt_fuse());
+        assert!(Target::Weixin.security_prompt_needles().is_empty());
+        assert!(Target::WeCom.security_prompt_needles().contains(&"安全验证"));
+    }
+
+    #[test]
+    fn wow64_probe_is_sane_on_self() {
+        // 本测试进程是 64 位（MSVC 工具链）→ 应判 false；pid=0 → false。
+        assert!(!is_process_wow64_32bit(0));
+        let self_pid = std::process::id();
+        assert!(
+            !is_process_wow64_32bit(self_pid),
+            "本测试进程应为 64 位（若工具链换 32 位需同步复核本断言）"
+        );
+    }
+
+    #[test]
+    fn roundtrip_str_keys() {
+        for t in Target::ALL {
+            assert_eq!(t.key().parse::<Target>().unwrap(), t);
+        }
+        assert!("企微".parse::<Target>().unwrap() == Target::WeCom);
+        assert!("bogus".parse::<Target>().is_err());
+    }
+}
