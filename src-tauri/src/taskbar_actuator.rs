@@ -35,13 +35,17 @@ use image::{RgbImage, imageops::crop_imm};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible,
+    FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible,
 };
 // GetDpiForSystem 在 windows 0.58 是 gated feature "Win32_UI_HiDpi"
 // 通过 GetDC + GetDeviceCaps(LOGPIXELSX) 拿 DPI 不需要这个 feature, 兼容 0.58
 use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
 // α″: 任务栏点击改用 input::click_taskbar_icon (自带前台闸豁免), 不再直用带闸的 click_at
 use crate::runtime_log;
+// MERGE-20261130 阶段4-2 (去桥化 / 双端并发): 缓存 / 模板 / 托盘提醒全按线分槽,
+//   个微与企微各自一套, 同机两按钮并存时互不串坐标 (防 v0.2.2 类"弹出错误窗口")。
+use crate::target::Target;
 
 /// 模板匹配阈值 (v5.4.4 P1 拍板: 0.92 → 0.9 跟 .NET 版完全对齐)
 ///   .NET 版 DpiAwareTemplateMatcher + ClientWindowHelper.cs:37 老板原话拍板
@@ -83,6 +87,10 @@ const CAP_DPI_SCALE: f32 = 1.0;       // 模板制作时的 cap DPI 基准 (历�
 /// 实测铁证: P1 首次成功 bestVal=0.9983 位置=(902,6); 后续三次失败也同为 (902,6)
 ///   → 老板机器上微信图标在任务栏的位置是**固定**的, 却每次花 4.3 秒重算它
 ///
+/// MERGE-20261130 阶段4-2: 双端并发后**必须按线分槽** —— 个微图标和企微图标在任务栏
+///   是两个不同位置, 共用一个缓存会让企微门卫点个微的坐标 (或反之), 正是 v0.2.2 事故。
+///   槽位: [0]=个微 Weixin, [1]=企微 WeCom (见 slot_of)。
+///
 /// 设计 (关键: 有 verify 兜底, 不会"错误坐标传染"):
 ///   1) 登录后预热扫描一次 → 存坐标 (老板原话: "打开登录软件以后, 就去扫描")
 ///   2) 之后每条消息直接用缓存坐标点击 → 4.3s → 0.001s
@@ -91,7 +99,24 @@ const CAP_DPI_SCALE: f32 = 1.0;       // 模板制作时的 cap DPI 基准 (历�
 ///
 /// 跟老板之前骂过的旧缓存方案的本质区别: 旧方案点了不验证 → 错坐标一直用 → 点错文件夹;
 ///   本方案每次点击后都验证, 失败立刻作废重扫 → 不可能传染。
-static ICON_CACHE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static ICON_CACHE: [Mutex<Option<(i32, i32)>>; 2] = [Mutex::new(None), Mutex::new(None)];
+
+/// MERGE 阶段4-2: 线 → 缓存/提醒槽位。
+fn slot_of(target: Target) -> usize {
+    match target {
+        Target::Weixin => 0,
+        Target::WeCom => 1,
+    }
+}
+
+/// MERGE 阶段4-2: hwnd → 线归属 (门卫按窗口进程推 target, 调用点签名零改动)。
+/// 判据 = 进程全路径分类 (target.rs::classify_process_path, WXWork→企微 / Weixin→个微)。
+/// 进程已退/认不出 → 按个微 (与 round_target 未钉默认同口径, 单端旧链行为逐像素不变)。
+fn target_of_hwnd(hwnd: HWND) -> Target {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    Target::classify_process_path(&crate::watcher::get_process_name(pid)).unwrap_or(Target::Weixin)
+}
 
 /// 模板目录 (跟 unread_jumper.rs 约定一致: data/templates/)
 #[allow(dead_code)] // 9/16 发布体检: 遗留未引用, 发布后专项
@@ -117,13 +142,20 @@ fn templates_dir() -> PathBuf {
 
 /// P3: 预热扫描任务栏微信图标坐标 (登录后调, 后台线程不阻塞 UI)
 /// 微信没开时只会打一条 warn, 缓存保持空 → 第一条消息来时自动全扫
+/// MERGE-20261130 阶段4-2: 双端并发 —— 两条线各扫各的、各存各槽 (企微没开也只是 warn)。
 pub fn prewarm_taskbar_icon() {
-    std::thread::spawn(|| {
-        runtime_log::info("[taskbar] 预热: 登录成功, 开始扫描任务栏微信图标坐标");
+    prewarm_for(Target::Weixin);
+    prewarm_for(Target::WeCom);
+}
+
+fn prewarm_for(target: Target) {
+    std::thread::spawn(move || {
+        let label = if target == Target::WeCom { "企业微信" } else { "微信" };
+        runtime_log::info(&format!("[taskbar] 预热: 开始扫描任务栏{label}图标坐标"));
         let t0 = Instant::now();
-        match find_wechat_taskbar_icon() {
+        match find_taskbar_icon_for(target, None) {
             Ok(Some((x, y, score))) => {
-                match ICON_CACHE.lock() {
+                match ICON_CACHE[slot_of(target)].lock() {
                     Ok(mut cache) => *cache = Some((x, y)),
                     Err(e) => {
                         runtime_log::warn(&format!("[taskbar] 预热: 缓存锁 poisoned ({}), 放弃写入", e));
@@ -131,12 +163,12 @@ pub fn prewarm_taskbar_icon() {
                     }
                 }
                 runtime_log::info(&format!(
-                    "[taskbar] 预热 OK: 坐标=({},{}), score={:.4}, 耗时 {}ms (后续每条消息直接点击, 跳过全扫)",
+                    "[taskbar] 预热 OK ({label}): 坐标=({},{}), score={:.4}, 耗时 {}ms (后续每条消息直接点击, 跳过全扫)",
                     x, y, score, t0.elapsed().as_millis()
                 ));
             }
-            Ok(None) => runtime_log::warn("[taskbar] 预热: 任务栏未找到微信图标 (微信没开? 稍后首条消息会全扫)"),
-            Err(e) => runtime_log::warn(&format!("[taskbar] 预热失败: {} (稍后首条消息会全扫)", e)),
+            Ok(None) => runtime_log::warn(&format!("[taskbar] 预热: 任务栏未找到{label}图标 ({label}没开? 稍后首条消息会全扫)")),
+            Err(e) => runtime_log::warn(&format!("[taskbar] 预热失败 ({label}): {} (稍后首条消息会全扫)", e)),
         }
     });
 }
@@ -205,10 +237,10 @@ fn find_taskbar_rect() -> Result<RECT, String> {
 ///
 /// 设计要点:
 ///   - 只读不写, 不调用 click_at, 零副作用 (失败也不影响缓存)
-///   - 多模板 (正常态 + 未读态) 同时匹配, 取最高分 (跟 find_wechat_taskbar_icon_in_range 一致)
+///   - 多模板 (正常态 + 未读态) 同时匹配, 取最高分 (跟 find_taskbar_icon_for 一致)
 ///   - 裁剪坐标夹到任务栏边界内, 避免窗口越界
 ///   - 命中时**用模板匹配给出的精确坐标**而非缓存坐标 — 老板 9/6 P0 修复核心
-fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
+fn verify_logo_at_cached_position(target: Target, x: i32, y: i32) -> Option<(i32, i32, f32)> {
     // 1) 任务栏矩形
     let taskbar_rect = match find_taskbar_rect() {
         Ok(r) => r,
@@ -254,8 +286,8 @@ fn verify_logo_at_cached_position(x: i32, y: i32) -> Option<(i32, i32, f32)> {
         return None;
     }
 
-    // 4) 加载模板 (正常态 + 未读态)
-    let templates = match load_taskbar_templates() {
+    // 4) 加载本线模板 (正常态 + 未读态)
+    let templates = match load_taskbar_templates(target) {
         Ok(t) => t,
         Err(e) => {
             runtime_log::warn(&format!("[taskbar] 校验: 模板加载失败 ({}), 视为漂移", e));
@@ -633,6 +665,8 @@ pub fn color_ccoeff_normed_first_match(
 /// 老板原话入口: 点击任务栏微信图标激活窗口
 #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
+    // MERGE 阶段4-2: per-target (hwnd 进程归属推线)
+    let target = target_of_hwnd(hwnd);
     unsafe {
         if GetForegroundWindow() == hwnd {
             runtime_log::info("[taskbar] 微信窗口已在前台, skip 激活");
@@ -645,7 +679,7 @@ pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
             return Ok(ClickResult::WindowMinimized);
         }
     }
-    match find_wechat_taskbar_icon()? {
+    match find_wechat_taskbar_icon(target)? {
         Some((x, y, score)) => {
             // α″: 任务栏点击走豁免原语 (此刻前台必然非微信, 不能走带闸 click_at)
             crate::input::click_taskbar_icon(x, y).map_err(|e| format!("click 失败: {}", e))?;
@@ -661,19 +695,24 @@ pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
 }
 
 /// v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一状态门卫
+/// MERGE-20261130 阶段4-2: per-target 化 —— 线归属由 hwnd 进程推出 (调用点全传本线主窗,
+///   签名零改动), 缓存/模板/UIA 判据/托盘提醒全按线走各自槽位。
 pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
+    let target = target_of_hwnd(hwnd);
+    let label = if target == Target::WeCom { "企业微信" } else { "微信" };
     // v5.38.6: 原语级前台闸登记 (send_paste/send_enter 执行前比对前台==此 hwnd)
     //   放函数头一次覆盖所有成功路径 (已就绪快捷返回/缓存点击/局部重扫/原地重试/全扫兜底)
     crate::input::set_expected_foreground(hwnd);
     if is_wechat_ready(hwnd) {
-        runtime_log::info("[taskbar] 门卫: 微信已就绪, 跳过激活");
+        runtime_log::info(&format!("[taskbar] 门卫: {label}已就绪, 跳过激活"));
         return Ok(());
     }
     // 不经过 click_wechat_taskbar_icon (IsIconic 短路会阻碍最小化恢复)
     // 直接: 模板匹配任务栏图标 → 点击 → 验证
 
     // P3 (老板 8/30 00:49 拍板 A): 优先用缓存坐标 (跳过 4.3s 全扫)
-    let cached = match ICON_CACHE.lock() {
+    // MERGE 阶段4-2: 本线专属槽位 (个微缓存绝不喂企微门卫, 防点错图标)
+    let cached = match ICON_CACHE[slot_of(target)].lock() {
         Ok(c) => *c,
         Err(_) => None,
     };
@@ -681,9 +720,9 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
         // v5.6.0 (9/6 老板反馈"如果微信换了位置会点击错误, 点击到了其他图标"):
         //   点击前先校验 logo 是否还在缓存坐标附近 (±VERIFY_PAD_PX 局部模板匹配)
         //   校验命中 → 用**模板匹配的精确坐标**点 (不是缓存坐标, 避免累积误差)
-        //   校验失败 → 局部重扫 (find_wechat_taskbar_icon_in_range 已有, ~0.7s, 比全扫 4.6s 快)
+        //   校验失败 → 局部重扫 (find_taskbar_icon_for 已有, ~0.7s, 比全扫 4.6s 快)
         //   局部重扫也失败 → 保留原重试逻辑 (1 次原地重试 + 全扫兜底)
-        let verified = verify_logo_at_cached_position(x, y);
+        let verified = verify_logo_at_cached_position(target, x, y);
         // v5.38.8 (老板 9/10 拍板 A): 校验 + 局部重扫都找不到 logo = 缓存坐标真的漂了。
         //   铁证 (9/10 17:04): 缓存 (917,1054) 处已是别的应用的蓝色图标, 校验正确拒绝了点击,
         //   但旧代码仍"原地重试"点了两次旧坐标 → 误点别的应用 + 白等 2 秒 + 微信仍没激活。
@@ -713,7 +752,7 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
                     "[taskbar] 门卫: 校验失败, 缓存 ({},{}) 附近无 logo → 局部重扫 ±{}px",
                     x, y, 50
                 ));
-                match find_wechat_taskbar_icon_in_range(Some((
+                match find_taskbar_icon_for(target, Some((
                     (x - 50).max(0) as u32,
                     (x + 50) as u32,
                 ))) {
@@ -725,7 +764,7 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
                         retry_pt = (nx, ny);
                         if try_click_and_verify(hwnd, nx, ny, FOREGROUND_VERIFY_MS, "局部重扫后") {
                             // 局部重扫命中 → 更新缓存为新坐标 (避免下次又漂移)
-                            if let Ok(mut c) = ICON_CACHE.lock() {
+                            if let Ok(mut c) = ICON_CACHE[slot_of(target)].lock() {
                                 *c = Some((nx, ny));
                             }
                             return Ok(());
@@ -779,18 +818,18 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 
         // 确实失效 (图标位置变了 / 收进托盘) → 清缓存走全扫
         runtime_log::warn("[taskbar] 门卫: 缓存坐标确认失效, 清缓存并重新全扫");
-        if let Ok(mut c) = ICON_CACHE.lock() {
+        if let Ok(mut c) = ICON_CACHE[slot_of(target)].lock() {
             *c = None;
         }
     }
 
-    match find_wechat_taskbar_icon()? {
+    match find_wechat_taskbar_icon(target)? {
         Some((x, y, score)) => {
             // α″: 任务栏点击走豁免原语 (全扫兜底路径, 同 click_wechat_taskbar_icon 语义)
             // v5.9.3: 同受 toggle 保护 — 前台已是微信时点击=最小化, 跳过
             click_taskbar_guarded(hwnd, x, y).map_err(|e| format!("click 失败: {}", e))?;
-            // 全扫成功 → 写入缓存 (下次直接命中)
-            if let Ok(mut c) = ICON_CACHE.lock() {
+            // 全扫成功 → 写入本线缓存 (下次直接命中)
+            if let Ok(mut c) = ICON_CACHE[slot_of(target)].lock() {
                 *c = Some((x, y));
             }
             runtime_log::info(&format!(
@@ -815,20 +854,21 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
             //   ① 真被收进托盘; ② **微信停在登录页** (登录窗不占任务栏图标)。9/20 实锤:
             //   微信卡在登录窗一整天 (296x388), 提示却喊"点开微信窗口(别点×)", 老板对着
             //   屏幕找不到该点哪 —— 先分辨状态再喊话。
+            // MERGE 阶段4-2: 登录态按线判 (企微轮查企微窗, 不再误读个微状态)。
             let on_login = matches!(
-                crate::watcher::wechat_login_state(),
+                crate::watcher::login_state_for(target),
                 crate::watcher::WechatLoginState::ScanQr
             );
             // v5.9.59: 两句话里的 "AI" 必须去掉 —— v5.9.8 的"带 ASCII 字母就换成通用文案"会把整段
             //   诚实提示替换成"微信窗口暂时无法激活…", 用户就再也看不到"该点哪里"了 (客户截图实锤)。
             //   改用"本软件", 提示才能原样到达用户眼前。
             let msg = if on_login {
-                "微信似乎还没登录（登录窗不占任务栏图标，本软件也点不动它）: 请在微信登录窗点「进入微信」完成登录，之后会自动继续回复".to_string()
+                format!("{label}似乎还没登录（登录窗不占任务栏图标，本软件也点不动它）: 请在{label}登录窗点「进入{label}」完成登录，之后会自动继续回复")
             } else {
-                "微信被收进托盘了，本软件找不到微信窗口: 请点开微信窗口 (别点 × 收进托盘)，之后会自动继续回复".to_string()
+                format!("{label}被收进托盘了，本软件找不到{label}窗口: 请点开{label}窗口 (别点 × 收进托盘)，之后会自动继续回复")
             };
             runtime_log::warn(&format!("[taskbar] 门卫: 登录窗判定={on_login} → {msg}"));
-            notify_wechat_tray_needed(on_login);
+            notify_wechat_tray_needed(on_login, target);
             return Err(msg);
         }
     }
@@ -841,10 +881,15 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 ///     ② 前端事件 wechat-tray-needed —— 界面弹红色主横幅 (最显眼的位置)。
 ///   只推一次 (同一次托盘态不重复轰炸), 用户把微信点开后自然恢复。
 ///   拿 AppHandle 的方式与 reply_pipeline::notify_boss_needed 完全一致 (APP_HANDLE 全局)。
-fn notify_wechat_tray_needed(login_screen: bool) {
-    if TRAY_NOTICE_SENT.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return; // 本次托盘态已提醒过, 不重复轰炸 (用户点开微信后由 clear 复位)
+/// MERGE-20261130 阶段4-2: per-target —— 文案按线 (企业微信 ≠ 微信), 去重位分槽;
+///   个微事件名逐字节不变 (前端既有监听零回归), 企微走新事件名 wecom-tray-needed
+///   (前端监听器待 App.svelte 下轮补; 期间企微托盘态由双卡片"等窗口打开"+轮次中止
+///   人话提示兜底, 不会静默)。
+fn notify_wechat_tray_needed(login_screen: bool, target: Target) {
+    if TRAY_NOTICE_SENT[slot_of(target)].swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return; // 本线本次托盘态已提醒过, 不重复轰炸 (窗口恢复可见时由 clear 复位)
     }
+    let label = if target == Target::WeCom { "企业微信" } else { "微信" };
     use tauri_plugin_notification::NotificationExt;
     if let Some(app) = crate::APP_HANDLE
         .lock()
@@ -852,9 +897,9 @@ fn notify_wechat_tray_needed(login_screen: bool) {
         .as_ref()
     {
         let (title, body) = if login_screen {
-            ("微客AI · 微信未登录", "微信停在登录页 (登录窗不占任务栏图标): 请在微信窗口点「进入微信」(或扫码登录), 之后会自动继续回复")
+            (format!("微客AI · {label}未登录"), format!("{label}停在登录页 (登录窗不占任务栏图标): 请在{label}窗口点「进入{label}」(或扫码登录), 之后会自动继续回复"))
         } else {
-            ("微客AI · 找不到微信窗口", "微信被收进托盘了, 请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复")
+            (format!("微客AI · 找不到{label}窗口"), format!("{label}被收进托盘了, 请点开{label}窗口 (别点 × 收进托盘), 之后会自动继续回复"))
         };
         let _ = app
             .notification()
@@ -864,17 +909,21 @@ fn notify_wechat_tray_needed(login_screen: bool) {
             .show();
         use tauri::Emitter;
         // v5.9.16: payload 带原因 ("login" | "tray"), 前端按状态切换横幅/弹窗文案。
-        let _ = app.emit("wechat-tray-needed", if login_screen { "login" } else { "tray" });
+        let event = if target == Target::WeCom { "wecom-tray-needed" } else { "wechat-tray-needed" };
+        let _ = app.emit(event, if login_screen { "login" } else { "tray" });
     }
 }
 
 
 /// 托盘提醒去重位 (v5.9.10): 同一次托盘态只提醒一次; 微信恢复可见时复位。
-static TRAY_NOTICE_SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// MERGE 阶段4-2: 按线分槽 —— 个微的提醒不吞掉企微的 (两线可同时缩托盘)。
+static TRAY_NOTICE_SENT: [std::sync::atomic::AtomicBool; 2] =
+    [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
 
 /// v5.9.10: 微信窗口恢复可见时调用 —— 允许下次托盘态再提醒一次。
-pub fn clear_tray_notice_flag() {
-    TRAY_NOTICE_SENT.store(false, std::sync::atomic::Ordering::SeqCst);
+/// MERGE 阶段4-2: 只复位本线槽。
+pub fn clear_tray_notice_flag(target: Target) {
+    TRAY_NOTICE_SENT[slot_of(target)].store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// P6 helper: 点一下 + 验证前台, 成功返回 true
@@ -923,8 +972,9 @@ fn is_wechat_ready(hwnd: HWND) -> bool {
         let visible = IsWindowVisible(hwnd).as_bool();
         // v5.9.10: 窗口重新可见 = 用户已把微信点开, 托盘态结束 → 复位提醒去重位,
         //   下次再收进托盘时能再提醒一次 (否则第二次起就静默了)。
+        //   MERGE 阶段4-2: 只复位本窗所属线的槽 (hwnd 进程归属推线)。
         if visible {
-            clear_tray_notice_flag();
+            clear_tray_notice_flag(target_of_hwnd(hwnd));
         }
         visible && !IsIconic(hwnd).as_bool() && GetForegroundWindow() == hwnd
     }
@@ -944,9 +994,11 @@ fn verify_ready(hwnd: HWND, timeout_ms: u64) -> Result<(), String> {
     Err(msg)
 }
 
-/// v5.4.5: 加载全部任务栏模板 (wechat_taskbar*.png), 返回 (文件名, RGB 图像) 列表
-///   - wechat_taskbar.png         正常态
-///   - wechat_taskbar_unread.png  未读态 (v5.4.5 新增)
+/// v5.4.5: 加载全部任务栏模板, 返回 (文件名, RGB 图像) 列表
+/// MERGE-20261130 阶段4-2: per-target 模板集 (target.rs 单一真相源):
+///   - Weixin: wechat_taskbar.png (正常态) + wechat_taskbar_unread.png (未读态, v5.4.5 新增)
+///   - WeCom:  wecom_taskbar.png  (企微图标, B 仓重截改名搬入) + wechat_taskbar_unread.png
+///             (未读态角标形态两仓 md5 相同, 共享同一张 —— target.rs::taskbar_unread_template)
 /// v5.8.10: 任务栏模板 + 图标本体遮罩 (true = 该像素属于图标, 参与匹配打分)
 pub struct TaskbarTpl {
     pub name: String,
@@ -1045,28 +1097,24 @@ fn erode_mask(mask: &[bool], w: u32, h: u32, r: i32) -> Vec<bool> {
     out
 }
 
-fn load_taskbar_templates() -> Result<Vec<TaskbarTpl>, String> {
+fn load_taskbar_templates(target: Target) -> Result<Vec<TaskbarTpl>, String> {
     // v5.4.5 修复 (老板 8/31 00:27 反馈 "模板丢失了"):
     //   旧写法 tpl_path("").parent() → 错误抬高到 data\ 目录 (tpl_path("") 本身就是 templates 目录)
     //   日志铁证: 预热失败: 模板目录无 wechat_taskbar*.png: C:\WechatAI-Diag\data
     //   正确: templates_dir() 直接就是 templates 目录
+    // MERGE-20261130 阶段4-2: 旧写法 `starts_with("wechat_taskbar")` 会把 B 仓改名搬入的
+    //   wecom_taskbar.png **永远过滤掉** → 企微线模板集为空, 门卫必挂。
+    //   改为按 target 从 target.rs 取模板名单 (单一真相源), 逐个精确加载。
     let dir = templates_dir();
-    let mut names: Vec<String> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                // 只收 wechat_taskbar 前缀 (排除 wechat_taskbar_icon.png 等旧 .NET 副本按内容判断?)
-                // 注意: wechat_taskbar_icon.png 与 wechat_taskbar.png 同一张图 (1619 bytes 相同),
-                //   为避免重复计算, 精确匹配前缀+扩展名, 排除 _icon 后缀
-                if name.starts_with("wechat_taskbar") && name.ends_with(".png") && name != "wechat_taskbar_icon.png" {
-                    names.push(name.to_string());
-                }
-            }
-        }
-    }
-    names.sort(); // 稳定顺序: wechat_taskbar.png 在前, unread 在后
-    if names.is_empty() {
-        return Err(format!("模板目录无 wechat_taskbar*.png: {}", dir.display()));
+    let mut names: Vec<String> = vec![
+        target.taskbar_template().to_string(),
+        target.taskbar_unread_template().to_string(),
+    ];
+    names.sort(); // 稳定顺序: 正常态在前 (wechat_taskbar/wecom_taskbar), unread 在后
+    // 去重 (两线 unread 模板同名, 同 target 下两个名字理论上不同, 防御性 dedup)
+    names.dedup();
+    if !dir.exists() {
+        return Err(format!("模板目录不存在: {}", dir.display()));
     }
     let mut out = Vec::new();
     for name in &names {
@@ -1103,8 +1151,10 @@ fn load_taskbar_templates() -> Result<Vec<TaskbarTpl>, String> {
 
 /// v5.4.4 P1: 完整重写 — 用 .NET 项目 30×32 RGBA 模板 + 彩色 CCOEFF_NORMED
 /// v5.4.5: 多模板 (正常态 + 未读态), 逐个匹配取最高分
-fn find_wechat_taskbar_icon() -> Result<Option<(i32, i32, f32)>, String> {
-    find_wechat_taskbar_icon_in_range(None)
+/// MERGE-20261130 阶段4-2: per-target 化。个微找 wechat_taskbar*、企微找 wecom_taskbar*，
+///   像素命中后再用 UIA 复核/兜底 (B 仓 v0.2.0/v0.2.2 实证的两洞: 幽灵残影 + 黑白主题)。
+fn find_wechat_taskbar_icon(target: Target) -> Result<Option<(i32, i32, f32)>, String> {
+    find_taskbar_icon_for(target, None)
 }
 
 /// v5.8.26: 按给定 DPI scale 缩放一个任务栏模板 (含遮罩同步缩放)。
@@ -1148,11 +1198,12 @@ fn resize_taskbar_tpl(tpl: &TaskbarTpl, scale: f32) -> TaskbarTpl {
 /// 局部重扫只裁 x_range 那一窄条 → 扫描量降为全扫的 ~15% → 约 0.7s。
 ///
 /// x_range: 全局屏幕 X 坐标范围 (None = 整个任务栏全扫)
-fn find_wechat_taskbar_icon_in_range(
+fn find_taskbar_icon_for(
+    target: Target,
     x_range: Option<(u32, u32)>,
 ) -> Result<Option<(i32, i32, f32)>, String> {
-    // 1) 加载全部模板 (v5.4.5: 正常态 + 未读态; 老板电脑 100% DPI 实物 1:1 截图 30×32 RGBA)
-    let templates = load_taskbar_templates()?;
+    // 1) 加载本线全部模板 (v5.4.5: 正常态 + 未读态; MERGE 阶段4-2: per-target 模板集)
+    let templates = load_taskbar_templates(target)?;
 
     // 2) DPI 自适应 (老板电脑 100% DPI 实际不需要缩放, 但保留逻辑)
     let cap_dpi = get_system_dpi_scale();
@@ -1307,17 +1358,81 @@ fn find_wechat_taskbar_icon_in_range(
             "[taskbar] ✓ 匹配成功 (彩色 P1 方案, 模板 [{}]) 坐标=({},{}) score={:.4}",
             best_tpl, global_x, global_y, max_val
         ));
+        // MERGE-20261130 阶段4-2 (B 仓 v0.2.0 老板 10/28 夜实证两洞, 全扫时 UIA 复核):
+        //   ① 幽灵残影 —— explorer 不重绘时旧位置像素仍在, 0.99 高分可能点在残影上
+        //      (10/28 夜实测: 命中 0.9993 点击落空, 前台变 Shell_TrayWnd)。
+        //      UIA 枚举到本线按钮且坐标贴近像素命中点 → 改用 UIA 权威坐标。
+        //   ② 合并版同机两按钮并存 —— 像素模板认错图标 (个微/企微图标相近) 时,
+        //      UIA 按按钮名判归属 (taskbar_name_matches 防「微信」⊂「企业微信」串扰)。
+        //      UIA 说任务栏上没有本线按钮 = 缩进托盘 → 不信像素, 交上层门卫走
+        //      "请用户点开窗口"路径 (v0.2.2 老板 10/29 报"来消息弹出个人微信"同根)。
+        // ⚠ 范围裁决 (本会话): 复核**只接企微线** —— 个微线 5.9.71 纯像素链是装机客户
+        //   实跑大半年的定海神针, Ok(None)→拒点 是全新硬停 (UIA 认不出个微按钮名形态
+        //   时会把好路径打死), 零回归锚优先; 企微线 B 仓 v0.2.x 真机验证过才搬。
+        //   局部重扫 (x_range=Some) 不做复核: 按钮可能就在 ±50px 窗外, 复核会误杀。
+        //   UIA 故障 (Err) → 信像素继续 (不阻塞主链, B 仓同款取舍)。
+        if target == Target::WeCom && x_range.is_none() {
+            match crate::taskbar_uia::find_taskbar_button(target) {
+                Ok(Some(hit)) => {
+                    let dx = (hit.cx - global_x).abs();
+                    let dy = (hit.cy - global_y).abs();
+                    if dx > 8 || dy > 8 {
+                        runtime_log::warn(&format!(
+                            "[taskbar] UIA 复核: 像素命中 ({},{}) 与真按钮 ({},{}) [{}] 相距 ({},{}), 改点 UIA 坐标 (残影/认错图标防护)",
+                            global_x, global_y, hit.cx, hit.cy, hit.name, dx, dy
+                        ));
+                        dump_taskbar_debug(&tbar_rgb, local_x, local_y, best_tpl_img, max_val, "wecom_ghost", false);
+                        return Ok(Some((hit.cx, hit.cy, 1.0)));
+                    }
+                    runtime_log::info(&format!(
+                        "[taskbar] UIA 复核通过: 真按钮 ({},{}) [{}] 与像素命中一致",
+                        hit.cx, hit.cy, hit.name
+                    ));
+                }
+                Ok(None) => {
+                    // 企微按钮不在任务栏 (缩托盘/未开) → 像素命中必是别的图标, 拒点。
+                    runtime_log::warn(
+                        "[taskbar] UIA 复核: 任务栏上无企业微信按钮, 不信像素坐标, 交上层走托盘提示",
+                    );
+                    dump_taskbar_debug(&tbar_rgb, local_x, local_y, best_tpl_img, max_val, "wecom_tray", false);
+                    return Ok(None);
+                }
+                Err(e) => {
+                    runtime_log::warn(&format!("[taskbar] UIA 复核故障, 信像素坐标继续: {}", e));
+                }
+            }
+        }
         // 成功时存一次参照图 (只存一次, 避免每次 IO), 跟失败图对比用
         dump_taskbar_debug(&tbar_rgb, local_x, local_y, best_tpl_img, max_val, "ok", true);
         Ok(Some((global_x, global_y, max_val)))
     } else {
         runtime_log::warn(&format!(
-            "[taskbar] ✗ 全部 {} 个模板未命中 (bestVal={:.4} < {}), 不点击任务栏 (避免误点其他图标)",
+            "[taskbar] ✗ 全部 {} 个模板未命中 (bestVal={:.4} < {}), 尝试 UIA 任务栏定位 (兼容黑白主题/未读角标)",
             tpl_list.len(), max_val, MATCH_THRESHOLD
         ));
         // 老板 8/30 12:16 拍板: 匹配失败自动存图, 肉眼比对图标外观变化
         //   (怀疑有未读消息时微信任务栏图标会高亮/角标, 导致 0.998 → 0.761)
         dump_taskbar_debug(&tbar_rgb, local_x, local_y, best_tpl_img, max_val, "fail", false);
+        // MERGE-20261130 阶段4-2 (B 仓 v0.2.0 洞②): 黑白主题切换/未读角标变化导致模板分低
+        //   → UIA 按按钮名直取真坐标兜底。仅企微线 (范围裁决见命中分支注释; 个微线维持
+        //   旧行为 = 未命中不点击, 逐字节零回归)。局部重扫不做, 理由同上。
+        if target == Target::WeCom && x_range.is_none() {
+            match crate::taskbar_uia::find_taskbar_button(target) {
+                Ok(Some(hit)) => {
+                    runtime_log::info(&format!(
+                        "[taskbar] ✓ UIA 兜底命中企业微信任务栏按钮 ({},{}) [{}]",
+                        hit.cx, hit.cy, hit.name
+                    ));
+                    return Ok(Some((hit.cx, hit.cy, 0.99)));
+                }
+                Ok(None) => {
+                    runtime_log::info("[taskbar] UIA 兜底: 任务栏上无企业微信按钮 (可能已缩入托盘)");
+                }
+                Err(e) => {
+                    runtime_log::warn(&format!("[taskbar] UIA 兜底失败: {}", e));
+                }
+            }
+        }
         Ok(None)
     }
 }
@@ -1394,7 +1509,8 @@ mod tests {
     #[test]
     fn test_load_taskbar_templates_has_at_least_one() {
         // v5.4.5: 至少有正常态模板, 最好有未读态模板
-        let tpls = load_taskbar_templates().expect("模板加载必须成功");
+        // MERGE-20261130 阶段4-2: 两线各自一套模板名单 (企微 wecom_taskbar.png + 共享 unread)
+        let tpls = load_taskbar_templates(Target::Weixin).expect("个微模板加载必须成功");
         assert!(!tpls.is_empty(), "至少 1 个模板");
         let names: Vec<&str> = tpls.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"wechat_taskbar.png"), "必须含正常态模板, 实际 {:?}", names);
@@ -1402,6 +1518,21 @@ mod tests {
             names.contains(&"wechat_taskbar_unread.png"),
             "必须含未读态模板 (v5.4.5), 实际 {:?}", names
         );
+
+        let wc = load_taskbar_templates(Target::WeCom).expect("企微模板加载必须成功");
+        let wc_names: Vec<&str> = wc.iter().map(|t| t.name.as_str()).collect();
+        assert!(
+            wc_names.contains(&"wecom_taskbar.png"),
+            "企微必须含 wecom_taskbar.png (B 仓改名搬入, 旧 starts_with(wechat_taskbar) 过滤会漏), 实际 {:?}",
+            wc_names
+        );
+        assert!(
+            wc_names.contains(&"wechat_taskbar_unread.png"),
+            "企微未读态共享 wechat_taskbar_unread.png (两仓 md5 相同), 实际 {:?}",
+            wc_names
+        );
+        // 串扰闸: 企微模板集绝不含个微正常态图 (防认错图标)
+        assert!(!wc_names.contains(&"wechat_taskbar.png"), "企微模板集混入个微图: {:?}", wc_names);
     }
 
     #[test]
@@ -1429,14 +1560,16 @@ mod tests {
     }
 
     // v5.33 (老板 9/1 10:34+ 拍 C): F-4 边界测试
-    //   验证 find_wechat_taskbar_icon_in_range 在模板为空时返回 Err (不 panic)
+    //   验证 find_taskbar_icon_for 在模板为空时返回 Err (不 panic)
     //   旧版 expect() 会 panic, 导致 exe 直接挂
+    // MERGE 阶段4-2: 两线都跑一遍 (企微线 x_range=Some 不做 UIA 复核, 只验像素路径不 panic)
     #[test]
     fn test_find_wechat_taskbar_icon_empty_range_returns_err() {
         // 传入 None + 不存在的窗口 → load_taskbar_templates 应该 OK (有 wechat_taskbar.png 模板)
         //   然后 x_range None 走全屏扫描, 但 hwnd=None 时可能 skip 整段
         // 这里只验证不 panic, 不验证结果正确性
-        let _r = find_wechat_taskbar_icon_in_range(Some((0, 0)));  // 极小 x_range → 无匹配
+        let _r = find_taskbar_icon_for(Target::Weixin, Some((0, 0)));  // 极小 x_range → 无匹配
+        let _w = find_taskbar_icon_for(Target::WeCom, Some((0, 0)));
         // 不论 Ok(None) 还是 Err, 都不应 panic
     }
 
@@ -1445,15 +1578,15 @@ mod tests {
     #[test]
     fn test_verify_logo_at_cached_position_out_of_bounds_returns_none() {
         // (0, 0) 远离任务栏, 应返 None
-        let r1 = verify_logo_at_cached_position(0, 0);
+        let r1 = verify_logo_at_cached_position(Target::Weixin, 0, 0);
         assert!(r1.is_none(), "(0,0) 远离任务栏应返 None, 实际 {:?}", r1);
 
         // (-100, -100) 负坐标, 应返 None
-        let r2 = verify_logo_at_cached_position(-100, -100);
+        let r2 = verify_logo_at_cached_position(Target::Weixin, -100, -100);
         assert!(r2.is_none(), "(-100,-100) 负坐标应返 None, 实际 {:?}", r2);
 
         // 极小范围裁剪 (任务栏位置 +50 px 偏移应足够让局部匹配失败)
-        let r3 = verify_logo_at_cached_position(100, 100);
+        let r3 = verify_logo_at_cached_position(Target::Weixin, 100, 100);
         // 任意结果都行, 关键是**不 panic**
         let _ = r3;
     }

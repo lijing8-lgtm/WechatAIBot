@@ -32,8 +32,6 @@ use windows::Win32::UI::Accessibility::{
 const UIA_TIMEOUT_MS: u64 = 5000;
 
 /// UIA 单次操作结果: 命中按钮中心 (屏幕物理坐标) 与控件名
-/// 阶段2 taskbar_actuator 接线幽灵复核/兜底后才读字段 → 暂 allow。
-#[allow(dead_code)]
 pub struct TaskbarHit {
     pub cx: i32,
     pub cy: i32,
@@ -41,8 +39,7 @@ pub struct TaskbarHit {
 }
 
 /// 任务栏真按钮中心坐标（per-target）。按钮不在（托盘/隐藏）→ Ok(None); UIA 故障 → Err。
-/// 阶段2 接线 taskbar_actuator 幽灵复核/兜底前暂无调用点 → allow(dead_code)。
-#[allow(dead_code)]
+/// MERGE-20261130 阶段4-2: taskbar_actuator 已接线 (像素命中后幽灵复核 + 模板全未命中兜底)。
 pub fn find_taskbar_button(target: Target) -> Result<Option<TaskbarHit>, String> {
     run_uia(target)
 }
