@@ -90,8 +90,13 @@ pub fn get_plans() -> Result<Value, String> {
     Ok(parsed)
 }
 
-pub fn create_order(plan: &str) -> Result<Value, String> {
-    let body = serde_json::json!({ "plan": plan });
+pub fn create_order(plan: &str, qty: Option<u32>) -> Result<Value, String> {
+    // 12-01 定价终令: 加油包可选数量 1-99 (服务端 packQtyFor 硬校验, 客户端只透传)。
+    //   订阅单 qty 一律不带 (None → 服务端缺省 1, 与旧行为逐字一致)。
+    let mut body = serde_json::json!({ "plan": plan });
+    if let Some(q) = qty {
+        body["qty"] = serde_json::json!(q);
+    }
     call_wechatbot_payment("POST", "/api/payment/create-order", Some(&body))
 }
 

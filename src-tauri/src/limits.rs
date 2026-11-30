@@ -1,9 +1,9 @@
-// limits.rs - M2 分层限额引擎 (v3 11-25 定价: 免费版¥0永久30条/天/标准¥28/专业¥88/畅享¥168; 数字以云端 quota 为准)
+// limits.rs - M2 分层限额引擎 (12-01 定价终令: 免费版¥0永久30条/天; 标准¥68/专业¥178/畅享¥488, 首月48; 数字以云端 quota 为准)
 // 三闸: 月池(日历月硬顶) × 周释放(开通日锚定 7 天, 过期不滚存) × 日防刷(仅体验/无限)
 // 撞墙降级 (老板 9/4 拍板三级阶梯): KB 命中 → KB 直出(0 token); 未命中 → 留言模式。
 //   客户微信永不沉默; 客户侧永不出现"额度/套餐"字样。
 // 计数口径 (老板拍板): 只计真实 LLM 回复; 语义缓存命中/寒暄短路由/兜底/留言/KB直出/抽卡均不计数。
-// 加油包: v3 三档 ¥9.9/700、¥28/3,000、¥48/7,500, 永久有效不清零, 全付费档通用 ...
+// 加油包: 单一 ¥19.9/500 (12-01 定价终令, 旧三档 14.9/39.9/99 停售), 永久有效不清零, 付费档可购数量 1-99 ...
 // 状态持久化: data/quota_state.json (本地计数, 云端按 userId 硬闸列 M3)
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -13,11 +13,11 @@ pub const TRIAL_MONTH: u32 = 500;
 pub const TRIAL_WEEK: u32 = 500;
 pub const TRIAL_DAILY: u32 = 150;
 
-pub const STD_MONTH: u32 = 2_800;
-pub const STD_WEEK: u32 = 700; // = 100 条/天
+pub const STD_MONTH: u32 = 2_000; // 11-29 对齐官网
+pub const STD_WEEK: u32 = 500; // ≈ 71 条/天
 
-pub const PRO_MONTH: u32 = 12_000;
-pub const PRO_WEEK: u32 = 3_000;
+pub const PRO_MONTH: u32 = 6_000;
+pub const PRO_WEEK: u32 = 1_500;
 
 pub const UNL_DAILY: u32 = 2_000; // 畅享版唯一闸: 防脚本
 
@@ -86,6 +86,20 @@ pub fn plan_allows_weather(plan: &str) -> bool {
 /// 天气查询本地门禁 (客户端第一道; 云端 /api/weather/query 还有纵深防御)
 pub fn weather_feature_enabled() -> bool {
     plan_allows_weather(&crate::auth::account_plan_cached())
+}
+
+/// 企业微信监控是否开放 (老板 12-01 定价终令 C21: 「68标准月卡, 企业微信的功能为灰色不能使用,
+///   点击提示升级专业版。178/488包含企微功能并且兼容个微」)。
+/// 判档口径与快递/语音/天气同档 (专业版 / 畅享版专属), 独立成函数是为了将来单独调档互不牵连。
+/// 注意与 plan_allows_express 同款安全侧回落: plan 缓存未刷新时回落 "std" → 门禁默认关闭,
+///   宁可这一次开不了企微, 也不能让标准版白嫖企微功能。
+pub fn plan_allows_wecom(plan: &str) -> bool {
+    plan_allows_express(plan)
+}
+
+/// 企微功能本地门禁 (lib.rs monitor_start 的 wecom 分支 + 前端灰显都以此为准)
+pub fn wecom_feature_enabled() -> bool {
+    plan_allows_wecom(&crate::auth::account_plan_cached())
 }
 
 /// 真实 LLM 回复成功且**以语音发出** → 额外补记 (1语音=3文字: 主链路已记 1, 这里补差额)。
@@ -910,6 +924,18 @@ mod tests {
         }
         for p in ["std", "std_monthly", "trial", "monthly", ""] {
             assert!(!plan_allows_voice(p), "标准/体验版应拒绝: {p}");
+        }
+    }
+
+    /// 老板 12-01 定价终令 C21: 企业微信功能 = 专业版/畅享版专属 (68 标准月卡灰显)
+    #[test]
+    fn wecom_gate_pro_and_unl_only() {
+        use super::plan_allows_wecom;
+        for p in ["pro", "pro_monthly", "pro_yearly", "PRO", "unl", "unl_yearly", "UNL"] {
+            assert!(plan_allows_wecom(p), "专业/畅享版应放行企微: {p}");
+        }
+        for p in ["std", "std_monthly", "std_yearly", "trial", "monthly", "yearly", "free", ""] {
+            assert!(!plan_allows_wecom(p), "标准/体验/免费版应拒绝企微: {p}");
         }
     }
 

@@ -2020,6 +2020,8 @@
   let orderResult = $state(null);           // {trade_no, url_qrcode, url}
   let showQrDialog = $state(false);
   let payBusy = $state(false);
+  let payPackQty = $state(1);               // 12-01 定价终令: 本笔加油包订单数量 (订阅单=1, 仅 pack* 有意义)
+  let packQtySel = $state(1);               // 12-01 定价终令: 套餐页加油包数量选择器当前值 (1-99)
   // 老板 8/26 20:19+ 拍板: 让老板看见订单真实 status, webhook 失效时也能自救
   let payOrderStatus = $state("UNKNOWN");   // UNKNOWN/PENDING/PAID/ACTIVATED
   let payLastCheck = $state(0);             // 上次成功 query 时间戳
@@ -2325,9 +2327,11 @@
 
   // v5.9.66 改版: 三档包 500/1500/5000 (旧 700/3000/7500 停售兼容), 到账提示按包 ID 给真实条数
   const PACK_BONUS = { pack500_std: 500, pack1500_pro: 1500, pack5000_unl: 5000, pack700_std: 700, pack3000_pro: 3000, pack7500_unl: 7500, pack700: 700 };
-  function packCreditNote(planId) {
+  // 12-01 定价终令: 单一加油包 ¥19.9/500, 可购数量 1-99 → 到账提示 = 单包条数 × 数量
+  function packCreditNote(planId, qty) {
     const n = PACK_BONUS[String(planId || "")];
-    return n ? `加油包已到账 +${n} 条` : "加油包已到账";
+    const q = Math.max(1, parseInt(qty, 10) || 1);
+    return n ? `加油包已到账 +${(n * q).toLocaleString("en-US")} 条` : "加油包已到账";
   }
   // 加油包对账: 客户端是唯一的入账方 (服务端回调只把订单标 PAID)。
   //   旧码只在支付弹窗的 5s 轮询里查 orders → 客户付完立刻关软件/断电, 这张单永远不到账。
@@ -2357,7 +2361,7 @@
         if (my && my.Status === "PAID") {
           payOrderStatus = "ACTIVATED";
           closeQrDialog();
-          authNote = packCreditNote(payOrderedPlanId);
+          authNote = packCreditNote(payOrderedPlanId, payPackQty);
           await refreshQuota();
         } else {
           authNote = `支付处理中, 尚未到账。支付成功后自动入账, 无需其他操作。`;
@@ -2395,13 +2399,16 @@
     return ({ PENDING: "待支付", UNPAID: "待支付", PAID: "已支付", ACTIVATED: "已激活", FAILED: "下单失败", SUCCESS: "已支付" })[s] || s;
   }
 
-  async function buyPlan(planId) {
+  async function buyPlan(planId, qty) {
     if (payBusy) return;  // 老板 9/6 修: 防连点重复建单
     payBusy = true; authErr = "";
+    // 12-01 定价终令: 加油包数量 (仅 pack* 有意义; 订阅单不传)
+    const packQty = String(planId || "").startsWith("pack") ? (Math.max(1, Math.min(99, parseInt(qty, 10) || 1))) : undefined;
+    payPackQty = packQty || 1;
     try {
       // 老板 9/6 修: 先收掉上一张单的轮询定时器 (重复点购买会叠定时器)
       if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
-      const r = await invoke("pay_create_order", { plan: planId });
+      const r = await invoke("pay_create_order", { plan: planId, qty: packQty ?? null });
       orderResult = r?.data ?? r;
       // M3 基线快照: 续费/升级老板付款前后 active 恒为 true, 不能再拿 active 当到账信号
       //   (旧逻辑"看到 active 就报到账" → 续费用户一点购买就误报成功)。到账判据 = plan 或到期时间变了
@@ -2440,7 +2447,7 @@
               payOrderStatus = "ACTIVATED";
               clearInterval(qrTimer);
               showQrDialog = false;
-              authNote = packCreditNote(planId);
+              authNote = packCreditNote(planId, packQty);
               await refreshQuota();
               return;
             }
@@ -2754,8 +2761,16 @@
   }
 
   // ── MERGE-20261130 阶段3: 企业微信线开关 (与个微同引擎同额度同规则体系, 老板 11-30 合并令) ──
+  // 12-01 定价终令 C21: 企微功能 = 专业版/畅享版专属。68 标准月卡 → 卡片灰显,
+  //   点击不直接开, 先弹升级提示 (仿快递查询 requirePro 模式; 后端 monitor_start 还有硬闸兜底)。
+  const wecomLocked = $derived(quota && !["专业版", "畅享版"].includes(quota.tier));
   async function startWecom() {
     if (wcBusy) return;
+    if (wecomLocked) {
+      const go = confirm("企业微信自动回复是专业版 / 畅享版功能。\n\n当前账号: " + (quota?.tier || "标准版") + "。是否前往升级？");
+      if (go) page = "plans";
+      return;
+    }
     wcBusy = true;
     try {
       await invoke("monitor_start", { target: "wecom" });
@@ -4474,17 +4489,19 @@
             <button class="btn btn-cta-primary btn-sm" onclick={startBot} title="点一下, 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
           {/if}
         </div>
-        <div class="line-card" class:line-card-on={wcOn}>
+        <div class="line-card" class:line-card-on={wcOn} class:line-card-locked={wecomLocked && !wcOn}>
           <div class="line-card-top">
             <span class="line-card-name">企业微信</span>
             <span class="line-card-state" class:ok={wcOn && wcAttached} class:pend={wcOn && !wcAttached}>
-              {wcOn ? (wcAttached ? "监控中" : "等窗口打开") : "未监控"}
+              {wcOn ? (wcAttached ? "监控中" : "等窗口打开") : (wecomLocked ? "专业版可用" : "未监控")}
             </span>
           </div>
           {#if wcOn}
             <button class="btn btn-cta-danger btn-sm" onclick={stopWecom} disabled={wcBusy} title="点一下, 立刻停止读企业微信消息和回复, 随时可以再开始">先歇会儿</button>
           {:else}
-            <button class="btn btn-cta-primary btn-sm" onclick={startWecom} disabled={wcBusy} title="点一下, 开始盯着企业微信, 名单里的人来消息就自动回">开始接消息</button>
+            <button class="btn btn-cta-primary btn-sm" onclick={startWecom} disabled={wcBusy} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "点一下, 开始盯着企业微信, 名单里的人来消息就自动回"}>
+              {wecomLocked ? "升级解锁" : "开始接消息"}
+            </button>
           {/if}
         </div>
         <button class="btn btn-secondary" onclick={runNow} disabled={runNowCooldown > 0} title={runNowCooldown > 0 ? `${runNowCooldown}s 冷却中` : '立即回复 (强制触发一次 AI 回复)'}>
@@ -4791,7 +4808,7 @@
         <div class="account-row"><span class="account-label">剩余时长</span><span>{fmtDaysLeft(account?.days_left)}</span></div>
       </div>
       <div class="row">
-        <button class="btn btn-primary" onclick={() => { const cur = String(account?.plan || ""); selectedPlan = ["std_monthly","std_quarterly","std_yearly","pro_monthly","pro_quarterly","pro_yearly","unl_monthly","unl_quarterly","unl_yearly"].includes(cur) ? cur : "pro_yearly"; page = "plans"; }}>购买 / 续费套餐</button>
+        <button class="btn btn-primary" onclick={() => { const cur = String(account?.plan || ""); selectedPlan = ["std_monthly","std_yearly","pro_monthly","pro_yearly","unl_monthly","unl_yearly"].includes(cur) ? cur : "pro_yearly"; page = "plans"; }}>购买 / 续费套餐</button>
         <button class="btn btn-secondary" onclick={refreshLicense}>刷新状态</button>
       </div>
 
@@ -5341,16 +5358,24 @@
         {#if quota && ["标准版", "专业版", "畅享版"].includes(quota.tier)}
           <div class="quota-pack">
             <div>
-              <b>加油包 {quota.tier === "畅享版" ? "¥99 / 5,000 条" : quota.tier === "专业版" ? "¥39.9 / 1,500 条" : "¥14.9 / 500 条"}起</b>
-              <div class="hint">永久有效 · <b>没用完不会清零</b> · ¥14.9/500、¥39.9/1,500、¥99/5,000 · 救急够厚</div>
+              <b>加油包 ¥19.9 / 500 条 × {packQtySel}</b>
+              <div class="hint">永久有效 · <b>没用完不会清零</b> · 一次最多买 99 包 · 共 +{(500 * packQtySel).toLocaleString("en-US")} 条</div>
             </div>
-            <button class="btn btn-primary btn-sm" disabled={payBusy} onclick={() => buyPlan(quota.tier === "畅享版" ? "pack5000_unl" : quota.tier === "专业版" ? "pack1500_pro" : "pack500_std")}>购买加油包</button>
+            <!-- 12-01 定价终令: 单一加油包 + 数量选择 (1-99) -->
+            <div class="pack-qty-picker">
+              <button class="btn btn-sm" disabled={payBusy || packQtySel <= 1} onclick={() => { packQtySel = Math.max(1, packQtySel - 1); }} title="减少数量">−</button>
+              <input class="pack-qty-input" type="number" min="1" max="99" step="1" value={packQtySel} disabled={payBusy}
+                onchange={(e) => { const n = parseInt(e.target.value, 10); packQtySel = Number.isFinite(n) ? Math.max(1, Math.min(99, n)) : 1; }} />
+              <button class="btn btn-sm" disabled={payBusy || packQtySel >= 99} onclick={() => { packQtySel = Math.min(99, packQtySel + 1); }} title="增加数量">＋</button>
+            </div>
+            <button class="btn btn-primary btn-sm" disabled={payBusy} onclick={() => buyPlan("pack500_std", packQtySel)}>购买加油包</button>
           </div>
         {/if}
-        <!-- v5.6.0 (9/6 老板反馈"眼花缭乱"): 年卡3卡+月季6卡收成 4档×3周期套餐表, 点格选中, 后端 plans 零改动 -->
+        <!-- v5.6.0 (9/6 老板反馈"眼花缭乱"): 年卡3卡+月季6卡收成 4档×3周期套餐表, 点格选中, 后端 plans 零改动
+             12-01 定价终令: 只卖月卡+年卡 (季卡停售, 服务端 hidden 过滤), 表格去掉季付列 -->
         <table class="plan-table">
           <thead>
-            <tr><th>套餐</th><th>月付</th><th>季付</th><th>年付 · 充10送2</th></tr>
+            <tr><th>套餐</th><th>月付</th><th>年付 · 充10送2</th></tr>
           </thead>
           <tbody>
             {#each [["trial", "免费版", "永久免费 · 每天 30 条"], ["std", "标准版", "2,000 条/月"], ["pro", "专业版", "6,000 条/月"], ["unl", "畅享版", "2 万条/月"]] as [tierKey, tierName, tierQuota]}
@@ -5360,7 +5385,7 @@
                   {#if tierKey === "pro"}<span class="pt-star">首选</span>{/if}
                   <small>{tierQuota}</small>
                 </td>
-                {#each [["monthly", "月"], ["quarterly", "季"], ["yearly", "年"]] as [cycle, cycName]}
+                {#each [["monthly", "月"], ["yearly", "年"]] as [cycle, cycName]}
                   {@const pid = `${tierKey}_${cycle}`}
                   {@const p = byId[pid]}
                   <td class="pt-cell" class:selected={selectedPlan === pid} onclick={() => p && (selectedPlan = pid)}>
@@ -6712,7 +6737,7 @@
           <p><strong>作用</strong>:购买或续费软件使用时长。</p>
           <p><strong>怎么买</strong>:</p>
           <ol>
-            <li>选择套餐(月卡 / 季卡 / 年卡)</li>
+            <li>选择套餐(月卡 / 年卡)</li>
             <li>点"立即购买"</li>
             <li>用微信扫描弹出的二维码付款</li>
             <li>付款成功后套餐自动激活</li>
@@ -6720,8 +6745,8 @@
           <p><strong>套餐价格</strong>和时长以"购买套餐"页面显示为准。</p>
           <p><strong>重要提示</strong>:</p>
           <ul>
-            <li>四档套餐:<strong>免费版</strong>(注册即用 · 永久免费 · 每天 30 条)、<strong>标准版</strong>(2,000 条/月)、<strong>专业版</strong>(6,000 条/月,含语音回复/快递查询/天气)、<strong>畅享版</strong>(2 万条/月;含专业版全部功能)</li>
-            <li>每档都可以按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)</li>
+            <li>四档套餐:<strong>免费版</strong>(注册即用 · 永久免费 · 每天 30 条)、<strong>标准版</strong>(2,000 条/月)、<strong>专业版</strong>(6,000 条/月,含语音回复/快递查询/天气/企业微信)、<strong>畅享版</strong>(2 万条/月;含专业版全部功能)</li>
+            <li>每档都可以按月 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)</li>
             <li>套餐含每月回复条数,<strong>用完了不会停止回复</strong>(自动转知识库直答,客户提问照常能答);着急可以买"加油包"补条数</li>
             <li>按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语<strong>不扣</strong>条数</li>
             <li>详细规则见下面的"<strong>套餐说明</strong>"章节</li>
@@ -6795,14 +6820,14 @@
             <li><strong>专业版</strong>:6,000 条/月,含语音回复、快递查询、天气查询</li>
             <li><strong>畅享版</strong>:2 万条/月,含专业版全部功能</li>
           </ul>
-          <p>每档都可按月 / 按季 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)。具体价格看"购买套餐"页面。</p>
+          <p>每档都可按月 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)。具体价格看"购买套餐"页面。</p>
           <p><strong>条数怎么算</strong>:</p>
           <ul>
             <li>按 <strong>每条 AI 成功生成的回复</strong>计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语<strong>不扣</strong>条数</li>
             <li>每周额度按您的开通日每 7 天释放一次,当周没用完<strong>不滚存</strong>到下周</li>
             <li>月度套餐总额是硬顶:例如标准版 2,000 条/月 = 4 周 × 500 条/周</li>
             <li><strong>条数用完不会停止回复</strong> —— 软件自动转成知识库直答,客户提问照常能答,7 天后额度自动刷新</li>
-            <li>着急用可以买<strong>加油包</strong>(¥14.9 / 500 条起,另有 ¥39.9/1,500、¥99/5,000):直接加额度,<strong>永久有效 · 没用完不会清零</strong> —— 一直留到用完为止</li>
+            <li>着急用可以买<strong>加油包</strong>(¥19.9 / 500 条,一次最多买 99 包):直接加额度,<strong>永久有效 · 没用完不会清零</strong> —— 一直留到用完为止</li>
           </ul>
           <p><strong>资料学习</strong>(上传图片/文档让 AI 学):每学 1 份消耗若干条消息额度(以软件页面显示的条数为准),与 AI 回复共用同一个额度池。</p>
           <p><strong>推荐有礼</strong>:朋友用你的推荐码注册成功,你俩各得 700 条回复额度 (软件「账号」页查看)。</p>
@@ -7501,6 +7526,9 @@
   /* MERGE-20261130 阶段3: 双端监控开关卡片 (个微/企微各一张, 状态一眼可辨) */
   .line-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); transition: border-color var(--motion-fast); }
   .line-card-on { border-color: var(--success); }
+  /* 12-01 定价终令 C21: 标准版企微卡片灰显 (专业版/畅享版解锁) */
+  .line-card-locked { opacity: .55; }
+  .line-card-locked .line-card-name { color: var(--fg-mute, #9ca3af); }
   .line-card-top { display: flex; align-items: baseline; gap: 8px; }
   .line-card-name { font-weight: 600; color: var(--fg); }
   .line-card-state { font-size: 12px; color: var(--text-3); }
@@ -8661,7 +8689,12 @@
   .quota-panel-foot { font-size: 11px; color: var(--text-3); margin-top: 4px; }
   .quota-panel-foot a { color: var(--success); text-decoration: none; font-weight: 600; }
   /* v5.8.24 立体化: 加油包横条凸起 */
-  .quota-pack { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: none; background: var(--card); box-shadow: var(--neu-out-sm); border-radius: var(--radius); padding: 10px 14px; margin: 10px 0; }
+  .quota-pack { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: none; background: var(--card); box-shadow: var(--neu-out-sm); border-radius: var(--radius); padding: 10px 14px; margin: 10px 0; flex-wrap: wrap; }
+  /* 12-01 定价终令: 加油包数量选择器 (1-99) */
+  .pack-qty-picker { display: flex; align-items: center; gap: 6px; }
+  .pack-qty-picker .btn { width: 30px; height: 30px; padding: 0; line-height: 1; }
+  .pack-qty-input { width: 56px; height: 30px; text-align: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); color: var(--fg); font-size: 14px; }
+  .pack-qty-input::-webkit-outer-spin-button, .pack-qty-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .plan-card.year { position: relative; }
   .plan-card.hot { border-color: #2f6fed; }
   .plan-badge { position: absolute; top: -9px; right: 8px; background: #2f6fed; color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 9px; }

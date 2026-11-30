@@ -312,6 +312,13 @@ async fn monitor_start(_app: tauri::AppHandle, target: String) -> Result<String,
     let t: crate::target::Target = target
         .parse()
         .map_err(|_| "未知监控目标".to_string())?;
+    // 12-01 定价终令 C21: 企业微信功能 = 专业版/畅享版专属 (68 标准月卡灰显不可用)。
+    //   后端硬闸 (前端灰显只是体验, 不能只靠前端): 档位不够 → 返回升级人话, 不起监听。
+    //   个微线 (Weixin) 零门禁 —— 老客户的定海神针, 任何档位照旧可开。
+    if t == crate::target::Target::WeCom && !crate::limits::wecom_feature_enabled() {
+        crate::runtime_log::warn("[monitor] monitor_start 被拒: 企业微信为专业版/畅享版功能 (当前档位不足)");
+        return Err("企业微信自动回复是专业版 / 畅享版功能，标准版暂不能使用。升级后即可开启，个微不受影响。".to_string());
+    }
     crate::runtime_log::warn(&format!(
         "[monitor] monitor_start target={} (阶段2e 双开关)",
         t.key()
@@ -897,8 +904,9 @@ async fn pay_get_plans() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-async fn pay_create_order(plan: String) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || payment::create_order(&plan))
+async fn pay_create_order(plan: String, qty: Option<u32>) -> Result<serde_json::Value, String> {
+    // 12-01 定价终令: qty 只对加油包有意义 (1-99, 服务端硬校验); 订阅单前端不传 → None。
+    tauri::async_runtime::spawn_blocking(move || payment::create_order(&plan, qty))
         .await
         .unwrap_or_else(|e| Err(format!("后台任务异常: {e}")))
 }
