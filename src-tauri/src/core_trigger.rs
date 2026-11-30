@@ -80,6 +80,170 @@ struct TriggerState {
 static STATE: once_cell::sync::Lazy<Mutex<Option<TriggerState>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(None));
 
+// ============ MERGE-20261130 阶段2e: 双端监控开关 (并发监控 + 串行执行) ============
+// 老板 11-30 形态令: 单 App 同时监控个微+企微, 首页两个独立开关, 不做切换下拉。
+// 实现形态 = **单触发引擎 + 单消费者循环 + per-line 开关集合**:
+//   - 音频触发器本就多槽 (2a): 个微/企微 pid 各挂各的 meter 槽, fire 带真 pid;
+//   - 消费者循环本就按 fire pid 路由轮归属 (2c) + 消息链 per-target (2d);
+//   - 串行执行由 PROCESS_LOCK 保证 —— 两线同时来消息, 一轮一轮排队, 桌面键鼠天然互斥。
+//   两开关只是往/从 ACTIVE_LINES 增删一条线并同步 pid 集合, 不再起第二个引擎。
+static ACTIVE_LINES: once_cell::sync::Lazy<Mutex<HashSet<Target>>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(HashSet::new()));
+/// 开关操作串行锁 (阶段2e): start_for/stop_for 全程持有 —— 防两开关并发时
+/// 「都看到引擎没跑 → 各起一个消费者循环 → 其中一个 try_start 撞'已在运行' →
+/// 孤儿循环随 tx drop 退出并误发'已停止运行'」的竞态 (单实例 UI 手速点不出,
+/// 但 async 命令 + 前端重试可以)。锁内只做内存操作+起线程, 无长阻塞。
+static SWITCH_LOCK: once_cell::sync::Lazy<Mutex<()>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(()));
+
+/// 当前已开启监控的线 (前端双卡片状态对账用)。
+pub fn active_lines() -> Vec<Target> {
+    let mut v: Vec<Target> = ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    v.sort_by_key(|t| t.key());
+    v
+}
+
+/// 某线的监控开关是否打开 (≠ 该线窗口在跑 —— 窗口没开只挂不上 pid, 开关状态不变)。
+pub fn is_line_active(t: Target) -> bool {
+    ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner()).contains(&t)
+}
+
+/// 按线取主窗口 pid (无窗/拿不到 pid → None)。双端 pid 发现的唯一入口。
+fn pid_of_line(t: Target) -> Option<u32> {
+    let hwnd = crate::watcher::find_target_main_window(t)?;
+    let mut pid: u32 = 0;
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut pid))
+    };
+    (pid != 0).then_some(pid)
+}
+
+/// 纯函数 (可单测): 按线归属过滤 pid —— 进程名认不出的 (已退/未知) 一律剔除。
+fn pids_of_line(pids: &HashSet<u32>, t: Target) -> Vec<u32> {
+    pids.iter()
+        .copied()
+        .filter(|&p| Target::classify_process_path(&crate::watcher::get_process_name(p)) == Some(t))
+        .collect()
+}
+
+/// 立即重解析 target 线主窗口并同步监听 pid 集合 (开线即时挂接, 不等 30s 心跳)。
+/// 返回挂上的 pid (None = 该线窗口没开 → 线保持"已开启待挂接", 心跳自动补挂)。
+fn refresh_pids_for(t: Target, pids: &mut HashSet<u32>) -> Option<u32> {
+    match pid_of_line(t) {
+        Some(p) => {
+            pids.insert(p);
+            Some(p)
+        }
+        None => {
+            for dead in pids_of_line(pids, t) {
+                pids.remove(&dead);
+            }
+            None
+        }
+    }
+}
+
+/// 开一条线的监控 (首页开关 ON)。幂等。
+/// 引擎没跑 → 起消费者循环 + 触发器; 已在跑 (另一线开着) → 把本线 pid 并进监听集合,
+/// 立即挂接 + OnSessionCreated 按集合把关 + 心跳兜底重挂。
+pub fn start_for(target: Target) -> Result<String, String> {
+    let _sw = SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    merge_target(target)
+}
+
+fn merge_target(target: Target) -> Result<String, String> {
+    let mut act = ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner());
+    if act.contains(&target) {
+        drop(act);
+        return Ok("already-active".to_string());
+    }
+    act.insert(target);
+    drop(act);
+
+    // 引擎已在跑 (另一线开着) → STATE 锁内原地并入本线 pid
+    // (clone-then-writeback 会踩掉并发心跳刚更新的 pid, 必须锁内改)。
+    let merged = {
+        let g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        match g.as_ref() {
+            Some(s) => {
+                let mut pids = s.weixin_pids.lock().unwrap_or_else(|e| e.into_inner());
+                Some(refresh_pids_for(target, &mut pids))
+            }
+            None => None, // 引擎没跑 (或 is_running 与锁之间被 stop) → 走下方起引擎
+        }
+    };
+    if let Some(got) = merged {
+        crate::runtime_log::warn(&format!(
+            "[core] 开关: {} 线已开启监控, pid={:?}",
+            target.display_name(),
+            got
+        ));
+        if got.is_none() {
+            crate::runtime_log::warn(&format!(
+                "[core] {} 主窗口暂不可见 → 已开启待挂接 (窗口打开后 30s 内心跳自动补挂)",
+                target.display_name()
+            ));
+        }
+        return Ok(match got {
+            Some(_) => "monitoring-started".to_string(),
+            None => "pending-window".to_string(),
+        });
+    }
+    // 引擎没跑: 用全部已开启线的 pid 起
+    let act2 = ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut pids: Vec<i32> = Vec::new();
+    for t in act2 {
+        if let Some(p) = pid_of_line(t) {
+            pids.push(p as i32);
+        }
+    }
+    if pids.is_empty() {
+        // 一条线的窗口都没开 → 起不了引擎, 回滚开关 (别让用户对着一个没在跑的"开")
+        ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner()).remove(&target);
+        return Err(format!(
+            "没找到{}窗口，请先打开并登录{}",
+            target.display_name(),
+            target.display_name()
+        ));
+    }
+    // 消费者循环先行 (try_start 只起触发器; 老前端 trigger_start_pids 同款时序)
+    let (tx, rx) = std::sync::mpsc::channel::<TriggerEvent>();
+    crate::main_loop::start_loop(rx);
+    if let Err(e) = try_start(tx, pids) {
+        ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner()).remove(&target);
+        return Err(e);
+    }
+    Ok("monitoring-started".to_string())
+}
+
+/// 关一条线的监控 (首页开关 OFF)。幂等; 所有线都关 → 整体停 (触发器 + 循环随通道关闭退出)。
+pub fn stop_for(target: Target) -> Result<(), String> {
+    let _sw = SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut act = ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner());
+    act.remove(&target);
+    let empty = act.is_empty();
+    drop(act);
+    if !is_running() {
+        return Ok(()); // 引擎本就没跑, 集合已清, 幂等返回
+    }
+    if empty {
+        return try_stop();
+    }
+    // 只摘本线 pid (另一线照跑), STATE 锁内原地改。
+    // ⚠ 锁序铁律 = SWITCH_LOCK → ACTIVE_LINES → STATE (全链同向, 无人反向嵌套)。
+    {
+        let g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = g.as_ref() {
+            let mut pids = s.weixin_pids.lock().unwrap_or_else(|e| e.into_inner());
+            for dead in pids_of_line(&pids, target) {
+                pids.remove(&dead);
+            }
+        }
+    }
+    crate::runtime_log::warn(&format!("[core] 开关: {} 线已停止监控", target.display_name()));
+    Ok(())
+}
+
 // ============ OnSessionCreated COM 回调 (核心! 对标 NAudio _sessionMgr.OnSessionCreated) ============
 
 #[windows_core::implement(IAudioSessionNotification)]
@@ -149,6 +313,24 @@ pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, Str
         //   改成客户能照做的一句话; 技术细节仍在上面那行 [core] try_start pids=[] 日志里。
         crate::runtime_log::warn("[core] try_start 拒绝: pids 为空 (没找到微信窗口)");
         return Err("没找到微信窗口，请先打开并登录微信".to_string());
+    }
+
+    // MERGE-20261130 阶段2e: 用传入 pid 的线归属对账 ACTIVE_LINES —— 老前端
+    // trigger_start_pids 只传个微 pid → 集合={Weixin}, 心跳行为与旧版一致 (零回归);
+    // 新双开关链 (start_for) 已先写好集合, 这里只做并集补账, 不覆盖。
+    // ⚠ 必须在拿 STATE 锁之前做: 锁序全链统一 = ACTIVE_LINES → STATE (try_stop 同向),
+    //   若夹在 STATE guard 生命周期内就成 STATE→ACTIVE 反向嵌套 = 死锁隐患。
+    {
+        let mut act = ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner());
+        for &p in &pids {
+            if let Some(t) = Target::classify_process_path(&crate::watcher::get_process_name(p as u32)) {
+                act.insert(t);
+            }
+        }
+        if act.is_empty() {
+            // pid 全认不出 (进程刚退) → 按个微兜底 (单目标发布零回归)
+            act.insert(Target::Weixin);
+        }
     }
 
     // v5.9.16 (9/20 冻死事故): STATE 若被上一轮异常滞留, 死等锁会把调用线程 (曾为主线程)
@@ -231,6 +413,8 @@ pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, Str
 ///   现在: 立刻置停止位并清空 STATE (= is_running() 马上 false, 触发链不再产生新轮次),
 ///   线程回收丢后台做。卡住的线程最多留到进程退出, 但**用户点了停止就是立即停**。
 pub fn try_stop() -> Result<(), String> {
+    // MERGE-20261130 阶段2e: 整体停 = 开关集合一并清空 (否则残留线会让心跳"复活"监控)
+    ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let mut guard = STATE.lock().unwrap();
     if let Some(mut state) = guard.take() {
         STOP_EPOCH.fetch_add(1, Ordering::SeqCst);
@@ -411,49 +595,66 @@ fn find_existing_session(
 /// MERGE-20261130 阶段2: 集合里可能同时有个微 pid 与企微 pid (双端并发), 逐 pid 按其
 ///   进程归属分别重解析各线主窗口 —— 个微重启不再把企微槽一起清掉。
 ///   单目标发布零回归: try_start 只传个微 pid 时, 集合里永远只有个微 pid。
-fn heartbeat(weixin_pids: &Arc<Mutex<HashSet<u32>>>) {
-    let old = weixin_pids.lock().unwrap().clone();
-    if old.is_empty() {
-        return;
-    }
+/// 阶段2e: 心跳只维护 ACTIVE_LINES 里的线 ——
+///   ① 已关掉的线: 其残留 pid 剔除 (stop_for 已摘, 这里是双保险);
+///   ② 开着但窗口当时没挂上的线 (pending-window): 窗口后来开了 → 这里自动补挂,
+///      否则 OnSessionCreated 按 pid 集合把关, 新 pid 不在集合 = 永远漏挂 (开关白开)。
+/// 心跳纯函数骨架 (可单测, 仿 edge_state_is_per_pid_independent: 判据逻辑与 Win32 解耦):
+///   - 只维护 active 集合里的线; 已关线/认不出的 pid 剔除
+///   - 已挂 pid → 用 resolve(line) 重解析最新主窗口 pid (窗口重开换 pid 自动跟)
+///   - 开着但没挂上的线 → resolve 补挂 (窗口开晚了 / 上轮没开)
+/// classify/resolve 注入真实现 (pid_target_line / pid_of_line) 或测试假件。
+fn heartbeat_plan(
+    old: &HashSet<u32>,
+    active: &HashSet<Target>,
+    classify: impl Fn(u32) -> Option<Target>,
+    resolve: impl Fn(Target) -> Option<u32>,
+) -> HashSet<u32> {
     let mut new_set = HashSet::new();
-    let mut dropped = false;
-    for &pid in &old {
-        match pid_target_line(pid) {
-            Some(Target::Weixin) => {
-                if let Some(hw) = crate::watcher::find_wechat_main_window() {
-                    if let Some(p) = hwnd_pid(hw) {
-                        new_set.insert(p);
-                        continue;
-                    }
+    for &pid in old {
+        if let Some(line) = classify(pid) {
+            if active.contains(&line) {
+                if let Some(p) = resolve(line) {
+                    new_set.insert(p);
                 }
-                dropped = true;
-            }
-            Some(Target::WeCom) => {
-                if let Some(hw) = crate::watcher::find_wecom_main_window() {
-                    if let Some(p) = hwnd_pid(hw) {
-                        new_set.insert(p);
-                        continue;
-                    }
-                }
-                dropped = true;
-            }
-            None => {
-                // 进程已退 / 不认识 → 丢槽 (OnSessionCreated 会按 pid 集合重新把关)
-                dropped = true;
+                // resolve=None: 窗口暂时没了 → 本轮丢, 下轮心跳/OnSessionCreated 补挂
             }
         }
     }
+    for &t in active {
+        if new_set.iter().any(|&p| classify(p) == Some(t)) {
+            continue;
+        }
+        if let Some(p) = resolve(t) {
+            new_set.insert(p);
+        }
+    }
+    new_set
+}
+
+fn heartbeat(weixin_pids: &Arc<Mutex<HashSet<u32>>>) {
+    let active: HashSet<Target> = ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let old = weixin_pids.lock().unwrap().clone();
+    if old.is_empty() && active.is_empty() {
+        return;
+    }
+    let new_set = heartbeat_plan(&old, &active, pid_target_line, |t| match t {
+        Target::Weixin => crate::watcher::find_wechat_main_window().and_then(hwnd_pid),
+        Target::WeCom => crate::watcher::find_wecom_main_window().and_then(hwnd_pid),
+    });
+    let dropped = old.iter().any(|p| !new_set.contains(p) && pid_target_line(*p).is_some());
     if dropped {
         crate::runtime_log::warn("[core] 心跳: 有目标主窗口消失, 已清对应 PID");
     }
+    let attached: Vec<u32> = new_set.iter().filter(|p| !old.contains(*p)).copied().collect();
+    if !attached.is_empty() {
+        crate::runtime_log::warn(&format!(
+            "[core] 心跳: 补挂/换绑 pid={:?} (active={:?})",
+            attached,
+            active.iter().map(|t| t.key()).collect::<Vec<_>>()
+        ));
+    }
     if new_set != old {
-        if !new_set.is_empty() {
-            crate::runtime_log::info(&format!(
-                "[core] 心跳: 主窗口 PID 变化 old={:?} new={:?}",
-                old, new_set
-            ));
-        }
         *weixin_pids.lock().unwrap() = new_set;
     }
 }
@@ -630,5 +831,74 @@ mod tests {
         // 槽回收只清对应 pid
         edges.remove(&100);
         assert!(edges.contains_key(&200), "回收个微不带走企微");
+    }
+
+    // ==== MERGE-20261130 阶段2e: 心跳开关集合语义 (纯函数, 假件注入) ====
+
+    fn fake_classify(map: HashMap<u32, Target>) -> impl Fn(u32) -> Option<Target> {
+        move |p| map.get(&p).copied()
+    }
+
+    #[test]
+    fn heartbeat_keeps_only_active_lines() {
+        // 个微+企微都挂着, 只开个微 → 企微 pid 剔除 (关开关 = 真停, 不被心跳复活)
+        let mut old = HashSet::new();
+        old.insert(100u32); // 个微
+        old.insert(200u32); // 企微
+        let mut active = HashSet::new();
+        active.insert(Target::Weixin);
+        let mut lines = HashMap::new();
+        lines.insert(100, Target::Weixin);
+        lines.insert(200, Target::WeCom);
+        let win = HashSet::from([100u32]);
+        let new_set = heartbeat_plan(&old, &active, fake_classify(lines), |t| match t {
+            Target::Weixin => Some(100),
+            Target::WeCom => Some(200),
+        });
+        assert_eq!(new_set, win, "已关线不得被补挂");
+    }
+
+    #[test]
+    fn heartbeat_reattaches_moved_main_window_pid() {
+        // 个微窗口重开换 pid 100→101 → 跟到新 pid; 企微开着但没挂上 → 补挂 200
+        let old = HashSet::from([100u32]);
+        let active = HashSet::from([Target::Weixin, Target::WeCom]);
+        let mut lines = HashMap::new();
+        lines.insert(100, Target::Weixin);
+        lines.insert(101, Target::Weixin);
+        lines.insert(200, Target::WeCom);
+        let new_set = heartbeat_plan(&old, &active, fake_classify(lines), |t| match t {
+            Target::Weixin => Some(101),
+            Target::WeCom => Some(200),
+        });
+        assert_eq!(new_set, HashSet::from([101u32, 200]));
+    }
+
+    #[test]
+    fn heartbeat_line_without_window_stays_absent() {
+        // 开着但窗口没起 (resolve=None) → 集合里没这条线的 pid, 也不误清别的线
+        let old = HashSet::from([100u32]);
+        let active = HashSet::from([Target::Weixin, Target::WeCom]);
+        let mut lines = HashMap::new();
+        lines.insert(100, Target::Weixin);
+        let new_set = heartbeat_plan(&old, &active, fake_classify(lines), |t| match t {
+            Target::Weixin => Some(100),
+            Target::WeCom => None, // 企微没开窗口
+        });
+        assert_eq!(new_set, HashSet::from([100u32]));
+    }
+
+    #[test]
+    fn heartbeat_unknown_pid_dropped() {
+        // 进程已退/不认识 (classify=None) → 丢槽
+        let old = HashSet::from([100u32, 999u32]);
+        let active = HashSet::from([Target::Weixin]);
+        let mut lines = HashMap::new();
+        lines.insert(100, Target::Weixin);
+        let new_set = heartbeat_plan(&old, &active, fake_classify(lines), |t| match t {
+            Target::Weixin => Some(100),
+            Target::WeCom => None,
+        });
+        assert_eq!(new_set, HashSet::from([100u32]));
     }
 }
