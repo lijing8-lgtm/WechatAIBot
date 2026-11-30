@@ -61,6 +61,7 @@ pub use core_trigger as event_source;   // 对外别名 (核心机密保护)
 mod watcher;          // v5.2 Phase 3
 mod taskbar_actuator;  // v3.1.2 老板 8/28 12:25+ 拍板: 纯鼠标点击, 无后台程序干预 (模板匹配 + click_at)
 pub mod target;        // MERGE-20261130 阶段0: 双端目标抽象层 (Weixin/WeCom per-target 档案, 单一真相源)
+mod taskbar_uia;       // MERGE-20261130 阶段1d: 任务栏 UIA 只读定位 (幽灵残影复核/兜底, 从企微仓搬, 不搬 Win+B 托盘恢复)
 mod uia_send;          // α″ 支柱③: UIA 点微信「发送」按钮 (媒体路径消灭全局 Enter)
 mod ime;
 pub mod rules;  // A43: pub 化供 example 集成验证

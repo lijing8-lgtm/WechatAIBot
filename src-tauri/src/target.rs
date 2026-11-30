@@ -203,6 +203,18 @@ impl Target {
         }
     }
 
+    /// UIA 任务栏按钮名是否归属本线。⚠ 不能直接用 `name.contains(needle)`：
+    /// 「微信」是「企业微信」的子串，个微 needle 会误命中企微按钮（合并版同机两按钮并存，
+    /// v0.2.2 老板 10/29 报「来消息弹出个人微信」即同类串扰）。判据与 [title_is_main] 同口径：
+    /// - WeCom：名含「企业微信」
+    /// - Weixin：名含「微信」且不含「企业」
+    pub fn taskbar_name_matches(self, name: &str) -> bool {
+        match self {
+            Target::WeCom => name.contains("企业微信"),
+            Target::Weixin => name.contains("微信") && !name.contains("企业"),
+        }
+    }
+
     // ===== per-target 行为开关 =====
 
     /// 是否启用「安全验证页」熔断（检测到即中止本轮轮询）。
