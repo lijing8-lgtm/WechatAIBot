@@ -146,6 +146,15 @@ pub const BOUNDARY_MIN_CONTENT: i32 = 380;
 /// 台阶置信度门槛: 真帧满格 1.0; 低于它视为没探到 (图片铺满/渲染中/主题异常) → 走降级链
 pub const BOUNDARY_MIN_CONF: f64 = 0.5;
 
+// ===== MERGE-20261130 阶段1b: 竖分隔线检测 (企微 5.x 主路径, 从企微仓 roi_detector.rs:61 搬入) =====
+// 企微会话列表底色 #F0F3F7 (gray 243) 与聊天区 #F5F7FA (gray 247) 只差 4 级,
+// 台阶法 (容差 ≤4) 会把列表底色也算成聊天区 → 必失败。但两者之间那条 1px 分隔线
+// #DFE1E2 (gray 225) 比聊天区底色暗 22 级, 是全图最干净的信号 → 用它作主判据。
+// 微信 4.x 无此分隔线, 该路径自然不触发, 回落台阶法 (老行为零回归)。
+pub const DIVIDER_DARK_GAP: i32 = 12;              // 分隔线须比聊天区底色暗 ≥12 灰阶
+pub const DIVIDER_MIN_FRAC: f64 = 0.80;            // 且该列 ≥80% 采样行都满足 (企微真帧实测 1.000)
+pub const DIVIDER_MAX_NEIGHBOR_FRAC: f64 = 0.30;   // 邻列(±1..3)必须不暗 → 只认 1-3px 窄线, 拒绝整块深色区
+
 /// 当帧动态左边界 (物理像素)。0 = 还没探到过。
 /// 为什么用进程级原子: 本进程只监控一个微信窗口, 全局只有一个左边界成立 (同 CURRENT_DPI_SCALE);
 /// 消费方 (气泡左右判定/标题 X 锚/row1 点击) 零改签名地拿到它。
@@ -204,21 +213,52 @@ pub fn detect_chat_list_boundary(gray: &image::GrayImage, dpi_scale: f64) -> Opt
         .max_by_key(|(_, &c)| c)
         .map(|(i, _)| i as i32)?;
 
-    // 3) 搜索区间内逐列占比
+    // 3) 搜索区间内逐列占比 —— 一次遍历同时算两条判据:
+    //    frac     = |v - chat_bg| <= 4  的占比 → 台阶法 (微信 4.x 主路径, 列表底色与聊天区差距大时有效)
+    //    div_frac = chat_bg - v >= DIVIDER_DARK_GAP 的占比 → 竖分隔线法 (企微 5.x 主路径, MERGE-20261130)
     let nrows = ((y_bot - y_top + 1) / 2) as f32;
     let mut frac = vec![0f32; (max_x + 1) as usize];
+    let mut div_frac = vec![0f32; (max_x + 1) as usize];
     for x in min_x..=max_x {
         let mut hits = 0u32;
+        let mut dark = 0u32;
         for y in (y_top..y_bot).step_by(2) {
             let v = raw[(y as usize) * w_usz + x as usize] as i32;
             if (v - chat_bg).abs() <= 4 {
                 hits += 1;
             }
+            if chat_bg - v >= DIVIDER_DARK_GAP {
+                dark += 1;
+            }
         }
         frac[x as usize] = hits as f32 / nrows;
+        div_frac[x as usize] = dark as f32 / nrows;
     }
 
-    // 4) 台阶: 右 3 列均值 - 左 3 列均值, 取最大
+    // 4) 主路径 (企微 5.x): 竖直 1px 分隔线。找 div_frac ≥ DIVIDER_MIN_FRAC 且 ±1..3 邻列
+    //    div_frac ≤ DIVIDER_MAX_NEIGHBOR_FRAC 的列 = 一条窄竖线, 取最左命中, 返回其右邻列
+    //    (分隔线属列表侧, 右邻才是聊天区内容起点)。真帧: x=410 div_frac=1.000, 邻列 0.076/0.000 → 411。
+    //    "邻列不暗"约束是关键: 否则暗色主题/整块深色区 (列表底色本身够暗) 会误触发 →
+    //    合成微信夹具列表底 238 vs 聊天区 250 = 12 级差恰越 DIVIDER_DARK_GAP, 但整块都暗
+    //    → 被邻列约束否决 → 自然回落到台阶法, 老测试语义不变。
+    for x in min_x..=max_x {
+        if (div_frac[x as usize] as f64) < DIVIDER_MIN_FRAC {
+            continue;
+        }
+        let mut neighbor_dark = 0f32;
+        for i in (x - 3).max(min_x)..x {
+            neighbor_dark = neighbor_dark.max(div_frac[i as usize]);
+        }
+        for i in (x + 1)..=(x + 3).min(max_x) {
+            neighbor_dark = neighbor_dark.max(div_frac[i as usize]);
+        }
+        if (neighbor_dark as f64) > DIVIDER_MAX_NEIGHBOR_FRAC {
+            continue; // 不是窄线, 是深色区块 → 交给台阶法
+        }
+        return Some((x + 1, div_frac[x as usize] as f64));
+    }
+
+    // 5) 次选 (微信 4.x 原路径): 台阶: 右 3 列均值 - 左 3 列均值, 取最大
     let mut best_x = -1;
     let mut best_step = 0f32;
     for x in (min_x + 3)..=(max_x - 3) {
@@ -417,6 +457,53 @@ mod tests {
         let (bx, conf) = detect_chat_list_boundary(&narrow, 1.0).expect("拖窄帧必须探到");
         assert!((bx - 240).abs() <= 2, "拖窄边界应≈240, 实际 {}", bx);
         assert!(conf >= 0.9);
+    }
+
+    /// 造一帧合成企微窗口 (MERGE-20261130 阶段1b, 从企微仓 roi_detector.rs:505 搬入):
+    /// 列表底 #F0F3F7 (243) | 1px 分隔线 #DFE1E2 (225) 在 bx-1 | 聊天区 #F5F7FA (247)
+    fn synthetic_wecom_frame(w: i32, h: i32, boundary_x: i32) -> image::GrayImage {
+        let mut img = image::GrayImage::new(w as u32, h as u32);
+        for y in 0..h {
+            for x in 0..w {
+                let v: u8 = if x == boundary_x - 1 {
+                    225 // 1px 竖分隔线 #DFE1E2
+                } else if x < boundary_x {
+                    243 // 会话列表底 #F0F3F7
+                } else {
+                    247 // 聊天区底 #F5F7FA
+                };
+                img.put_pixel(x as u32, y as u32, image::Luma([v]));
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn boundary_scan_wecom_divider_hits_411() {
+        // 企微真帧复刻 (1342x831): chat_bg=247, 分隔线在 x=410 (225), 聊天区自 411 起。
+        // 台阶法在此帧必返回 None (列表底 243 vs 聊天区 247 差 4 级, 实测 best_step=0.389<0.5)
+        // → 只能靠竖分隔线主路径。
+        let img = synthetic_wecom_frame(1342, 831, 411);
+        let (bx, conf) = detect_chat_list_boundary(&img, 1.0)
+            .expect("企微帧必须靠竖分隔线探到");
+        assert_eq!(bx, 411, "分隔线右邻列 = 聊天区左界");
+        assert!(conf >= 0.9, "真帧分隔线满格 (实测 1.000), 实际 {}", conf);
+    }
+
+    #[test]
+    fn boundary_scan_wecom_whole_dark_block_does_not_trigger_divider() {
+        // 列表整块比聊天区暗 47 级 —— 不是 1-3px 窄线, 邻列约束必须否掉, 回落台阶法。
+        // (防止暗色主题/深色皮肤下把整个列表当成"分隔线", 把左界误设到列表最左)
+        let mut img = image::GrayImage::new(1000, 700);
+        let bx_true = 320;
+        for y in 0..700u32 {
+            for x in 0..1000u32 {
+                let v: u8 = if (x as i32) < bx_true { 200 } else { 247 };
+                img.put_pixel(x, y, image::Luma([v]));
+            }
+        }
+        let (bx, _conf) = detect_chat_list_boundary(&img, 1.0).expect("台阶法应接管");
+        assert!((bx - bx_true).abs() <= 2, "整块暗区不得当分隔线, 实际 {}", bx);
     }
 
     #[test]
