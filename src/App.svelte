@@ -1916,7 +1916,7 @@
   let authPwdInput = $state("");
   let authPwdInput2 = $state("");           // 老板 8/27 P3 拍板: 确认密码 (重置密码视图)
   let authSmsCode = $state("");
-  // 注册推荐码 (选填, 云端绑定后朋友注册成功双方各得 700 条)
+  // 注册推荐码 (选填, 云端绑定后朋友注册成功双方各得 500 条, 有效期 1 个月)
   let authReferralCode = $state("");
   let authBusy = $state(false);
   // 推荐有礼 + 激活码: 账号页两卡片
@@ -4081,7 +4081,7 @@
           </div>
           <!-- v5.14 (老板 8/31 16:56+ 拍板): 注册表单加推荐码输入框 -->
           <div class="auth-field">
-            <label>推荐码 (选填, 填上你和朋友各得 700 条)</label>
+            <label>推荐码 (选填, 填上你和朋友各得 500 条回复额度)</label>
             <input type="text" placeholder="朋友的推荐码, 留空跳过" bind:value={authReferralCode} maxlength="32" />
           </div>
           <!-- 老板 8/26 16:46+ 拍板: 记住账号密码 (去"30天") -->
@@ -4812,13 +4812,13 @@
         <button class="btn btn-secondary" onclick={refreshLicense}>刷新状态</button>
       </div>
 
-      <!-- 推荐有礼: 注册成功双方各得 700 条回复额度 -->
+      <!-- 推荐有礼: 注册成功双方各得 500 条回复额度, 有效期 1 个月 (12-01 老板令) -->
       <div class="rule-card" style="margin-top: 12px;">
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="persona" size={18} /></span>
           <span class="rule-card-title">推荐有礼</span>
         </div>
-        <p class="rule-card-desc">把推荐码分享给朋友, TA 注册成功你俩<b>各得 700 条</b>回复额度。</p>
+        <p class="rule-card-desc">把推荐码分享给朋友, TA 注册成功你俩<b>各得 500 条</b>回复额度（有效期 1 个月）。</p>
         <div class="account-row"><span class="account-label">我的推荐码</span><span class="mono">{refData?.ref_code ?? "—"}</span></div>
         <div class="row" style="margin-top: 8px;">
           <button class="btn btn-secondary btn-sm" onclick={copyRefLink}>复制推荐链接</button>
@@ -5419,7 +5419,7 @@
           <p>· 按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语不扣条数</p>
           <p>· 额度用完自动转知识库直答, 客户提问照常回答, 7 天后自动刷新</p>
           <p>· 资料学习 (上传图片/PDF 让 AI 学): 每学 1 份资料消耗 5 条消息额度 (与回复共用同一个额度池)</p>
-          <p>· 推荐有礼: 朋友用你的推荐码注册成功, 你俩各得 700 条回复额度 (「账号」页查看)</p>
+          <p>· 推荐有礼: 朋友用你的推荐码注册成功, 你俩各得 500 条回复额度, 有效期 1 个月 (「账号」页查看)</p>
           <p>· 年卡 7 天内且用量未超 50 条可退</p>
         </details>
         <p class="plans-tip">支付完成后套餐自动激活, 无须刷新页面; 未激活前回复走兜底话术 (知识库命中即直出, 未命中即友好留言)</p>
@@ -6830,7 +6830,7 @@
             <li>着急用可以买<strong>加油包</strong>(¥19.9 / 500 条,一次最多买 99 包):直接加额度,<strong>永久有效 · 没用完不会清零</strong> —— 一直留到用完为止</li>
           </ul>
           <p><strong>资料学习</strong>(上传图片/文档让 AI 学):每学 1 份消耗若干条消息额度(以软件页面显示的条数为准),与 AI 回复共用同一个额度池。</p>
-          <p><strong>推荐有礼</strong>:朋友用你的推荐码注册成功,你俩各得 700 条回复额度 (软件「账号」页查看)。</p>
+          <p><strong>推荐有礼</strong>:朋友用你的推荐码注册成功,你俩各得 500 条回复额度,有效期 1 个月 (软件「账号」页查看)。</p>
           <p><strong>退款说明</strong>:购买后 7 天内、且还没有产生任何 AI 回复的,可联系客服申请全额退款(以官网退款页说明为准)。</p>
           <p><strong>套餐状态</strong>:</p>
           <p>"账号"按钮上的小徽章显示当前套餐:</p>
