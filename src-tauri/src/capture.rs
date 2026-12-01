@@ -1,8 +1,9 @@
 // capture.rs - v5.2 Phase 1
 // 对标旧版 alpha9 production-ready WechatCapture.cs
 // 8/14 13:14 老板实测发现: PrintWindow 在微信 4.1 中 work
-// 关键是: 微信可能被最小化 (rect = (-32000,-32000) 160x28), 必须 IsIconic + SW_RESTORE
-// 然后 DwmFlush 等 DWM 提交, 再 PrintWindow(PW_RENDERFULLCONTENT)
+// 关键是: 微信可能被最小化 (rect = (-32000,-32000) 160x28), 此时直接跳过截图,
+// **绝不还原窗口** (老板 12-01 令; 还原是 v5.4.4 挂死三件套之一)。
+// DwmFlush 等 DWM 提交后, 再 PrintWindow(PW_RENDERFULLCONTENT) 抓遮挡未最小化窗口。
 //
 // 完全合规: PrintWindow + DWM 都是 Windows 公开 API, 跟 Snipping Tool 同款
 
@@ -14,13 +15,20 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, IsWindow, ShowWindow, SHOW_WINDOW_CMD,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindow};
 
 // Win32 constants (老板拍板照搬 alpha9)
 const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(0x00000002);
-const SW_RESTORE: SHOW_WINDOW_CMD = SHOW_WINDOW_CMD(9);
+
+/// 最小化预检纯函数 (可单测): 最小化态一律拒绝截图, 绝不触发任何窗口还原。
+/// 老板 2026-12-01 令: 窗口藏在其他软件后面可以, 最小化/收托盘则跳过本轮并提醒。
+pub fn capture_precheck(minimized: bool) -> Result<(), &'static str> {
+    if minimized {
+        Err("目标窗口已最小化, 跳过截图")
+    } else {
+        Ok(())
+    }
+}
 
 /// 窗口所在显示器的 DPI 缩放系数 (**96 DPI → 1.0**)。
 ///
@@ -42,6 +50,14 @@ pub fn dpi_scale_for_window(hwnd: HWND) -> f64 {
     }
 }
 
+/// 截图硬上限 (毫秒) — 与 uia_nav 同一口径: PrintWindow 打在挂死的目标窗口上时,
+/// GDI 调用可能永不返回; 隔离线程 + 硬超时保证监控主线程绝不拖死。
+pub const CAPTURE_HARD_TIMEOUT_MS: u64 = 3000;
+
+/// HWND 非 Send — 以裸指针 isize 过线程边界 (窗口句柄本质是内核对象地址, 跨线程使用合法)。
+struct SendHwnd(isize);
+unsafe impl Send for SendHwnd {}
+
 /// 截屏结果 (复用现有 screenshot::ScreenCapture 结构, 便于调用方无侵入切换)
 #[derive(Clone)]
 pub struct WindowCapture {
@@ -56,7 +72,7 @@ pub struct WindowCapture {
 ///
 /// 流程 (老板 8/14 13:14+ 拍板):
 ///   1) 校验 hwnd 有效
-///   2) IsIconic → SW_RESTORE (强制恢复最小化)
+///   2) IsIconic → 直接拒绝 (最小化不还原, 老板 12-01 令)
 ///   3) DwmFlush (等 DWM 提交完成, PrintWindow 才能拿到完整帧)
 ///   4) PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)
 ///   5) GetDIBits 提取 BGR + gray
@@ -64,18 +80,49 @@ pub struct WindowCapture {
 /// 失败返回 Err, 调用方 fallback 到 screenshot::capture_primary()
 pub fn capture_window(hwnd: HWND) -> Result<WindowCapture, String> {
     crate::runtime_log::info(&format!("[capture] capture_window hwnd=0x{:X}", hwnd.0 as usize));
+    let (tx, rx) = std::sync::mpsc::channel::<Result<WindowCapture, String>>();
+    let hwnd_raw = SendHwnd(hwnd.0 as isize);
+    let spawned = std::thread::Builder::new()
+        .name("capture-window".into())
+        .spawn(move || {
+            let _ = tx.send(capture_window_isolated(HWND(hwnd_raw.0 as _)));
+        });
+    if spawned.is_err() {
+        return Err("截图隔离线程创建失败".into());
+    }
+    await_capture(rx, CAPTURE_HARD_TIMEOUT_MS)
+}
+
+/// 等隔离线程回传结果 (纯逻辑, 可单测): 超时只返回错误, 绝不 join 挂死线程。
+fn await_capture<T: Send + 'static>(
+    rx: std::sync::mpsc::Receiver<Result<T, String>>,
+    timeout_ms: u64,
+) -> Result<T, String> {
+    match rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)) {
+        Ok(r) => r,
+        Err(_) => {
+            crate::runtime_log::warn(&format!(
+                "[capture] 截图硬超时 ({}ms), 本轮跳过 (隔离线程不阻塞监控)",
+                timeout_ms
+            ));
+            Err(format!("截图超时 ({}ms)", timeout_ms))
+        }
+    }
+}
+
+/// 隔离线程内真正的截图实现 (不可直接对外调用: 无超时保护)。
+fn capture_window_isolated(hwnd: HWND) -> Result<WindowCapture, String> {
     unsafe {
         if IsWindow(hwnd) == false {
             crate::runtime_log::err("[capture] IsWindow false");
             return Err("微信窗口无效".into());
         }
 
-        // 1) 最小化了 → 强制恢复 (老板 8/14 13:14+ 拍板)
-        if IsIconic(hwnd).as_bool() {
-            crate::runtime_log::info("[capture] 步骤1: 最小化中, SW_RESTORE");
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        }
+        // 1) 最小化 → 直接跳过, 绝不还原 (老板 12-01 令; 旧 旧强制还原常量 已彻底删除)
+        capture_precheck(IsIconic(hwnd).as_bool()).map_err(|e| {
+            crate::runtime_log::warn("[capture] 步骤1: 窗口最小化, 跳过截图 (不还原)");
+            e.to_string()
+        })?;
 
         // 2) DWM 刷新 (老板拍板: PrintWindow 在最小化恢复后必须等 DWM 提交)
         let _ = DwmFlush();
@@ -171,5 +218,50 @@ pub fn capture_window(hwnd: HWND) -> Result<WindowCapture, String> {
             bgr,
             gray,
         })
+    }
+}
+#[cfg(test)]
+mod precheck_tests {
+    use super::*;
+
+    /// 最小化态必须直接拒绝, 且错误信息是人话 (不暴露内部代号)。
+    #[test]
+    fn minimized_returns_error_without_any_restore() {
+        assert_eq!(
+            capture_precheck(true),
+            Err("目标窗口已最小化, 跳过截图")
+        );
+        // 该分支是纯函数: 不触碰任何窗口 API, 不存在 ShowWindow/旧强制还原常量 路径。
+    }
+
+    #[test]
+    fn non_minimized_passes() {
+        assert_eq!(capture_precheck(false), Ok(()));
+    }
+
+    /// 阶段二-1: 硬超时必须 3000ms, 超时后返回 Err 而不是挂死调用方。
+    #[test]
+    fn capture_hard_timeout_is_three_seconds() {
+        assert_eq!(CAPTURE_HARD_TIMEOUT_MS, 3000);
+    }
+
+    #[test]
+    fn await_capture_returns_error_on_timeout_without_joining_thread() {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<u8, String>>();
+        let _ = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let _ = tx.send(Ok(7u8));
+        });
+        let err = await_capture(rx, 10).expect_err("10ms 内必须超时");
+        assert!(err.contains("截图超时"), "错误文案必须人话: {err}");
+    }
+
+    #[test]
+    fn await_capture_returns_payload_when_thread_responds() {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<u8, String>>();
+        let _ = std::thread::spawn(move || {
+            let _ = tx.send(Ok(7u8));
+        });
+        assert_eq!(await_capture(rx, 1000), Ok(7));
     }
 }

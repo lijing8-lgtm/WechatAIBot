@@ -47,6 +47,10 @@ const MIN_DURATION_MS: u64 = 80;
 const MAX_DURATION_MS: u64 = 800;
 const POLL_INTERVAL_MS: u64 = 50;
 const HEARTBEAT_INTERVAL_SECS: u64 = 30;
+/// 阶段二-2: 只读标题/角标心跳 (25s ±5s) — 音频通知音漏检时的低频兜底触发。
+/// 全程仅 GetWindowTextW: 不截图、不点击、不抢焦点、不动窗口。
+const TITLE_HEARTBEAT_BASE_MS: u64 = 25_000;
+const TITLE_HEARTBEAT_JITTER_MS: u64 = 5_000;
 
 // ============ 共享状态 ============
 
@@ -390,10 +394,11 @@ pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, Str
     let com_stop = stop.clone();
     let com_pids = weixin_pids.clone();
     let com_meters = meters.clone();
+    let com_tx = tx.clone();
     let com_thread = std::thread::Builder::new()
         .name("es-com".into())
         .spawn(move || {
-            com_thread_main(com_stop, com_pids, com_meters);
+            com_thread_main(com_stop, com_pids, com_meters, com_tx);
         })
         .map_err(|e| format!("spawn com thread: {}", e))?;
 
@@ -473,6 +478,7 @@ fn com_thread_main(
     stop: Arc<AtomicBool>,
     weixin_pids: Arc<Mutex<HashSet<u32>>>,
     meters: Arc<Mutex<HashMap<u32, SendMeter>>>,
+    tx: Sender<TriggerEvent>,
 ) {
     unsafe {
         // COINIT_MULTITHREADED (对标 C++ DLL StartPids, NAudio 也兼容 MTA)
@@ -534,10 +540,25 @@ fn com_thread_main(
 
         // 心跳循环: 30s 检查微信进程死活 + PID refresh (对标 NAudio CheckClientProcessAlive L133)
         let mut last_heartbeat = Instant::now();
+        // 阶段二-2: 25s ±5s 只读标题/角标心跳 (音频漏检兜底, 零截图/零点击/零抢焦点)
+        let mut next_title_heartbeat = Instant::now()
+            + Duration::from_millis(crate::input::jitter_ms(
+                TITLE_HEARTBEAT_BASE_MS - TITLE_HEARTBEAT_JITTER_MS,
+                TITLE_HEARTBEAT_BASE_MS + TITLE_HEARTBEAT_JITTER_MS,
+            ));
+        let mut last_badges: HashMap<Target, u32> = HashMap::new();
         while !stop.load(Ordering::SeqCst) {
             if last_heartbeat.elapsed().as_secs() >= HEARTBEAT_INTERVAL_SECS {
                 heartbeat(&weixin_pids);
                 last_heartbeat = Instant::now();
+            }
+            if Instant::now() >= next_title_heartbeat {
+                title_badge_heartbeat(&tx, &mut last_badges);
+                next_title_heartbeat = Instant::now()
+                    + Duration::from_millis(crate::input::jitter_ms(
+                        TITLE_HEARTBEAT_BASE_MS - TITLE_HEARTBEAT_JITTER_MS,
+                        TITLE_HEARTBEAT_BASE_MS + TITLE_HEARTBEAT_JITTER_MS,
+                    ));
             }
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -671,6 +692,87 @@ fn heartbeat(weixin_pids: &Arc<Mutex<HashSet<u32>>>) {
     }
     if new_set != old {
         *weixin_pids.lock().unwrap() = new_set;
+    }
+}
+
+/// 从窗口标题解析未读角标数字 (纯函数, 可单测)。
+/// 覆盖微信/企微常见形态: "微信 (3)" / "企业微信[12]" / "客户消息 5 条未读"。
+/// 无角标一律 0; 只读标题, 不截图不点击。
+fn badge_count(title: &str) -> u32 {
+    let bytes = title.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let wrapped = c == b'(' || c == b'[';
+        let closing = if c == b'(' { b')' } else { b']' };
+        if wrapped {
+            let mut j = i + 1;
+            let mut digits = 0u64;
+            let mut found = false;
+            while j < bytes.len() && bytes[j].is_ascii_digit() && digits < 1_000_000 {
+                digits = digits * 10 + (bytes[j] - b'0') as u64;
+                found = true;
+                j += 1;
+            }
+            if found && j < bytes.len() && bytes[j] == closing {
+                return digits as u32;
+            }
+        }
+        i += 1;
+    }
+    // "N 条未读" 形态 (中文数字不解析, 避免误报): 取"未读"之前最后一段连续数字
+    if let Some(pos) = title.find("未读") {
+        let prefix = &title[..pos];
+        let mut last_run = String::new();
+        let mut run = String::new();
+        for ch in prefix.chars() {
+            if ch.is_ascii_digit() {
+                run.push(ch);
+            } else if !run.is_empty() {
+                last_run = std::mem::take(&mut run);
+            }
+        }
+        if !run.is_empty() {
+            last_run = run;
+        }
+        if !last_run.is_empty() {
+            return last_run.parse::<u32>().unwrap_or(0);
+        }
+    }
+    0
+}
+
+/// 阶段二-2: 标题/角标只读心跳。角标数增加 → 合成一次 fire (走同一个按 pid 路由的消费者),
+/// 不增加 (已读/无变化/窗口关闭) → 零事件。全程 GetWindowTextW, 绝不截图/点击/抢焦点。
+fn title_badge_heartbeat(tx: &Sender<TriggerEvent>, last_badges: &mut HashMap<Target, u32>) {
+    let active: HashSet<Target> = ACTIVE_LINES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for target in active {
+        let hwnd = match target {
+            Target::Weixin => crate::watcher::find_wechat_main_window(),
+            Target::WeCom => crate::watcher::find_wecom_main_window(),
+        };
+        let Some(hwnd) = hwnd else { continue };
+        let mut buf = [0u16; 512];
+        let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut buf) } as usize;
+        let title = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        let badge = badge_count(&title);
+        let prev = last_badges.get(&target).copied().unwrap_or(0);
+        if badge > prev {
+            if let Some(pid) = hwnd_pid(hwnd) {
+                crate::runtime_log::warn(&format!(
+                    "[core] 标题角标心跳: {} 未读 {}→{}, 合成一次触发 (只读, 零截图/点击)",
+                    target.display_name(), prev, badge
+                ));
+                let _ = tx.send(TriggerEvent {
+                    kind: "fire".to_string(),
+                    peak: 0.0,
+                    duration_ms: 0,
+                    pid: pid as i32,
+                    msg: format!("{}标题角标新增未读", target.display_name()),
+                });
+            }
+        }
+        last_badges.insert(target, badge);
     }
 }
 
@@ -827,6 +929,22 @@ mod tests {
         assert_eq!(MIN_DURATION_MS, 80);
         assert_eq!(MAX_DURATION_MS, 800);
         assert_eq!(POLL_INTERVAL_MS, 50);
+    }
+
+    /// 阶段二-2: 标题角标心跳 25s ±5s, 只解析文字, 不碰窗口。
+    #[test]
+    fn title_badge_heartbeat_interval_is_25s_plus_minus_5s() {
+        assert_eq!(TITLE_HEARTBEAT_BASE_MS, 25_000);
+        assert_eq!(TITLE_HEARTBEAT_JITTER_MS, 5_000);
+    }
+
+    #[test]
+    fn badge_count_parses_wechat_and_wecom_title_patterns() {
+        assert_eq!(badge_count("微信"), 0);
+        assert_eq!(badge_count("微信 (3)"), 3);
+        assert_eq!(badge_count("企业微信[12]"), 12);
+        assert_eq!(badge_count("客户消息 5 条未读"), 5);
+        assert_eq!(badge_count("微信 (abc)"), 0);
     }
 
     #[test]

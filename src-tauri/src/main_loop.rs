@@ -147,6 +147,43 @@ impl Drop for ProactiveRoundGuard {
     }
 }
 
+/// 跨进程桌面键鼠/前台/剪贴板互斥锁：确保企微版与个微版同机双开时串行执行，绝不互相抢焦点或覆盖剪贴板
+struct CrossProcessDesktopGuard {
+    handle: windows::Win32::Foundation::HANDLE,
+    acquired: bool,
+}
+
+impl CrossProcessDesktopGuard {
+    fn acquire(timeout_ms: u32) -> Option<Self> {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        unsafe {
+            let h = match CreateMutexW(None, false, windows::core::w!("Local\\WeikeRPA.DesktopInput.Mutex")) {
+                Ok(h) if !h.is_invalid() => h,
+                _ => return Some(Self { handle: windows::Win32::Foundation::HANDLE::default(), acquired: false }),
+            };
+            let wait_res = WaitForSingleObject(h, timeout_ms);
+            if wait_res == WAIT_OBJECT_0 || wait_res == WAIT_ABANDONED {
+                Some(Self { handle: h, acquired: true })
+            } else {
+                let _ = CloseHandle(h);
+                None
+            }
+        }
+    }
+}
+
+impl Drop for CrossProcessDesktopGuard {
+    fn drop(&mut self) {
+        if self.acquired && !self.handle.is_invalid() {
+            unsafe {
+                let _ = windows::Win32::System::Threading::ReleaseMutex(self.handle);
+                let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
 pub fn process_once(manual: bool) -> Result<(String, String), String> {
     // 个微既有入口 (lib.rs run_now 手动轮调它): 本轮归属=个微, 行为零改动。
     process_once_for(manual, crate::target::Target::Weixin)
@@ -180,7 +217,8 @@ pub fn process_once_for(
         );
         // 9/20 排障地基: 这条是**真实的消息被丢** (触发到了但没回), 必须留痕 ——
         //   旧实现只发一行事件流, 事后无法统计"因为卡死丢过几条"。
-        let _ = crate::history_store::HISTORY.trace_add(
+        let _ = crate::history_store::HISTORY.trace_add_for_target(
+            target.key(),
             "",
             "",
             "failed",
@@ -192,7 +230,12 @@ pub fn process_once_for(
     // MERGE-20261130 阶段2c: 归属钉在锁内 (PROCESS_LOCK 整轮持锁 = 同一时刻只有一轮,
     // 锁内钉无踩踏; watcher 全链经 target::round_target() 读取), Drop 自动清钉。
     let _target_guard = crate::target::RoundTargetGuard::enter(target);
-    crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始处理");
+    crate::runtime_log::info("[loop] 拿到 PROCESS_LOCK, 开始排队等待跨进程桌面锁");
+    let _cross_guard = CrossProcessDesktopGuard::acquire(180_000).ok_or_else(|| {
+        crate::runtime_log::err("[loop] 跨进程桌面互斥锁等待 >180s 超时, 放弃本轮");
+        "cross_process_lock_timeout".to_string()
+    })?;
+    crate::runtime_log::info("[loop] 拿到跨进程桌面锁, 开始处理");
     crate::reply_pipeline::stage_mark(1); // A45 看门狗埋点: 本轮开始
 
     // MERGE-20261130 阶段4-3 (企微仓 v0.2.x 风控实证搬入, per-target 化):
@@ -271,7 +314,8 @@ pub fn process_once_for(
             STATUS.publish_for(target, BotStage::Replied, chat.clone(), format!("\"{}\"", reply));
             crate::runtime_log::info(&format!("[loop] 已回复 chat={} reply={}", chat, reply));
             // 9/20 排障地基: 成功轮也落一行轨迹 (与失败行同表, 用来对账"客户说没回"时到底哪边对)
-            let _ = crate::history_store::HISTORY.trace_add(
+            let _ = crate::history_store::HISTORY.trace_add_for_target(
+                target.key(),
                 chat,
                 reply,
                 "ok",
@@ -300,7 +344,14 @@ pub fn process_once_for(
             //   「最近处理记录」看不出对象 (排障地基在这条路径上有洞)。
             //   现在从 watcher 记下的本轮现场取; 本轮没识别出会话时仍为空 (如实, 不编)。
             let (t_chat, t_prev) = crate::watcher::round_context_snapshot().unwrap_or_default();
-            let _ = crate::history_store::HISTORY.trace_add(&t_chat, &t_prev, outcome, &humanize_skip_err(&e), 0);
+            let _ = crate::history_store::HISTORY.trace_add_for_target(
+                target.key(),
+                &t_chat,
+                &t_prev,
+                outcome,
+                &humanize_skip_err(&e),
+                0,
+            );
         }
     }
     crate::runtime_log::info("[loop] 释放 PROCESS_LOCK");
@@ -345,15 +396,23 @@ fn dump_watchdog_snapshot(stage_code: u64, age_ms: i64) {
 }
 
 /// v5.37 (9/9 目标模式 "出错有温度"): 事件流兜底文案人话化 —
-///   旧版把内部错误串原样端给用户 ("跳过: 步骤9 重试前激活失败: click_at 失败:
-///   SetCursorPos 失败", 9/9 凌晨锁屏/虚拟鼠标脱离时实测刷屏)。
+///   旧版把内部错误串原样端给用户 ("跳过: 步骤9 重试前激活失败: 鼠标操作失败",
+///   9/9 凌晨锁屏/虚拟鼠标脱离时实测刷屏)。
 ///   按错误类别映射成用户能懂+知道下一步的人话; 未识别的保持原文兜底。
 fn humanize_skip_err(e: &str) -> String {
     // 激活/点击类失败: 锁屏、无鼠标、任务栏找不到图标都落在这类
-    //   R9 历史回放发现: watcher.rs:598 把 click_at 失败包装成 "微信窗口无法激活"
-    //   (已经是事件流最常见的错, 旧版 humanize 只认 SetCursorPos/click_at/激活失败 会漏)
-    if e.contains("SetCursorPos") || e.contains("click_at") || e.contains("激活失败") || e.contains("微信窗口无法激活") {
-        return "电脑暂时操作不了微信窗口 (可能锁屏或鼠标不可用), 恢复后新消息会自动继续回复".to_string();
+    //   R9 历史回放发现: watcher 把底层操作失败包装成 "微信窗口无法激活"
+    //   (事件流最常见的错, 按人话关键词统一映射, 绝不把内部术语端给用户)
+    if e.contains("激活失败") || e.contains("窗口无法激活") || e.contains("窗口不可用") || e.contains("窗口句柄已失效") {
+        return "电脑暂时操作不了目标窗口 (可能锁屏或窗口暂时不可用), 恢复后新消息会自动继续回复".to_string();
+    }
+    // 阶段一-5: 必须先匹配企业微信, 否则 "企业微信未运行" 会掉进"微信未运行"分支,
+    //   给用户看到错主语 (C8: 客户可见文案必须准确且全中文)。
+    if e.contains("企业微信未运行") {
+        return "企业微信没在运行, 打开企业微信并登录后会自动继续".to_string();
+    }
+    if e.contains("企业微信未登录") {
+        return "企业微信还没登录: 用手机扫码登录后就会自动开始回复".to_string();
     }
     if e.contains("微信未运行") {
         return "微信没在运行, 打开微信并登录后会自动继续".to_string();
@@ -402,6 +461,38 @@ fn humanize_skip_err(e: &str) -> String {
 // 主循环线程: 收到事件触发后处理
 // v5.4.4 (老板 8/29 20:26 铁令): 每条消息都要回复, 不得节流
 //   串行排队由 process_once 内部的 PROCESS_LOCK 保证 (上一轮没处理完就阻塞等)
+/// 阶段二-3: 双端公平调度 (纯函数, 可单测)。
+/// 上一轮服务 A 线后, 下一轮**优先** B 线 (即使 A 还有积压); 只有 B 空了才回头取 A。
+/// 两端都空返回 None。单端运行时行为与旧版逐条 FIFO 完全一致 (零回归)。
+fn pick_round_robin_target(
+    pending: &std::collections::HashMap<
+        crate::target::Target,
+        std::collections::VecDeque<crate::event_trigger::TriggerEvent>,
+    >,
+    last_served: Option<crate::target::Target>,
+) -> Option<crate::target::Target> {
+    let preferred = match last_served {
+        Some(crate::target::Target::Weixin) => crate::target::Target::WeCom,
+        Some(crate::target::Target::WeCom) => crate::target::Target::Weixin,
+        None => {
+            // 首次无历史: 固定先个微 (单端发布零回归; 不用 HashMap 迭代顺序)
+            if pending.get(&crate::target::Target::Weixin).is_some_and(|q| !q.is_empty()) {
+                return Some(crate::target::Target::Weixin);
+            }
+            return pending.get(&crate::target::Target::WeCom).is_some_and(|q| !q.is_empty())
+                .then_some(crate::target::Target::WeCom);
+        }
+    };
+    if pending.get(&preferred).is_some_and(|q| !q.is_empty()) {
+        return Some(preferred);
+    }
+    let fallback = match preferred {
+        crate::target::Target::Weixin => crate::target::Target::WeCom,
+        crate::target::Target::WeCom => crate::target::Target::Weixin,
+    };
+    pending.get(&fallback).is_some_and(|q| !q.is_empty()).then_some(fallback)
+}
+
 pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
     std::thread::spawn(move || {
         crate::runtime_log::info("[loop] 主循环启动: 智能监控");
@@ -488,22 +579,49 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
         });
         // 老板 8/27 02:21+ 拍板: 不暴露内部机制 (核心商业机密)
         STATUS.publish(BotStage::Waiting, "", "等待消息中...");
-        for event in rx {
-            if event.kind != "fire" {
-                crate::runtime_log::debug(&format!("[loop] 收到非 fire 事件: kind={}", event.kind));
-                continue;
+        // 阶段二-3: 双端公平调度 — 每端独立队列, 上轮服务 A 后下轮优先 B,
+        // 防一端连续来消息把另一端饿死。执行仍串行 (PROCESS_LOCK + 单 process-once 线程)。
+        let mut pending: std::collections::HashMap<
+            crate::target::Target,
+            std::collections::VecDeque<crate::event_trigger::TriggerEvent>,
+        > = std::collections::HashMap::new();
+        let mut last_served: Option<crate::target::Target> = None;
+        loop {
+            let has_work = pending.values().any(|q| !q.is_empty());
+            if !has_work {
+                match rx.recv() {
+                    Ok(event) => {
+                        if event.kind != "fire" {
+                            crate::runtime_log::debug(&format!("[loop] 收到非 fire 事件: kind={}", event.kind));
+                            continue;
+                        }
+                        let t = crate::target::Target::for_pid(event.pid as u32)
+                            .unwrap_or(crate::target::Target::Weixin);
+                        pending.entry(t).or_default().push_back(event);
+                    }
+                    Err(_) => break,
+                }
+            } else {
+                // 有待办时非阻塞尽量攒批, 让轮转选择看到两端真实积压
+                while let Ok(event) = rx.try_recv() {
+                    if event.kind != "fire" {
+                        continue;
+                    }
+                    let t = crate::target::Target::for_pid(event.pid as u32)
+                        .unwrap_or(crate::target::Target::Weixin);
+                    pending.entry(t).or_default().push_back(event);
+                }
             }
-            // MERGE-20261130 阶段2c: fire 带真实 pid (core_trigger 多槽化后) → 按进程
-            // 路径分类本轮归属。认不出 (进程已退/未知) → 个微兜底 (单目标零回归)。
-            // ⚠ 只分类不钉全局: 两线 fire 背靠背时, 若在锁外钉, 后到的会踩掉前一轮
-            //   正在用的归属 → 钉必须发生在 PROCESS_LOCK 拿到之后 (process_once 内部)。
-            let round_t = crate::target::Target::for_pid(event.pid as u32)
-                .unwrap_or(crate::target::Target::Weixin);
+            let Some(round_t) = pick_round_robin_target(&pending, last_served) else {
+                continue;
+            };
+            let Some(event) = pending.get_mut(&round_t).and_then(|q| q.pop_front()) else {
+                continue;
+            };
+            last_served = Some(round_t);
+            // ⚠ 只分类不钉全局: 归属必须发生在 PROCESS_LOCK 拿到之后 (process_once 内部)。
             // 老板 8/27 02:21+ 拍板: 不暴露内部细节
-            // v5.4.5 上线审计 P0-3: 格式串中性化 (release 下字符串会编进 exe, 不得含机制字样)
-            crate::runtime_log::info(
-                "[loop] 收到消息, 进入 pipeline (串行排队)",
-            );
+            crate::runtime_log::info("[loop] 收到消息, 进入 pipeline (串行排队)");
 
             // A45b (老板 9/5 卡死二次修复): 本轮处理放隔离线程 + 180s 等待上限 —
             //   线程卡死时主循环线程不再陪葬, 到点放弃并继续接收新消息
@@ -523,13 +641,15 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                 }
                 Err(_) => {
                     crate::runtime_log::err("[loop] 本轮处理 >180s 无结果 (线程卡死), 放弃等待并继续接收新消息");
-                    STATUS.publish(
+                    STATUS.publish_for(
+                        round_t,
                         BotStage::Skipped,
                         "",
                         "消息处理超时, 已恢复接收新消息",
                     );
                     // 9/20 排障地基: 超时丢弃也要留痕 (与锁超时同款)
-                    let _ = crate::history_store::HISTORY.trace_add(
+                    let _ = crate::history_store::HISTORY.trace_add_for_target(
+                        round_t.key(),
                         "",
                         "",
                         "failed",
@@ -552,16 +672,28 @@ mod humanize_tests {
 
     #[test]
     fn test_cursor_failures_map_to_human_text() {
-        let e = "步骤9 重试前激活失败: click_at 失败: SetCursorPos 失败";
+        let e = "步骤9 重试前激活失败: 窗口暂时不可用";
         let out = humanize_skip_err(e);
         assert!(out.contains("锁屏"), "应提示锁屏可能: {}", out);
         assert!(out.contains("自动继续"), "应说明会自动恢复: {}", out);
-        assert!(!out.contains("click_at"), "不得泄露内部术语: {}", out);
+        assert!(!out.contains("失败:"), "不得泄露内部术语: {}", out);
     }
 
     #[test]
     fn test_unknown_err_keeps_original() {
         assert_eq!(humanize_skip_err("某个未知错误"), "跳过: 某个未知错误");
+    }
+
+    /// 阶段一-5: 企业微信错误串不能被"微信"分支吃掉 (双端错主语事故)。
+    #[test]
+    fn test_wecom_not_running_uses_wecom_wording() {
+        let out = humanize_skip_err("企业微信未运行");
+        assert!(out.contains("企业微信"), "必须保留企业微信主语: {}", out);
+        assert!(!out.contains("打开微信并登录"), "不得错主语: {}", out);
+        let out2 = humanize_skip_err("企业微信未登录");
+        assert!(out2.contains("企业微信还没登录"), "{}", out2);
+        // 个微仍然正常命中原分支
+        assert!(humanize_skip_err("微信未运行").contains("微信没在运行"));
     }
 
     // ── v5.9.8 (老板 9/18 令: 事件流禁英文/禁内部话术) ──
@@ -647,16 +779,63 @@ mod humanize_tests {
         assert!(humanize_skip_err("微信未登录(扫码窗)").contains("扫码登录"));
     }
 
-    // R9 (老板 9/9 拍板): runtime.log 历史回放发现 watcher.rs:598 把 click_at 失败
-    //   包装成 "微信窗口无法激活" — 这是事件流最常见的错误串 (105+ 次), 但 v5.38.1
-    //   原 humanize 只认 SetCursorPos/click_at/激活失败, 会漏. 修法: humanize 第一行
-    //   加 "微信窗口无法激活" 关键词.
+    // R9 (老板 9/9 拍板): runtime.log 历史回放发现 watcher 把底层失败包装成
+    //   "微信窗口无法激活" — 事件流最常见的错误串, humanize 必须命中并翻成人话。
     #[test]
     fn test_v5381_r9_wrapped_wechat_window_error_humanized() {
-        // R9 真实场景: watcher 把底层 click_at 失败包成"微信窗口无法激活"
+        // R9 真实场景: watcher 把底层操作失败包成"微信窗口无法激活"
         let out = humanize_skip_err("微信窗口无法激活");
         assert!(out.contains("锁屏"), "应映射到锁屏/鼠标类提示: {}", out);
         assert!(out.contains("自动继续"), "应说明会自动恢复: {}", out);
         assert!(!out.contains("微信窗口无法激活"), "不得泄露原文 (内部术语包装串): {}", out);
+    }
+}
+
+#[cfg(test)]
+mod round_robin_tests {
+    use super::pick_round_robin_target;
+    use crate::event_trigger::TriggerEvent;
+    use crate::target::Target;
+    use std::collections::{HashMap, VecDeque};
+
+    fn fire() -> TriggerEvent {
+        TriggerEvent {
+            kind: "fire".into(),
+            peak: 0.0,
+            duration_ms: 0,
+            pid: 0,
+            msg: String::new(),
+        }
+    }
+
+    #[test]
+    fn alternates_between_lines_even_when_one_has_backlog() {
+        let mut pending: HashMap<Target, VecDeque<TriggerEvent>> = HashMap::new();
+        pending.entry(Target::Weixin).or_default().extend([fire(), fire(), fire()]);
+        pending.entry(Target::WeCom).or_default().extend([fire(), fire()]);
+        assert_eq!(pick_round_robin_target(&pending, None), Some(Target::Weixin));
+        assert_eq!(
+            pick_round_robin_target(&pending, Some(Target::Weixin)),
+            Some(Target::WeCom),
+            "个微刚服务完, 必须优先企微 (防饿死)"
+        );
+        assert_eq!(
+            pick_round_robin_target(&pending, Some(Target::WeCom)),
+            Some(Target::Weixin)
+        );
+    }
+
+    #[test]
+    fn falls_back_to_backlogged_line_when_other_is_empty() {
+        let mut pending: HashMap<Target, VecDeque<TriggerEvent>> = HashMap::new();
+        pending.entry(Target::Weixin).or_default().push_back(fire());
+        assert_eq!(
+            pick_round_robin_target(&pending, Some(Target::WeCom)),
+            Some(Target::Weixin),
+            "企微空了应回头取个微积压"
+        );
+        // 模拟主循环 pop 掉这一条后, 两端都空 → None
+        pending.get_mut(&Target::Weixin).unwrap().pop_front();
+        assert_eq!(pick_round_robin_target(&pending, Some(Target::Weixin)), None);
     }
 }
