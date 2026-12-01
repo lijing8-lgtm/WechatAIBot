@@ -20,7 +20,10 @@ pub struct KbEntry {
     pub keywords: Vec<String>,
     #[serde(default)]
     pub category: String,
-    #[serde(default)]
+    /// 12-02 本机测试实修: 客户机 kb_general.json 有外部导入脚本写出的 `"priority": ""`
+    ///   (5.9.71 同现场, 50 条整库 parse FAIL → 手动知识库全丢)。数字照收;
+    ///   字符串能 parse 就用, 空串/乱码落 0; null 落 0。绝不因脏字段拒绝整库。
+    #[serde(default, deserialize_with = "deserialize_priority_lenient")]
     pub priority: i32,
     /// 来源: "manual" (通用 KB 手动) / "auto_image" (LLM 总结图片) / "auto_doc" (LLM 总结文档) / "auto_text" (LLM 总结长文本)
     #[serde(default)]
@@ -44,6 +47,21 @@ pub struct KbEntry {
 /// KB 适用线缺省值: 通用 (两端共用) —— 存量库无 scope 字段时按它反序列化。
 pub fn default_scope() -> String {
     "shared".to_string()
+}
+
+/// `priority` 容错反序列化 (12-02 本机测试实修): 见 KbEntry.priority 注释。
+///   脏数据 (`""` / `"高"` / `null`) 一律落 0, 数字/数字串照收 —— 绝不让一条脏字段
+///   把整库打回 (serde 默认行为是整文件 Err, 手动 KB 就此全丢)。
+fn deserialize_priority_lenient<'de, D>(de: D) -> Result<i32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(de)?;
+    Ok(match v {
+        serde_json::Value::Number(n) => n.as_i64().and_then(|x| i32::try_from(x).ok()).unwrap_or(0),
+        serde_json::Value::String(s) => s.trim().parse::<i32>().unwrap_or(0),
+        _ => 0,
+    })
 }
 
 /// 归一化用户写入的 scope; 非法值一律落回 shared (防手工 JSON 写错把知识"藏起来")。
@@ -820,6 +838,37 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 12-02 本机测试实修: 客户机 kb_general.json 里 `"priority": ""` (外部导入脚本写出),
+    //   旧版 serde 严格 i32 → 整库 parse Err → 手动知识库 50 条全丢。容错反序列化必须:
+    //   脏字段落 0, 数字/数字串照收, 绝不让一条脏字段打回整库。
+    #[test]
+    fn priority_lenient_deserialization_survives_dirty_data() {
+        // 空串 / 乱码串 / null → 0
+        for dirty in ["\"\"", "\"高\"", "null"] {
+            let json = format!(
+                "{{\"q\":\"问\",\"a\":\"答\",\"keywords\":[],\"priority\":{}}}",
+                dirty
+            );
+            let e: KbEntry = serde_json::from_str(&json)
+                .unwrap_or_else(|err| panic!("脏 priority {} 不得让整条 Err: {}", dirty, err));
+            assert_eq!(e.priority, 0, "脏值 {} 应落 0", dirty);
+        }
+        // 数字照收
+        let e: KbEntry =
+            serde_json::from_str("{\"q\":\"问\",\"a\":\"答\",\"keywords\":[],\"priority\":5}")
+                .unwrap();
+        assert_eq!(e.priority, 5);
+        // 数字串解析
+        let e: KbEntry =
+            serde_json::from_str("{\"q\":\"问\",\"a\":\"答\",\"keywords\":[],\"priority\":\"3\"}")
+                .unwrap();
+        assert_eq!(e.priority, 3);
+        // 缺字段 → 默认 0
+        let e: KbEntry =
+            serde_json::from_str("{\"q\":\"问\",\"a\":\"答\",\"keywords\":[]}").unwrap();
+        assert_eq!(e.priority, 0);
+    }
 
     // R3 (9/29): 5 个测试并行共享全局 KB_AUTO/KB_GENERAL (clear+add 互踩) — 实测随机红:
     //   auto_entry 断言撞上 dedup 测试写入的 image:foo.png ("1.pdf 在"/left=doc:2.pdf right=image:foo.png)。
