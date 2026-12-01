@@ -1,7 +1,7 @@
 {
-    "version": "5.9.62",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.62-setup.zip",
-    "sha256": "47332c880e3de5470b64d44d5806f3b90f53d02f400f1b252f5ef271c9835e05",
-    "sig": "O+1hNTwwOdLy4LFSxbE/ySNDwo71+vi8s5YudOlguOW6QHit48D9MQu2KwydwOYA3+etz1LXzNBeyxpKxE8mDw==",
-    "changelog": "v5.9.62 更新：套餐与价格全面更新（永久免费层每天 30 条、标准 28 元/月起、年付=月价×10、加油包永久有效）；推荐有礼统一为注册成功双方各得 700 条；修复若干界面文案与显示问题。"
+    "version": "5.9.65",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.65-setup.zip",
+    "sha256": "b2ef32887f68d780a6530ffa5483944a10293a4c924a06d0df2526058b1ddcdc",
+    "sig": "ijOM3nNw1juOESfq42phkXXLsAzXmgT3TW3bWBjejiQ73ArVSFXOIYbVRKOrArRq0y5XrRYaQprWLsJp368ZDQ==",
+    "changelog": "v5.9.65 更新：联系人名单自动回填名称、空壳档案过滤，名单更好用；套餐与价格全面更新（永久免费层每天 30 条、标准 68 元/月起、年卡=月价×10 充10送2、加油包单一 19.9 元/500 条永久有效）；推荐有礼统一为注册成功双方各得 500 条（有效期 1 个月）；修复若干界面文案与显示问题。"
 }
