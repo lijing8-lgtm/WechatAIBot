@@ -178,7 +178,7 @@ fn query_remote(city: &str, offset: u32) -> Result<String, String> {
     let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     let url = format!("{}/api/weather/query", endpoint.trim_end_matches('/'));
 
-    let resp = reqwest::blocking::Client::builder()
+    let resp = crate::net::client_builder()
         .timeout(QUERY_TIMEOUT)
         .build()
         .map_err(|e| format!("weather http build: {e}"))?

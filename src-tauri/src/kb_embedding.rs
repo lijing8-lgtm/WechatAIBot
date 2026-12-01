@@ -37,7 +37,7 @@ static HTTP: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
 ///   —— 本模块本来就有"无 Key / 服务端不可用 → 静默降级关键词路"的设计, 这里顺理成章。
 fn http() -> Option<&'static reqwest::blocking::Client> {
     HTTP.get_or_init(|| {
-        match reqwest::blocking::Client::builder()
+        match crate::net::client_builder()
             .timeout(Duration::from_millis(HTTP_TIMEOUT_MS))
             .build()
         {

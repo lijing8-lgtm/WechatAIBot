@@ -67,6 +67,26 @@ pub fn is_auth_failure(msg: &str) -> bool {
         || msg.contains("登录已过期")
 }
 
+/// 12-01 安全审计: 官方服务域名白名单 (纯函数, 可单测)。
+///   生产构建里 config.json 可写 = 客户/恶意软件可把 AI endpoint 指到任意服务器,
+///   等于把客户聊天内容(含图片)外发。所有"可配置的云端地址"必须过这一关。
+///   规则: 必须 https + 主机是 dingdang.asia 或其子域 (大小写不敏感, 端口允许)。
+pub fn is_official_service_url(u: &str) -> bool {
+    let u = u.trim();
+    let rest = match u.strip_prefix("https://") {
+        Some(r) => r,
+        None => return false,
+    };
+    // 取主机部分 (到 '/' 或 ':' 为止) —— 拒绝 "https://dingdang.asia@evil.com/" 这类伪装:
+    //   主机段里出现 '@' 一律不认 (userinfo 是钓鱼常用手法)
+    let host_port = rest.split('/').next().unwrap_or("");
+    if host_port.contains('@') {
+        return false;
+    }
+    let host = host_port.split(':').next().unwrap_or("").to_ascii_lowercase();
+    host == "dingdang.asia" || host.ends_with(".dingdang.asia")
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthConfig {
     pub endpoint: String,           // AI endpoint (e.g. https://dingdang.asia/license-server)
@@ -105,7 +125,7 @@ impl AuthConfig {
     ) -> (String, String) {
         let def_ep = Self::decode_b64(Self::DEFAULT_ENDPOINT_B64);
         let def_auth = Self::decode_b64(Self::DEFAULT_AUTH_URL_B64);
-        let is_official = |u: &str| u.starts_with("https://dingdang.asia/");
+        let is_official = crate::auth::is_official_service_url;
         let ep = match cfg_endpoint {
             Some(u) if allow_custom || is_official(&u) => u,
             Some(_) => {
@@ -363,7 +383,7 @@ impl AuthClient {
             let _ = write_field_to_config("auth_url", &cfg.auth_url);
         }
         // v5.8.8 (9/13 审计 P2): 原 `.expect("auth http client build")` → 改为 None + ERROR 日志
-        let client = match reqwest::blocking::Client::builder()
+        let client = match crate::net::client_builder()
             .timeout(Duration::from_secs(10))
             .build()
         {
@@ -739,7 +759,7 @@ fn read_auth_url() -> String {
 fn call_wechatbot_auth(method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value, String> {
     let base = read_auth_url();
     let url = format!("{}{}", base.trim_end_matches('/'), path);
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::client_builder()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| format!("http client: {}", e))?;
@@ -1236,7 +1256,14 @@ pub fn account_plan_cached() -> String {
                     let plan = if raw.is_empty() { "std".to_string() } else { raw.to_lowercase() };
                     *PLAN_CACHE.lock() = Some((plan, now));
                     // 顺手把 active 状态也刷进 license cache, 给 license_active_cached 用
-                    let active_parsed = acct.get("active").map(json_truthy).unwrap_or(true);
+                    // 12-01 安全审计 (fail-open 收紧): 云端已返回 account 对象却**缺 active 字段**
+                    //   = 契约异常, 不能当"已激活"放行 (旧版 unwrap_or(true) 等于老服务端/被篡改
+                    //   响应都能白拿 AI)。只有整份响应没有 account (未登录/探测失败形态) 才保持乐观,
+                    //   那种情况真正的闸门在调用方 (未登录根本走不到付费推理)。
+                    let active_parsed = acct
+                        .get("active")
+                        .map(json_truthy)
+                        .unwrap_or_else(|| !acct.is_object());
                     let raw_active = acct.get("active").cloned().unwrap_or(serde_json::Value::Null);
                     crate::runtime_log::info(&format!(
                         "[plan] async verify plan={} active={} ({})",
@@ -1413,7 +1440,7 @@ fn call_referral_api(method: &str, path: &str, body: Option<&Value>) -> Result<V
     let token = AUTH_CLIENT.ensure_token()?;
     let base = read_auth_url();
     let url = format!("{}{}", base.trim_end_matches('/'), path);
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|_| "网络连接失败, 请检查网络后重试".to_string())?;
@@ -1581,5 +1608,19 @@ mod security_hardening_tests {
         assert!(!within_offline_grace(0, 100_000), "从未成功校验过不得放行");
         assert!(within_offline_grace(100_000, 100_000 + 3600), "24h 内允许宽限");
         assert!(!within_offline_grace(100_000, 100_000 + OFFLINE_GRACE_SECS + 1), "超过 24h 必须收紧");
+    }
+
+    /// 12-01: 官方域名白名单 — 只认 https + dingdang.asia 及其子域, 且挡 userinfo 伪装。
+    #[test]
+    fn official_service_url_whitelist_rejects_lookalikes() {
+        assert!(is_official_service_url("https://dingdang.asia/ai-proxy"));
+        assert!(is_official_service_url("https://DingDang.Asia/wechatbot/auth"));
+        assert!(is_official_service_url("https://www.dingdang.asia:8443/x"));
+        assert!(!is_official_service_url("http://dingdang.asia/ai-proxy"), "明文 http 不得放行");
+        assert!(!is_official_service_url("https://evil.com/dingdang.asia"), "域名后缀伪装必须拒");
+        assert!(!is_official_service_url("https://dingdang.asia.evil.com/x"), "前缀伪装必须拒");
+        assert!(!is_official_service_url("https://dingdang.asia@evil.com/x"), "userinfo 伪装必须拒");
+        assert!(!is_official_service_url("https://127.0.0.1:9999/x"), "本地假服务器必须拒");
+        assert!(!is_official_service_url(""), "空串不是官方地址");
     }
 }

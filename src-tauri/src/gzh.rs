@@ -21,7 +21,7 @@ fn request(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Strin
     let body = body.cloned();
     let m = method.to_string();
     crate::auth::AUTH_CLIENT.with_token_retry(move |token| {
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::net::client_builder()
             .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
             .build()
             .map_err(|e| format!("gzh http build: {e}"))?;

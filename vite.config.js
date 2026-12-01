@@ -12,6 +12,14 @@ export default defineConfig(async () => ({
   base: '',
   plugins: [svelte()],
   clearScreen: false,
+  build: {
+    // 12-01 安全审计 (显式化, 不靠默认值):
+    //   - 不产 sourcemap: 前端源码映射会把业务逻辑(接口路径/内部字段)原样带给客户
+    //   - 去掉 console/debugger: 正式包不打调试输出, 防日志泄露与调试器断点改状态
+    sourcemap: false,
+    minify: "esbuild",
+    esbuild: { drop: ["console", "debugger"] },
+  },
   server: {
     port: 1420,
     strictPort: true,

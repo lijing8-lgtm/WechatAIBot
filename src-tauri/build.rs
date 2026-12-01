@@ -4,6 +4,26 @@ fn main() {
     //   根治: 显式声明 icons/ 与 tauri.conf.json 变更时重跑, 保证图标永远新鲜嵌入。
     println!("cargo:rerun-if-changed=icons");
     println!("cargo:rerun-if-changed=tauri.conf.json");
+    // 12-01 安全审计 (P1): IME DLL 白名单 —— 编译期把随包 DLL 的 sha256 钉进二进制,
+    //   运行期 ime.rs 加载前核对文件哈希。安装目录在 %LOCALAPPDATA% = 同用户可写,
+    //   没有哈希钉死时, 任何本机进程替换 ime\WechatAIBot.IME.dll 就能让主程序加载任意代码。
+    {
+        use sha2::{Digest, Sha256};
+        let dll = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ime/WechatAIBot.IME.dll");
+        println!("cargo:rerun-if-changed=ime/WechatAIBot.IME.dll");
+        match std::fs::read(&dll) {
+            Ok(bytes) => {
+                let mut h = Sha256::new();
+                h.update(&bytes);
+                let hex: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+                println!("cargo:rustc-env=IME_DLL_SHA256={}", hex);
+            }
+            Err(_) => {
+                // 源码树没有 DLL (某些 CI 只编 lib) → 留空, 运行期跳过校验但记 WARN
+                println!("cargo:rustc-env=IME_DLL_SHA256=");
+            }
+        }
+    }
     tauri_build::build();
     // v5.6.1 P0-2 (目标模式 9/7): cargo test 测试二进制启动即 STATUS_ENTRYPOINT_NOT_FOUND
     //   (0xc0000139) 根治。根因: tao/tray-icon 导入 comctl32!TaskDialogIndirect (只在 v6);

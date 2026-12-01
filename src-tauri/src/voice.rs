@@ -825,7 +825,7 @@ pub fn qr_create() -> Result<serde_json::Value, String> {
     let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
     let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     let url = format!("{}/api/voice-relay/create", endpoint.trim_end_matches('/'));
-    let resp = reqwest::blocking::Client::builder()
+    let resp = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("voice http build: {e}"))?
@@ -893,7 +893,7 @@ pub fn qr_poll(endpoint: &str, token: &str, sid: &str) -> Result<serde_json::Val
         endpoint.trim_end_matches('/'),
         sid
     );
-    let resp = reqwest::blocking::Client::builder()
+    let resp = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("voice http build: {e}"))?
@@ -1092,7 +1092,7 @@ pub fn enroll_my_voice() -> Result<serde_json::Value, String> {
     let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     let url = format!("{}/api/tts/enroll", endpoint.trim_end_matches('/'));
 
-    let resp = reqwest::blocking::Client::builder()
+    let resp = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(90))
         .build()
         .map_err(|e| format!("voice http build: {e}"))?
@@ -1218,7 +1218,7 @@ pub fn synthesize(text: &str) -> Result<serde_json::Value, String> {
     let token = crate::auth::AUTH_CLIENT.ensure_token()?;
     let url = format!("{}/api/tts/synthesize", endpoint.trim_end_matches('/'));
 
-    let resp = reqwest::blocking::Client::builder()
+    let resp = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(40))
         .build()
         .map_err(|e| format!("voice http build: {e}"))?
@@ -1243,7 +1243,7 @@ pub fn synthesize(text: &str) -> Result<serde_json::Value, String> {
         .ok_or_else(|| format!("云端返回缺少 audio_url: {}", body.chars().take(160).collect::<String>()))?;
 
     // 音频 URL 是 DashScope 签名直链, 客户端直接下载 (服务端不中转字节)
-    let bytes = reqwest::blocking::Client::builder()
+    let bytes = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(40))
         .build()
         .map_err(|e| format!("voice dl build: {e}"))?

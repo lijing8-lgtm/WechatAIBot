@@ -85,7 +85,7 @@ pub fn init(log_path: &str) -> Result<(), String> {
 /// 写一行 log (内部用, 业务用 info/warn/err)
 pub fn log(level: &str, msg: &str) {
     let now = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-    let line = format!("[{}] [{}] {}\n", now, level, msg);
+    let line = format!("[{}] [{}] {}\n", now, level, redact_secrets(msg));
 
     // 写到文件 (+ 终审 9/22 的运行期限长轮转)
     if let Ok(mut guard) = LOG_FILE.lock() {
@@ -122,4 +122,136 @@ pub fn err(msg: &str) { log("ERROR", msg); }
 pub fn debug(msg: &str) {
     if !cfg!(debug_assertions) { return; }
     log("DEBUG", msg);
+}
+
+/// 12-01 安全审计: 日志脱敏 (纯函数, 可单测)。
+///   日志会被客户截图/发回来排障, 令牌与密码绝不能带着走:
+///   ① JWT (`eyJ...`) → `eyJ***`
+///   ② "Bearer xxx" → "Bearer ***"
+///   ③ password=xxx / "password":"xxx" / "jwt":"xxx" / "token":"xxx" → 值打码
+///   只做这几类"结构性机密", 不动手机号/会话名 (那是排障必需信息)。
+pub(crate) fn redact_secrets(msg: &str) -> String {
+    const KEYS: &[&str] = &["password", "passwd", "jwt", "token", "secret", "api_key", "apikey"];
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while !rest.is_empty() {
+        // ① JWT
+        if rest.starts_with("eyJ") {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+                .unwrap_or(rest.len());
+            let token = &rest[..end];
+            if token.len() >= 20 && token.matches('.').count() >= 2 {
+                out.push_str("eyJ***");
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        // ② Bearer
+        if rest.starts_with("Bearer ") {
+            let end = rest["Bearer ".len()..]
+                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+                .map(|n| "Bearer ".len() + n)
+                .unwrap_or(rest.len());
+            out.push_str("Bearer ***");
+            rest = &rest[end..];
+            continue;
+        }
+        // ③ JSON 形态 "key": "value"
+        if rest.starts_with('"') {
+            if let Some((masked, consumed)) = json_secret_at(rest, KEYS) {
+                out.push_str(&masked);
+                rest = &rest[consumed..];
+                continue;
+            }
+        }
+        // ④ key=value 形态
+        if let Some((masked, consumed)) = kv_secret_at(rest, KEYS) {
+            out.push_str(&masked);
+            rest = &rest[consumed..];
+            continue;
+        }
+        let ch = rest.chars().next().unwrap_or('?');
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
+/// `"password" : "xxx"` → (`"password": "***"`, 消费字节数)
+fn json_secret_at(rest: &str, keys: &[&str]) -> Option<(String, usize)> {
+    for k in keys {
+        let quoted = format!("\"{}\"", k);
+        let Some(head) = rest.get(..quoted.len()) else { continue };
+        if !head.eq_ignore_ascii_case(&quoted) {
+            continue;
+        }
+        let after = &rest[quoted.len()..];
+        let ws = after.trim_start();
+        if !ws.starts_with(':') {
+            continue;
+        }
+        let tail = ws[1..].trim_start();
+        if !tail.starts_with('"') {
+            continue;
+        }
+        let inner = &tail[1..];
+        let Some(endq) = inner.find('"') else { continue };
+        let consumed = quoted.len() + (after.len() - ws.len()) + 1 + (ws[1..].len() - tail.len())
+            + 1 + endq + 1;
+        return Some((format!("\"{}\": \"***\"", k), consumed));
+    }
+    None
+}
+
+/// `password=xxx` → (`password=***`, 消费字节数)
+fn kv_secret_at(rest: &str, keys: &[&str]) -> Option<(String, usize)> {
+    for k in keys {
+        let Some(head) = rest.get(..k.len()) else { continue };
+        if !head.eq_ignore_ascii_case(k) || rest.as_bytes().get(k.len()) != Some(&b'=') {
+            continue;
+        }
+        let val = &rest[k.len() + 1..];
+        let vlen = val
+            .find(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '&' || c == '"')
+            .unwrap_or(val.len());
+        if vlen > 0 {
+            return Some((format!("{}=***", k), k.len() + 1 + vlen));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::*;
+
+    #[test]
+    fn masks_jwt_and_bearer() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghijklmnop";
+        let s = format!("[auth] header=Bearer {} body jwt={} end", jwt, jwt);
+        let r = redact_secrets(&s);
+        assert!(!r.contains("eyJhbGciOiJIUzI1NiJ9"), "JWT 不得留在日志: {r}");
+        assert!(r.contains("Bearer ***"));
+        assert!(r.contains("jwt=***"));
+        assert!(r.contains("end"), "尾部普通文本保留");
+    }
+
+    #[test]
+    fn masks_json_and_kv_password_fields() {
+        let s = r#"login {"phone":"13800000000","password":"Secret123"} note password=hunter2 完"#;
+        let r = redact_secrets(s);
+        assert!(!r.contains("Secret123"), "JSON 密码必须打码: {r}");
+        assert!(!r.contains("hunter2"), "key=value 密码必须打码: {r}");
+        assert!(r.contains("\"password\": \"***\""));
+        assert!(r.contains("password=***"));
+        assert!(r.contains("13800000000"), "手机号是排障信息, 保留");
+        assert!(r.ends_with("完"));
+    }
+
+    #[test]
+    fn leaves_normal_log_text_untouched() {
+        let s = "[loop] 已回复 chat=张女士 reply=在的 (12ms)";
+        assert_eq!(redact_secrets(s), s);
+    }
 }

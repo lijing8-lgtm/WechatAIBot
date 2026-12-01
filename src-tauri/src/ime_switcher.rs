@@ -160,6 +160,13 @@ pub struct ImeGuard {
 }
 
 impl ImeGuard {
+    /// 空 guard —— 什么都不做 (切也不切, 恢复也不恢复)。
+    /// MERGE-20261130 回归修复: 32 位目标 (企微 WXWork.exe) 不能做会话级
+    /// ActivateProfile(FORSESSION) 切换, 否则企微会重载输入子系统 → 异常下线。
+    pub fn noop() -> Self {
+        Self { snapshot: None }
+    }
+
     /// 进入「微客 AI 输入」发送模式
     pub fn enter() -> Self {
         let snapshot = capture_current();

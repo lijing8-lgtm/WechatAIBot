@@ -277,9 +277,9 @@ pub fn ensure_registered() -> Result<RegOutcome, String> {
     }
     if !ctf_profile_registered() {
         // v5.9.3 (老板 9/17 拍板): 运行期绝不自动弹 UAC — 缺机器级档案只记日志,
-        //   发送走剪贴板兜底照常工作; 启用改由用户显式操作 (设置页按钮 / 安装器说明窗)
+        //   发送走逐字键入兜底 (v5.9.68 起, 原剪贴板) 照常工作; 启用改由用户显式操作
         crate::runtime_log::warn(
-            "[ime] 拟人输入引擎未启用 (系统输入法档案缺失) → 本条走粘贴方式发送, 不影响回复; \
+            "[ime] 拟人输入引擎未启用 (系统输入法档案缺失) → 本条走逐字键入发送, 不影响回复; \
              想启用请打开软件设置页点「启用拟人输入」(只需确认一次, 之后永久生效)",
         );
     }
@@ -704,9 +704,10 @@ fn register_ctf_profile_elevated() -> Result<(), String> {
     Ok(())
 }
 
-/// 机器级档案是否已就位 (机器级输入法可否被 Windows 加载) —— 发送链用它决定走 TSF 还是粘贴兜底。
+/// 机器级档案是否已就位 (机器级输入法可否被 Windows 加载) —— 发送链用它决定走 TSF 还是兜底。
 ///   true  = 拟人输入引擎已启用 (TSF 通道必须用; 瞬时故障守 9/12 红线不降级)
-///   false = 用户没同意/没装成 → 走 `paste_text_only` 兜底 (安装器授权说明里的约定)
+///   false = 用户没同意/没装成 → 走 `input::type_text_only` 逐字键入兜底
+///           (v5.9.68 起; 它被系统拒绝时才退 `paste_text_only`) (安装器授权说明里的约定)
 pub fn engine_enabled() -> bool {
     ctf_profile_registered()
 }

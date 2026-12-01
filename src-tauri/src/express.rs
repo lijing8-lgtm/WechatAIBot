@@ -322,7 +322,7 @@ pub fn express_query_impl(number: &str, phone: Option<&str>) -> Result<ExpressIn
 
     // v5.9.8 (老板 9/18 令): 这些错误会显示在快递查询页/进事件流 — 一律纯中文,
     // 原始技术细节 (HTTP 码/云端返回体) 只进运行日志。
-    let resp = reqwest::blocking::Client::builder()
+    let resp = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
         .map_err(|e| {

@@ -242,7 +242,7 @@ impl AiClient {
         //   现在构造失败只记 ERROR 并存 None, 该轮调用返回 Err (主链路有 mock 兜底),
         //   软件照常运行、其它功能不受影响。
         let build = |connect: u64, total: u64, label: &'static str| {
-            match reqwest::blocking::Client::builder()
+            match crate::net::client_builder()
                 .connect_timeout(Duration::from_secs(connect))
                 .timeout(Duration::from_secs(total))
                 .build()
@@ -829,7 +829,16 @@ pub fn read_config_endpoint() -> Option<String> {
     if let Ok(s) = std::fs::read_to_string(&path) {
         if let Ok(v) = serde_json::from_str::<Value>(&s) {
             if let Some(ep) = v.get("ai").and_then(|a| a.get("endpoint")).and_then(|e| e.as_str()) {
-                return Some(ep.to_string());
+                let ep = ep.trim();
+                // 12-01 安全审计: config.json 同用户可写 —— 非官方域名一律不认 (防把聊天/图片外发),
+                //   开发构建放行 (本机联调自建代理)。
+                if !ep.is_empty() && (cfg!(debug_assertions) || crate::auth::is_official_service_url(ep)) {
+                    return Some(ep.to_string());
+                }
+                crate::runtime_log::warn(&format!(
+                    "[security] 忽略非官方 AI endpoint 配置 ({}), 改用内置默认",
+                    ep.chars().take(80).collect::<String>()
+                ));
             }
         }
     }
@@ -902,6 +911,7 @@ pub fn parse_llm_kb_reply(reply: &str, fallback_text: &str) -> Result<crate::kb:
                 created_at: now_unix(),
                 checked_at: 0,
                 source_ref: "".into(),
+                scope: crate::kb::default_scope(),
             }
         }
     };
@@ -1089,6 +1099,7 @@ mod tests {
             created_at: 1234567890,
             checked_at: 0,
             source_ref: "image:foo.png".into(),
+            scope: "shared".into(),
         };
         let json = serde_json::to_string(&e).unwrap();
         let e2: KbEntry = serde_json::from_str(&json).unwrap();
@@ -1557,6 +1568,7 @@ mod phase2_tests {
             ref_text: String::new(),
             stamped: false,
             kb_source_ref: String::new(),
+            scope: "shared".to_string(),
         }
     }
 

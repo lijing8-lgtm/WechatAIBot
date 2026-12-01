@@ -219,7 +219,7 @@ fn fetch_config() -> Result<BrainConfig, String> {
     let endpoint = crate::ai::read_config_endpoint().ok_or("config.json ai.endpoint missing")?;
     let url = format!("{}/api/brain/config", endpoint.trim_end_matches('/'));
     let (status, text) = crate::auth::AUTH_CLIENT.with_token_retry(|token| {
-        let resp = reqwest::blocking::Client::builder()
+        let resp = crate::net::client_builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|e| format!("brain http build: {e}"))?
@@ -251,7 +251,7 @@ fn fetch_corpus() -> Result<CorpusData, String> {
         format!("{}/api/brain/corpus?v={}", endpoint.trim_end_matches('/'), want)
     };
     let (status, text) = crate::auth::AUTH_CLIENT.with_token_retry(|token| {
-        let resp = reqwest::blocking::Client::builder()
+        let resp = crate::net::client_builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| format!("brain http build: {e}"))?
@@ -473,7 +473,7 @@ pub fn decide(req: &DecideRequest) -> Result<DecideReply, String> {
     let timeout_ms = config().decide.timeout_ms.clamp(10_000, 20_000);
     let body = serde_json::to_string(req).map_err(|e| format!("brain decide serialize: {e}"))?;
     let (status, text) = crate::auth::AUTH_CLIENT.with_token_retry(|token| {
-        let resp = reqwest::blocking::Client::builder()
+        let resp = crate::net::client_builder()
             .connect_timeout(std::time::Duration::from_secs(8))
             .timeout(std::time::Duration::from_millis(timeout_ms))
             .build()

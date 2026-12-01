@@ -38,7 +38,7 @@ fn http_client() -> Result<reqwest::blocking::Client, String> {
 ///   在 release `panic = "abort"` 下, 一次 TLS 后端初始化失败 = **整个进程瞬间消失无弹窗**;
 ///   而视觉描述只是"锦上添花"的功能, 它不可用绝不该带走整个软件。
 fn http_client_timeout(secs: u64) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+    crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(secs))
         .build()
         .map_err(|e| {

@@ -1,6 +1,6 @@
 [package]
 name = "wechat-ai-bot"
-version = "5.9.66"
+version = "5.9.72"
 description = "Wechat AI Bot - 24h Rust + Tauri 2.0 + Svelte 5"
 authors = ["Mavis"]
 edition = "2021"
@@ -12,6 +12,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }
+# 12-01 安全审计: 出包时把随包 IME DLL 的 sha256 钉进二进制 (运行期白名单校验, 防 DLL 劫持)
+sha2 = "0.10"
 
 [dependencies]
 tauri = { version = "2.0", features = ["tray-icon"] }
@@ -38,6 +40,8 @@ base64 = "0.22"
 ed25519-dalek = "2"
 enigo = "0.2"
 reqwest = { version = "0.12", features = ["blocking", "json"] }
+# 11/29: 读系统代理设置 (net.rs 判僵尸代理: 代理工具关了但 ProxyEnable 仍为 1 → 云端全瘫)
+winreg = "0.55"
 windows = { version = "=0.58.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_Xps", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_Devices_FunctionDiscovery", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Security", "Win32_Security_Cryptography", "Win32_UI_TextServices", "Win32_UI_Input_KeyboardAndMouse", "implement", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_UI_HiDpi", "Win32_System_Diagnostics_ToolHelp"] }
 # v5.2.3: wasapi_trigger 的 #[implement] 宏来自 windows_core (宏展开引用 windows_core:: 路径)
 windows-core = "0.58"

@@ -93,6 +93,98 @@ fn state_path() -> std::path::PathBuf {
     crate::screenshot::data_path("pack_state.json")
 }
 
+// ====== 12-01 安全审计: 语料落盘加密 (DPAPI) ======
+//   云端下发的商业语料是公司资产, 明文字段 (q/a/keywords) 落在客户机 data/packs/*.json
+//   等于谁拿到目录谁能拷走整套话术。规则:
+//     - 新版写盘一律写密文 <name>.json.dpapi (DPAPI 按当前用户加密, 拷机拷走都解不开);
+//     - 读盘密文优先, 回退明文 (出厂随包的 industry_weikeai.json 与老客户存量仍能读);
+//     - 密文写入成功后删掉同名明文, 防旧明文长期滞留。
+
+/// 密文路径: industry_x.json → industry_x.json.dpapi
+fn enc_path(path: &std::path::Path) -> std::path::PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    path.with_file_name(format!("{}.dpapi", name))
+}
+
+/// 包文件是否存在 (密文或旧明文任一)
+pub(crate) fn pack_file_exists(path: &std::path::Path) -> bool {
+    path.is_file() || enc_path(path).is_file()
+}
+
+/// 取 pack_version (纯函数): 包内数值版本, 用于"密文 vs 明文"新旧比较; 解析不了按 0。
+fn pack_version_of(text: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| v.get("pack_version").and_then(|x| x.as_u64()))
+        .unwrap_or(0)
+}
+
+/// 读包文本: 密文优先 → 明文回退; 两者都在时取 pack_version 更高的那份
+/// (升级安装会重新铺出出厂明文包, 而云端密文可能更新 —— 取新的才不会回退语料)。
+pub(crate) fn read_pack_text(path: &std::path::Path) -> Result<String, String> {
+    let enc = enc_path(path);
+    let secured: Option<String> = if enc.is_file() {
+        match std::fs::read_to_string(&enc) {
+            Ok(stored) => {
+                let plain = crate::auth::dpapi_unprotect(&stored);
+                if plain.is_empty() {
+                    crate::runtime_log::warn(&format!(
+                        "[pack] {} 解密失败 (换机/换账号?), 回退明文",
+                        enc.display()
+                    ));
+                    None
+                } else {
+                    Some(plain)
+                }
+            }
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[pack] 读取密文失败 {}: {}", enc.display(), e));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let plain_file = std::fs::read_to_string(path).ok();
+    match (secured, plain_file) {
+        (Some(a), Some(b)) => {
+            if pack_version_of(&b) > pack_version_of(&a) {
+                crate::runtime_log::warn(&format!(
+                    "[pack] 明文包版本({})高于云端密文({}), 采用明文: {}",
+                    pack_version_of(&b),
+                    pack_version_of(&a),
+                    path.display()
+                ));
+                Ok(b)
+            } else {
+                Ok(a)
+            }
+        }
+        (Some(a), None) => Ok(a),
+        (None, Some(b)) => Ok(b),
+        (None, None) => Err(format!("read {}: 文件不存在", path.display())),
+    }
+}
+
+/// 写包文本: DPAPI 加密 (auth::dpapi_protect 产出 "dpapi:<b64>") 为唯一事实源, 成功后删明文。
+///   加密失败 → 返回 Err (宁可不写, 也不把商业语料明文落盘)。
+pub(crate) fn write_pack_text(path: &std::path::Path, plain: &str) -> Result<(), String> {
+    let enc = enc_path(path);
+    let stored = crate::auth::dpapi_protect(plain);
+    if stored.is_empty() {
+        return Err("语料加密失败, 已放弃写入 (不落明文)".to_string());
+    }
+    crate::atomic_write::write_atomic(&enc, stored.as_bytes())
+        .map_err(|e| format!("write {}: {}", enc.display(), e))?;
+    if path.is_file() {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
+}
+
 // ====== 纯逻辑 (无 IO, 供单测) ======
 
 /// industry 代号校验: 只允许 ^[a-z0-9_]{2,20}$ (防路径穿越)
@@ -144,22 +236,33 @@ fn metas_from_dir(dir: &std::path::Path, active: Option<&str>) -> Vec<PackMeta> 
         Err(_) => return Vec::new(),
     };
     let mut out = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for entry in rd.flatten() {
         let fname = entry.file_name().to_string_lossy().to_string();
-        // 只收 industry_<代号>.json (base_common.json 与 *.kwbak 天然排除)
-        if !fname.starts_with("industry_") || !fname.ends_with(".json") {
+        // 只收 industry_<代号>.json (或其密文 industry_<代号>.json.dpapi);
+        //   base_common / *.kwbak / *.tmp 天然排除
+        let ind = if let Some(rest) = fname.strip_suffix(".json.dpapi") {
+            rest.strip_prefix("industry_")
+        } else if let Some(rest) = fname.strip_suffix(".json") {
+            rest.strip_prefix("industry_")
+        } else {
+            None
+        };
+        let Some(ind) = ind else { continue };
+        if !industry_valid(ind) || !seen.insert(ind.to_string()) {
             continue;
         }
-        let ind = &fname["industry_".len()..fname.len() - ".json".len()];
-        if !industry_valid(ind) {
-            continue;
-        }
-        let text = match std::fs::read_to_string(entry.path()) {
+        let text = match read_pack_text(&entry.path()) {
             Ok(t) => t,
             Err(e) => {
                 crate::runtime_log::warn(&format!("[pack] 读取失败跳过 {}: {}", fname, e));
                 continue;
             }
+        };
+        // 密文优先: 同一代号先遇到 .json.dpapi 才保留 (read_dir 顺序不定 → 显式重建路径再读一次密文)
+        let text = {
+            let canonical = dir.join(format!("industry_{}.json", ind));
+            read_pack_text(&canonical).unwrap_or(text)
         };
         match parse_pack(&text) {
             Ok(pack) => out.push(meta_of(&pack, active)),
@@ -175,10 +278,10 @@ fn metas_from_dir(dir: &std::path::Path, active: Option<&str>) -> Vec<PackMeta> 
 /// base_common.json 缺失 → warn + Ok(0) (不阻塞启动); 解析失败 → Err
 pub fn load_base() -> Result<usize, String> {
     let path = packs_dir().join("base_common.json");
-    let text = match std::fs::read_to_string(&path) {
+    let text = match read_pack_text(&path) {
         Ok(t) => t,
         Err(_) => {
-            crate::runtime_log::warn(&format!("[pack] base_common.json 缺失: {}", path.display()));
+            crate::runtime_log::warn(&format!("[pack] base_common 缺失: {}", path.display()));
             return Ok(0);
         }
     };
@@ -213,7 +316,12 @@ pub fn preload_pack_personas() {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.file_name()
-                .map(|n| is_industry_pack_file_name(&n.to_string_lossy()))
+                .map(|n| {
+                    let s = n.to_string_lossy();
+                    // 12-01: 云端语料只落密文 .json.dpapi —— 预置人设必须也扫密文, 否则云端包的人设丢
+                    is_industry_pack_file_name(&s)
+                        || (s.starts_with("industry_") && s.ends_with(".json.dpapi"))
+                })
                 .unwrap_or(false)
         })
         .collect();
@@ -221,7 +329,7 @@ pub fn preload_pack_personas() {
     let mut synced = 0usize;
     let mut failed = 0usize;
     for path in files {
-        let text = match std::fs::read_to_string(&path) {
+        let text = match read_pack_text(&path) {
             Ok(t) => t,
             Err(_) => {
                 failed += 1;
@@ -265,7 +373,7 @@ fn apply_inner(industry: String, persona_sync: bool) -> Result<usize, String> {
         ));
     }
     let path = packs_dir().join(format!("industry_{}.json", industry));
-    if !path.is_file() {
+    if !pack_file_exists(&path) {
         return Err(format!("套包不存在: {}", path.display()));
     }
     let pack = read_pack_recover(&industry)?;
@@ -424,7 +532,7 @@ pub fn reset_persona(industry: String) -> Result<(), String> {
     write_state_obj(&st)?;
     if active_industry().as_deref() == Some(industry.as_str()) {
         let path = packs_dir().join(format!("industry_{}.json", industry));
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(text) = read_pack_text(&path) {
             if let Ok(pack) = parse_pack(&text) {
                 if let Some(p) = &pack.persona {
                     let _ = sync_persona(p);
@@ -558,8 +666,8 @@ pub fn ingest_cloud_pack_file(key: &str, pack: &IndustryPackFile) -> Result<bool
         std::fs::create_dir_all(&dir).map_err(|e| format!("create packs dir: {e}"))?;
     }
     let path = dir.join(format!("{}.json", key));
-    // 内容比对走 serde_json::Value (IndustryPackFile 未 derive PartialEq)
-    let same = std::fs::read_to_string(&path)
+    // 内容比对走 serde_json::Value (IndustryPackFile 未 derive PartialEq); 密文优先读
+    let same = read_pack_text(&path)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|cur| serde_json::to_value(pack).ok().map(|new| cur == new));
@@ -567,8 +675,8 @@ pub fn ingest_cloud_pack_file(key: &str, pack: &IndustryPackFile) -> Result<bool
         return Ok(false);
     }
     let text = serde_json::to_string_pretty(pack).map_err(|e| format!("serialize pack: {e}"))?;
-    crate::atomic_write::write_atomic(&path, text.as_bytes())
-        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    // 12-01: 云端商业语料不落明文 —— 写 DPAPI 密文 (.json.dpapi), 明文不再产生
+    write_pack_text(&path, &text)?;
     Ok(true)
 }
 
@@ -626,45 +734,47 @@ fn clean_keywords(raw: Vec<String>) -> Vec<String> {
 /// 读包文件, 含损坏自愈: 解析失败自动用 .kwbak 回滚后重试 (写坏包=静默丢包的防线)
 fn read_pack_recover(industry: &str) -> Result<IndustryPackFile, String> {
     let path = packs_dir().join(format!("industry_{}.json", industry));
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {}: {}", path.display(), e))?;
+    let text = read_pack_text(&path)?;
     match parse_pack(&text) {
         Ok(p) => Ok(p),
         Err(e) => {
             let bak = packs_dir().join(format!("industry_{}.json.kwbak", industry));
-            if !bak.is_file() {
+            if !pack_file_exists(&bak) {
                 return Err(format!("{} (无 .kwbak 备份可回滚)", e));
             }
-            let bak_text = std::fs::read_to_string(&bak)
+            let bak_text = read_pack_text(&bak)
                 .map_err(|e| format!("读备份失败 {}: {}", bak.display(), e))?;
             let pack = parse_pack(&bak_text)
                 .map_err(|e| format!("{} ; 备份 {} 也损坏", e, bak.display()))?;
-            std::fs::copy(&bak, &path).map_err(|e| format!("回滚拷贝失败: {}", e))?;
+            // 回滚也用加密写 (备份内容同样是商业语料, 不落明文)
+            write_pack_text(&path, &bak_text)
+                .map_err(|e| format!("回滚写入失败: {}", e))?;
             crate::runtime_log::warn(&format!("[pack] {} 损坏, 已自动回滚 .kwbak: {}", path.display(), e));
             Ok(pack)
         }
     }
 }
 
-/// 原子写回: 现文件先备份 .kwbak → 写 .tmp → rename → 回读校验, 校验失败自动回滚
-/// 任何一步失败都保证磁盘上的原包文件不被写坏
+/// 原子写回: 现文件先备份 .kwbak → 写临时文件 → 回读校验, 校验失败自动回滚
+/// 任何一步失败都保证磁盘上的原包可读 (12-01: 主文件与备份全部走 DPAPI 密文)
 fn write_pack(industry: &str, pack: &IndustryPackFile) -> Result<(), String> {
     let path = packs_dir().join(format!("industry_{}.json", industry));
     let bak = packs_dir().join(format!("industry_{}.json.kwbak", industry));
-    let tmp = packs_dir().join(format!("industry_{}.json.tmp", industry));
-    std::fs::copy(&path, &bak).map_err(|e| format!("备份失败 (未写入, 原文件未动): {}", e))?;
+    let prev = read_pack_text(&path).ok();
     let json = serde_json::to_string_pretty(pack).map_err(|e| format!("serialize: {}", e))?;
-    std::fs::write(&tmp, &json).map_err(|e| format!("写临时文件失败 (原文件未动): {}", e))?;
-    if let Err(e) = std::fs::rename(&tmp, &path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("rename 失败 (原文件未动): {}", e));
+    write_pack_text(&path, &json).map_err(|e| format!("写临时文件失败 (原文件未动): {}", e))?;
+    // 写后校验: 解密 + 解析都要通
+    if let Err(e) = read_pack_text(&path).and_then(|t| parse_pack(&t)) {
+        if let Some(prev) = prev {
+            let _ = write_pack_text(&path, &prev);
+        }
+        return Err(format!("写后校验失败, 已回滚: {}", e));
     }
-    if let Err(e) = std::fs::read_to_string(&path)
-        .map_err(|e| format!("回读失败: {}", e))
-        .and_then(|t| parse_pack(&t))
-    {
-        let _ = std::fs::copy(&bak, &path);
-        return Err(format!("写后校验失败, 已从 .kwbak 回滚: {}", e));
+    // 校验通过后再留备份 (备份 = 覆盖前内容)
+    if let Some(prev) = prev {
+        if let Err(e) = write_pack_text(&bak, &prev) {
+            crate::runtime_log::warn(&format!("[pack] .kwbak 备份写入失败 (主文件已写好): {}", e));
+        }
     }
     Ok(())
 }
@@ -747,6 +857,7 @@ pub fn entry_add(industry: String, q: String, a: String, keywords: Vec<String>, 
         created_at: now_secs(),
         checked_at: 0,
         source_ref: format!("pack:{}", industry),
+        scope: crate::kb::default_scope(),
     });
     let n = pack.entries.len();
     pack.updated_at = now_secs();
@@ -1014,6 +1125,68 @@ mod tests {
 
         // 目录不存在 → 空 Vec
         assert!(metas_from_dir(&dir.join("no_such_dir"), None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ===== 12-01 安全审计: 商业语料落盘加密 (DPAPI 侧车) =====
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "kbpack_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    /// 写盘必须是密文且删掉同名明文; 读回来逐字节一致。
+    #[test]
+    fn write_pack_text_encrypts_and_removes_plaintext() {
+        let dir = tmp_dir("enc");
+        let path = dir.join("industry_testind.json");
+        std::fs::write(&path, GOOD).unwrap(); // 老版明文存量
+        write_pack_text(&path, GOOD).expect("加密写盘应成功");
+        assert!(enc_path(&path).is_file(), "密文侧车必须存在");
+        assert!(!path.is_file(), "写密文后明文必须被删掉");
+        let raw = std::fs::read_to_string(enc_path(&path)).unwrap();
+        assert!(!raw.contains("在吗"), "落盘内容不得出现语料明文");
+        assert!(raw.starts_with("dpapi:"), "必须是 DPAPI 密文格式");
+        assert_eq!(read_pack_text(&path).expect("读回应成功"), GOOD);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 明文与密文并存时按 pack_version 取新的 (升级安装会重新铺出厂明文包)。
+    #[test]
+    fn reader_prefers_higher_pack_version_between_cipher_and_plain() {
+        let dir = tmp_dir("ver");
+        let path = dir.join("industry_testind.json");
+        let v2 = GOOD.replace("\"pack_version\": 1", "\"pack_version\": 2");
+        write_pack_text(&path, &v2).expect("写密文应成功");
+        // 模拟升级: NSIS 又铺了一份旧明文
+        std::fs::write(&path, GOOD).unwrap();
+        let got = read_pack_text(&path).unwrap();
+        assert_eq!(pack_version_of(&got), 2, "云端密文更新时必须用密文");
+        // 反过来: 明文更新 → 用明文
+        let v3 = GOOD.replace("\"pack_version\": 1", "\"pack_version\": 3");
+        std::fs::write(&path, &v3).unwrap();
+        let got2 = read_pack_text(&path).unwrap();
+        assert_eq!(pack_version_of(&got2), 3, "出厂明文更新时必须用明文");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 密文损坏/换机解不开 → 回退明文, 不让整个套包消失。
+    #[test]
+    fn corrupt_cipher_falls_back_to_plaintext() {
+        let dir = tmp_dir("corrupt");
+        let path = dir.join("industry_testind.json");
+        std::fs::write(enc_path(&path), "dpapi:bm90LXJlYWw=").unwrap();
+        std::fs::write(&path, GOOD).unwrap();
+        assert_eq!(read_pack_text(&path).unwrap(), GOOD);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

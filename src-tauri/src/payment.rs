@@ -49,7 +49,7 @@ fn call_wechatbot_payment(method: &str, path: &str, body: Option<&Value>) -> Res
     let base = read_payment_url();
     let url = format!("{}{}", base.trim_end_matches('/'), path);
     let token = read_auth_jwt().ok_or_else(|| "未登录: 请先登录".to_string())?;
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::client_builder()
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("http client: {}", e))?;
@@ -76,7 +76,7 @@ pub fn get_plans() -> Result<Value, String> {
     let base = read_payment_url();
     let url = format!("{}/api/payment/plans", base.trim_end_matches('/'));
     // plans 公开端点, 不需要 JWT
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::client_builder()
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| format!("http client: {}", e))?;
