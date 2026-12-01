@@ -24,11 +24,37 @@ static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 /// 统一入口: 云端 HTTP 客户端一律从这里起 (自动躲僵尸代理)。
 pub fn client_builder() -> reqwest::blocking::ClientBuilder {
     let b = reqwest::blocking::Client::builder();
+    // 12-02 复核审计 (本地回环抓包代理): 正式包里系统代理若指向本机回环
+    //   (127.0.0.1 / localhost / ::1 …), 等于把明文协议交给 Fiddler/mitmproxy 之类的
+    //   中间人 —— 即使端口活着也不走它, 直接连官方端。开发构建保留代理, 便于本机联调。
+    #[cfg(not(debug_assertions))]
+    {
+        if let Some((host, port)) = read_system_proxy() {
+            if is_loopback_proxy_host(&host) {
+                crate::runtime_log::warn(&format!(
+                    "[net] 系统代理 {}:{} 指向本机回环 → 正式版强制直连 (防本地抓包中间人)",
+                    host, port
+                ));
+                return b.no_proxy();
+            }
+        }
+    }
     if system_proxy_usable() {
         b
     } else {
         b.no_proxy()
     }
+}
+
+/// 代理主机是否为本机回环 (纯函数, 可单测): localhost / IPv4 127.0.0.0/8 / IPv6 ::1。
+fn is_loopback_proxy_host(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
 }
 
 /// 系统代理是否可用。true = 没配代理, 或配了且端口能连上; false = 配了但已死。
@@ -182,5 +208,16 @@ mod tests {
     #[test]
     fn dead_local_port_is_not_alive() {
         assert!(!tcp_alive("127.0.0.1", 1, Duration::from_millis(200)));
+    }
+
+    // 12-02 复核审计: 正式版必须识别本机回环代理并强制直连 (防 Fiddler/mitmproxy 抓包)
+    #[test]
+    fn loopback_proxy_hosts_detected() {
+        for h in ["127.0.0.1", "127.5.6.7", "localhost", "LOCALHOST", "::1", "[::1]"] {
+            assert!(is_loopback_proxy_host(h), "{h} 应判为本机回环");
+        }
+        for h in ["10.0.0.1", "192.168.1.8", "dingdang.asia", "8.8.8.8", ""] {
+            assert!(!is_loopback_proxy_host(h), "{h} 不应判为本机回环");
+        }
     }
 }

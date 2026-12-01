@@ -858,7 +858,13 @@ impl ReplyPipeline {
         crate::runtime_log::info("[pipeline] 步骤4: LLM 调用开始");
         // 老板 8/28 07:12+ E1: AI 思考阶段发布 (chat_title 在 process() 入参能拿到)
         stage_mark(4); // A45 看门狗埋点: LLM 调用段
-        STATUS.publish(BotStage::AiThinking, chat_title, "AI 正在思考回复...");
+        // 12-02 复核审计: 状态按本轮归属线发布, 双端面板各显示各的「AI 正在思考」
+        STATUS.publish_for(
+            crate::target::round_target(),
+            BotStage::AiThinking,
+            chat_title,
+            "AI 正在思考回复...",
+        );
         // 9/20 老板拍板: 步骤 4 前的"代码端关键词素材自动发送"(try_match_and_send_asset) 已**整体删除**。
         //   旧实现取的是学习库 media_list() (media.rs:124, 与发送库 media_list_send 物理隔绝),
         //   按"客户原话包含 kb_q/关键词/文件名"子串命中即 input::send_image/send_file,

@@ -1343,8 +1343,30 @@ pub fn license_active_cached() -> bool {
             PLAN_REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
         });
     }
-    // 调用方不阻塞: 乐观返回 true (上次缓存值, 或首次默认 true = 走正常 AI 路径)
-    LICENSE_CACHE.lock().as_ref().map(|(a, _)| *a).unwrap_or(true)
+    // 12-02 复核审计 (冷启动 fail-open 收紧): 缓存完全没有值时**不再默认放行**。
+    //   - test 构建: 保持 true, 单测不依赖真实云端;
+    //   - 生产构建: 只有"最近 24h 内云端明确返回过 active=true"才在离线宽限期内放行;
+    //     从未校验过 (进程刚起、LAST_VERIFIED_ACTIVE_AT=0) 一律按未激活处理,
+    //     后台 spawn 的异步校验通常 1s 内就会写入真值。
+    let cached = LICENSE_CACHE.lock().as_ref().map(|(a, _)| *a);
+    if let Some(v) = cached {
+        return v;
+    }
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let last_ok = LAST_VERIFIED_ACTIVE_AT.load(std::sync::atomic::Ordering::Relaxed);
+        let ok = within_offline_grace(last_ok, now);
+        if !ok {
+            crate::runtime_log::warn(
+                "[license] 冷启动尚未完成云端校验 → 暂按未激活处理 (后台校验中)",
+            );
+        }
+        ok
+    }
 }
 
 fn type_name_of(v: &serde_json::Value) -> &'static str {

@@ -2540,7 +2540,7 @@ fn run_now(target: Option<String>) -> Result<String, String> {
             } else {
                 format!("无法激活{}窗口: {}", label, e)
             };
-            crate::status::STATUS.publish(crate::status::BotStage::Skipped, "", shown);
+            crate::status::STATUS.publish_for(target, crate::status::BotStage::Skipped, "", shown);
             return;
         }
         // 2) 完整链路 (v5.30 老板 8/31 23:06+ 拍 A: 立即回复传 manual=true → 1 轮不回两句话)
@@ -2608,39 +2608,34 @@ fn set_close_behavior(behavior: String) -> Result<String, String> {
 
 /// 前端弹窗选择后执行动作 (action: "minimize" | "exit")
 /// v5.3.6 DEBUG (老板 8/26 21:33+ 拍板): 强制让光标移到 row1 位置, 老板肉眼确认命中
-/// 12-01 安全审计: 排障命令只保留在测试版 —— 正式包整段编译掉 (连注册表里的真实点击实现都不存在),
-///   防止正式版被本机任意页面/脚本唤起一次真实点击 (风控红线: 生产不得有"可远程触发的点击"入口)。
+/// 12-01 安全审计: 排障命令只保留在测试版。
+/// 12-02 复核审计: 整条命令 (含 wrapper + 注册项) 用 #[cfg(debug_assertions)] 彻底编译掉,
+///   正式包 invoke_handler 里不存在该命令, 本机页面/脚本无法唤起任何调试动作。
+#[cfg(debug_assertions)]
 #[tauri::command]
 fn debug_force_row1_click() -> Result<String, String> {
-    #[cfg(debug_assertions)]
-    {
-        let rect = crate::calibrate::find_wechat_window().ok_or_else(|| {
-            crate::runtime_log::warn("[debug_force_row1_click] 找不到微信窗口");
-            "找不到微信窗口".to_string()
-        })?;
-        let win_left = rect.left;
-        let win_top = rect.top;
-        // R3 (9/29): 与 switch_to_unread 真链完全同源 — 内缩 60 与 y 全过 scaled_cur
-        //   (K5 落地后此命令若仍用裸常量, 高 DPI 排障命中点与真链不一致会误导下次 DPI 事故定位)
-        let row_x = win_left + crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
-        let row_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::ROW1_DY_FOR_DEBUG);
-        let tab_x = win_left + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DX_FOR_DEBUG);
-        let tab_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DY_FOR_DEBUG);
-        let summary = format!(
-            "WEIXIN rect=({},{})-({},{}) {}x{} | win_left={} win_top={} | green_dot_screen=({},{}) row1_screen=({},{}) | 已点击 row1 (v5.3.6 debug auto)",
-            rect.left, rect.top, rect.right, rect.bottom, rect.width, rect.height,
-            win_left, win_top, tab_x, tab_y, row_x, row_y
-        );
-        crate::runtime_log::info(&format!("[debug_force_row1_click] {}", summary));
-        // v0.3.5 零注入改造: debug 排障命令与生产链同通道 (PostMessage), 不再产生注入事件
-        let hwnd = crate::watcher::find_wechat_main_window().ok_or("找不到微信窗口")?;
-        crate::zero_inject::post_click_at(hwnd, row_x, row_y)?;
-        Ok(summary)
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        Err("该功能仅在测试版可用".to_string())
-    }
+    let rect = crate::calibrate::find_wechat_window().ok_or_else(|| {
+        crate::runtime_log::warn("[debug_force_row1_click] 找不到微信窗口");
+        "找不到微信窗口".to_string()
+    })?;
+    let win_left = rect.left;
+    let win_top = rect.top;
+    // R3 (9/29): 与 switch_to_unread 真链完全同源 — 内缩 60 与 y 全过 scaled_cur
+    //   (K5 落地后此命令若仍用裸常量, 高 DPI 排障命中点与真链不一致会误导下次 DPI 事故定位)
+    let row_x = win_left + crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
+    let row_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::ROW1_DY_FOR_DEBUG);
+    let tab_x = win_left + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DX_FOR_DEBUG);
+    let tab_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DY_FOR_DEBUG);
+    let summary = format!(
+        "WEIXIN rect=({},{})-({},{}) {}x{} | win_left={} win_top={} | green_dot_screen=({},{}) row1_screen=({},{}) | 已点击 row1 (v5.3.6 debug auto)",
+        rect.left, rect.top, rect.right, rect.bottom, rect.width, rect.height,
+        win_left, win_top, tab_x, tab_y, row_x, row_y
+    );
+    crate::runtime_log::info(&format!("[debug_force_row1_click] {}", summary));
+    // v0.3.5 零注入改造: debug 排障命令与生产链同通道 (PostMessage), 不再产生注入事件
+    let hwnd = crate::watcher::find_wechat_main_window().ok_or("找不到微信窗口")?;
+    crate::zero_inject::post_click_at(hwnd, row_x, row_y)?;
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -3398,7 +3393,8 @@ pub fn run() {
             get_close_behavior,
             set_close_behavior,
             close_confirm,
-            // DEBUG 工具 (老板 8/26 21:33+ 拍板)
+            // DEBUG 工具 (老板 8/26 21:33+ 拍板; 12-02 复核审计: 正式包整个命令不注册)
+            #[cfg(debug_assertions)]
             debug_force_row1_click,
             // 套餐状态 (老板 8/26 12:59 拍板)
             license_status,

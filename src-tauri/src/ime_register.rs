@@ -45,6 +45,11 @@ const INPROC_KEY: &str =
     r"Software\Classes\CLSID\{A5A433DA-FADE-416A-A17F-9C0E57975F14}\InprocServer32";
 const DLL_NAME: &str = "WechatAIBotIme64.dll";
 
+/// 12-02 复核审计: 64 位 TSF DLL 的构建期 sha256 (build.rs 的 IME64_DLL_SHA256)。
+///   该 DLL 路径会写进 COM InprocServer32 并被 TSF 装载; 安装目录在 %LOCALAPPDATA%
+///   = 同用户可写, 注册/加载前必须核对文件未被替换 (防 DLL 劫持提权/代码执行)。
+const EXPECTED_IME64_SHA256: &str = env!("IME64_DLL_SHA256");
+
 // ══════════════════════════════════════════════════════════════════════════════
 // v5.8.9 根治: 机器级 CTF 语言档案改为「**只写注册表数据**」, 不再提权执行我们的 DLL
 //
@@ -189,6 +194,36 @@ fn ctf_profile_registered() -> bool {
     }
 }
 
+/// 12-02 复核审计: sha256 白名单校验 (纯函数, 可单测)。
+/// 期望值为空 = 构建期源码树没有 DLL (CI/只编 lib) → 跳过校验并记 WARN;
+/// 其余情况严格比对, 大小写不敏感。
+pub(crate) fn verify_dll_bytes(bytes: &[u8], expected: &str) -> Result<(), String> {
+    let expected = expected.trim();
+    if expected.is_empty() {
+        crate::runtime_log::warn("[ime-reg] 构建期未钉死 IME64 哈希 (源码树缺 DLL), 跳过校验");
+        return Ok(());
+    }
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(bytes);
+    let hex: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    if hex.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!("IME64 DLL 哈希不符 (期望 {}, 实际 {})", expected, hex))
+    }
+}
+
+/// 读随包 64 位 TSF DLL 并核对构建期哈希; 失败 → 拒绝注册 (不写 COM/不授权 TSF 装载)。
+fn verify_bundled_dll(dll: &std::path::Path) -> Result<(), String> {
+    let bytes = std::fs::read(dll)
+        .map_err(|e| format!("读取 IME64 DLL 失败: {} ({})", dll.display(), e))?;
+    verify_dll_bytes(&bytes, EXPECTED_IME64_SHA256).map_err(|e| {
+        crate::runtime_log::err(&format!("[ime-reg] {}", e));
+        format!("{} — 拒绝注册 (文件可能已被替换)", e)
+    })
+}
+
 /// 写 HKCU 的 COM 注册三件套 (逐条复刻 DLL 侧 `RegisterComServer` 的写入内容)。
 ///   ① `CLSID\(默认)` = 显示名
 ///   ② `CLSID\InprocServer32\(默认)` = DLL 路径
@@ -197,6 +232,9 @@ fn ctf_profile_registered() -> bool {
 /// "非提权跑 DllRegisterServer → profile 失败 → 自己把 HKCU COM 键删净 → TSF 通道整个死掉" 的根源。
 /// 免提权, 幂等。
 fn write_com_registration(dll: &PathBuf) -> Result<(), String> {
+    // 12-02 复核审计: 写注册表 (= 授权 TSF 加载该 DLL) 之前先核对随包哈希;
+    //   文件被替换/损坏一律拒绝注册, 绝不让 COM 指向一个未受信的可执行文件。
+    verify_bundled_dll(dll)?;
     // 小工具: 写入 REG_SZ 值 (含 NUL 结尾)
     unsafe fn set_sz(hkey: HKEY, name: Option<&[u16]>, value: &str) -> windows::core::Result<()> {
         let v = wide(value);
@@ -834,6 +872,20 @@ mod tests {
     fn inproc_key_matches_guids_h() {
         assert!(INPROC_KEY.contains("{A5A433DA-FADE-416A-A17F-9C0E57975F14}"));
         assert!(INPROC_KEY.starts_with("Software\\Classes\\CLSID\\"));
+    }
+
+    // 12-02 复核审计: IME64 哈希白名单 —— 内容不符必须拒绝 (防替换 DLL 后仍被注册/加载)
+    #[test]
+    fn ime64_hash_rejects_tampered_bytes() {
+        // sha256("abc")
+        let good = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_dll_bytes(b"abc", good).is_ok());
+        assert!(verify_dll_bytes(b"abc", &good.to_uppercase()).is_ok(), "大小写不敏感");
+        let err = verify_dll_bytes(b"tampered", good).expect_err("内容不符必须拒绝");
+        assert!(err.contains("哈希不符"), "{err}");
+        // 源码树缺 DLL 时 build.rs 留空 → 跳过校验 (不阻塞开发/CI)
+        assert!(verify_dll_bytes(b"anything", "").is_ok());
+        assert!(verify_dll_bytes(b"anything", "   ").is_ok());
     }
 
     #[test]

@@ -1512,6 +1512,10 @@ fn transcribe_voice_at(
     split_y: i32,
     target_y: i32,
 ) -> Option<(String, crate::capture::WindowCapture, Vec<OcrLine>)> {
+    // 12-02 复核审计 (双保险): 企微语音默认显示文字, 定向右键转换只服务个人微信。
+    if crate::target::round_target() != crate::target::Target::Weixin {
+        return None;
+    }
     // 模板取法与步骤4.5 完全一致 (含按窗口 DPI 缩放 —— 不缩放时 125%/150% 机器上直接匹配不上)
     let tmpl_raw = image::open(crate::screenshot::data_path("templates/wechat_voice_icon.png")).ok()?.to_rgb8();
     let vs = crate::roi_detector::current_dpi_scale() as f32;
@@ -2379,7 +2383,9 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // v5.8.0: 本帧语音图标 y (供步骤5 直读画面上的转写用; 图标没找到 = None)
     let mut voice_icon_y: Option<i32> = None;
     let tmpl_path = crate::screenshot::data_path("templates/wechat_voice_icon.png");
-    if tmpl_path.exists() {
+    // 12-02 复核审计: 企业微信的语音消息默认就是文字显示, 不需要(也不该)走
+    //   「右键→转换文字」那一套; 语音图标点击链只保留给个人微信。
+    if target == crate::target::Target::Weixin && tmpl_path.exists() {
         if let Ok(tmpl_raw) = image::open(&tmpl_path).map(|i| i.to_rgb8()) {
             // v5.8.26 (老板 9/16 "1 万台标准"): 语音图标模板按窗口 DPI 缩放。
             //   15×21 是 100% DPI 实测值; 125%/150% 机器上微信气泡图标物理尺寸等比放大,
@@ -2892,6 +2898,13 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     "[watcher] 逐条回复: 目标语音 (y={}) 的转写已在展开态 → 直接采用 '{}', 不右键 (防折叠)",
                     peer_msgs[i].y, tr
                 ));
+            } else if target != crate::target::Target::Weixin {
+                // 12-02 复核审计: 企微语音默认显示文字; 读不到转写只说明 OCR 漏了,
+                //   不能退化成右键转换 (企微不需要, 菜单项也不同) → 本轮跳过这条语音。
+                crate::runtime_log::warn(
+                    "[watcher] 逐条回复: 企微语音默认显示文字, 未读到转写 → 跳过该条 (不做右键转换)",
+                );
+                target_use = None;
             } else {
             // 更早的语音: 老链路的转写只认最下面那条声波图标 → 必须定向转写
             let ty = peer_msgs[i].y;

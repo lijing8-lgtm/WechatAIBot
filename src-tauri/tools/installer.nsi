@@ -296,6 +296,9 @@ Section "${APP_NAME} (必须)" SecMain
   SetOutPath "$INSTDIR\data"
   ; C21 破例语料: 覆盖装机位 (升级时客户改过的同名字段不保留, 以出厂版本为准)
   SetOverwrite on
+  ; 12-02 复核审计: 旧版 DPAPI 密文 (.json.dpapi) 的 pack_version 可能高于随包明文,
+  ;   读包"版本取高"会继续用旧密文 → 新明文被挡住。升级时先删密文, 让随包 v2 明文生效。
+  Delete "$INSTDIR\data\packs\industry_weikeai.json.dpapi"
   File /r "${STAGING_DIR}\data\*.*"
   ; 显式再落一份到 data\packs (oname 指到 packs 子目录; 不写 oname 会落到 data\ 根目录成为垃圾文件)
   File "/oname=packs\industry_weikeai.json" "${STAGING_DIR}\data\packs\industry_weikeai.json"

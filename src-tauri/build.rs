@@ -5,25 +5,12 @@ fn main() {
     println!("cargo:rerun-if-changed=icons");
     println!("cargo:rerun-if-changed=tauri.conf.json");
     // 12-01 安全审计 (P1): IME DLL 白名单 —— 编译期把随包 DLL 的 sha256 钉进二进制,
-    //   运行期 ime.rs 加载前核对文件哈希。安装目录在 %LOCALAPPDATA% = 同用户可写,
-    //   没有哈希钉死时, 任何本机进程替换 ime\WechatAIBot.IME.dll 就能让主程序加载任意代码。
-    {
-        use sha2::{Digest, Sha256};
-        let dll = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ime/WechatAIBot.IME.dll");
-        println!("cargo:rerun-if-changed=ime/WechatAIBot.IME.dll");
-        match std::fs::read(&dll) {
-            Ok(bytes) => {
-                let mut h = Sha256::new();
-                h.update(&bytes);
-                let hex: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
-                println!("cargo:rustc-env=IME_DLL_SHA256={}", hex);
-            }
-            Err(_) => {
-                // 源码树没有 DLL (某些 CI 只编 lib) → 留空, 运行期跳过校验但记 WARN
-                println!("cargo:rustc-env=IME_DLL_SHA256=");
-            }
-        }
-    }
+    //   运行期加载/注册前核对文件哈希。安装目录在 %LOCALAPPDATA% = 同用户可写,
+    //   没有哈希钉死时, 任何本机进程替换 DLL 就能让主程序/TSF 加载任意代码。
+    // 12-02 复核审计: 32 位 WechatAIBot.IME.dll 之外, 64 位 WechatAIBotIme64.dll
+    //   也要钉死 (它才是写进 COM InprocServer32、由 TSF 装载的那一个)。
+    emit_dll_hash("ime/WechatAIBot.IME.dll", "IME_DLL_SHA256");
+    emit_dll_hash("ime/WechatAIBotIme64.dll", "IME64_DLL_SHA256");
     tauri_build::build();
     // v5.6.1 P0-2 (目标模式 9/7): cargo test 测试二进制启动即 STATUS_ENTRYPOINT_NOT_FOUND
     //   (0xc0000139) 根治。根因: tao/tray-icon 导入 comctl32!TaskDialogIndirect (只在 v6);
@@ -48,4 +35,24 @@ fn main() {
     println!("cargo:rustc-link-arg=/DELAYLOAD:dxcore.dll");
     println!("cargo:rustc-link-arg=/DELAYLOAD:d3d12.dll");
     println!("cargo:rustc-link-arg=delayimp.lib");
+}
+
+/// 计算随包 IME DLL 的 sha256, 以 `cargo:rustc-env=<var>=<hex>` 钉进二进制。
+/// 文件缺失 (某些 CI 只编 lib / 源码树未带 DLL) → 变量留空, 运行期跳过校验但记 WARN,
+/// 不让构建本身失败。
+fn emit_dll_hash(rel: &str, var: &str) {
+    use sha2::{Digest, Sha256};
+    let dll = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    println!("cargo:rerun-if-changed={}", rel);
+    match std::fs::read(&dll) {
+        Ok(bytes) => {
+            let mut h = Sha256::new();
+            h.update(&bytes);
+            let hex: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+            println!("cargo:rustc-env={}={}", var, hex);
+        }
+        Err(_) => {
+            println!("cargo:rustc-env={}=", var);
+        }
+    }
 }

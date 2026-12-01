@@ -1124,6 +1124,10 @@ pub fn type_text_only(text: &str, _hwnd: HWND) -> Result<usize, String> {
 /// 不动老板光标, 窗口藏在别的软件后面也生效。键盘两下保持真实按键 (C26 红线不改)。
 /// 旧版"完成后把鼠标移开避免挡气泡"整套删除 —— 零注入路径从未移动光标, 无需善后。
 pub fn convert_voice_to_text(hwnd: HWND, icon_x: i32, icon_y: i32) -> Result<(), String> {
+    // 12-02 复核审计 P0: 语音链右键选中后要按 Down/Enter, 严格前台闸要求目标窗口真的在前台。
+    //   后台静默轮次里窗口可能被别的软件挡住 → 这里必须在发键前温和激活一次;
+    //   激活失败宁可不转 (send_down/send_enter 会拒绝), 也绝不把按键灌进当前前台程序。
+    crate::taskbar_actuator::prepare_wechat_foreground(hwnd)?;
     // 右键 + Down + Enter 都是全局键盘/消息动作, 必须登记作用域: 中途切窗 → 后面的
     // Down/Enter 被严格闸拒绝 (这一条语音没转成, 但绝不把键灌进别的程序)。
     let _fg = ForegroundScope::arm(hwnd);
