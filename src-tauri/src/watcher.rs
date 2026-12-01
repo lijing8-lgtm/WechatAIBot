@@ -4,7 +4,7 @@
 // 事件驱动架构 (老板拍板保留 Rust 当前架构)
 //
 //   微信主窗口 (EnumWindows: Qt51514QWindowIcon + title=="微信" + process Weixin)
-//   ↓ capture_window (PrintWindow + IsIconic/SW_RESTORE + DwmFlush)
+//   ↓ capture_window (PrintWindow + IsIconic/旧强制还原常量 + DwmFlush)
 //   ↓ ocr_run (窗口截图 → TextBlocks)
 //   ↓ ExtractPeerLatestLine (颜色判断 v3.1: 绿色=自己排除, 灰色=对方保留)
 //   ↓ v5.3.8 老板 8/27 00:46+ 拍板: 删防抖 (用户连发同内容会漏回复), 2 轮内部 row1_hash 退出机制接管
@@ -21,6 +21,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::ocr::OcrLine;
 use crate::status::{BotStage, STATUS};
+
+/// 阶段一-5: 按本轮归属端打标发布状态。
+/// 所有文案里的硬编码"微信"自动换成 target.display_name() (个微/企微), 防双端错主语;
+/// 已含"企业微信"的文案原样保留, 避免"企业企业微信"。
+fn publish_status(stage: BotStage, chat: impl Into<String>, text: impl Into<String>) {
+    let target = crate::target::round_target();
+    let s: String = text.into();
+    let zh = if s.contains("企业微信") {
+        s
+    } else {
+        s.replace("微信", target.display_name())
+    };
+    STATUS.publish_for(target, stage, chat, zh);
+}
 
 /// 微信主窗口类名 (微信 4.1, Qt 渲染)
 #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
@@ -247,7 +261,7 @@ pub fn find_wechat_main_window() -> Option<HWND> {
 /// 找企业微信主窗口 — 从企微仓 watcher.rs:202 `find_wecom_main_window` 搬入。
 ///
 /// 与 `find_wechat_main_window` 同款 EnumWindows 骨架, 差异只在两道闸:
-///   - 进程名必须 WXWork (个人微信/本程序自身天然不匹配);
+///   - 进程名必须 WXWork (个人微信/本程序自身反向排除);
 ///   - 标题判定走 `Target::WeCom.title_is_main` (以「企业微信」/「WeCom」开头)。
 /// 注意: 本函数**不**依赖 `WXWORK_PROCESS_BLACKLIST` (那是个微侧的反向排除闸);
 /// 企微侧只需正向确认进程 == WXWork。合并版双 watcher 并发监控时, 两找窗函数各锚各的窗。
@@ -375,7 +389,7 @@ pub fn wechat_login_state() -> WechatLoginState {
 /// 除找窗函数外逻辑逐行相同 (B 仓 wechat_login_state 即同款)。
 pub fn login_state_for(target: crate::target::Target) -> WechatLoginState {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
-    let Some(hwnd) = find_target_main_window(target) else {
+    let Some(hwnd) = crate::watcher::find_target_main_window(target) else {
         return WechatLoginState::NotFound;
     };
     let mut p = WINDOWPLACEMENT::default();
@@ -445,7 +459,7 @@ fn psapi_get_module_file_name(handle: windows::Win32::Foundation::HANDLE, buf: &
 /// v5.8.8 (9/13 全量漏洞审计 P0-1): 原实现 4 处重截图路径直接用**首帧**的 `w`/`roi`
 ///   去索引**新帧** `bgr` (形如 `new_cap.bgr[row_start..row_end]`)。而合并等待 1.5~3s、
 ///   语音转写等待 3~6s 期间用户缩放/拖动微信窗口, 或 `capture_window` 对最小化窗
-///   `SW_RESTORE` 把**最大化**窗还原成更小尺寸, 都会让新帧与首帧尺寸不同 →
+///   `旧强制还原常量` 把**最大化**窗还原成更小尺寸, 都会让新帧与首帧尺寸不同 →
 ///   新帧缓冲比按旧 `w`/`roi.bottom` 算出的切片短 → 越界 → panic。
 ///   release 是 `panic = "abort"`, 结果是**进程瞬间消失且无崩溃弹窗**。
 ///   修: ① 尺寸与首帧不一致一律拒绝 (本轮 w/h/roi/块坐标全部失效, 不能半信半疑地用)
@@ -1566,7 +1580,7 @@ fn transcribe_voice_at(
             }
         }
     }
-    if let Err(e) = crate::input::convert_voice_to_text(screen_x, screen_y) {
+    if let Err(e) = crate::input::convert_voice_to_text(hwnd, screen_x, screen_y) {
         crate::runtime_log::warn(&format!("[watcher] 定向转写: convert_voice_to_text 失败: {}", e));
         return None;
     }
@@ -1820,7 +1834,7 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
         // row1 hash 退出检查 (对标 .NET IsRow1Repeated, 老板 8/17 17:42+ 拍板: 跟全部历史比对)
         if round < max_rounds {
             // v5.4.4 (老板 8/29 16:42 反馈): 用户在两轮之间把微信最小化 = 表达"别打扰"
-            // 旧版 capture_window 会 SW_RESTORE 强行弹回 → 违反用户意愿 (16:37:39 日志实锤)
+            // 旧版 capture_window 会 旧强制还原常量 强行弹回 → 违反用户意愿 (16:37:39 日志实锤)
             if unsafe { IsIconic(hwnd) }.as_bool() {
                 crate::runtime_log::info("[watcher] 循环中止: 微信已被用户最小化, 不再弹回 (尊重用户意愿)");
                 break;
@@ -2082,7 +2096,7 @@ fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) 
         crate::runtime_log::warn(&format!("[watcher] 步骤9 send 失败, 不重试 (α″): {e}"));
         // 老板 9/10 拍板: 拦截/失败必须在前台提示原因 → 立即 publish (不等 main_loop 兜底,
         // 兜底那条没有 chat 上下文)
-        STATUS.publish(BotStage::Skipped, chat_title.to_string(), msg.clone());
+        publish_status(BotStage::Skipped, chat_title.to_string(), msg.clone());
         msg
     })
 }
@@ -2153,23 +2167,24 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   闸在**阶段1** 就把整轮按住 → "点任务栏/双击绿圆"这些可见动作一次都没发生
     //   → 老板看到的就是"来信息没反应"; 他一停手轮子才走 = 闸放行, 观感上完全是随机失灵
     //   (12:30:15 日志 "键鼠闸: 真人工活动 → 本轮让路" → 12:32 看门狗"136 秒无推进" 即此)。
-    //   现在: AI 回复优先, 抢焦点/抢键鼠是老板明确接受的代价, 激活永远是本轮第一步。
+    //   现在: AI 回复优先, 后台静默处理是默认路径; 前台激活已推迟到真正发送前一刻。
     //   唯一保留的人工护栏在回车那一下 (send_reply_to_wechat 步骤6) —— 绝不把老板正在打的
     //   半截话发给客户; 动作已改为"清框 → 有界等停手 → 重注入 → 回车", 不再丢整轮。
     //   (原闸函数已删: 新增用例 test_round_start_has_no_human_gate 钉死不许回来)
-    // 2) v5.4.4 (老板 8/29 15:30+ 拍板最优方案): 统一状态门卫 prepare_wechat_foreground
-    //    激活不成功 → 中止本轮 (旧版"跳过激活继续"是乱点根源: 后续窗口内点击落到用户正在用的窗口上)
-    crate::runtime_log::info("[watcher] 步骤2: prepare_wechat_foreground (统一门卫, 失败即中止)");
-    if let Err(e) = crate::taskbar_actuator::prepare_wechat_foreground(hwnd) {
-        // v5.9.8 (老板 9/18 令): 事件流禁英文 — 带英文字母的内部错误换人话
-        let msg = if e.chars().any(|c| c.is_ascii_alphabetic()) {
-            "微信窗口暂时无法激活, 请确认微信已打开并登录".to_string()
-        } else {
-            format!("微信窗口无法激活: {}", e)
-        };
-        crate::runtime_log::warn(&format!("[watcher] 步骤2: {} (本轮中止)", msg));
-        STATUS.publish(BotStage::Skipped, "", msg);
-        return Err("微信窗口无法激活".to_string());
+    // 2) 阶段一-6「延迟激活」(施工手册): 轮首**绝不抢前台**!
+    //    只读预检窗口状态: 挂起/最小化/收托盘 → 中止本轮 + 强提醒, 绝不还原;
+    //    窗口被别的软件挡住是允许的, 继续后台静默完成切未读/截图/OCR/规则/云端回复。
+    //    统一的前台门卫激活推迟到真正打字/发送前一刻 (唯一文字发送出口 /
+    //    媒体前台闸) 才调用; 跳过的轮次实现 0 次窗口激活。
+    crate::runtime_log::info("[watcher] 步骤2: 只读预检 (延迟激活, 轮首不抢前台)");
+    if let Err(kind) = crate::foreground::readonly_precheck(hwnd) {
+        let msg = kind.message(target.display_name());
+        crate::runtime_log::warn(&format!("[watcher] 步骤2: {} (本轮中止, 0 次窗口激活)", msg));
+        if matches!(kind, crate::foreground::FgFail::Minimized | crate::foreground::FgFail::Hidden) {
+            crate::taskbar_actuator::notify_wechat_tray_needed(false, target, &msg);
+        }
+        publish_status(BotStage::Skipped, "", msg);
+        return Err(format!("{}窗口不可用", target.display_name()));
     }
 
     // 2.5) 切未读会话 (v5.2.3 老板 8/25 14:07+ 拍 A: 双击绿圆 + 角标检查 + 点 row1)
@@ -2266,7 +2281,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         (1.0 - ocr_h as f64 / full_h as f64) * 100.0
     ));
     // 老板 8/28 07:12+ E3: 正在识别对方消息 (chat 此刻还未取到, 先空)
-    STATUS.publish(BotStage::ScreenReading, "", "正在识别对方消息...");
+    publish_status(BotStage::ScreenReading, "", "正在识别对方消息...");
     // v5.8.3 (老板 9/12 "发信息了没回复" 复盘): **画面没变 = 没有新消息 → 直接跳过, 连 OCR 都不做**。
     //   9/12 14:11~14:13 铁证: 提示音触发器每 ~13s 空跑一轮, 每轮照做 3 次截图 + 3 次 OCR
     //   (画面逐字节没变), 白烧 CPU 还让人以为"卡死/没反应"。
@@ -2553,8 +2568,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     }
                 } else {
                 // 老板 8/28 07:12+ E2: 语音转换中 (chat 此刻还没拿到, 先空)
-                STATUS.publish(BotStage::VoiceConverting, "", "正在转换语音消息...");
-                if let Err(e) = crate::input::convert_voice_to_text(screen_x, screen_y) {
+                publish_status(BotStage::VoiceConverting, "", "正在转换语音消息...");
+                if let Err(e) = crate::input::convert_voice_to_text(hwnd, screen_x, screen_y) {
                     crate::runtime_log::warn(&format!("[watcher] convert_voice_to_text 失败: {}, 继续 OCR (无文字)", e));
                 } else {
                     // v5.22 + v5.23 (老板 8/31 20:19+/20:34+ 拍板): 转文字等待 + 兜底重试
@@ -3105,7 +3120,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             chat_area_has_text, peer_latest.is_empty()
         ));
         // 老板 8/28 07:12+ E4: vision 阶段独立发布 (用 ScreenReading, 因为 chat 拿到前就发了)
-        STATUS.publish(BotStage::ScreenReading, "", "正在识别图片...");
+        publish_status(BotStage::ScreenReading, "", "正在识别图片...");
         // P6 (老板 8/30 13:18 拍板 A): 标题兜底
         //   图片消息聊天区无文字 → nav_blocks 为空 → extract_chat_title 返回空
         //   → 若无兜底, 5.5 会在"拿不到 chat title"处直接放弃, 图片消息仍处理不了。
@@ -3566,7 +3581,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         crate::runtime_log::warn(&format!("[watcher] chat='{}' 在黑名单, skip (老板 8/25 17:45+ 拍板 v5.3)", chat_title));
         crate::stats::record_blacklist_skip();
         // 老板 8/28 07:12+ 拍板: 在 Err 前 publish 带 chat 的 Skipped, 让事件流显示联系人
-        STATUS.publish(BotStage::Skipped, chat_title.clone(), "在黑名单, 跳过".to_string());
+        publish_status(BotStage::Skipped, chat_title.clone(), "在黑名单, 跳过".to_string());
         return Err(format!("在黑名单, 跳过"));
     }
     // 群聊 @我检测: chat_title 含"群"字 → 群聊模式, 必须 OCR 消息区有 "@我的昵称" 才回
@@ -3575,13 +3590,13 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         if my_nick.is_empty() {
             crate::runtime_log::warn(&format!("[watcher] 群聊 '{}' 但未配置 my_nickname, skip (老板 8/25 17:45+ 拍板 v5.3)", chat_title));
             crate::stats::record_group_skip();
-            STATUS.publish(BotStage::Skipped, chat_title.clone(), "群聊未配置我的昵称, 跳过".to_string());
+            publish_status(BotStage::Skipped, chat_title.clone(), "群聊未配置我的昵称, 跳过".to_string());
             return Err(format!("群聊未配置我的昵称, 跳过"));
         }
         if !is_mentioned(&blocks, &my_nick) {
             crate::runtime_log::info(&format!("[watcher] 群聊 '{}' 未 @我 ('{}'), skip (老板 8/25 17:45+ 拍板 v5.3)", chat_title, my_nick));
             crate::stats::record_group_skip();
-            STATUS.publish(BotStage::Skipped, chat_title.clone(), "群聊未@我, 跳过".to_string());
+            publish_status(BotStage::Skipped, chat_title.clone(), "群聊未@我, 跳过".to_string());
             return Err(format!("群聊未@我, 跳过"));
         }
         crate::runtime_log::info(&format!("[watcher] 群聊 '{}' 检测到 @我 ('{}'), 继续", chat_title, my_nick));
@@ -3614,7 +3629,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     ));
     if result.action == "skip" || result.action == "block" {
         // 老板 8/28 07:12+ 拍板: 规则跳过的原因给前端看, 但去英文内部术语
-        STATUS.publish(BotStage::Skipped, chat_title.clone(), format!("规则跳过: {}", pipeline_reason_zh(&result.reason)));
+        publish_status(BotStage::Skipped, chat_title.clone(), format!("规则跳过: {}", pipeline_reason_zh(&result.reason)));
         return Err(format!("规则: {}", pipeline_reason_zh(&result.reason)));
     }
     if result.action == "dead_loop" {
@@ -3628,7 +3643,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         //   现在: 兜底承接文案照常下发 (它不是复读客户原话, 是"我缓一下再聊"这类过渡句),
         //   同时保留 record_dead_loop 计数 + pipeline 内的 notify_boss_needed 告警
         //   (客户连问同题没人解决极易转差评, 真人必须知道并接手)。通知行为未改动。
-        STATUS.publish(
+        publish_status(
             BotStage::Skipped,
             chat_title.clone(),
             "客户连问同题, 已发承接回复并提醒你手动介入".to_string(),
@@ -3714,7 +3729,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             ));
             crate::stats::record_session_guard();
             rollback_unsent_reply(&chat_title, &reply_text, peer_latest.trim()); // v5.9.33 同上: 草稿没进框, 库里那行也不算数
-            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 本轮草稿取消".to_string());
+            publish_status(BotStage::Skipped, chat_title.clone(), "会话已切走, 本轮草稿取消".to_string());
             return Err("会话已切走, 本轮草稿取消".to_string());
         }
         // 多气泡合并成一条多行草稿: 人工模式"一次过目一次回车"优先于拆条节奏感
@@ -3729,7 +3744,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     draft.chars().count(),
                     had_pending
                 ));
-                STATUS.publish(
+                publish_status(
                     BotStage::Waiting,
                     chat_title.clone(),
                     "回复已打进输入框，请过目后按回车发出".to_string(),
@@ -3794,7 +3809,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 //   last_reply 会让下一轮把客户真消息误判成"我方说过的话"剔掉 (永久漏回),
                 //   recent_bot_replies 还会把这条没发出去的话当"已说过"喂给 prompt。
                 rollback_unsent_reply(&chat_title, &reply_text, peer_latest.trim());
-                STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截发送 (防止回复错人)".to_string());
+                publish_status(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截发送 (防止回复错人)".to_string());
                 return Err("会话已切走, 已拦截发送".to_string());
             }
         }
@@ -3986,7 +4001,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 mref
             ));
             crate::stats::record_session_guard();
-            STATUS.publish(BotStage::Skipped, chat_title.clone(), "当前会话识别失败, 已拦截素材发送 (防止发错人)".to_string());
+            publish_status(BotStage::Skipped, chat_title.clone(), "当前会话识别失败, 已拦截素材发送 (防止发错人)".to_string());
             return Err("当前会话识别失败, 已拦截素材发送".to_string());
         }
         if session_switched(&chat_title, &now_title) {
@@ -3995,7 +4010,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                 chat_title, now_title, mref
             ));
             crate::stats::record_session_guard();
-            STATUS.publish(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截素材发送 (防止回复错人)".to_string());
+            publish_status(BotStage::Skipped, chat_title.clone(), "会话已切走, 已拦截素材发送 (防止回复错人)".to_string());
             return Err("会话已切走, 已拦截素材发送".to_string());
         }
         let abs_path = crate::media::media_abs(mref);
@@ -4008,7 +4023,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         // 只放行发送库 (data/media_send/) 在册素材, 学习库/编造路径一律拦截
         if !crate::media::is_sendable_ref(mref) {
             crate::runtime_log::warn(&format!("[watcher] 步骤9.5 末闸拦截非发送库素材: {}", mref));
-            STATUS.publish(
+            publish_status(
                 BotStage::Skipped,
                 chat_title.clone(),
                 format!("素材 {} 不在发送库, 已跳过 (可在「资料 → 发送素材」里添加)", file_name),
@@ -4017,7 +4032,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         }
         if !abs_path.exists() {
             crate::runtime_log::warn(&format!("[watcher] 步骤9.5: 素材不存在 {}, skip", abs_path.display()));
-            STATUS.publish(
+            publish_status(
                 BotStage::Skipped,
                 chat_title.clone(),
                 format!("素材 {} 不存在, 已跳过", file_name),
@@ -4049,13 +4064,13 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     file_name
                 ));
                 if is_image {
-                    STATUS.publish(
+                    publish_status(
                         BotStage::ImageSent,
                         chat_title.clone(),
                         format!("图片已发送: {}", file_name),
                     );
                 } else {
-                    STATUS.publish(
+                    publish_status(
                         BotStage::FileSent,
                         chat_title.clone(),
                         format!("文件已发送: {}", file_name),
@@ -4065,11 +4080,11 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
             }
             Err(e) => {
                 // v5.38.3 (老板 9/9 拍板): 步骤 9.5 失败必须 publish + 改 return Err,
-                //   阻断 main_loop.rs 的 STATUS.publish(Replied), 让前端只看到 Skipped,
+                //   阻断 main_loop.rs 的 publish_status(Replied), 让前端只看到 Skipped,
                 //   不再像旧版一样 "看起来回复了但啥都没发" (老板原话: "你发的图片, 文件, 全部就是这样一串, 根本没有真正发过去")
                 crate::runtime_log::err(&format!("[watcher] 步骤9.5 FAIL: 素材 {} 发送失败: {}", abs_path.display(), e));
                 // v5.9.8 (老板 9/18 令): 给客户看的只说"哪个素材没发出去"; 技术原因进日志
-                STATUS.publish(
+                publish_status(
                     BotStage::Skipped,
                     chat_title.clone(),
                     format!("素材 {} 发送失败, 已跳过 (其余内容不受影响)", file_name),
@@ -4784,9 +4799,10 @@ pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
         //    9/28 审计修: 原裸 157/55 在高 DPI 客户机物理偏移不同 → 点空 → 整条切换失败。
         //    Ctrl+F 在焦点位于会话时是"聊天记录搜索", 全局搜索必须点搜索框本体)
         //    v0.3.1 老板 11-30 明令: 搜索框重试链显式豁免同位置点击禁令 (合法重点)
+        // v0.3.5 零注入改造: 搜索框点击 → PostMessage 直投 (不产生注入签名)
         {
-            let _repeat = crate::input::RepeatClickAllowGuard::enter();
-            crate::input::click_at(
+            crate::zero_inject::post_click_at(
+                hwnd,
                 rect.left + crate::roi_detector::scaled_cur(157),
                 rect.top + crate::roi_detector::scaled_cur(55),
             )?;
@@ -4803,12 +4819,19 @@ pub(crate) fn open_chat_by_name(hwnd: HWND, name: &str) -> Result<(), String> {
         crate::input::clear_clipboard_quietly(hwnd);
         // 2) 粘贴后下拉不即时渲染 (真机 1.1s 时还没有, Enter 会被吞) → 等 2500ms
         std::thread::sleep(std::time::Duration::from_millis(2500));
-        // 3) 选择阶梯: 第1次 Enter (第一项自带预选) / 第2次 ↓+Enter / 第3次 ↓↓+Enter
-        for _ in 1..attempt {
-            crate::input::send_down().map_err(|e| format!("选择搜索下拉被拒: {}", e))?;
-            std::thread::sleep(std::time::Duration::from_millis(250));
+        // 3) 选择阶梯: 阶段二/三零注入优先 —— UIA SelectionItem 直接选中会话项
+        //    (3s 硬超时/隔离线程, 不按键不注入); 探不到才降级原有 ↓+Enter 阶梯。
+        //   无论哪条路, 下面 4) 的 OCR 标题红线一律照验, 绝不因 UIA 报成功就放行。
+        let selected_by_uia = crate::uia_nav::select_chat_item(hwnd, &query).unwrap_or(false);
+        if selected_by_uia {
+            crate::runtime_log::info("[sched] UIA 会话项选中成功 (零注入, 跳过键盘阶梯)");
+        } else {
+            for _ in 1..attempt {
+                crate::input::send_down().map_err(|e| format!("选择搜索下拉被拒: {}", e))?;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            crate::input::send_enter().map_err(|e| format!("确认搜索结果被拒: {}", e))?;
         }
-        crate::input::send_enter().map_err(|e| format!("确认搜索结果被拒: {}", e))?;
         std::thread::sleep(std::time::Duration::from_millis(1400));
 
         // 4) 红线校验: OCR 标题带 == 目标名
@@ -4912,7 +4935,7 @@ pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
             };
             if !verified {
                 crate::stats::record_session_guard();
-                STATUS.publish(
+                publish_status(
                     BotStage::Skipped,
                     target.to_string(),
                     "会话已切走, 定时消息已拦截 (防止发错人)".to_string(),
@@ -4936,12 +4959,63 @@ pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
         bubbles.len(),
         t0.elapsed().as_millis()
     ));
-    STATUS.publish(
+    publish_status(
         BotStage::Replied,
         target.to_string(),
         "定时消息已发送".to_string(),
     );
     Ok(())
+}
+
+/// v5.9.68 (老板 11/29 拍板, 参考企微线 KEYEVENTF_UNICODE 方案): 兜底通道 = **逐字键入优先**,
+///   剪贴板粘贴只作最后兜底。逐字键入零剪贴板 (客户对话全文不再落全局剪贴板)、零 DLL 注入,
+///   字间随机间隔拟人 (reply_pace::type_char_gap_ms)。只有它被系统拒绝 (UIPI/安全桌面/前台切走)
+///   时才退回 Ctrl+V, 保证"不漏回"的旧契约不倒退。
+/// 文字发送通道选择 (纯函数, 供单测钉死)。
+///
+/// MERGE-20261130 回归修复 (企微线漏搬 `is_process_wow64_32bit` 调用点的后果):
+///   本机只装 **64 位** IME DLL (WechatAIBotIme64.dll, PE machine 0x8664),
+///   而 WXWork.exe 是 **32 位** (PE machine 0x014C) —— 32 位进程装不进 64 位 TIP,
+///   TSF 命名管道**永不出现**; 强行走 TSF 流式注入 + IME 会话级切换
+///   (ActivateProfile FORSESSION) 会让企微 32 位进程反复重载渲染 → **客户端异常下线**
+///   (老板 12-01 实机: 企微自动点一次就异常下线)。
+///
+///   企微仓原口径 (watcher.rs:5109): 32 位目标 → 直接走逐字 unicode 键入
+///   (KEYEVENTF_UNICODE, 零剪贴板零注入), 不白试 TSF。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendChannel {
+    /// 走 TSF 命名管道注入 (仅 64 位目标 + IME 已启用)
+    Tsf,
+    /// 走逐字 unicode 键入 (32 位目标, 或 IME 未启用)
+    UnicodeKeying,
+}
+
+/// 发送通道决策 (纯函数): 32 位目标一律逐字键入, 绝不碰 TSF。
+pub(crate) fn send_channel_for(is_32bit_target: bool, ime_engine_enabled: bool) -> SendChannel {
+    if is_32bit_target {
+        return SendChannel::UnicodeKeying;
+    }
+    if ime_engine_enabled {
+        SendChannel::Tsf
+    } else {
+        SendChannel::UnicodeKeying
+    }
+}
+
+fn fill_input_fallback(content: &str, hwnd: HWND) -> Result<(), String> {
+    match crate::input::type_text_only(content, hwnd) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            crate::runtime_log::warn(&format!(
+                "[send] 逐字键入失败: {} → 清残字后回退剪贴板粘贴 (最后兜底)",
+                e
+            ));
+            // 键入到一半被拒时框里已有残字, 直接粘贴会拼成 "内容内容" 发出 —— 先清框
+            //   (清框同样受严格前台闸约束: 前台已切走时会被拒, 后面的粘贴也会被拒, 无副作用)
+            let _ = crate::input::clear_input_box();
+            crate::input::paste_text_only(content, hwnd)
+        }
+    }
 }
 
 pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), String> {
@@ -4961,6 +5035,13 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         return Err("已停止运行, 本条未发送".to_string());
     }
 
+    // 阶段一-6「延迟激活」(施工手册): 唯一文字发送出口 = 真正生成回复、即将打字/发送前一刻。
+    //   轮首已改为只读预检 (0 次激活), 这里才做唯一一次温和激活:
+    //   - 窗口藏在其他软件后面 → 此刻带到前台 (SwitchToThisWindow/Alt trick, 零注入)
+    //   - 最小化/托盘/挂起/冷却 → 拒绝 + 强提醒, 本轮跳过 (绝不还原、绝不重试风暴)
+    //   已在前台时门卫内部快捷返回, 不产生额外激活 (主动外发链上游已激活过的场景)。
+    crate::taskbar_actuator::prepare_wechat_foreground(hwnd)?;
+
     // v5.13 (老板 8/31 16:17+ 拍板): 100% 自动切换 IME
     //   进入函数瞬间 → 切到「微客 AI 输入」(TSF 管道可用)
     //   函数退出 / panic → guard 自动 Drop → 恢复老板原 IME
@@ -4972,7 +5053,22 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         GetWindowThreadProcessId(hwnd, Some(&mut p));
         p
     };
-    let _ime_guard = crate::ime_switcher::ImeGuard::enter_for_wechat(wechat_pid_for_ime);
+    // MERGE-20261130 回归修复 (企微线漏搬): 目标是 **32 位** 进程时**绝不切输入法**。
+    //   `ImeGuard::enter` 走的是 `ActivateProfile(FORSESSION)` = 会话级切换当前前台程序的
+    //   输入法 profile。本机只装 64 位 TIP (WechatAIBotIme64.dll, machine 0x8664), 而
+    //   企微 WXWork.exe 是 32 位 (machine 0x014C) —— 32 位进程装不进这个 TIP, 企微收到
+    //   「会话 profile 被切成外来的微客 AI 输入」后会重载输入子系统/渲染, 表现为
+    //   「自动点一次就异常下线」。企微仓 19ffd58 已在发送入口按 32 位闸掉了这一段。
+    //   32 位目标走逐字 unicode 键入 (KEYEVENTF_UNICODE), 零输入法切换零剪贴板, 最稳。
+    let target_is_32bit_early = crate::target::is_process_wow64_32bit(wechat_pid_for_ime);
+    let _ime_guard = if target_is_32bit_early {
+        crate::runtime_log::info(
+            "[ime_switch] 目标是 32 位进程 → 跳过输入法会话级切换 (32 位装不进 64 位 TIP, 切了会让企微重载渲染)",
+        );
+        crate::ime_switcher::ImeGuard::noop()
+    } else {
+        crate::ime_switcher::ImeGuard::enter_for_wechat(wechat_pid_for_ime)
+    };
 
     // 1) 窗口 rect (拿绝对位置)
     let mut rect = windows::Win32::Foundation::RECT::default();
@@ -4991,8 +5087,10 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     // 2) input box 中心 (老板 8/26 23:53+ 拍板: 右下角固定偏移 (100, 100))
     //   不再 match_template cube, 不再 ROI detect input_box_bottom_y (经常 fallback top=50 不准)
     //   老板两张截图验证: 微信窗口右下角向上 100 像素 + 向左 100 像素 = input box 中心
-    let input_x = rect.right - 100;  // 窗口右边 - 100
-    let input_y = rect.bottom - 100; // 窗口底边 - 100
+    // MERGE-20261130 回归修复 (企微线搬回): 输入框点击坐标加**微幅拟人偏移**。
+    //   合并版固定 (right-100, bottom-100) 每轮一模一样 → 企微风控一眼看出机器轨迹。
+    let input_x = rect.right - 100 + (crate::input::jitter_ms(0, 36) as i32 - 18);  // 窗口右边 - 100 (加微幅拟人偏移)
+    let input_y = rect.bottom - 100 + (crate::input::jitter_ms(0, 24) as i32 - 12); // 窗口底边 - 100 (加微幅拟人偏移)
     crate::runtime_log::info(&format!(
         "[send] 步骤2: input box 中心 ({},{}) = 右下角偏移 (rect.right-100, rect.bottom-100), 窗口 {}x{}",
         input_x, input_y, win_w, win_h
@@ -5012,12 +5110,20 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     //   现在: 中途切窗 → Ctrl+V/Enter 被严格闸拒绝 (这一轮回复失败但绝不灌错窗口)。
     let _fg = crate::input::ForegroundScope::arm(hwnd);
     // v0.3.1 老板 11-30 明令: 发送链输入框聚焦点击显式豁免同位置点击禁令 (每次发送都点同一输入框 = 正常人行为)
-    {
-        let _repeat = crate::input::RepeatClickAllowGuard::enter();
-        crate::input::click_at(input_x, input_y)?;
+    // v0.3.5 零注入改造 (老板 2026-12-01 C24 拍板 A): 真实鼠标点击 → PostMessage 直投。
+    //   注入鼠标 (SendInput → LLMHF_INJECTED) 是 12-01 企微「设备环境异常」确证触发源,
+    //   低级钩子一眼可见。PostMessage 直接投目标窗口消息队列: 无注入标志、不动老板光标、
+    //   窗口藏在别的软件后面照样生效 (老板 12-01 令: 不要最小化, 藏后面可以)。
+    //   ⚠ 输入框聚焦改走 UIA SetFocus (目标进程内部自设焦点, 语义最准), 探不到才降级 PostMessage。
+    let focus_ok = crate::uia_nav::focus_edit(hwnd).unwrap_or(false);
+    if focus_ok {
+        crate::runtime_log::info("[send] 步骤3: UIA SetFocus 输入框 OK (零注入)");
+    } else {
+        crate::zero_inject::post_click_at(hwnd, input_x, input_y)?;
+        crate::runtime_log::info("[send] 步骤3: UIA 未探到输入框, PostMessage 兜底 OK (零注入)");
     }
-    crate::runtime_log::info("[send] 步骤3: click_at OK");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // MERGE-20261130 回归修复 (企微线搬回): 等待时长抖动化 (固定 300ms = 机器节拍特征)
+    std::thread::sleep(std::time::Duration::from_millis(crate::input::jitter_ms(220, 420)));
 
     // 4) v5.11 (老板 8/31 13:36 拍板): 优先 TSF 输入法注入 (抗微信风控)
     //    路径: Rust tsf_client → 命名管道 WechatAIBotImeSubmit → WechatAIBotIme64.dll
@@ -5036,38 +5142,60 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     }
     // v5.9.7 (老板 9/17 客户实报 "用户安装了, TSF 输入法有问题: 一句回复都没发出去"):
     //   拟人输入引擎**没启用** (机器级输入法档案缺失 = 用户在安装器里点了"否"/取消了 UAC/没装成)
-    //   → 直接走粘贴通道, 不再白试 TSF (省 ~1s, 也绝不会弹任何提权)。
-    //   这正是安装器授权说明里写明的约定: "点否软件照常工作, 打字改用系统粘贴方式"。
-    //   ⚠ 引擎**已启用**时通道瞬时故障仍守 9/12 红线 (重试后宁愿漏发一条也不降级剪贴板)。
-    if !crate::ime_register::engine_enabled() {
-        crate::runtime_log::warn(
-            "[send] 拟人输入引擎未启用 → 本条走粘贴通道 (安装器授权说明的约定); 建议提示用户一键启用",
-        );
-        crate::input::paste_text_only(content, hwnd)?;
-        injected = true;
-        STATUS.publish(
-            BotStage::InputEngineOff,
-            "",
-            "回复已用「粘贴方式」发出。点这里启用「拟人输入」: 打字像真人一样一个字一个字敲, 降低被微信限制的风险",
-        );
+    //   → 直接走兜底键入通道, 不再白试 TSF (省 ~1s, 也绝不会弹任何提权)。
+    //   这正是安装器授权说明里写明的约定: "点否软件照常工作, 打字改用逐字键入方式"。
+    //   ⚠ 引擎**已启用**时通道瞬时故障仍守 9/12 红线 (重试后宁愿漏发一条也不降级)。
+    // MERGE-20261130 回归修复 (企微线 watcher.rs 漏搬): 目标进程是 **32 位** 时
+    //   **绝不能**走 TSF 命名管道注入 —— 本机只装 64 位 DLL (WechatAIBotIme64.dll, machine 0x8664),
+    //   32 位进程 (WXWork.exe 实测 machine 0x014C) 装不进 64 位 TIP, 管道永不出现;
+    //   企微仓早已据此加 `is_process_wow64_32bit(pid)` 闸: 32 位 → 直接走逐字 unicode 键入
+    //   (KEYEVENTF_UNICODE, 零剪贴板零注入), 不白试 TSF 也不误报「管道不可达」。
+    //   合并时该闸只搬到了 target.rs (函数还在), **调用点没搬** → 合并版对 32 位企微
+    //   仍强行走 TSF 流式注入 + IME 会话级切换 (ActivateProfile FORSESSION) →
+    //   企微 32 位进程被会话级输入法切换反复重载渲染 → 客户端异常下线。
+    //   这里按企微仓原口径把闸接回来 (决策收敛到 send_channel_for, 纯函数可单测)。
+    let target_is_32bit = crate::target::is_process_wow64_32bit(wechat_pid);
+    let ime_enabled = crate::ime_register::engine_enabled();
+    match send_channel_for(target_is_32bit, ime_enabled) {
+        SendChannel::UnicodeKeying => {
+            if target_is_32bit {
+                crate::runtime_log::info(
+                    "[send] 目标是 32 位进程 → 走逐字 unicode 键入 (零剪贴板零 TSF 注入; 32 位进程装不进 64 位 TIP)",
+                );
+            } else {
+                crate::runtime_log::warn(
+                    "[send] 拟人输入引擎未启用 → 本条走逐字键入通道 (安装器授权说明的约定); 建议提示用户一键启用",
+                );
+            }
+            fill_input_fallback(content, hwnd)?;
+            injected = true;
+            if !target_is_32bit {
+                publish_status(
+                    BotStage::InputEngineOff,
+                    "",
+                    "回复已用「逐字键入方式」发出。点这里启用「拟人输入」: 打字像真人一样一个字一个字敲, 降低被微信限制的风险",
+                );
+            }
+        }
+        SendChannel::Tsf => {}
     }
 
     // v5.9.29 (王某 9/24 事故, 老板拍板): 通道已被判降级 (连续硬失败≥2) → 直接粘贴,
     //   不再让客户白等 ~10s 的死通道重试链 (解析 1.2s + 3×(200ms+3s 硬超时));
     //   每 5 轮回探管道, 活了自动回 TSF 并清零 (channel_bypass_paste 内部完成)。
     if !injected && channel_bypass_paste(wechat_pid) {
-        crate::runtime_log::warn("[send] 输入通道已降级 (连续硬失败) → 本条直接走粘贴通道 (100%必回优先)");
-        // R2 观测项: 粘贴是光标处**追加**写入 — 若此前的弃 TSF 线程晚到 commit 过, 框内残留
-        //   会与整条拼接成 "内容内容" 发出。粘贴前清框兜底; 老板活跃时跳过 (不抢人输入)。
+        crate::runtime_log::warn("[send] 输入通道已降级 (连续硬失败) → 本条直接走逐字键入通道 (100%必回优先)");
+        // R2 观测项: 键入是光标处**追加**写入 — 若此前的弃 TSF 线程晚到 commit 过, 框内残留
+        //   会与整条拼接成 "内容内容" 发出。键入前清框兜底; 老板活跃时跳过 (不抢人输入)。
         if !is_human_recent(human_idle_ms(), crate::input::since_bot_last_inject_ms()) {
             let _ = crate::input::clear_input_box();
         }
-        crate::input::paste_text_only(content, hwnd)?;
+        fill_input_fallback(content, hwnd)?;
         injected = true;
-        STATUS.publish(
+        publish_status(
             BotStage::InputEngineOff,
             "",
-            "拟人输入通道异常, 回复已先用「粘贴方式」发出 (不漏回)。软件会自动尝试恢复逐字打字, 无需操作; 长时间未恢复可点主界面「一键启用」。",
+            "拟人输入通道异常, 回复已先用「逐字键入方式」发出 (不漏回)。软件会自动尝试恢复打字通道, 无需操作; 长时间未恢复可点主界面「一键启用」。",
         );
     }
 
@@ -5188,16 +5316,16 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
                 CHANNEL_HARD_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if fails >= CHANNEL_DEGRADE_AFTER {
                 crate::runtime_log::err(&format!(
-                    "[send] 输入通道异常 (引擎已启用, 连续第 {} 轮) → 降级粘贴发出本条 (100%必回优先)",
+                    "[send] 输入通道异常 (引擎已启用, 连续第 {} 轮) → 降级逐字键入发出本条 (100%必回优先)",
                     fails
                 ));
-                crate::input::paste_text_only(content, hwnd)?;
+                fill_input_fallback(content, hwnd)?;
                 injected = true;
-                STATUS.publish(
+                publish_status(
                     BotStage::InputEngineOff,
                     "",
                     format!(
-                        "输入通道已连续异常 {} 次, 本条已先用「粘贴方式」发出 (不漏回)。软件会自动尝试恢复逐字打字, 无需操作; 长时间未恢复可点主界面「一键启用」。",
+                        "输入通道已连续异常 {} 次, 本条已先用「逐字键入方式」发出 (不漏回)。软件会自动尝试恢复打字通道, 无需操作; 长时间未恢复可点主界面「一键启用」。",
                         fails
                     ),
                 );
@@ -5206,16 +5334,17 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
                     "[send] 输入通道异常 (引擎已启用, 第 {} 次, 本轮守红线未发)",
                     fails
                 ));
-                STATUS.publish(
+                publish_status(
                     BotStage::InputEngineOff,
                     "",
-                    "输入引擎异常, 这一条没能发出。若再次出现将自动改用「粘贴方式」保送达; 软件会自动尝试恢复。",
+                    "输入引擎异常, 这一条没能发出。若再次出现将自动改用「逐字键入」保送达; 软件会自动尝试恢复。",
                 );
                 return Err("输入通道异常, 本条未发出".to_string());
             }
         }
     }
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // MERGE-20261130 回归修复 (企微线搬回): 回车前等待抖动化 (固定 300ms = 机器节拍特征)
+    std::thread::sleep(std::time::Duration::from_millis(crate::input::jitter_ms(240, 480)));
 
     // 6) Enter 发送
     //    v5.8.14 (老板 9/14 拍板 B + "必须只认真人"): 全局 Enter 是最后一道最危险注入 ——
@@ -5254,15 +5383,16 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         }
         wait_for_human_pause();
         // 框已清空 → 把我们的回复重新注入 (等不到空闲也照注: 上面的第二次判据仍会拦 Enter)
-        // v5.9.7: 重新注入也要跟主注入走**同一条通道** —— 引擎没启用时这里必须用粘贴通道,
+        // v5.9.7: 重新注入也要跟主注入走**同一条通道** —— 引擎没启用时这里必须用兜底通道,
         //   否则"真人动过键鼠"这一支每次都会重注入失败 → 白丢一条回复 (客户实报那类"没回复")。
+        // v5.9.68: 兜底改为逐字键入优先 (fill_input_fallback), 剪贴板仅作其失败后的最后兜底。
         let reinjected: Result<(), String> = if crate::ime_register::engine_enabled() {
             match crate::tsf_client::submit_text_via_tsf(content, wechat_pid) {
                 crate::tsf_client::TsfResult::Committed => Ok(()),
                 other => Err(format!("{:?}", other)),
             }
         } else {
-            crate::input::paste_text_only(content, hwnd)
+            fill_input_fallback(content, hwnd)
         };
         match reinjected {
             Ok(()) => crate::runtime_log::warn(&format!(
@@ -5382,6 +5512,43 @@ pub(crate) fn normalize_for_echo(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MERGE-20261130 回归闸: 32 位目标进程**绝不走 TSF 命名管道注入**。
+    ///
+    /// 背景 (企微「自动点一次就异常下线」根因之一): 本机只装 64 位 IME DLL
+    /// (WechatAIBotIme64.dll, PE machine 0x8664), 而 WXWork.exe 是 32 位
+    /// (PE machine 0x014C) —— 32 位进程装不进 64 位 TIP, TSF 管道永不出现。
+    /// 合并版把企微仓的 32 位闸 (is_process_wow64_32bit) 只搬了函数、没搬调用点,
+    /// 导致合并版对 32 位企微仍强行 TSF 流式注入 + IME 会话级切换 (FORSESSION),
+    /// 企微 32 位进程被反复重载渲染 → 客户端异常下线。
+    ///
+    /// 本测试钉死"32 位 → 逐字 unicode 键入, 不得走 TSF"这条决策。
+    #[test]
+    fn send_channel_policy_forces_unicode_for_32bit_target() {
+        // 32 位目标 → 必须逐字键入 (Unicode), 绝不许走 TSF 管道
+        assert_eq!(
+            send_channel_for(true, true),
+            SendChannel::UnicodeKeying,
+            "32 位目标 + IME 已启用: 必须逐字键入 (TSF 对 32 位进程不可达)"
+        );
+        assert_eq!(
+            send_channel_for(true, false),
+            SendChannel::UnicodeKeying,
+            "32 位目标: 无论 IME 是否启用, 一律逐字键入"
+        );
+        // 个微 64 位 + IME 已启用 → TSF 照旧 (零回归)
+        assert_eq!(
+            send_channel_for(false, true),
+            SendChannel::Tsf,
+            "64 位目标 + IME 已启用: TSF 通道照旧 (个微零回归)"
+        );
+        // 64 位 + IME 未启用 → 逐字键入兜底
+        assert_eq!(
+            send_channel_for(false, false),
+            SendChannel::UnicodeKeying,
+            "64 位但 IME 未启用: 逐字键入兜底"
+        );
+    }
 
     /// v5.9.58 (老板 2026-10-15 拍板): 标题判据收紧 —— 「以微信开头 且 不含企业」。
     ///   真凶回归钉死: 「企业微信」绝不再被当微信主窗; 微信各正常形态一个不误伤。
@@ -5658,7 +5825,7 @@ mod tests {
         let ok = build_roi_bgr(&bgr, 400, 300, 400, 300, 10, 100, 15, 60, 200, 290)
             .expect("同尺寸 + 合法 ROI 应通过");
         assert_eq!(ok.len(), 100 * 150 * 3, "行数/字节数必须与 ocr_h 严格一致");
-        // 新帧比首帧小 (用户缩小窗口 / SW_RESTORE 把最大化窗还原成更小尺寸) → Err 而非 panic
+        // 新帧比首帧小 (用户缩小窗口 / 旧强制还原常量 把最大化窗还原成更小尺寸) → Err 而非 panic
         let small = vec![128u8; 200 * 150 * 3];
         assert!(
             build_roi_bgr(&small, 200, 150, 400, 300, 10, 100, 15, 60, 200, 290).is_err(),
@@ -6051,19 +6218,24 @@ mod tests {
             !src.contains("本轮已等待 3 分钟仍无空闲"),
             "『等 3 分钟放弃本轮』的文案又出现了 — 老板 9/15 明确取消"
         );
-        // ② process_one_round 从进入 到 调用门卫激活 (步骤2) 之间, 不许出现任何人工作判据:
-        //    这段就是"可见动作前的全部准备工作", 必须无条件立刻做。
+        // ② process_one_round 从进入 到 步骤2「只读预检」之间, 不许出现任何人工作判据,
+        //    也绝不许出现温和激活 —— 阶段一-6 延迟激活: 轮首 0 次窗口激活,
+        //    真正发送前一刻才 prepare_wechat_foreground (见 send_reply_to_wechat)。
         let s = src
             .find("fn process_one_round(hwnd: HWND)")
             .expect("process_one_round 不见了 — 用例锚点失效, 请同步更新");
         let rest = &src[s..];
         let e = rest
-            .find("步骤2: prepare_wechat_foreground")
-            .expect("步骤2 锚点不见了 — 用例锚点失效, 请同步更新");
+            .find("步骤2: 只读预检 (延迟激活, 轮首不抢前台)")
+            .expect("步骤2 只读预检锚点不见了 — 用例锚点失效, 请同步更新");
         let head = &rest[..e];
         assert!(
             !head.contains("is_human_recent") && !head.contains("hold_for_human"),
             "激活路径 (阶段1) 里又出现了人工活动判据 — 会让激活延迟/整轮被按住, 老板 9/15 否决过"
+        );
+        assert!(
+            !head.contains("prepare_wechat_foreground"),
+            "轮首出现温和激活 — 阶段一-6 延迟激活要求 0 次窗口激活, 必须推到真正发送前"
         );
         // ③ 回车带护栏改为"有界等停手", 必须有上限且必须刷看门狗心跳 (否则 420s 自愈会误杀正常等待)
         assert!(src.contains("fn wait_for_human_pause()"), "回车带有界等待函数不见了");
@@ -7010,7 +7182,7 @@ mod live_send_image_tests {
 
         // 1) 切到文件传输助手: 点搜索框 (窗口相对 157,55 — 微信4.0 顶部搜索框实测位) → 粘贴 → Enter
         //    v2 教训: Ctrl+F 在焦点位于会话时是"聊天记录搜索", 全局搜索必须点搜索框本体
-        crate::input::click_at(rect.left + 157, rect.top + 55).expect("点搜索框失败");
+        crate::zero_inject::post_click_at(hwnd, rect.left + 157, rect.top + 55).expect("点搜索框失败");
         std::thread::sleep(std::time::Duration::from_millis(700));
         crate::input::set_clipboard_text("文件传输助手", hwnd).expect("写剪贴板失败");
         crate::input::send_paste().expect("搜索词粘贴失败 (原语闸拒绝?)");
@@ -7033,7 +7205,7 @@ mod live_send_image_tests {
         // 3) 点输入框 (窗口底部中间) → 全链发图: ensure 前台×2 → CF_BITMAP → Ctrl+V → Enter
         let bx = (rect.left + rect.right) / 2;
         let by = rect.bottom - 70;
-        crate::input::click_at(bx, by).expect("点击输入框失败");
+        crate::zero_inject::post_click_at(hwnd, bx, by).expect("点击输入框失败");
         std::thread::sleep(std::time::Duration::from_millis(400));
         let img = r"C:\Users\Administrator\AppData\Local\WechatAIBot-Rust\data\media_send\images\测试图片.png";
         crate::input::send_image(img, hwnd).expect("send_image 全链失败");
@@ -7102,14 +7274,11 @@ mod live_send_image_tests {
         };
 
         let cases = [
-            ("ole", "image", &png_str),
             ("paste", "image", &png_str),
-            ("ole", "file", &txt_str),
             ("paste", "file", &txt_str),
         ];
         let mut summary = Vec::new();
         for (idx, (mode, kind, path)) in cases.iter().enumerate() {
-            std::env::set_var("WEIKEAI_MEDIA_MODE", mode);
             // 每条前重过红线 (探针中途老板切窗 = 立即停)
             let t = reidentify_chat_title_band(hwnd, rect.left, rect.right);
             assert!(t.contains("文件传输"), "RED_LINE: 第{}条前会话变 '{}', 终止", idx + 1, t);

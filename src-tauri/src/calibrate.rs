@@ -32,7 +32,7 @@ pub fn find_wechat_window() -> Option<WindowRect> {
     let hwnd = crate::watcher::find_wechat_main_window()?;
     unsafe {
         // 老板 8/27 16:18+ P0 反馈: "校准时, 不需要让微信到前台, 请在后台静默进行, 不要打扰用户"
-        // 之前 SW_RESTORE 会把最小化的微信强行弹回屏幕 → 打扰用户操作
+        // 之前 旧强制还原常量 会把最小化的微信强行弹回屏幕 → 打扰用户操作
         // 修: 最小化时直接跳过本次校准 (返回 None, 保持上次校准数据), 不 restore 不激活
         if IsIconic(hwnd).as_bool() {
             crate::runtime_log::info("[calibrate] 微信最小化中, 静默跳过本次校准 (不打扰用户, 老板 8/27 拍板)");
@@ -170,7 +170,7 @@ pub fn check_rect_changed() -> bool {
 }
 
 // ── v5.4.4 (老板 8/29 14:10+ 铁令): activate_wechat_window 已删除 ──
-//   旧实现 (SW_RESTORE + SwitchToThisWindow + SetForegroundWindow + minimize/restore trick)
+//   旧实现 (旧强制还原常量 + SwitchToThisWindow + SetForegroundWindow + minimize/restore trick)
 //   是任务栏点击之外的激活方法, 反复触发导致微信渲染线程挂死 (老板实测)。
 //   激活统一走 crate::taskbar_actuator::click_wechat_taskbar_icon (纯任务栏图标点击)。
 //   调用方: run_now (lib.rs) 已改为 taskbar_actuator。

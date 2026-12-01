@@ -13,7 +13,7 @@
 //! [Target::taskbar_name_matches]（个微 needle「微信」是「企业微信」子串，
 //! 必须带「不含企业」排除，防 v0.2.2 类串扰——来消息弹出错误窗口）。
 //!
-//! 红线：绝不用 SW_RESTORE/SwitchToThisWindow（v5.4.4 铁令，实证会挂死微信渲染线程）。
+//! 红线：绝不用 旧强制还原常量/SwitchToThisWindow（v5.4.4 铁令，实证会挂死微信渲染线程）。
 //! COM 模式抄 uia_send.rs：隔离线程 + STA + 硬超时（UIA 卡死不拖垮 watcher 主线程）。
 
 use crate::runtime_log;

@@ -308,9 +308,10 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
 
     // 1) 点输入框拿焦点 (与文字发送链同款坐标纪律: 右下角偏移 100,100)
     //    v0.3.1 老板 11-30 明令: 语音链输入框聚焦点击显式豁免同位置点击禁令
-    {
-        let _repeat = crate::input::RepeatClickAllowGuard::enter();
-        crate::input::click_at(input_x, input_y)?;
+    // v0.3.5 零注入改造 (老板 12-01 C24-A): 真实鼠标点击 → UIA SetFocus / PostMessage 直投。
+    //   注入鼠标 (LLMHF_INJECTED) 是企微风控确证触发源, 语音链的输入框聚焦也不例外。
+    if !crate::uia_nav::focus_edit(hwnd).unwrap_or(false) {
+        crate::zero_inject::post_click_at(hwnd, input_x, input_y)?;
     }
     std::thread::sleep(Duration::from_millis(CLICK_SETTLE_MS));
 

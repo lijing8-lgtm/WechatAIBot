@@ -87,6 +87,34 @@ pub fn bubble_gap_ms() -> u64 {
     lo + next_rand() % (hi - lo + 1)
 }
 
+/// 逐字键入单字间隔 (ms): 14~38 随机 (老板 11/29 拍板, 参考企微线 KEYEVENTF_UNICODE 方案)。
+///   配合 input::type_text_only 使用 —— 手速区间 26~70 字/秒, 与真人拼音上屏同量级;
+///   固定间隔反而成指纹, 所以必须逐字随机。
+pub fn type_char_gap_ms() -> u64 {
+    14 + next_rand() % 25
+}
+
+/// 按整条长度分档的单字间隔 (ms): 短句 14~38 (拟人), 长回复 (>80 字) 6~16 (防整轮超时)。
+///   分档口径对齐企微线(智能办公助手) input::send_unicode_text_humanized。
+pub fn type_char_gap_ms_for(char_count: usize) -> u64 {
+    if char_count > 80 {
+        6 + next_rand() % 11 // 6~16
+    } else {
+        type_char_gap_ms()
+    }
+}
+
+/// 逐字键入的额外停顿 (ms): 标点后小停、换行后大停, 模仿真人打字的思考/断句节奏。
+pub fn type_punct_pause_ms(ch: char) -> u64 {
+    match ch {
+        '\n' | '\r' => 120 + next_rand() % 141, // 120~260
+        '，' | '。' | '！' | '？' | '；' | '：' | '、' | ',' | '.' | '!' | '?' | ';' | ':' => {
+            60 + next_rand() % 101 // 60~160
+        }
+        _ => 0,
+    }
+}
+
 // ============ D6 拆条 (纯函数) ============
 
 /// A27: 25~90 字的回复拆成 2~3 条气泡; 其余原样返回 (单元素 Vec)
@@ -388,5 +416,34 @@ mod tests {
         assert!(ocr_matches_any_bubble("请问有什么可以帮", &bubbles), "长漏字片段仍应命中");
         // OCR 整条读到 (≥4, 走正向 ocr.contains(bubble)) → 命中
         assert!(ocr_matches_any_bubble("您好, 请问有什么可以帮您的呢", &bubbles));
+    }
+
+    // 11/29 逐字键入节奏 (企微线同款口径): 间隔落在档位区间内, 长句自动提速
+    #[test]
+    fn type_char_gap_bounds_and_tiers() {
+        let _g = TEST_LOCK.lock().unwrap();
+        for _ in 0..2000 {
+            let short = type_char_gap_ms_for(20);
+            assert!((14..=38).contains(&short), "短句间隔越界: {}", short);
+            let long = type_char_gap_ms_for(200);
+            assert!((6..=16).contains(&long), "长回复间隔越界: {}", long);
+        }
+        // 80 字是分界: 80 走 14~38, 81 走 6~16
+        assert!((14..=38).contains(&type_char_gap_ms_for(80)));
+        assert!((6..=16).contains(&type_char_gap_ms_for(81)));
+    }
+
+    // 11/29: 换行大停 (120~260), 标点小停 (60~160), 普通字不停
+    #[test]
+    fn type_punct_pause_bounds() {
+        let _g = TEST_LOCK.lock().unwrap();
+        for _ in 0..2000 {
+            let nl = type_punct_pause_ms('\n');
+            assert!((120..=260).contains(&nl), "换行停顿时长越界: {}", nl);
+            let p = type_punct_pause_ms('，');
+            assert!((60..=160).contains(&p), "标点停顿时长越界: {}", p);
+        }
+        assert_eq!(type_punct_pause_ms('好'), 0);
+        assert_eq!(type_punct_pause_ms('a'), 0);
     }
 }

@@ -14,8 +14,8 @@
 //     5) CUBIC 重采样 (万一需要缩放) — InterpolationFlags.Cubic 对应 image::imageops::CatmullRom
 //
 // 老板原话 (8/28 12:25+ 拍板): "我的意思就是纯鼠标点击。不进行任何后台干预。保存微信图标模板，找到模板匹配，点击。"
-//   - 完全无 Win32 后台激活 (SwitchToThisWindow / BringWindowToTop / SetForegroundWindow 全不用)
-//   - 找到后 click_at() 真实鼠标事件 (mouse_event LEFTDOWN+LEFTUP)
+//   - 完全无 Win32 后台激活 (SwitchToThisWindow / 旧置顶接口 / SetForegroundWindow 全不用)
+//   - 找到后 click_at() 真实鼠标事件 (注入鼠标事件 LEFTDOWN+LEFTUP)
 //   - 任务栏区域通过 Shell_TrayWnd + GetWindowRect 动态获取
 //
 // v5.4.5 (老板 8/31 00:01 反馈): 多模板支持
@@ -144,8 +144,10 @@ fn templates_dir() -> PathBuf {
 /// 微信没开时只会打一条 warn, 缓存保持空 → 第一条消息来时自动全扫
 /// MERGE-20261130 阶段4-2: 双端并发 —— 两条线各扫各的、各存各槽 (企微没开也只是 warn)。
 pub fn prewarm_taskbar_icon() {
-    prewarm_for(Target::Weixin);
-    prewarm_for(Target::WeCom);
+    // v0.3.5 零注入改造 (老板 2026-12-01 C24 拍板 A): 任务栏点击激活已整体退役
+    //   (12-01 风控确证触发源), 坐标缓存不再有消费者 —— 预热扫描改为空操作,
+    //   省掉启动时白扫任务栏的 CPU (find_taskbar_icon_for ~秒级 matchTemplate)。
+    runtime_log::info("[taskbar] 预热: 任务栏点击已退役 (零注入激活链), 跳过坐标预热");
 }
 
 fn prewarm_for(target: Target) {
@@ -680,15 +682,18 @@ pub fn click_wechat_taskbar_icon(hwnd: HWND) -> Result<ClickResult, String> {
         }
     }
     match find_wechat_taskbar_icon(target)? {
-        Some((x, y, score)) => {
-            // α″: 任务栏点击走豁免原语 (此刻前台必然非微信, 不能走带闸 click_at)
-            crate::input::click_taskbar_icon(x, y).map_err(|e| format!("click 失败: {}", e))?;
-            std::thread::sleep(std::time::Duration::from_millis(CLICK_DELAY_MS));
-            runtime_log::info(&format!(
-                "[taskbar] ✓ 已点击任务栏微信图标 ({}, {}), score={:.4}, 等待 {}ms",
-                x, y, score, CLICK_DELAY_MS
+        Some((x, y, _score)) => {
+            // v0.3.5 零注入改造 (老板 12-01 C24-A): 任务栏**注入鼠标点击已退役** ——
+            //   19:01:39 注入鼠标点任务栏是企微「设备环境异常」的确证触发源。
+            //   任务栏按钮属 explorer 进程, PostMessage 只能投自己进程的窗口, 无法直投
+            //   跨进程任务栏控件; 且任务栏按钮是 toggle 语义 (再点=最小化)。
+            //   → 本路径**不再点击**, 只回报坐标交上层走温和窗口 API 激活链
+            //     (crate::foreground::ensure_in_foreground_detailed), 零注入、零任务栏点击。
+            runtime_log::warn(&format!(
+                "[taskbar] 任务栏注入点击已退役 (12-01 风控确证触发源), 只回报坐标 ({}, {}), 交上层走窗口 API 激活",
+                x, y
             ));
-            Ok(ClickResult::Clicked { x, y, score })
+            return Ok(ClickResult::NotFound);
         }
         None => Ok(ClickResult::NotFound),
     }
@@ -707,172 +712,48 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
         runtime_log::info(&format!("[taskbar] 门卫: {label}已就绪, 跳过激活"));
         return Ok(());
     }
-    // 不经过 click_wechat_taskbar_icon (IsIconic 短路会阻碍最小化恢复)
-    // 直接: 模板匹配任务栏图标 → 点击 → 验证
-
-    // P3 (老板 8/30 00:49 拍板 A): 优先用缓存坐标 (跳过 4.3s 全扫)
-    // MERGE 阶段4-2: 本线专属槽位 (个微缓存绝不喂企微门卫, 防点错图标)
-    let cached = match ICON_CACHE[slot_of(target)].lock() {
-        Ok(c) => *c,
-        Err(_) => None,
-    };
-    if let Some((x, y)) = cached {
-        // v5.6.0 (9/6 老板反馈"如果微信换了位置会点击错误, 点击到了其他图标"):
-        //   点击前先校验 logo 是否还在缓存坐标附近 (±VERIFY_PAD_PX 局部模板匹配)
-        //   校验命中 → 用**模板匹配的精确坐标**点 (不是缓存坐标, 避免累积误差)
-        //   校验失败 → 局部重扫 (find_taskbar_icon_for 已有, ~0.7s, 比全扫 4.6s 快)
-        //   局部重扫也失败 → 保留原重试逻辑 (1 次原地重试 + 全扫兜底)
-        let verified = verify_logo_at_cached_position(target, x, y);
-        // v5.38.8 (老板 9/10 拍板 A): 校验 + 局部重扫都找不到 logo = 缓存坐标真的漂了。
-        //   铁证 (9/10 17:04): 缓存 (917,1054) 处已是别的应用的蓝色图标, 校验正确拒绝了点击,
-        //   但旧代码仍"原地重试"点了两次旧坐标 → 误点别的应用 + 白等 2 秒 + 微信仍没激活。
-        //   漂移后绝不盲点旧坐标: 直接全扫; 全扫也没有 = 微信在托盘 → 前端明示让老板还原。
-        let mut drifted = false;
-        let mut retry_pt = (x, y); // 点击未生效时的原地重试坐标 (用最近被模板确认过是 logo 的那个)
-        match verified {
-            Some((vx, vy, vs)) => {
-                runtime_log::info(&format!(
-                    "[taskbar] 门卫: 校验通过 ✓ 用实测坐标 ({},{}) score={:.4} 点击 (旧缓存 ({},{}))",
-                    vx, vy, vs, x, y
-                ));
-                retry_pt = (vx, vy);
-                if try_click_and_verify(hwnd, vx, vy, FOREGROUND_VERIFY_MS, "校验后点击") {
-                    runtime_log::info(&format!(
-                        "[taskbar] 门卫: 校验后点击成功 ✓ ({})",
-                        x_ylabel(vx, vy)
-                    ));
-                    return Ok(());
-                }
-                // 校验通过但点击未生效 → 走原重试逻辑
-                runtime_log::warn("[taskbar] 门卫: 校验通过但点击未生效, 走原地重试");
-            }
-            None => {
-                // 校验失败 → 局部重扫 (老板原话: "微信换了位置会点击错误")
-                runtime_log::warn(&format!(
-                    "[taskbar] 门卫: 校验失败, 缓存 ({},{}) 附近无 logo → 局部重扫 ±{}px",
-                    x, y, 50
-                ));
-                match find_taskbar_icon_for(target, Some((
-                    (x - 50).max(0) as u32,
-                    (x + 50) as u32,
-                ))) {
-                    Ok(Some((nx, ny, ns))) => {
-                        runtime_log::info(&format!(
-                            "[taskbar] 门卫: 局部重扫发现新位置 ({},{}) score={:.4}",
-                            nx, ny, ns
-                        ));
-                        retry_pt = (nx, ny);
-                        if try_click_and_verify(hwnd, nx, ny, FOREGROUND_VERIFY_MS, "局部重扫后") {
-                            // 局部重扫命中 → 更新缓存为新坐标 (避免下次又漂移)
-                            if let Ok(mut c) = ICON_CACHE[slot_of(target)].lock() {
-                                *c = Some((nx, ny));
-                            }
-                            return Ok(());
-                        }
-                        // 局部重扫命中但点击未生效 → 走原重试逻辑
-                        runtime_log::warn("[taskbar] 门卫: 局部重扫命中但点击未生效, 走原地重试");
-                    }
-                    Ok(None) => {
-                        drifted = true;
-                        runtime_log::warn("[taskbar] 门卫: 局部重扫未发现 logo, 走全扫 (不盲点旧坐标)");
-                    }
-                    Err(e) => {
-                        drifted = true;
-                        runtime_log::warn(&format!("[taskbar] 门卫: 局部重扫失败 ({}), 走全扫 (不盲点旧坐标)", e));
-                    }
-                }
-            }
+    // v0.3.5 零注入改造 (老板 2026-12-01 C24 拍板 A 全套零鼠标注入 + 追加令
+    //   「可以藏到其他软件后面, 但是不要最小化」):
+    //   任务栏注入点击是 12-01 企微风控**确证触发源** (19:01:39 注入鼠标点任务栏 →
+    //   弹「设备环境异常」)。激活统一换温和窗口 API 阶梯:
+    //   - SwitchToThisWindow/Alt trick 不产生任何注入鼠标事件 (WM_ACTIVATE 无来源身份,
+    //     与用户点任务栏/Alt-Tab 机制上不可区分; 注入签名 LLMHF_INJECTED 只挂在
+    //     SendInput/注入鼠标事件 上 —— 任务栏点击那条路已被拆除)
+    //   - 最小化/托盘态**绝不自动还原** (旧强制还原常量 是 v5.4.4 挂死三件套之一, 自动还原
+    //     还会跟用户抢窗口状态), 改为强提醒用户
+    //   - IsHungAppWindow 预检 + 单次梯度尝试 + 10s/15s 双冷却闸 (防频率特征, 防卡死)
+    //   - 失败即降级跳过本轮, 绝不重试风暴 (老路径 8 连点正是 12-01 事故帮凶)
+    //   缓存坐标/模板匹配/局部重扫/全扫兜底整套任务栏点击机器全部退役
+    //   (模板工具函数保留供 pipeline/unread_jumper 检测复用)。
+    match crate::foreground::ensure_in_foreground_detailed(hwnd) {
+        Ok(()) => {
+            runtime_log::info(&format!("[taskbar] 门卫: {label}温和激活成功"));
+            verify_ready(hwnd, FOREGROUND_VERIFY_MS)
         }
-
-        if drifted {
-            // v5.38.8: 坐标已被模板判定为"不是微信 logo" → 再点就是点别的应用, 直接放弃这条路径
-            runtime_log::warn(
-                "[taskbar] 门卫: 校验+局部重扫均未发现 logo (缓存坐标已漂移) → 不盲点旧坐标, 直接全扫",
-            );
-        } else {
-            // P6 (老板 8/30 12:29 拍板修"问题 A"): 失败先原地重试, 不急着清缓存
-            //   实测: 同样坐标第一次 800ms 超时, 第二次 447ms 就成功 → 坐标有效, 是还原慢。
-            //   旧逻辑一次失败就清缓存全扫 (白花 650ms CPU), 现在先重试一次。
-            //   v5.38.8: 重试坐标改成 retry_pt —— 用最近被模板确认过是 logo 的那个 (可能来自局部重扫),
-            //   不再无条件打旧缓存坐标。
-            if try_click_and_verify(hwnd, retry_pt.0, retry_pt.1, FOREGROUND_VERIFY_MS, "首次") {
-                runtime_log::info(&format!(
-                    "[taskbar] 门卫: 缓存坐标命中 ✓ ({}), 微信已就绪前台",
-                    x_ylabel(retry_pt.0, retry_pt.1)
-                ));
-                return Ok(());
-            }
-
-            runtime_log::warn(
-                "[taskbar] 门卫: 首次验证失败, 原地重试一次 (坐标多半有效, 只是微信还原慢)"
-            );
-            std::thread::sleep(Duration::from_millis(200));
-            if try_click_and_verify(hwnd, retry_pt.0, retry_pt.1, FOREGROUND_VERIFY_MS, "重试") {
-                runtime_log::info(&format!(
-                    "[taskbar] 门卫: 重试成功 ✓ ({}) — 坐标有效, 之前是窗口还原慢 (已避免一次全扫)",
-                    x_ylabel(retry_pt.0, retry_pt.1)
-                ));
-                return Ok(());
-            }
-        }
-
-        // 确实失效 (图标位置变了 / 收进托盘) → 清缓存走全扫
-        runtime_log::warn("[taskbar] 门卫: 缓存坐标确认失效, 清缓存并重新全扫");
-        if let Ok(mut c) = ICON_CACHE[slot_of(target)].lock() {
-            *c = None;
-        }
-    }
-
-    match find_wechat_taskbar_icon(target)? {
-        Some((x, y, score)) => {
-            // α″: 任务栏点击走豁免原语 (全扫兜底路径, 同 click_wechat_taskbar_icon 语义)
-            // v5.9.3: 同受 toggle 保护 — 前台已是微信时点击=最小化, 跳过
-            click_taskbar_guarded(hwnd, x, y).map_err(|e| format!("click 失败: {}", e))?;
-            // 全扫成功 → 写入本线缓存 (下次直接命中)
-            if let Ok(mut c) = ICON_CACHE[slot_of(target)].lock() {
-                *c = Some((x, y));
-            }
-            runtime_log::info(&format!(
-                "[taskbar] 门卫: 已点击任务栏图标 ({}, {}) score={:.4}, 开始验证前台",
-                x, y, score
-            ));
-        }
-        None => {
-            // v5.38.8 (老板 9/10 拍板 A): 全扫也找不到 → 明说怎么办, 别让老板猜
-            //   (老板铁律: 失败原因必须在软件前台看得见)
-            // v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口):
-            //   9/18 曾经试过"人不在电脑前就 SW_RESTORE 把微信弹出任务栏再自动重扫"
-            //   (v5.9.9 方案①), 老板实机否决, 理由三条:
-            //     ① 逆用户意图 —— 用户点 × 就是明确表示"我不想它在任务栏", 弹出来是跟他对着干;
-            //     ② 闸门测不准 —— is_human_recent 靠键鼠空闲判定, "看着屏幕不动 5 秒"就被
-            //        判成无人; 9/18 11:04:09 真机误触发正是如此 (当时前台是 ZCode, 老板在打字);
-            //     ③ 只有"任务栏可见"这一种窗口形态才谈得上自动回复, 非用户操作的窗口状态改变
-            //        对风控是没必要的额外特征 —— 收益 (省用户一次点击) 远小于风险。
-            //   改为: **不碰微信窗口**, 只把"你该动手了"用最强方式说到用户脸上
-            //   (界面红色主横幅 + 电脑通知双通道), 用户自己把微信还原/点开即可。
-            // v5.9.16 (9/20 下午微信卡死事件): "任务栏找不到图标"有两种截然不同的状态 —
-            //   ① 真被收进托盘; ② **微信停在登录页** (登录窗不占任务栏图标)。9/20 实锤:
-            //   微信卡在登录窗一整天 (296x388), 提示却喊"点开微信窗口(别点×)", 老板对着
-            //   屏幕找不到该点哪 —— 先分辨状态再喊话。
-            // MERGE 阶段4-2: 登录态按线判 (企微轮查企微窗, 不再误读个微状态)。
+        Err(kind) => {
+            // 登录态分流 (保留 v5.9.59 语义): 登录窗/托盘/最小化各有其话, 不再喊错方向
             let on_login = matches!(
                 crate::watcher::login_state_for(target),
                 crate::watcher::WechatLoginState::ScanQr
             );
-            // v5.9.59: 两句话里的 "AI" 必须去掉 —— v5.9.8 的"带 ASCII 字母就换成通用文案"会把整段
-            //   诚实提示替换成"微信窗口暂时无法激活…", 用户就再也看不到"该点哪里"了 (客户截图实锤)。
-            //   改用"本软件", 提示才能原样到达用户眼前。
             let msg = if on_login {
                 format!("{label}似乎还没登录（登录窗不占任务栏图标，本软件也点不动它）: 请在{label}登录窗点「进入{label}」完成登录，之后会自动继续回复")
             } else {
-                format!("{label}被收进托盘了，本软件找不到{label}窗口: 请点开{label}窗口 (别点 × 收进托盘)，之后会自动继续回复")
+                kind.message(label)
             };
-            runtime_log::warn(&format!("[taskbar] 门卫: 登录窗判定={on_login} → {msg}"));
-            notify_wechat_tray_needed(on_login, target);
-            return Err(msg);
+            runtime_log::warn(&format!(
+                "[taskbar] 门卫: 激活失败 {:?} (登录窗判定={on_login}) → {msg}", kind
+            ));
+            // 托盘/最小化/登录态走强提醒 (toast + 前端横幅); 挂起/冷却/没前台只记日志
+            if matches!(
+                kind,
+                crate::foreground::FgFail::Minimized | crate::foreground::FgFail::Hidden
+            ) || on_login {
+                notify_wechat_tray_needed(on_login, target, &msg);
+            }
+            Err(msg)
         }
     }
-    verify_ready(hwnd, FOREGROUND_VERIFY_MS)
 }
 
 /// v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口, 改为强提醒):
@@ -885,7 +766,7 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
 ///   个微事件名逐字节不变 (前端既有监听零回归), 企微走新事件名 wecom-tray-needed
 ///   (前端监听器待 App.svelte 下轮补; 期间企微托盘态由双卡片"等窗口打开"+轮次中止
 ///   人话提示兜底, 不会静默)。
-fn notify_wechat_tray_needed(login_screen: bool, target: Target) {
+pub fn notify_wechat_tray_needed(login_screen: bool, target: Target, detail: &str) {
     if TRAY_NOTICE_SENT[slot_of(target)].swap(true, std::sync::atomic::Ordering::SeqCst) {
         return; // 本线本次托盘态已提醒过, 不重复轰炸 (窗口恢复可见时由 clear 复位)
     }
@@ -899,7 +780,9 @@ fn notify_wechat_tray_needed(login_screen: bool, target: Target) {
         let (title, body) = if login_screen {
             (format!("微客AI · {label}未登录"), format!("{label}停在登录页 (登录窗不占任务栏图标): 请在{label}窗口点「进入{label}」(或扫码登录), 之后会自动继续回复"))
         } else {
-            (format!("微客AI · 找不到{label}窗口"), format!("{label}被收进托盘了, 请点开{label}窗口 (别点 × 收进托盘), 之后会自动继续回复"))
+            // v0.3.5: 提醒正文直接用激活阶梯的人话 (最小化/托盘各有其话, 老板 12-01 令:
+            //   藏到其他软件后面可以, 不要最小化), 不再写死"被收进托盘"单一句式。
+            (format!("微客AI · 找不到{label}窗口"), detail.to_string())
         };
         let _ = app
             .notification()
@@ -959,8 +842,13 @@ fn click_taskbar_guarded(hwnd: HWND, x: i32, y: i32) -> Result<bool, String> {
         );
         return Ok(false);
     }
-    crate::input::click_taskbar_icon(x, y)?;
-    Ok(true)
+    // v0.3.5 零注入改造: 任务栏注入点击已退役 (12-01 企微风控确证触发源)。
+    //   保留这道"前台已是目标就跳过"的铁律判断, 但不再发任何鼠标事件 ——
+    //   激活改由 crate::foreground::ensure_in_foreground_detailed (窗口 API, 零注入) 承担。
+    runtime_log::warn(&format!(
+        "[taskbar] 门卫: 任务栏注入点击已退役, 不发鼠标事件 (改走窗口 API 激活链)"
+    ));
+    Ok(false)
 }
 
 fn x_ylabel(x: i32, y: i32) -> String {

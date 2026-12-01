@@ -6,10 +6,10 @@
 // 批 B: 加 send_image (CF_BITMAP) + send_file (CF_HDROP), 老板 8/24 12:54+ 拍"按 ABC 全部干完"
 // 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR"):
 //   加 send_down + set_cursor_pos + right_click_at (老 .NET alpha22 ConvertVoiceToText 模式)
-//   走 mouse_event 真实鼠标 (老板 8/14 16:41+ 拍"必须真实键盘动作", 鼠标也算真实动作)
+//   v0.3.5: 真实鼠标路径已整体退役 (注入事件带低级钩子可见标志, 是企微风控触发源)
 use windows::Win32::Foundation::{GlobalFree, HWND, HGLOBAL, HANDLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, mouse_event, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP, VK_V, VIRTUAL_KEY,
+    SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_UP, VK_V, VIRTUAL_KEY,
 };
 // v5.38.5 (老板 9/9 拍板 P1-3 键鼠闸门): GetLastInputInfo = 系统距最后一次真实键鼠输入的毫秒数
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -18,8 +18,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINF
 extern "system" {
     fn GetTickCount() -> u32;
 }
-// 批 D4 v2: SetCursorPos 在 WindowsAndMessaging (不是 KeyboardAndMouse), 跟 user32 SetCursorPos 一致
-use windows::Win32::UI::WindowsAndMessaging::{SetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN};
+// 屏幕坐标工具函数位于 WindowsAndMessaging, 与本进程 Win32 声明保持一致
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowTextW, GetWindowThreadProcessId, WindowFromPoint, GA_ROOT};
 // v5.38.5 (老板 9/9 拍板 P0-1): 素材发送前台闸 — paste 前核验微信仍在前台;
 //   旧缺口: 文字气泡与素材间隔数十秒, 期间老板 Alt+Tab 回 ZCode, Ctrl+V 把几 MB CF_BITMAP
@@ -33,10 +33,10 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 /// v5.4.4 (老板 8/29 15:30+ 最优方案): 点击坐标屏幕边界校验 — 兜底防线, 保证永不乱点
 /// 微信最小化时 GetWindowRect 返回 (-32000,-32000), 派生坐标出屏; 系统会 clamp 到屏幕边缘
 /// 导致点击落在任务栏/开始菜单等任意位置。出界一律拒绝执行。
-/// A36(老板 9/4 14:46 老板微信触发 SetCursorPos (1005,1054) 失败): WorkingArea 1920×1032, y=1054 越界
-///   实际根因 = 系统 DPI 缩放变化 (100%→125%) 或窗口位置使 SetCursorPos 拿到的逻辑像素超出 WorkingArea
+/// A36(老板 9/4 14:46 老板微信触发屏幕坐标 (1005,1054) 失败): WorkingArea 1920×1032, y=1054 越界
+///   实际根因 = 系统 DPI 缩放变化 (100%→125%) 或窗口位置使逻辑像素超出 WorkingArea
 ///   修: ensure_on_screen 改用 **GetSystemMetrics(SM_CXWORKAREA)** (DPI-aware 工作区, 含任务栏)
-///   同时把越界坐标 **clamp** 到工作区内 (而不是直接 Err), 防止 SetCursorPos 静默失败
+///   同时把越界坐标 **clamp** 到工作区内 (而不是直接 Err), 防止旧鼠标原语静默失败
 /// 出界坐标收口 —— 越界一律拒绝执行 (不静默 clamp 到别处)。
 ///
 /// v5.8.8 (9/13 P1-16 修复, 两个洞):
@@ -221,7 +221,7 @@ const CLICK_HISTORY_CAP: usize = 16;
 /// 同位置点击禁令检查: 30s 内距历史任一点 ≤12px 的再次点击 → Err (调用方按失败处理, 绝不注入)。
 /// 通过 (或豁免) 则登记本次点。豁免窗口内直接放行但仍登记 (供后续非豁免点击比对)。
 fn guard_no_repeat_click(cx: i32, cy: i32, tag: &str) -> Result<(), String> {
-    let exempt = TASKBAR_CLICK_BYPASS.with(|c| c.get()) || ALLOW_REPEAT_CLICK.with(|c| c.get());
+    let exempt = ALLOW_REPEAT_CLICK.with(|c| c.get());
     let mut h = CLICK_HISTORY.lock().unwrap_or_else(|p| p.into_inner());
     // 清理过期
     while let Some(front) = h.front() {
@@ -249,40 +249,7 @@ pub fn reset_repeat_click_guard() {
     if let Ok(mut h) = CLICK_HISTORY.lock() { h.clear(); }
 }
 
-/// α″ 支柱②: 任务栏图标点击专用原语 — 自带前台闸豁免。
-///   点任务栏微信图标的语义 = "把微信从后台切到前台", 此刻前台**必然还不是**微信,
-///   若走带闸的 click_at 会被误杀 → 门卫自锁。故任务栏点击必须显式豁免。
-///   豁免仅在 click_at 执行窗口内 (同线程 RAII), click 完立即撤销, 不波及其他注入原语。
-pub fn click_taskbar_icon(x: i32, y: i32) -> Result<(), String> {
-    let _bypass = TaskbarClickGuard::enter();
-    click_at(x, y)
-}
-
-// α″ 支柱②: 任务栏点击豁免 — prepare_wechat_foreground 点任务栏图标的那一刻,
-//   微信**本来就不在前台** (点击正是为了把它切到前台), 前台闸必须放行这次点击,
-//   否则门卫自锁。豁免是线程局部 RAII, 仅限 taskbar_actuator 的显式进出, 不波及其他线程。
-thread_local! {
-    static TASKBAR_CLICK_BYPASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// 进入任务栏点击窗口 (RAII): Drop 时自动撤销豁免
-pub struct TaskbarClickGuard;
-impl TaskbarClickGuard {
-    pub fn enter() -> TaskbarClickGuard {
-        TASKBAR_CLICK_BYPASS.with(|c| c.set(true));
-        TaskbarClickGuard
-    }
-}
-impl Drop for TaskbarClickGuard {
-    fn drop(&mut self) {
-        TASKBAR_CLICK_BYPASS.with(|c| c.set(false));
-    }
-}
-
 fn guard_expected_foreground() -> Result<(), String> {
-    if TASKBAR_CLICK_BYPASS.with(|c| c.get()) {
-        return Ok(()); // 任务栏点击豁免窗口内 (α″)
-    }
     let want = EXPECTED_HWND.load(std::sync::atomic::Ordering::Relaxed);
     if want == 0 {
         return Ok(()); // 未登记 (独立工具/旧调用) 不闸
@@ -305,9 +272,6 @@ fn guard_expected_foreground() -> Result<(), String> {
 ///   按键就灌进了当时的前台窗口(编译器/千牛这类 CEF 程序被灌粘贴 = 卡死)。
 ///   现在: Ctrl+V / Enter 必须"本轮已登记、且登记的就是当前前台", 否则一律拒绝, 并记名拒绝对象。
 fn guard_expected_foreground_strict() -> Result<(), String> {
-    if TASKBAR_CLICK_BYPASS.with(|c| c.get()) {
-        return Ok(());
-    }
     let want = EXPECTED_HWND.load(std::sync::atomic::Ordering::Relaxed);
     if want == 0 {
         return Err(
@@ -555,7 +519,7 @@ pub fn stage_text_in_box(hwnd: HWND, x: i32, y: i32, text: &str, clear_first: bo
     //   就点下去, LLM 生成的几秒里微信被切走时这一下点击打在覆盖该坐标的任何程序上
     //   (自动发送链同款坐标是"先核前台再 arm 再 click", 草稿链漏了这层)。
     let _fg = ForegroundScope::arm(hwnd);
-    click_at(x, y)?;
+    crate::zero_inject::post_click_at(hwnd, x, y)?;
     if clear_first {
         clear_input_box()?;
         std::thread::sleep(std::time::Duration::from_millis(120));
@@ -675,42 +639,19 @@ pub fn set_clipboard_bitmap(_path: &str, _hwnd: HWND) -> Result<(), String> {
 ///   (实测: 几 MB CF_BITMAP 被灌进 ZCode 输入框, Electron 同步处理大图粘贴 → 编程工具卡死)
 ///   优先 SetForegroundWindow (不点坐标, 零乱点风险); 失败再交给上层; 校验不过一律 Err。
 fn ensure_wechat_foreground(hwnd: HWND) -> Result<(), String> {
-    unsafe {
-        if GetForegroundWindow() == hwnd {
-            return Ok(());
-        }
-        // 尝试把微信拉回前台 (同进程 ShowWindow+SetForegroundWindow, 不依赖任务栏坐标)
-        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
-        // 轮询最多 600ms 等前台切换落地
-        for _ in 0..6 {
-            if GetForegroundWindow() == hwnd {
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        Err("素材发送前台闸: 微信不在前台 (宁可不发, 不把图片/文件灌进当前前台窗口)".to_string())
-    }
+    // v0.3.5 零注入改造: 旧版强制还原窗口 + 裸前台切换已退役 ——
+    //   强制还原是 v5.4.4 挂死三件套之一, 且老板 12-01 令「可以藏后面, 不要最小化」。
+    //   媒体发送同样只在真正发送前一刻做一次温和激活 (延迟激活), 失败即宁可不发。
+    crate::taskbar_actuator::prepare_wechat_foreground(hwnd).map_err(|e| {
+        format!("素材发送前台闸: {e} (宁可不发, 不把图片/文件灌进当前前台窗口)")
+    })
 }
 
-// ===== α″ 支柱③: 媒体发送链路重建 (9/10 老板拍板) =====
-//   探针 O = OLE 完整鼠标手势拖拽 (drag_drop_with_gesture, 修根因#3 裸调必取消)
-//   探针 V (默认) = CF_DIB/CF_HDROP 剪贴板 + 带闸 Ctrl+V (行业通用, v5.38.3 败在格式错非方案错)
-//   提交 = UIA 点「发送」按钮 (零按键); UIA 不可用 → 降级带原语闸的 Enter (EXPECTED 不符即拒)
-//   真机探针二选一: 环境变量 WEIKEAI_MEDIA_MODE=paste|ole (默认 paste)
-//
-//   ⚠ v5.38.8 (9/10 22:17 真机 P0) 为什么把默认从 ole 改回 paste:
-//     老板发图 → 进程 0xc0000005 崩溃 (崩溃模块=本程序) + 左键卡在按下态 → 他看到的
-//     "微客AI助手自动消失 + ZCode 卡死"就是这一件事。根因 = 手写 COM 对象没把 vtable
-//     放首字段 (已修 + 加了单测守着)。但即使修好, OLE 拖拽在本机也从未真正成交过
-//     (裸调被取消 / 手势路径此前根本走不到 DoDragDrop), 而它天然要"按下真实左键 + 进入
-//     OLE 模态循环" —— 一旦异常, 代价是系统鼠标卡死。生产默认必须是零按键、零鼠标捕获、
-//     零手写 COM 的那条路: 图片走 CF_DIB (规范 DIB), 文件走 CF_HDROP, 再 Ctrl+V + 点发送。
-//     要复验 OLE: 设 WEIKEAI_MEDIA_MODE=ole 单独跑 (布局已修 + 单测: test_com_object_vtable_is_first_field)。
-fn media_mode() -> String {
-    std::env::var("WEIKEAI_MEDIA_MODE").unwrap_or_else(|_| "paste".to_string())
-}
-
+// ===== 媒体发送链路 (v0.3.5 零注入) =====
+//   唯一通道: CF_DIB (图片) / CF_HDROP (文件) 剪贴板 + 带前台闸 Ctrl+V
+//   提交 = UIA 点「发送」按钮 (零按键); UIA 不可用 → 降级带原语闸的 Enter。
+//   OLE 完整鼠标手势拖拽 (注入鼠标事件) 已整体退役 —— 12-01 企微风控确证触发源,
+//   且真机曾导致左键卡在按下态 / 进程崩溃。不再保留任何环境变量开关。
 /// α″ 支柱④ 纯逻辑 (可测): 输入框采样区是否仍挂着素材预览。
 ///   判据: 60x60 采样的亮度标准差 > 30 或 (均值非近白 且 标准差 > 12) → 视为有附件。
 ///   空输入框 = 近白底 + 灰占位符, 低方差; 图片/文件预览 = 色块, 高方差。
@@ -975,171 +916,28 @@ fn paste_and_confirm(
 pub fn send_image(path: &str, hwnd: HWND) -> Result<(), String> {
     ensure_wechat_foreground(hwnd)?;
     let _fg = ForegroundScope::arm(hwnd); // v5.38.9: 覆盖 Ctrl+V 到 UIA/Enter 提交的整段
-    let mut confirmed = false;
-    if media_mode() == "paste" {
-        let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned());
-        confirmed = paste_and_confirm(hwnd, "图片", stem.as_deref(), || set_clipboard_dib(path, hwnd))?;
-    } else {
-        use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
-        let ds = DragSource::new_image(path)?;
-        // 手写 vtable, 必须 Box 出来才能让 IDataObject 接管堆内存
-        let obj = Box::new(ds).into_idataobject();
-        drag_drop_with_gesture(hwnd, &obj)?;
-    }
-    // 已确认预览在输入框里 → 微信无需再渲染, 省掉旧版无脑 800ms
+    let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned());
+    let confirmed = paste_and_confirm(hwnd, "图片", stem.as_deref(), || set_clipboard_dib(path, hwnd))?;
     std::thread::sleep(std::time::Duration::from_millis(if confirmed { 300 } else { 800 }));
     commit_media_send(hwnd)
 }
 
 /// 发文件 (单/多, 本地路径) — α″: 同 send_image, 剪贴板路用 CF_HDROP (既有 set_clipboard_files)
 pub fn send_file(paths: &[&str], hwnd: HWND) -> Result<(), String> {
-    if paths.is_empty() { return Err("no file paths".into()); }
+    if paths.is_empty() { return Err("未选择文件".into()); }
     ensure_wechat_foreground(hwnd)?;
     let _fg = ForegroundScope::arm(hwnd); // v5.38.9: 同 send_image
-    let mut confirmed = false;
-    if media_mode() == "paste" {
-        let owned: Vec<&str> = paths.to_vec();
-        let stem = std::path::Path::new(paths[0]).file_stem().map(|s| s.to_string_lossy().into_owned());
-        confirmed = paste_and_confirm(hwnd, "文件", stem.as_deref(), || set_clipboard_files(&owned, hwnd))?;
-    } else {
-        use crate::ole_dragdrop::{DragSource, drag_drop_with_gesture};
-        let owned: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
-        let ds = DragSource::new_files(owned);
-        let obj = Box::new(ds).into_idataobject();
-        drag_drop_with_gesture(hwnd, &obj)?;
-    }
+    let owned: Vec<&str> = paths.to_vec();
+    let stem = std::path::Path::new(paths[0]).file_stem().map(|s| s.to_string_lossy().into_owned());
+    let confirmed = paste_and_confirm(hwnd, "文件", stem.as_deref(), || set_clipboard_files(&owned, hwnd))?;
     std::thread::sleep(std::time::Duration::from_millis(if confirmed { 300 } else { 800 }));
     commit_media_send(hwnd)
 }
 
 // 批 D4 v2 (8/24 16:30+ 老板 P0 拍"撤回智谱, 改用微信内置 + OCR")
-// 抄老 .NET alpha22 ConvertVoiceToText (8/17 18:21+ 老板拍板 A):
-//   1) SetCursorPos 真实坐标 (屏幕坐标系, 跟 capture_primary() 同空间)
-//   2) mouse_event 右键单击 (MOUSEEVENTF_RIGHTDOWN + MOUSEEVENTF_RIGHTUP, 老 API)
-//   3) 等 200ms 弹菜单 (alpha18 砍 500→200)
-//   4) SendInput VK_DOWN 1 次 (老板 18:21+ 拍板 A: Qt context menu 第一项 = 语音转文字)
-//   5) 等 80ms
-//   6) SendInput VK_RETURN 1 次
-//   7) 等 2s 让客户端把语音转成文字
-// 老板 8/14 16:41+ 拍板"必须真实键盘动作, 否则客户端不识别" — 鼠标右键也走 mouse_event 真实
-// mouse_event constants (老 API, 跟老 .NET 一致)
-const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
-const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
-
-/// 移动鼠标到屏幕坐标 (真实光标, 跟老 .NET SetCursorPos 一致)
-/// A36(9/4): 调用前先 clamp 到 WorkingArea, 避免越界静默失败
-pub fn set_cursor_pos(x: i32, y: i32) -> Result<(), String> {
-    let (cx, cy) = ensure_on_screen(x, y);
-    unsafe {
-        if SetCursorPos(cx, cy).is_err() {
-            return Err(format!("SetCursorPos failed: ({},{})", cx, cy));
-        }
-        Ok(())
-    }
-}
-
-/// 真实鼠标右键单击 (mouse_event 老 API, 老板 8/14 16:41+ 拍板"必须真实鼠标")
-/// 调用前必须先 SetCursorPos 到目标位置
-/// A36(9/4): clamp 防止越界
-pub fn right_click_at(x: i32, y: i32) -> Result<(), String> {
-    let (cx, cy) = ensure_on_screen(x, y);
-    guard_expected_foreground()?; // α″: 右键菜单点击也在微信窗口内, 同左键加前台闸
-    guard_no_repeat_click(cx, cy, "right_click_at")?; // v0.3.1 老板 11-30 明令: 同位置点击禁令 (右键同受保护 — 声波图标重复右键会触发"收起文字"折叠事故)
-    unsafe {
-        if SetCursorPos(cx, cy).is_err() {
-            return Err(format!("SetCursorPos failed: ({},{})", cx, cy));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        mouse_event(MOUSE_EVENT_FLAGS(MOUSEEVENTF_RIGHTDOWN), 0, 0, 0, 0);
-        std::thread::sleep(std::time::Duration::from_millis(40));
-        mouse_event(MOUSE_EVENT_FLAGS(MOUSEEVENTF_RIGHTUP), 0, 0, 0, 0);
-        mark_bot_input_activity(); // v5.38.5
-        Ok(())
-    }
-}
-
-// Phase 3-4: 左键单击 (对标 alpha9 WechatInputSimulator.ClickAt L97-125)
-// 老板 8/14 16:41+ 拍板: mouse_event 物理移动 + 真 click (跨 DPI 缩放稳定)
-const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
-const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
-#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
-const MOUSEEVENTF_MOVE: u32 = 0x0001;
-#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
-const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
-// v5.4.4: SM_CXSCREEN/SM_CYSCREEN 改用 windows crate 导入 (原本地 const 与 import 冲突, 已删)
-
-/// 真实鼠标左键单击 (对标 .NET 8/23 alpha23 ClickInWindowByCursor L432-457)
-/// 修复 8/26 16:50 老板反馈"row1 点到最下面": 弃用 MOUSEEVENTF_ABSOLUTE+65535 归一化
-///   (老方法在 DPI/多屏下坐标算错, .NET 8/17 11:55+ 已废弃: "mouse_event 真实光标偏差 20+ 像素")
-/// 新方法: SetCursorPos 真实坐标(逻辑像素, 跟 GetWindowRect 同空间) → mouse_event 只发 DOWN/UP (dx/dy=0)
-pub fn click_at(x: i32, y: i32) -> Result<(), String> {
-    let (cx, cy) = ensure_on_screen(x, y);
-    // α″ 支柱② (老板 9/10 拍板): 左键真实点击加原语级前台闸 — 与 send_paste/send_enter 同款。
-    //   旧缺口: click 系列只有 ensure_on_screen (坐标 clamp), 无前台核验; 若门卫登记期望 hwnd 后
-    //   老板 Alt+Tab 切走, 微信内坐标点击 (切会话/点输入框) 会落到当时前台的 ZCode/其他窗口。
-    //   未登记 EXPECTED_HWND (独立工具/校准/任务栏自身点击路径) 时 guard 直接放行, 零回归。
-    guard_expected_foreground()?;
-    guard_no_repeat_click(cx, cy, "click_at")?; // v0.3.1 老板 11-30 明令: 同位置点击禁令
-    crate::runtime_log::info(&format!("[input] click_at ({},{})", cx, cy));
-    unsafe {
-        // 1) SetCursorPos 真实坐标 (不走 ABSOLUTE 归一化, 对齐 .NET v10 修法)
-        if SetCursorPos(cx, cy).is_err() {
-            crate::runtime_log::err(&format!("[input] SetCursorPos 失败 ({},{})", cx, cy));
-            return Err("SetCursorPos 失败".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-
-        // 2) 真 click (DOWN + UP, 光标已在目标位置, dx/dy=0 对齐 .NET L453-456)
-        mouse_event(
-            MOUSE_EVENT_FLAGS(MOUSEEVENTF_LEFTDOWN),
-            0, 0, 0, 0,
-        );
-        std::thread::sleep(std::time::Duration::from_millis(40));
-        mouse_event(
-            MOUSE_EVENT_FLAGS(MOUSEEVENTF_LEFTUP),
-            0, 0, 0, 0,
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        mark_bot_input_activity(); // v5.38.5: 真实鼠标 → 自刷时间戳
-        crate::runtime_log::info("[input] click_at OK");
-        Ok(())
-    }
-}
-
-/// 真实鼠标双击 (对标 .NET 8/23 alpha23 DoubleClickInWindowByCursor L394-426)
-/// 修复 8/26: 同样弃用 MOUSEEVENTF_ABSOLUTE 归一化, 改 SetCursorPos 真实坐标 + DOWN UP DOWN UP (dx/dy=0)
-/// 微信 4.1 logo 按钮单击没反应, 必须双击才能切到带红点的下一个对话
-/// 双击 = 4 个事件: DOWN, UP, DOWN, UP
-pub fn double_click_at(x: i32, y: i32) -> Result<(), String> {
-    let (cx, cy) = ensure_on_screen(x, y);
-    guard_expected_foreground()?; // α″: 双击 (切会话/绿圆) 也落微信窗内, 同闸
-    guard_no_repeat_click(cx, cy, "double_click_at")?; // v0.3.1 老板 11-30 明令: 同位置点击禁令 (切消息图标每轮重试的根因)
-    crate::runtime_log::info(&format!("[input] double_click_at ({},{})", cx, cy));
-    unsafe {
-        // 1) SetCursorPos 真实坐标 (对齐 .NET L411)
-        if SetCursorPos(cx, cy).is_err() {
-            crate::runtime_log::err(&format!("[input] SetCursorPos 失败 ({},{})", cx, cy));
-            return Err("SetCursorPos 失败".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-
-        // 2) 真双击 (DOWN, UP, DOWN, UP, 间隔 <500ms 触发 Windows double-click detection, 对齐 .NET L418-424)
-        for i in 0..4 {
-            let flag = if i % 2 == 0 { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP };
-            mouse_event(
-                MOUSE_EVENT_FLAGS(flag),
-                0, 0, 0, 0,
-            );
-            std::thread::sleep(std::time::Duration::from_millis(if i == 1 { 80 } else { 40 }));
-        }
-        // v5.8.8 (9/13 P2 修复): 鼠标注入同样要登记 bot 活动时间戳 ——
-        //   原实现漏了 (click_at/right_click_at/send_paste/send_enter 都有)。
-        //   GetLastInputInfo 会把我们自己的双击当"人在操作", 于是回车带判据
-        //   (watcher::is_human_recent) 被自己误触发, 白白空等 / 白清一次输入框。
-        mark_bot_input_activity();
-        Ok(())
-    }
-}
+// v0.3.5 (2026-12-01 零注入改造): 真实鼠标原语全部拆除 —— 注入鼠标事件带
+// 低级钩子可见标志, 是企微「设备环境异常」确证触发源; 鼠标路径统一走 zero_inject。
+// 拟人化抖动保留: 每段等待时长都不同, 避免固定机器节拍特征。
 
 /// SendInput VK_DOWN 1 次 (老板 8/17 18:21+ 拍板 A: 选 Qt context menu 第一项 = 语音转文字)
 /// 跟 send_enter 一样的 SendInput 真实键盘模式
@@ -1226,20 +1024,111 @@ pub fn send_up() -> Result<u32, String> {
     }
 }
 
-/// 触发微信内置"语音转文字" (完整流程, 老板 8/24 16:30+ P0 拍)
-/// 输入: (iconX, iconY) = 声波图标中心在屏幕坐标
-/// 流程: SetCursorPos → 右键单击 → 等 200ms → Down → 等 80ms → Enter → 鼠标移开
+/// 轻量伪随机数 (拟人化时间抖动, 无额外依赖)
+fn pseudo_rand_u32() -> u32 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let prev = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut x = prev ^ nanos.wrapping_mul(0x517c_c1b7_2722_0a95);
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as u32
+}
+
+/// 生成 [min_ms, max_ms] 范围内的随机延迟 (每段等待时长都不同, 避免固定机器节拍)
+pub fn jitter_ms(min_ms: u64, max_ms: u64) -> u64 {
+    if max_ms <= min_ms {
+        return min_ms;
+    }
+    min_ms + (pseudo_rand_u32() as u64 % (max_ms - min_ms + 1))
+}
+
+/// 11-29 遗留能力: 逐字 Unicode 键入兜底通道 (零剪贴板、零鼠标注入)。
+///   32 位企微目标装不进 64 位 TSF 输入引擎, 走这条唯一稳定通道;
+///   TSF 引擎未启用/通道降级时也用它 (老板 11/29 拍板 "逐字键入优先")。
+///   每字符前复核严格前台闸: 老板中途切窗 → 立刻拒绝, 绝不把后续字符灌进别的程序。
+///   换行用 Shift+Enter, 避免误触直接发送。
+pub fn type_text_only(text: &str, _hwnd: HWND) -> Result<usize, String> {
+    guard_expected_foreground_strict()?;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return Ok(0);
+    }
+    let char_count = chars.len();
+    crate::runtime_log::info(&format!("[input] 逐字键入 START ({} 字符)", char_count));
+    unsafe {
+        for ch in chars {
+            if ch == '\r' {
+                continue;
+            }
+            guard_expected_foreground_strict()?;
+            if ch == '\n' {
+                let mut nl: [INPUT; 4] = std::mem::zeroed();
+                nl[0].r#type = INPUT_KEYBOARD;
+                nl[0].Anonymous.ki = KEYBDINPUT { wVk: VK_SHIFT, ..Default::default() };
+                nl[1].r#type = INPUT_KEYBOARD;
+                nl[1].Anonymous.ki = KEYBDINPUT { wVk: VK_RETURN, ..Default::default() };
+                nl[2].r#type = INPUT_KEYBOARD;
+                nl[2].Anonymous.ki = KEYBDINPUT { wVk: VK_RETURN, dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
+                nl[3].r#type = INPUT_KEYBOARD;
+                nl[3].Anonymous.ki = KEYBDINPUT { wVk: VK_SHIFT, dwFlags: KEYEVENTF_KEYUP, ..Default::default() };
+                let sent = SendInput(&mut nl, std::mem::size_of::<INPUT>() as i32);
+                if sent == 0 {
+                    return Err("键盘输入被系统拒绝 (换行)".into());
+                }
+            } else {
+                let mut u16_buf = [0u16; 2];
+                for &unit in ch.encode_utf16(&mut u16_buf).iter() {
+                    let mut pair: [INPUT; 2] = std::mem::zeroed();
+                    pair[0].r#type = INPUT_KEYBOARD;
+                    pair[0].Anonymous.ki = KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE,
+                        ..Default::default()
+                    };
+                    pair[1].r#type = INPUT_KEYBOARD;
+                    pair[1].Anonymous.ki = KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_KEYUP | KEYEVENTF_UNICODE,
+                        ..Default::default()
+                    };
+                    let sent = SendInput(&mut pair, std::mem::size_of::<INPUT>() as i32);
+                    if sent == 0 {
+                        return Err("键盘输入被系统拒绝 (逐字)".into());
+                    }
+                }
+            }
+            mark_bot_input_activity();
+            std::thread::sleep(std::time::Duration::from_millis(
+                crate::reply_pace::type_char_gap_ms_for(char_count),
+            ));
+        }
+    }
+    crate::runtime_log::info("[input] 逐字键入 OK");
+    Ok(char_count)
+}
+
+/// 触发目标内置"语音转文字" (v0.3.5 零注入改造)
+/// 输入: (hwnd, iconX, iconY) = 目标主窗 + 声波图标中心在屏幕坐标
+/// 流程: PostMessage 直投右键 → 等 200ms → 真实 Down → 等 80ms → 真实 Enter
 ///
-/// v5.26 (老板 8/31 21:50+ 拍板): 完成后必须把鼠标移到屏幕右下角,
-///   否则鼠标光标停在声波图标位置 → 转好的文字气泡被鼠标挡住 → OCR 提取不到
-pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
-    // v5.38.9 P0: 右键 + Down + Enter 全是全局注入, 必须登记作用域。
-    //   这个函数没有 hwnd 参数 (调用点是 OCR 扫出来的声波图标屏幕坐标), 所以用
-    //   "图标落在谁的窗口里"来定作用域: 图标在微信窗口内 → 按键只允许进那个窗口。
-    //   老板中途 Alt+Tab → 后面的 Down/Enter 被拒 (这一条语音没转成, 但绝不把键灌进别的程序)。
-    let _fg = ForegroundScope::arm_at_point(icon_x, icon_y)?;
+/// 12-01 企微「设备环境异常」确证触发源 = 注入鼠标事件 (低级钩子可见标志)。
+/// 右键入口改 zero_inject::post_right_click_at 直投目标窗口消息队列: 无注入签名、
+/// 不动老板光标, 窗口藏在别的软件后面也生效。键盘两下保持真实按键 (C26 红线不改)。
+/// 旧版"完成后把鼠标移开避免挡气泡"整套删除 —— 零注入路径从未移动光标, 无需善后。
+pub fn convert_voice_to_text(hwnd: HWND, icon_x: i32, icon_y: i32) -> Result<(), String> {
+    // 右键 + Down + Enter 都是全局键盘/消息动作, 必须登记作用域: 中途切窗 → 后面的
+    // Down/Enter 被严格闸拒绝 (这一条语音没转成, 但绝不把键灌进别的程序)。
+    let _fg = ForegroundScope::arm(hwnd);
     crate::runtime_log::info(&format!("[input] convert_voice_to_text: 声波图标屏幕 ({},{})", icon_x, icon_y));
-    right_click_at(icon_x, icon_y)?;
+    crate::zero_inject::post_right_click_at(hwnd, icon_x, icon_y)?;
     // 等菜单显示 (8/23 16:13+ 老板 P0 批 alpha18 砍 500→200)
     std::thread::sleep(std::time::Duration::from_millis(200));
     // Down 1 次选中第一项
@@ -1247,15 +1136,7 @@ pub fn convert_voice_to_text(icon_x: i32, icon_y: i32) -> Result<(), String> {
     std::thread::sleep(std::time::Duration::from_millis(80));
     // Enter 确认
     send_enter()?;
-    // v5.26: 菜单关闭后鼠标还停在 (icon_x, icon_y) → 挡住转好的文字气泡
-    //   修: 立即把鼠标移到屏幕右下角 (远离聊天区), OCR 截图前再 verify 不挡视野
-    let sx = unsafe { GetSystemMetrics(SM_CXSCREEN) } - 5;
-    let sy = unsafe { GetSystemMetrics(SM_CYSCREEN) } - 5;
-    let _ = set_cursor_pos(sx, sy);
-    crate::runtime_log::info(&format!(
-        "[input] convert_voice_to_text OK (鼠标已移到屏幕右下角 ({},{}) 避免挡住文字)",
-        sx, sy
-    ));
+    crate::runtime_log::info("[input] convert_voice_to_text OK (零注入右键 + 真实键盘确认)");
     Ok(())
 }
 

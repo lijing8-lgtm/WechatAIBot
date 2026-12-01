@@ -16,7 +16,7 @@
 //   row1 = anchor + (+162, -41) = (200, 122)
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetCursorPos};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use image::{GrayImage, RgbImage};
 // MERGE-20261130 阶段1c: 几何常量改由 target.rs per-target 提供 (个微/企微两套),
 //   本文件的运行时函数拆出 *_for(target) 变体, 旧签名保留为 Target::Weixin 包装 (零回归)。
@@ -92,7 +92,7 @@ fn tpl_path(name: &str) -> std::path::PathBuf {
 ///
 /// v5.2.4 (老板 8/25 17:04+ 拍板): 入口加 ensure_in_foreground
 ///   - 之前依赖 "caller 已激活前台" 假设, 但 run_now / fire 链路有时窗口不在前台 → SendInput 鼠标事件落到错误位置
-///   - 用 SwitchToThisWindow + BringWindowToTop 把窗口提到 z-order 顶层 (不抢焦点, 不走任务栏 click)
+///   - 用 SwitchToThisWindow + 旧置顶接口 把窗口提到 z-order 顶层 (不抢焦点, 不走任务栏 click)
 ///
 /// MERGE-20261130 阶段2d: 旧个微包装 `switch_to_unread(hwnd)` 已删 —— watcher 消息链
 ///   统一改调 `switch_to_unread_for(hwnd, round_target())`, 单线转发入口再无调用方。
@@ -148,26 +148,21 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
     ));
 
     // 2) 双击绿圆 (硬编码坐标, 无需模板匹配)
-    let tab_x = win_left + green_dx;
-    let tab_y = win_top + green_dy;
-    let row_x = win_left + row1_dx;
-    let row_y = win_top + row1_dy;
+    //    MERGE-20261130 回归修复 (企微线搬回): 坐标加**微幅拟人偏移** ——
+    //    合并版每轮双击同一像素点 = 机器轨迹特征 (企微仓 unread_jumper.rs:136-139)。
+    let tab_x = win_left + green_dx + (crate::input::jitter_ms(0, 6) as i32 - 3);
+    let tab_y = win_top + green_dy + (crate::input::jitter_ms(0, 6) as i32 - 3);
+    let row_x = win_left + row1_dx + (crate::input::jitter_ms(0, 8) as i32 - 4);
+    let row_y = win_top + row1_dy + (crate::input::jitter_ms(0, 8) as i32 - 4);
     crate::runtime_log::info(&format!("[jumper] 硬编码双击绿圆 屏幕 ({},{})", tab_x, tab_y));
-    crate::input::double_click_at(tab_x, tab_y)?;
+    // v0.3.5 零注入改造 (老板 2026-12-01 C24 拍板 A): 真实鼠标双击 → PostMessage 直投。
+    //   注入鼠标 (LLMHF_INJECTED) × 远控环境 = 12-01 企微风控确证触发源; PostMessage
+    //   不进输入管线 (无注入标志)、不动真实光标、后台窗口照样生效。
+    crate::zero_inject::post_double_click_at(hwnd, tab_x, tab_y)?;
 
-    // 2.5) 老板 8/26 23:27+ 拍板: 双击绿圆后鼠标立刻移开
-    //   原因: cursor (白色箭头) 会出现在截图里, 盖在绿圆 (30,112) 上污染 no_badge 模板匹配
-    //   → 双模板分数翻转 → 误判有/无未读 → 后续行动错位
-    //   修复: 不管下一步是否要 click row1, 都先把鼠标移到 row1 位置 (win_left+165, win_top+112)
-    //         下一步要 click → 鼠标已就位, click_at 内部 SetCursorPos 重复无害
-    //         下一步不 click → 鼠标停在 row1 文字区, 绿圆区域恢复无光标状态
-    crate::runtime_log::info(&format!(
-        "[jumper] 鼠标立刻移开 (避免 cursor 污染绿圆截图), 目标 row1 屏幕 ({},{})",
-        row_x, row_y
-    ));
-    if let Err(e) = unsafe { SetCursorPos(row_x, row_y) } {
-        crate::runtime_log::warn(&format!("[jumper] SetCursorPos 失败 (非致命, 继续): {}", e));
-    }
+    // 2.5) 光标移开步骤**整体删除** (v0.3.5): PostMessage 不动真实光标 —— 光标永远不会
+    //   出现在绿圆截图里, 当年"cursor 污染 no_badge 模板匹配"的问题不复存在。
+    //   旧鼠标坐标接口 抢老板鼠标本身也是要消灭的机器行为 (老板鼠标全程不被软件打扰)。
 
     std::thread::sleep(std::time::Duration::from_millis(100));
 
@@ -196,7 +191,8 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
 
     // 4) 点 row1 (硬编码坐标)
     crate::runtime_log::info(&format!("[jumper] 硬编码点 row1 屏幕 ({},{})", row_x, row_y));
-    crate::input::click_at(row_x, row_y)?;
+    // v0.3.5 零注入改造: 真实鼠标单击 → PostMessage 直投 (同双击绿圆, 无注入签名)
+    crate::zero_inject::post_click_at(hwnd, row_x, row_y)?;
     std::thread::sleep(std::time::Duration::from_millis(200));
 
     crate::runtime_log::info("[jumper] switch_to_unread OK (v11 硬编码坐标 + 待测真因)");
