@@ -89,6 +89,9 @@ pub struct KbEntry {
     /// A30: 完整 source_ref ("doc:xxx.pdf" / "suggest:12") — 透传给 semantic_cache,
     ///   素材删除时按它定向清派生缓存 (ref_text 只有文件名, 不够精确)
     pub kb_source_ref: String,
+    /// 12-01 双端: 条目适用线 shared/weixin/wecom —— 关键词路径靠上游快照已过滤,
+    ///   这里给 embedding 命中做同款过滤, 排障时也能看清归属。
+    pub scope: String,
 }
 
 /// KB 命中原因
@@ -151,6 +154,11 @@ impl KbMatcher {
             // 找匹配的 entry — 用 source_ref 反查 entries 列表
             // 不强求 entry 在 entries 里 (embedding 可能命中 AI 建议/套包条目)
             let (q_text, a_text, src) = (emb.q.clone(), emb.a.clone(), emb.source_ref.clone());
+            // 12-01 双端: 向量库是全量索引 → 命中后按归属线复核, 另一线专属条目直接丢弃
+            let emb_scope = crate::kb::scope_for_source_ref(&src);
+            if !crate::kb::scope_allows(&emb_scope, crate::target::round_target()) {
+                continue;
+            }
             // 老板拍板: cosine 0.70 起算 — 与 KEYWORD_BASE_SCORE 0.9 同档或更高
             //   保留: embedding 命中 ≥ 0.70 时, score = cosine 直接 (0.70-1.0), 与关键词同台竞争
             let kr = KbMatchResult {
@@ -163,6 +171,7 @@ impl KbMatcher {
                         ref_text: String::new(),
                         hit_count: 0,
                         stamped: false,
+                        scope: emb_scope,
                     },
                 score: emb.score,  // 直接用 cosine, 与关键词 score 同台比较
                 reason: KbMatchReason::EmbeddingHit,
@@ -299,6 +308,7 @@ mod tests {
             ref_text: String::new(),
             stamped: false,
             kb_source_ref: String::new(),
+            scope: "shared".to_string(),
         }
     }
 

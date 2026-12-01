@@ -396,11 +396,30 @@ impl Target {
         self.security_prompt_needles().iter().any(|kw| title.contains(kw))
     }
 
+    /// 安全验证页**内容级**熔断词表 (v0.3.5, UIA 子树文本扫描用)。
+    /// 标题词表只扫窗口标题; 内嵌验证页标题不变 (12-01 实测: 主窗仍叫「企业微信」),
+    /// 必须扫窗口内文本。词序敏感: 高置信词在前 (text_needle_hit 返回第一个命中)。
+    pub fn security_text_needles(self) -> &'static [&'static str] {
+        match self {
+            Target::WeCom => &[
+                "扫码验证", "安全验证", "设备环境异常", "环境异常", "设备验证",
+                "验证身份", "风险提示", "异常登录", "扫码后", "安全中心",
+            ],
+            Target::Weixin => &[],
+        }
+    }
+
+    /// 内容级熔断纯判据 (可测): 文本集合 × 词表 → 第一个命中 (文本, 词)。
+    /// 个微词表空 → 恒 None (与 has_security_prompt_fuse 开关一致)。
+    pub fn security_text_hit(self, texts: &[String]) -> Option<(String, String)> {
+        crate::uia_nav::text_needle_hit(texts, self.security_text_needles())
+    }
+
     /// 扫描本线进程的可见窗口, 若出现安全验证/风控弹窗则返回其标题 (触发风控熔断)。
     /// 判据 (B 仓 v0.2.x 实证口径, 老板 10/28 夜): EnumWindows × IsWindowVisible ×
     ///   进程归属 × 标题含熔断词。仅对 has_security_prompt_fuse()=true 的线有意义
     ///   (个微词表空, 调了也恒 None, 但调用点仍按开关短路, 省一次 EnumWindows)。
-    /// 红线: 只读探测, 绝不动窗口 (无 SW_RESTORE/无点击), 熔断后由上层停轮等人处理。
+    /// 红线: 只读探测, 绝不动窗口 (无 旧强制还原常量/无点击), 熔断后由上层停轮等人处理。
     pub fn detect_security_prompt(self) -> Option<String> {
         use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -442,7 +461,111 @@ impl Target {
         unsafe {
             let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut Ctx as isize));
         }
+        // 标题词表命中 → 直接熔断 (原路径, 零改动语义)
+        if let Some(title) = ctx.found {
+            return Some(title);
+        }
+        // v0.3.5 内容级检测 (12-01 风控实测教训): 验证页**内嵌在主窗里** (标题仍是「企业微信」),
+        //   标题词表天然漏检 —— 补 UIA 子树文本扫描。只读不动窗口, 30s 节流 (每回复周期
+        //   至多扫一次, 不做频率特征)。仅 has_security_prompt_fuse()=true 的线 (个微词表空恒 None)。
+        if !self.has_security_prompt_fuse() {
+            return None;
+        }
+        if !security_content_scan_cooldown_allows() {
+            return None;
+        }
+        // 找本线可见主窗 (与 title_is_main 同判据, 复用上面枚举结果太绕, 直接再枚一次)
+        if let Some(main_hwnd) = self.find_visible_main_window() {
+            match crate::uia_nav::scan_texts(windows::Win32::Foundation::HWND(main_hwnd as _)) {
+                Ok(texts) => {
+                    if let Some((text, kw)) = self.security_text_hit(&texts) {
+                        crate::runtime_log::warn(&format!(
+                            "[target] 内容级熔断: 窗口文本命中 '{}': '{}' (标题无词, 内嵌验证页)",
+                            kw, truncate_log(&text, 60)
+                        ));
+                        return Some(format!("窗口内容命中熔断词「{}」: {}", kw, truncate_log(&text, 40)));
+                    }
+                }
+                Err(e) => {
+                    // UIA 扫描失败 (窗口挂死/超时) 不熔断 — 保持标题词表口径
+                    crate::runtime_log::warn(&format!("[target] UIA 文本扫描失败 (不熔断): {}", e));
+                }
+            }
+        }
+        None
+    }
+
+    /// 枚举本线进程的可见主窗 (title_is_main 命中), 供内容级熔断扫描用。只读。
+    fn find_visible_main_window(self) -> Option<isize> {
+        use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        };
+
+        struct Ctx {
+            found: Option<isize>,
+            aliases: &'static [&'static str],
+            target: Target,
+        }
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam.0 as *mut Ctx);
+            if ctx.found.is_some() {
+                return BOOL(0);
+            }
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if !owns_hwnd_process(&crate::watcher::get_process_name(pid), ctx.aliases) {
+                return BOOL(1);
+            }
+            let mut title_buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, &mut title_buf);
+            if len > 0 {
+                let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+                if ctx.target.title_is_main(&title) {
+                    ctx.found = Some(hwnd.0 as isize);
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+
+        let mut ctx = Ctx { found: None, aliases: self.process_aliases(), target: self };
+        unsafe {
+            let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut Ctx as isize));
+        }
         ctx.found
+    }
+}
+
+/// 内容级扫描节流 (30s): 主循环每回复周期调用一次, 但 OCR/AI 失败重试等密发场景下
+/// 不允许每轮都扫 (频率特征 + UIA 开销)。负结果 30s 内缓存。
+fn security_content_scan_cooldown_allows() -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_SCAN_MS: AtomicU64 = AtomicU64::new(0);
+    const SCAN_INTERVAL_MS: u64 = 30_000;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST_SCAN_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(last) < SCAN_INTERVAL_MS {
+        return false;
+    }
+    LAST_SCAN_MS.store(now_ms, Ordering::Relaxed);
+    true
+}
+
+/// 日志/提示用截断 (字符级, 防熔断提示塞进整段窗口文本)
+fn truncate_log(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let t: String = s.chars().take(max_chars).collect();
+        format!("{}…", t)
     }
 }
 
@@ -572,6 +695,28 @@ mod tests {
         assert!(!Target::WeCom.security_prompt_title_hit("张三"));
         // 个微端不接熔断 (无实测证据): 即便标题含词也恒假。
         assert!(!Target::Weixin.security_prompt_title_hit("安全验证"));
+    }
+
+    /// v0.3.5 内容级熔断: 内嵌验证页 (标题不变) 靠窗口文本命中 —— 12-01 实测教训。
+    #[test]
+    fn security_text_hit_catches_embedded_verification_page() {
+        // 模拟企微主窗 UIA 子树文本: 标题恒为「企业微信」, 验证页内嵌其中
+        let texts = vec![
+            "企业微信".to_string(),
+            "消息".to_string(),
+            "当前设备环境异常，请扫码验证后继续使用".to_string(),
+            "通讯录".to_string(),
+        ];
+        let hit = Target::WeCom.security_text_hit(&texts).unwrap();
+        assert_eq!(hit.1, "扫码验证", "高置信词优先");
+        assert!(hit.0.contains("设备环境异常"));
+        // 干净主窗: 恒 None
+        let clean = vec!["企业微信".to_string(), "张三".to_string(), "消息".to_string()];
+        assert!(Target::WeCom.security_text_hit(&clean).is_none());
+        // 个微词表空: 恒 None (不接内容级熔断)
+        assert!(Target::Weixin.security_text_hit(&texts).is_none());
+        // 空文本集合: None
+        assert!(Target::WeCom.security_text_hit(&[]).is_none());
     }
 
     #[test]

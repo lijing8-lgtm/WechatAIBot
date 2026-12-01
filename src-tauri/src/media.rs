@@ -736,6 +736,7 @@ pub fn media_upload(src_path: &str) -> Result<MediaItem, String> {
         created_at: now_unix(),
         checked_at: 0,
         source_ref: source_ref.clone(),
+        scope: crate::kb::default_scope(),
     };
 
     let item = MediaItem {

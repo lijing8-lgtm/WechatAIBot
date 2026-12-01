@@ -105,6 +105,158 @@
     traceLoading = false;
   }
 
+  // ── 11/29 (老板令·极简版): 消息处理记录 = 当天每轮一张卡 ──
+  //   一张卡 = 过程结果 (已回复/跳过/失败 + 原因) + AI 问答 (可改、可存知识库)。
+  //   数据 = 后端 feed_log (当天 msg_trace × history 合并), 滚动即可回看当天历史;
+  //   不再单独做 AI 看板页/按钮。
+  let feedLog = $state([]);
+  let feedLoading = $state(false);
+  let feedEditingKey = $state("");
+  let feedDraft = $state("");
+  let feedBusyKey = $state("");
+  let feedNote = $state("");
+  let feedRefreshTimer = 0;
+  const feedKey = (e, i) => `${e.id}-${e.created_at}-${i}`;
+  async function loadFeed() {
+    feedLoading = true;
+    try {
+      feedLog = await invoke("feed_log", { limit: 300 });
+    } catch (e) {
+      feedLog = [];
+    }
+    feedLoading = false;
+  }
+  function scheduleFeedRefresh() {
+    clearTimeout(feedRefreshTimer);
+    feedRefreshTimer = setTimeout(() => { loadFeed().catch(() => {}); }, 800);
+  }
+  function feedClock(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso || "";
+    const now = new Date();
+    const same = d.toDateString() === now.toDateString();
+    const t = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    return same ? `今天 ${t}` : `${d.getMonth() + 1}/${d.getDate()} ${t}`;
+  }
+  function feedSourceLabel(src) {
+    switch (src) {
+      case "auto": return "AI 自动";
+      case "kb_direct": return "知识库直答";
+      case "manual": return "手动";
+      case "suggest": return "建议采纳";
+      default: return src || "AI";
+    }
+  }
+  function feedOutcomeLabel(e) {
+    switch (e.outcome) {
+      case "ok": return e.a ? "已回复" : "已处理";
+      case "scheduled_ok": return "定时已发";
+      case "scheduled_failed": return "定时失败";
+      case "skipped": return "跳过";
+      default: return "失败";
+    }
+  }
+  // 名单拦下的跳过 → 就地给修复出口 (判据与事件流时代一致: 文案对齐后端 humanize)
+  function feedSkipKind(e) {
+    if (e.outcome !== "skipped") return "";
+    const t = String(e.reason || "");
+    if (t.indexOf("新面孔") >= 0 || t.indexOf("还没设置自动回复") >= 0 || t.indexOf("不在自动回复名单") >= 0) return "white";
+    if (t.indexOf("黑名单") >= 0) return "black";
+    return "";
+  }
+  async function feedCopy(text) {
+    try {
+      await navigator.clipboard.writeText(text || "");
+      feedNote = "已复制";
+      setTimeout(() => { if (feedNote === "已复制") feedNote = ""; }, 2000);
+    } catch (e) { feedNote = "复制失败, 请手动选中"; }
+  }
+  function startFeedEdit(e, key) {
+    feedEditingKey = key;
+    feedDraft = e.a;
+    feedNote = "";
+  }
+  async function saveFeedEdit(e, key) {
+    feedBusyKey = key;
+    try {
+      await invoke("feed_update_reply", { id: e.id, reply: feedDraft });
+      feedEditingKey = "";
+      feedNote = "已保存修改 (留档用; 想让 AI 以后都这样回, 点「保存并存入知识库」)";
+      await loadFeed();
+    } catch (e2) { feedNote = "保存失败: " + errText(e2); }
+    feedBusyKey = "";
+  }
+  async function saveFeedEditAndKb(e, key) {
+    feedBusyKey = key;
+    try {
+      await invoke("feed_update_reply", { id: e.id, reply: feedDraft });
+      await invoke("feed_save_kb", { q: e.q, a: feedDraft });
+      feedEditingKey = "";
+      feedNote = "已存进知识库, 以后同类问题按这条回";
+      await loadFeed();
+      refreshKb().catch(() => {});
+    } catch (e2) { feedNote = "保存失败: " + errText(e2); }
+    feedBusyKey = "";
+  }
+  async function saveFeedKb(e, key, text) {
+    feedBusyKey = key;
+    try {
+      await invoke("feed_save_kb", { q: e.q, a: text || e.a });
+      feedNote = "已存进知识库, 以后同类问题按这条回";
+      refreshKb().catch(() => {});
+    } catch (e2) { feedNote = "存知识库失败: " + errText(e2); }
+    feedBusyKey = "";
+  }
+
+  // ── 11/29 (老板令): 置信度分档 + 一键汇总待确认 ──
+  //   老板拍板「把握改置信度」, 参照叮当小宝按**依据**分高/中/低, 不自造小数:
+  //   1.0 知识库/关键词直答、0.9 语义缓存复用、0.8 模型临场生成。
+  //   "待确认" = 模型临场生成那批 (含老库无档的 0), 一键筛出来改完存知识库。
+  let feedOnlyPending = $state(false);
+  let feedSummary = $state("");
+  let feedSummaryBusy = $state(false);
+  function feedConfTier(e) {
+    const c = Number(e.confidence || 0);
+    if (c <= 0) return "";
+    if (c >= 0.95) return "高";
+    if (c >= 0.85) return "中";
+    return "低";
+  }
+  function feedConfHint(e) {
+    const c = Number(e.confidence || 0);
+    if (c >= 0.95) return "知识库/关键词直答, 依据明确";
+    if (c >= 0.85) return "复用 7 天内已核对过的答法";
+    if (c > 0) return "模型临场生成, 没有知识库依据 — 建议过一眼";
+    return "老记录没有置信度档, 建议过一眼";
+  }
+  function feedNeedsReview(e) {
+    const c = Number(e.confidence || 0);
+    return !!e.a && (c <= 0 || c < 0.85);
+  }
+  const feedPendingCount = $derived(feedLog.filter(feedNeedsReview).length);
+  const feedStats = $derived.by(() => {
+    let replied = 0, skipped = 0, failed = 0;
+    for (const e of feedLog) {
+      if (e.outcome === "ok" || e.outcome === "scheduled_ok") replied++;
+      else if (e.outcome === "skipped") skipped++;
+      else failed++;
+    }
+    return { total: feedLog.length, replied, skipped, failed };
+  });
+  const feedVisible = $derived(feedOnlyPending ? feedLog.filter(feedNeedsReview) : feedLog);
+  async function runFeedSummary() {
+    if (feedSummaryBusy) return;
+    feedSummaryBusy = true;
+    feedSummary = "";
+    feedNote = "AI 正在归纳今天的待确认回答…";
+    try {
+      await invoke("feed_summary");
+    } catch (e) {
+      feedNote = "汇总失败: " + errText(e);
+      feedSummaryBusy = false;
+    }
+  }
+
   // ── v5.3 暗色模式 ──
   let theme = $state(localStorage.getItem("theme") || "system"); // light/dark/system
   function applyTheme(t) {
@@ -153,23 +305,6 @@
       default: return "";
     }
   }
-  // 老板 9/10 定稿: 处理记录 = 一次消息处理一张卡片, **完整过程保留** (不折叠), 组内时间正序,
-  //   最后一行是结果 (语义色: 绿=已回复 灰=跳过 红=需人工); 按 chat 分组, 最新卡片在最上
-  const flowGroups = $derived.by(() => {
-    const map = new Map();
-    const order = [];
-    for (const ev of flow) {              // flow 最新在前
-      const key = ev.chat || "_sys";
-      let g = map.get(key);
-      if (!g) {
-        g = { key, chat: ev.chat, latestTime: ev.time, items: [] };
-        map.set(key, g);
-        order.push(g);                    // 组间顺序 = 该组最新事件的出现位次 → 最新组在最上
-      }
-      g.items.unshift(ev);                // 组内: 最旧在前, 最新(结果)在最后
-    }
-    return order;
-  });
   // 状态横幅语义化: 运行/微信/需人工 三态, 不再拿流水文本当大标题 (老板 9/10: 顶部大卡显示"跳过"=噪音)
   // v5.8.18 (老板 9/14 "到期需要强制停止AI回复"): 到期时"运行中·等待新消息"是误导 ——
   //   软件在跑, 但它不会回任何一条消息。让"到期"优先于运行态显示, 并直接给出下一步动作。
@@ -204,11 +339,13 @@
     if (bossNeededCount > 0) list.push({ level: "red", text: `需人工 ${bossNeededCount} 条 — AI 拿不准, 等你接手`, btns: [] });
     // v5.9.10 (老板 9/18 拍板): 微信被收进托盘 → AI 找不到窗口, 排最前 (这是"完全不工作"级)
     //   文案必须给可执行动作 (点开微信窗口), 且说清"别点 × 收进托盘"防复发。
+    //   v0.3.5 (老板 12-01 令): 最小化也归入此类 (AI 不动最小化窗口) —— 可藏其他软件后面,
+    //   不要最小化/收托盘。
     if (running && wechatTrayNeeded) list.push({
       level: "red",
       text: trayReason === "login"
         ? "微信还没登录 — 请在微信窗口点「进入微信」(或手机扫码) 完成登录, 之后会自动继续回复"
-        : "微信被收进托盘了 — AI 找不到微信窗口。请点开微信窗口 (别点 × 收进托盘), 之后会自动继续回复",
+        : "微信被最小化或收进托盘了 — AI 找不到微信窗口。请点开微信窗口：放在其他软件后面挡住可以，但不要最小化或收进托盘，之后会自动继续回复",
       btns: [],
     });
     // MERGE-20261130 阶段4-4: 企微收进托盘 = 该线完全不工作, 说到脸上 (同 9/18 个微待遇;
@@ -218,7 +355,7 @@
       level: "red",
       text: wcTrayReason === "login"
         ? "企业微信还没登录 — 请在企业微信窗口扫码登录, 之后会自动继续回复"
-        : "企业微信被收进托盘了 — 找不到企业微信窗口。请点开企业微信窗口 (别点 × 收进托盘), 之后会自动继续回复",
+        : "企业微信被最小化或收进托盘了 — 找不到企业微信窗口。请点开企业微信窗口：放在其他软件后面挡住可以，但不要最小化或收进托盘，之后会自动继续回复",
       btns: [],
     });
     // v5.9.17: 聊天区持续零读 (微信渲染挂死级, 9/20 白屏事故) — 恢复读到内容后自动消失
@@ -300,6 +437,8 @@
   // 资料页手动 KB 输入 (老板 8/27 17:14+ 拍板)
   let kbQInput = $state("");
   let kbAInput = $state("");
+  // 12-01 双端: 这条知识的适用范围 — shared(通用) / weixin(仅个人微信) / wecom(仅企业微信)
+  let kbScopeInput = $state("shared");
   let kbNote = $state("");
   let mediaItems = $state([]);
   // ── 四功能新增状态 (F1 导出 / F2 KB时效 / F4 冲突) ──
@@ -1327,7 +1466,7 @@
       imeBannerOn = false;
     } catch (e) {
       // 取消 UAC / 提权被拒 = 用户选择, 说人话, 不吓人
-      imeBannerMsg = "未完成授权。软件会继续用「粘贴方式」正常回复；想启用随时点「一键启用」。";
+      imeBannerMsg = "未完成授权。软件会继续用「逐字键入」正常回复；想启用随时点「一键启用」。";
     } finally { imeBusy = false; }
   }
   // v5.9.3 (老板 9/17 拍板): 用户显式点「启用」才请求一次管理员 (运行期唯一 UAC 入口)
@@ -1340,7 +1479,7 @@
       if (imeStatus?.profile_ok) setTimeout(() => { imeDlg = false; imeNote = ""; }, 1500);
     } catch (e) {
       // 取消 UAC / 提权被拒都不是事故: 明说继续走粘贴, 不吓人不甩锅
-      imeNote = "未完成授权, 软件继续用粘贴方式正常回复。随时可以再点「启用」重试。";
+      imeNote = "未完成授权, 软件继续用逐字键入正常回复。随时可以再点「启用」重试。";
     } finally { imeBusy = false; }
   }
   async function openVoiceDlg() {
@@ -1658,6 +1797,7 @@
   //   旧写法在 onMount 赢了竞态时 isRemoteNewer(新版, "") 恒 false → 把后端启动自检刚写入的
   //   真新版缓存清掉, 更新触达被自己削弱成只剩手动检查。现在先自己取版本, 取不到就不动缓存。
   onMount(async () => {
+    loadFeed().catch(() => {});
     try {
       if (!appVersion) {
         try { appVersion = await getVersion(); } catch { /* initStatus 会再填 */ }
@@ -1838,6 +1978,8 @@
           kind: statusKind, stage: evStage, chat: evChat, text: statusText },
         ...flow
       ].slice(0, 14);
+      // 11/29 极简版: 每轮收尾 (已回复/跳过) 后静默刷新当天处理记录
+      if (evStage === "Replied" || evStage === "Skipped") scheduleFeedRefresh();
     });
 
     // 后端 X 点击 → 弹窗让用户选 (老板 8/25 12:33+ 拍板)
@@ -1891,6 +2033,18 @@
         profileNote = "草稿已生成, 请检查修改后点「保存 AI 画像」";
       } else {
         profileNote = "生成失败: " + (p.error || "未知原因");
+      }
+    });
+
+    // 11/29 (老板令): 一键汇总结论 (后端线程归纳完 emit)。只回建议文本, 不自动写知识库。
+    await listenTracked("feed-summary", (e) => {
+      const p = e.payload || {};
+      feedSummaryBusy = false;
+      if (p.ok) {
+        feedSummary = p.text || "";
+        feedNote = `已归纳 ${p.count || 0} 条待确认回答 — 逐条改完点「保存并存入知识库」`;
+      } else {
+        feedNote = "汇总失败: " + (p.error || "未知原因");
       }
     });
 
@@ -2676,7 +2830,7 @@
       const r = await invoke("ime_enable");
       imeGateMsg = r === "enabled" ? "已启用 ✓ 软件会自动把打字通道准备到位, 无需重启" : "此前已启用 ✓";
     } catch (_) {
-      imeGateMsg = "未完成授权 — 先照常启动, 回复会用「粘贴方式」发出, 随时可再启用。";
+      imeGateMsg = "未完成授权 — 先照常启动, 回复会用「逐字键入」发出, 随时可再启用。";
     }
     imeGateBusy = false;
     try { imeStatus = await invoke("ime_status"); } catch (_) {}
@@ -2821,25 +2975,35 @@
     ].slice(0, 8);
   }
 
-  // v5.4.1 老板 8/27 21:00+ P0: 立即回复按钮 5s 节流 (后端 AtomicI64 gate + 前端按钮变灰)
-  let runNowCooldown = $state(0); // 剩余秒数, 0=可点
-  async function runNow() {
-    if (runNowCooldown > 0) return;
+  // v5.4.1 老板 8/27 21:00+ P0: 立即回复按钮 5s 节流 (后端按端分桶 gate + 前端按钮变灰)
+  // 阶段三: 两端各一张卡各带一个「立即回复」, 冷却互不影响 (双端并发监控要求)。
+  let runNowCooldown = $state({ weixin: 0, wecom: 0 }); // 剩余秒数, 0=可点
+  async function runNow(target = "weixin") {
+    if (runNowCooldown[target] > 0) return;
+    if (target === "wecom" && wecomLocked) {
+      const go = confirm("企业微信自动回复是专业版 / 畅享版功能。是否前往升级？");
+      if (go) page = "plans";
+      return;
+    }
+    const label = target === "wecom" ? "企业微信" : "个人微信";
     try {
-      const r = await invoke("run_now");
+      await invoke("run_now", { target });
       statusKind = "working";
       statusText = "正在立即回复...";
-      // 老板 8/28 07:12+ 拍板: 手动触发也推一条 flow 项 (替代删掉的 recent 死代码)
-      pushFlow("working", "手动", "立即回复已触发");
-      runNowCooldown = 5;
+      pushFlow("working", "手动", label + "立即回复已触发");
+      runNowCooldown = { ...runNowCooldown, [target]: 5 };
       const tick = setInterval(() => {
-        runNowCooldown -= 1;
-        if (runNowCooldown <= 0) clearInterval(tick);
+        if (runNowCooldown[target] <= 1) {
+          runNowCooldown = { ...runNowCooldown, [target]: 0 };
+          clearInterval(tick);
+        } else {
+          runNowCooldown = { ...runNowCooldown, [target]: runNowCooldown[target] - 1 };
+        }
       }, 1000);
     } catch (e) {
       statusKind = "error";
       statusText = "立即回复失败: " + errText(e);
-      pushFlow("error", "手动", "立即回复失败: " + errText(e));
+      pushFlow("error", "手动", label + "立即回复失败: " + errText(e));
     }
   }
 
@@ -3230,8 +3394,8 @@
   async function addManualKb() {
     if (!kbQInput.trim() || !kbAInput.trim()) { kbNote = "问题和答案都不能为空"; return; }
     try {
-      await invoke("kb_manual_add", { q: kbQInput.trim(), a: kbAInput.trim() });
-      kbQInput = ""; kbAInput = ""; kbNote = "已保存到资料库";
+      await invoke("kb_manual_add", { q: kbQInput.trim(), a: kbAInput.trim(), scope: kbScopeInput });
+      kbQInput = ""; kbAInput = ""; kbScopeInput = "shared"; kbNote = "已保存到资料库";
       await refreshKb();
     } catch (e) { kbNote = "保存失败: " + errText(e); }
   }
@@ -3595,17 +3759,6 @@
       else listNote = `已取消对「${name}」的特殊设置` + (rules.strict_whitelist ? "（严格模式下将不再自动回复）" : "（仍会自动回复）");
       fixedChats = { ...fixedChats, [name]: wantAuto ? "auto" : wantBlock ? "block" : "clear" };
     } catch (e) { listNote = "保存失败: " + errText(e); }
-  }
-
-  // 事件流「就地修复」判据: 该组最后一条是不是"被名单拦下"的跳过 (白拦→可放行; 黑拦→可解除)
-  //   stage=Skipped 为主判据 (后端权威), 文案匹配只作兜底 (兼容旧流水与翻译分叉)。
-  function lastSkipKind(g) {
-    const last = g.items && g.items.length ? g.items[g.items.length - 1] : null;
-    if (!last || (last.stage && last.stage !== "Skipped")) return "";
-    const t = String(last.text || "");
-    if (t.indexOf("新面孔") >= 0 || t.indexOf("还没设置自动回复") >= 0 || t.indexOf("不在自动回复名单") >= 0) return "white";
-    if (t.indexOf("黑名单") >= 0) return "black";
-    return "";
   }
 
   async function saveNickname() {
@@ -4488,6 +4641,9 @@
           {:else}
             <button class="btn btn-cta-primary btn-sm" onclick={startBot} title="点一下, 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
           {/if}
+          <button class="btn btn-secondary btn-sm" onclick={() => runNow("weixin")} disabled={runNowCooldown.weixin > 0} title="强制触发一次个人微信回复">
+            {runNowCooldown.weixin > 0 ? `冷却 ${runNowCooldown.weixin}s` : '立即回复'}
+          </button>
         </div>
         <div class="line-card" class:line-card-on={wcOn} class:line-card-locked={wecomLocked && !wcOn}>
           <div class="line-card-top">
@@ -4503,10 +4659,10 @@
               {wecomLocked ? "升级解锁" : "开始接消息"}
             </button>
           {/if}
+          <button class="btn btn-secondary btn-sm" onclick={() => runNow("wecom")} disabled={runNowCooldown.wecom > 0 || wecomLocked} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "强制触发一次企业微信回复"}>
+            {runNowCooldown.wecom > 0 ? `冷却 ${runNowCooldown.wecom}s` : '立即回复'}
+          </button>
         </div>
-        <button class="btn btn-secondary" onclick={runNow} disabled={runNowCooldown > 0} title={runNowCooldown > 0 ? `${runNowCooldown}s 冷却中` : '立即回复 (强制触发一次 AI 回复)'}>
-          {runNowCooldown > 0 ? `冷却 ${runNowCooldown}s` : '立即回复'}
-        </button>
       </div>
 
       <!-- 老板 9/10 定稿: 3 卡商家语言 (秒答占比/平均速度, ms 自动换算秒); 原独立"AI智能回复/秒答"卡降为小字 -->
@@ -4528,39 +4684,88 @@
         </div>
       </div>
 
-      <!-- 消息处理记录 (老板 9/10 定稿: 完整过程, 一次消息一张卡, 步骤像聊天记录从上到下, 结果行带语义色) -->
+      <!-- 11/29 (老板令·极简版): 消息处理记录 = 当天每轮一张卡 —
+           过程结果 (已回复/跳过/失败+原因) 和 AI 问答在同一张卡里, 可直接改答/存知识库 -->
       <div class="flow flow-main">
-        <div class="section-title">消息处理记录</div>
-        {#if flowGroups.length === 0}
-          <div class="empty">等待消息... 收到消息后, 每一次处理的完整过程会显示在这里</div>
+        <div class="row" style="justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <div class="section-title" style="margin: 0;">消息处理记录</div>
+          <span class="hint" style="margin: 0;">当天 · 上下滚动回看</span>
+        </div>
+        {#if feedNote}<div class="hint" style="margin: 0 0 6px;">{feedNote}</div>{/if}
+        {#if feedLog.length > 0}
+          <div class="feed-bar">
+            <span>今天 {feedStats.total} 条 · 已回复 {feedStats.replied} · 跳过 {feedStats.skipped} · 失败 {feedStats.failed}{#if feedPendingCount > 0} · 待确认 {feedPendingCount}{/if}</span>
+            {#if feedPendingCount > 0}
+              <span class="feed-bar-actions">
+                <button class="btn btn-sm" onclick={() => { feedOnlyPending = !feedOnlyPending; }}>{feedOnlyPending ? "看全部" : `只看待确认 (${feedPendingCount})`}</button>
+                <button class="btn btn-sm" onclick={runFeedSummary} disabled={feedSummaryBusy} title="调用一次 AI, 把当天置信度低的回答归纳成可入库的知识条目建议 (不会自动写库)">{feedSummaryBusy ? "归纳中…" : "AI 总结"}</button>
+              </span>
+            {/if}
+          </div>
+        {/if}
+        {#if feedSummary}
+          <div class="feed-summary">
+            <div class="feed-summary-h">
+              <span>AI 汇总 · 建议入库的知识条目</span>
+              <button class="btn btn-sm" onclick={() => feedCopy(feedSummary)}>复制</button>
+              <button class="btn btn-sm" onclick={() => { feedSummary = ""; }}>收起</button>
+            </div>
+            <div class="feed-summary-body">{feedSummary}</div>
+            <div class="hint" style="margin: 6px 0 0;">只是建议, 没写进知识库 — 要生效请在各条卡片上点「修改 → 保存并存入知识库」</div>
+          </div>
+        {/if}
+        {#if feedLog.length === 0}
+          <div class="empty">{feedLoading ? "读取中…" : "今天还没有处理记录 — 收到消息后, 每一轮的处理结果和 AI 回答会显示在这里, 回答可随时修改并存入知识库"}</div>
         {:else}
-          {#each flowGroups as g (g.key)}
-            <div class="flow-group">
-              <div class="flow-group-head">{g.latestTime}{g.chat ? " · " + g.chat : " · 系统"}</div>
-              {#each g.items as ev, i (ev._id)}
-                <div class="flow-line" class:result={i === g.items.length - 1}>
-                  <span class="flow-line-prefix">{i === g.items.length - 1 ? "└" : "├"}</span>
-                  <span class="flow-line-dot dot-kind-{ev.kind || 'idle'}" class:pulse={ev.kind === "working"}></span>
-                  {#if stageLabel(ev.stage)}<span class="flow-stage">{stageLabel(ev.stage)}</span>{/if}
-                  <span class="flow-text">{ev.text}</span>
-                </div>
-              {/each}
-              <!-- v5.9.30: 被名单拦下的现场 = 设置的现场。报错行尾直接给出口, 用户不用去找名单页 -->
-              {#if g.chat && lastSkipKind(g)}
-                {#if fixedChats[g.chat]}
-                  <div class="flow-fix"><span class="flow-fix-ok">✓ {fixedChats[g.chat] === "auto" ? "已设为自动回复，他下一条消息起 AI 就回" : fixedChats[g.chat] === "block" ? "已设为不回复他" : "已恢复默认设置"}</span></div>
-                {:else if lastSkipKind(g) === "white"}
-                  <div class="flow-fix">
-                    <span class="flow-fix-hint">想让 AI 以后自动回「{g.chat}」？</span>
-                    <button class="btn btn-sm btn-primary" onclick={() => applyReplyPolicy(g.chat, true, false)}>让它自动回</button>
-                    <button class="btn btn-sm" onclick={() => applyReplyPolicy(g.chat, false, true)}>不回复它</button>
+          {#each feedVisible as e, i (feedKey(e, i))}
+            <div class="feed-card">
+              <div class="feed-meta">
+                <span class="feed-chat">{e.chat || "未知会话"}</span>
+                <span class="feed-time">{feedClock(e.created_at)}</span>
+                <span class="feed-tag" class:feed-tag-ok={e.outcome === "ok" || e.outcome === "scheduled_ok"} class:feed-tag-skip={e.outcome === "skipped"} class:feed-tag-bad={e.outcome === "failed" || e.outcome === "scheduled_failed"}>{feedOutcomeLabel(e)}</span>
+                {#if e.a}<span class="feed-tag">{feedSourceLabel(e.source)}</span>{/if}
+                {#if e.edited}<span class="feed-tag feed-tag-edited">已修改</span>{/if}
+                {#if feedConfTier(e)}<span class="feed-conf" title={feedConfHint(e)}>置信度 {feedConfTier(e)}</span>{/if}
+              </div>
+              {#if e.q}
+                <div class="feed-q"><b>客户:</b> {e.q}</div>
+              {:else if e.preview}
+                <div class="feed-q"><b>消息:</b> {e.preview}</div>
+              {/if}
+              {#if e.a}
+                {#if feedEditingKey === feedKey(e, i)}
+                  <textarea class="input" style="width: 100%; min-height: 72px; font-size: 13px; line-height: 1.5;" bind:value={feedDraft} disabled={feedBusyKey === feedKey(e, i)}></textarea>
+                  <div class="row" style="gap: 6px; margin-top: 6px; flex-wrap: wrap;">
+                    <button class="btn btn-primary btn-sm" onclick={() => saveFeedEditAndKb(e, feedKey(e, i))} disabled={feedBusyKey === feedKey(e, i)}>保存并存入知识库</button>
+                    <button class="btn btn-sm" onclick={() => saveFeedEdit(e, feedKey(e, i))} disabled={feedBusyKey === feedKey(e, i)}>仅保存修改</button>
+                    <button class="btn btn-sm" onclick={() => { feedEditingKey = ""; }}>取消</button>
                   </div>
                 {:else}
-                  <div class="flow-fix">
-                    <span class="flow-fix-hint">「{g.chat}」被设为不回复</span>
-                    <button class="btn btn-sm" onclick={() => applyReplyPolicy(g.chat, true, false)}>恢复自动回</button>
-                    <button class="btn btn-sm" onclick={() => applyReplyPolicy(g.chat, false, false)}>解除设置</button>
+                  <div class="feed-a"><b>AI:</b> {e.a}</div>
+                  <div class="row" style="gap: 6px; margin-top: 6px; flex-wrap: wrap;">
+                    <button class="btn btn-sm" onclick={() => feedCopy(e.a)}>复制</button>
+                    <button class="btn btn-sm" onclick={() => startFeedEdit(e, feedKey(e, i))}>修改</button>
+                    <button class="btn btn-primary btn-sm" onclick={() => saveFeedKb(e, feedKey(e, i), e.a)} disabled={feedBusyKey === feedKey(e, i)}>存入知识库</button>
                   </div>
+                {/if}
+              {:else}
+                {#if e.reason}<div class="feed-reason">{e.reason}</div>{/if}
+                {#if e.chat && feedSkipKind(e)}
+                  {#if fixedChats[e.chat]}
+                    <div class="flow-fix"><span class="flow-fix-ok">✓ {fixedChats[e.chat] === "auto" ? "已设为自动回复，他下一条消息起 AI 就回" : fixedChats[e.chat] === "block" ? "已设为不回复他" : "已恢复默认设置"}</span></div>
+                  {:else if feedSkipKind(e) === "white"}
+                    <div class="flow-fix">
+                      <span class="flow-fix-hint">想让 AI 以后自动回「{e.chat}」？</span>
+                      <button class="btn btn-sm btn-primary" onclick={() => applyReplyPolicy(e.chat, true, false)}>让它自动回</button>
+                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, false, true)}>不回复它</button>
+                    </div>
+                  {:else}
+                    <div class="flow-fix">
+                      <span class="flow-fix-hint">「{e.chat}」被设为不回复</span>
+                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, true, false)}>恢复自动回</button>
+                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, false, false)}>解除设置</button>
+                    </div>
+                  {/if}
                 {/if}
               {/if}
             </div>
@@ -5072,6 +5277,11 @@
         <input bind:value={kbQInput} placeholder="问题, 如: 你们的退货政策是什么" />
         <textarea bind:value={kbAInput} rows="3" placeholder="答案, 如: 支持7天无理由退货, 请在收到商品后联系客服"></textarea>
         <div class="row">
+          <select bind:value={kbScopeInput} title="这条知识给谁用">
+            <option value="shared">两条线都用</option>
+            <option value="weixin">只给个人微信</option>
+            <option value="wecom">只给企业微信</option>
+          </select>
           <button class="btn btn-primary" onclick={addManualKb}>保存到知识库</button>
           <button class="btn btn-secondary" onclick={loadKb}>刷新</button>
           {#if kbNote}<span class="hint">{kbNote}</span>{/if}
@@ -5094,6 +5304,7 @@
           {:else}
             <div class="kb-a">{e.a}</div>
             <div class="kb-tag">手写</div>
+            {#if e.scope === "weixin"}<div class="kb-tag">仅个人微信</div>{:else if e.scope === "wecom"}<div class="kb-tag">仅企业微信</div>{/if}
             <div class="row" style="gap:6px;">
               <button class="btn btn-secondary btn-sm" onclick={() => startEditKb("manual", e.q, "", e.a)}>编辑</button>
               <button class="btn btn-danger btn-sm" onclick={() => removeManualKb(e.q)}>删除</button>
@@ -5113,6 +5324,7 @@
           {:else}
             <div class="kb-a">{e.a}</div>
             <div class="kb-tag">学到</div>
+            {#if e.scope === "weixin"}<div class="kb-tag">仅个人微信</div>{:else if e.scope === "wecom"}<div class="kb-tag">仅企业微信</div>{/if}
             <div class="row" style="gap:6px;">
               <button class="btn btn-secondary btn-sm" onclick={() => startEditKb("auto", e.q, e.source_ref || "", e.a)}>编辑</button>
               <button class="btn btn-danger btn-sm" onclick={() => removeAutoKb(e.q, e.source_ref || "")}>删除</button>
@@ -5660,7 +5872,7 @@
           {:else if imeStatus.profile_ok}
             <span class="hint" style="color:#16a34a;">✓ 已启用 — 回复像真人一样逐字敲出</span>
           {:else}
-            <span class="hint" style="color:#d97706;">未启用 · 现用粘贴方式打字（微信对粘贴更敏感，建议启用）</span>
+            <span class="hint" style="color:#d97706;">未启用 · 现用逐字键入（零剪贴板，仍建议启用拟人输入）</span>
             <button class="btn btn-secondary" onclick={() => { imeNote = ""; imeDlg = true; }}>启用</button>
           {/if}
         </div>
@@ -6158,12 +6370,12 @@
           按 Windows 安全规定，任何输入法装进系统（包括微软自家的）都需要管理员确认<b>一次</b>。
           点「立即启用」后系统会弹一个确认框，请选「允许」：我们只向系统登记几项固定的输入法配置，
           <b>不执行任何额外程序、不读取您的任何资料、不联网</b>。确认一次，永久生效，之后不再打扰。<br /><br />
-          若选「暂用粘贴方式」，软件照常工作，但打字改用系统「粘贴」— 微信对粘贴类自动化更敏感，
-          存在被判定为机器操作而限制功能的风险。随时可回到这里补装。<br /><br />
+          若选「暂用逐字键入」，软件照常工作，回复改为逐字敲出、不写系统剪贴板 — 但逐字键入仍带系统输入注入标记，
+          微信对其敏感度高于输入法通道。随时可回到这里补装。<br /><br />
           {#if imeNote}<span class="hint">{imeNote}</span>{/if}
         </div>
         <div class="close-actions">
-          <button class="btn btn-secondary close-btn" disabled={imeBusy} onclick={() => imeDlg = false}>暂用粘贴方式</button>
+          <button class="btn btn-secondary close-btn" disabled={imeBusy} onclick={() => imeDlg = false}>暂用逐字键入</button>
           <button class="btn btn-primary close-btn" disabled={imeBusy} onclick={enableIme}>
             {imeBusy ? "等待系统确认…" : "立即启用（推荐）"}
           </button>
@@ -6181,11 +6393,11 @@
           检测到这台电脑<b>还没有完成系统授权</b> — 之前的安装是静默方式完成的，按 Windows 安全规定需要管理员确认的那一次被跳过了。<br /><br />
           点「授权并启动」后系统会弹一个确认框，请选<b>「允许」</b>：我们只向系统登记几项固定的输入法配置，
           <b>不执行任何额外程序、不读取您的任何资料、不联网</b>。确认一次，永久生效。<br /><br />
-           暂不授权也能用：回复改用「粘贴方式」发出，<b>不漏回</b>，但微信对粘贴类自动化更敏感。<br /><br />
+           暂不授权也能用：回复改用「逐字键入」发出，<b>不漏回</b>，也不写系统剪贴板；但微信对输入注入仍比输入法通道敏感。<br /><br />
           {#if imeGateMsg}<span class="hint">{imeGateMsg}</span>{/if}
         </div>
         <div class="close-actions">
-          <button class="btn btn-secondary close-btn" disabled={imeGateBusy} onclick={gatePasteStart}>先用粘贴方式启动</button>
+          <button class="btn btn-secondary close-btn" disabled={imeGateBusy} onclick={gatePasteStart}>先用逐字键入启动</button>
           <button class="btn btn-primary close-btn" disabled={imeGateBusy} onclick={gateAuthorizeStart}>
             {imeGateBusy ? "等待系统确认…" : "授权并启动（推荐）"}
           </button>
@@ -7616,6 +7828,26 @@
   .flow-main {
     flex: 1 1 auto; min-height: 140px; max-height: none; margin-bottom: 6px;
   }
+  /* 11/29 消息处理记录卡片 (极简版: 过程结果 + AI 问答同一张卡) */
+  .feed-card { padding: 8px 2px; border-bottom: 1px solid var(--border); }
+  .feed-card:last-child { border-bottom: none; }
+  .feed-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-hint); margin-bottom: 4px; }
+  .feed-chat { font-weight: 600; }
+  .feed-tag { padding: 0 6px; border-radius: 8px; background: var(--bg-button-secondary); font-size: 10px; }
+  .feed-tag-ok { color: var(--success); }
+  .feed-tag-skip { color: var(--text-hint); }
+  .feed-tag-bad { color: var(--danger); }
+  .feed-tag-edited { color: var(--danger); }
+  .feed-conf { margin-left: auto; }
+  /* 11/29 (老板令): 当天统计 + 只看待确认 / AI 总结 */
+  .feed-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-hint); margin-bottom: 6px; }
+  .feed-bar-actions { display: flex; gap: 6px; margin-left: auto; }
+  .feed-summary { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: var(--bg-button-secondary); }
+  .feed-summary-h { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+  .feed-summary-body { font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; }
+  .feed-q { font-size: 12px; color: var(--text-2); margin-bottom: 3px; word-break: break-all; }
+  .feed-a { font-size: 13px; line-height: 1.5; word-break: break-all; }
+  .feed-reason { font-size: 12px; color: var(--text-hint); word-break: break-all; }
   /* v5.4.4 (老板 8/29 13:56+ 拍板): 画像卡固定上限内部滚动, 不再被挤出视口
      v5.18: margin-bottom 10→6 */
   .flow-profile {

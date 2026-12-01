@@ -525,7 +525,8 @@ pub fn test_send(texts: Vec<String>) -> Result<String, String> {
     let t0 = std::time::Instant::now();
     match crate::watcher::proactive_send("文件传输助手", &body) {
         Ok(()) => {
-            let _ = crate::history_store::HISTORY.trace_add(
+            let _ = crate::history_store::HISTORY.trace_add_for_target(
+                "weixin",
                 "文件传输助手",
                 &body,
                 "scheduled_ok",
@@ -535,7 +536,8 @@ pub fn test_send(texts: Vec<String>) -> Result<String, String> {
             Ok("试发成功: 已发到「文件传输助手」, 打开微信核对格式".to_string())
         }
         Err(e) => {
-            let _ = crate::history_store::HISTORY.trace_add(
+            let _ = crate::history_store::HISTORY.trace_add_for_target(
+                "weixin",
                 "文件传输助手",
                 &body,
                 "scheduled_failed",
@@ -671,7 +673,8 @@ fn fire_task(task: &SchedTask, now: i64) {
                 "[sched] 目标 '{}' 60s 内已发过相同内容 → 跳过 (防重复)",
                 target
             ));
-            let _ = crate::history_store::HISTORY.trace_add(
+            let _ = crate::history_store::HISTORY.trace_add_for_target(
+                "weixin",
                 target,
                 &text,
                 "scheduled_ok",
@@ -686,7 +689,8 @@ fn fire_task(task: &SchedTask, now: i64) {
         match crate::watcher::proactive_send(target, &text) {
             Ok(()) => {
                 ok_cnt += 1;
-                let _ = crate::history_store::HISTORY.trace_add(
+                let _ = crate::history_store::HISTORY.trace_add_for_target(
+                    "weixin",
                     target,
                     &text,
                     "scheduled_ok",
@@ -698,7 +702,8 @@ fn fire_task(task: &SchedTask, now: i64) {
                 if first_err.is_empty() {
                     first_err = e.clone();
                 }
-                let _ = crate::history_store::HISTORY.trace_add(
+                let _ = crate::history_store::HISTORY.trace_add_for_target(
+                    "weixin",
                     target,
                     &text,
                     "scheduled_failed",

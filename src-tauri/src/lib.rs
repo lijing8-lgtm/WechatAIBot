@@ -22,14 +22,16 @@ mod cloud_brain;    // v5.9.19 大脑上云 (老板 9/20 拍板): 配置/语料/
 mod context;
 mod cropper;          // v5.2 Phase 1
 mod dedup;            // v5.2 Phase 1
-mod foreground;       // v5.2.4 (老板 8/25 17:04+ 拍板: SwitchToThisWindow + BringWindowToTop 激活到前台, 不走任务栏 click)
+mod foreground;       // v0.3.5 (2026-12-01 零注入): 温和窗口 API 激活阶梯, 不走任务栏点击
 mod history_store;    // v5.2 Phase 2 (老板 8/25 08:58 批准)
+mod net;              // 11/29: 云端客户端统一入口 — 系统代理僵尸检测 (代理工具关了但设置没清 → 直连)
 mod gzh;              // P2 (9/30 老板令「打包装机」): 公众号模块云代理 — 租户绑定/知识库发布, 契约 docs/gzh-p1-contract-20260930.md
 mod input;
 pub mod ole_dragdrop;     // 9/10 P0 (老板拍 B 方案): OLE 拖拽发图/发文件 (替换 CF_BITMAP 偏色 + 剪贴板竞争)
 mod kb;
 mod kb_pack;        // A13(老板 9/2 拍板 A): 行业 KB 套包加载器
 mod kb_suggest;     // A13-2(老板 9/3 拍板): 未命中→AI候选→一键采纳 成长闭环
+mod feed_summary;     // 11/29 (老板令): 消息处理记录一键汇总 — 低置信度回答 → 可入库知识条目建议 (只建议不写库)
 mod fact_card;      // A29(老板 9/3 拍板 D4/D11/D12): 上传→原子事实卡→数字回比→核对向导→kb_auto
 mod kb_context_builder; // v5.2 Phase 2
 pub mod kb_matcher;  // v5.2 Phase 2 (A43: pub 化供 example 集成验证)
@@ -62,6 +64,8 @@ mod watcher;          // v5.2 Phase 3
 mod taskbar_actuator;  // v3.1.2 老板 8/28 12:25+ 拍板: 纯鼠标点击, 无后台程序干预 (模板匹配 + click_at)
 pub mod target;        // MERGE-20261130 阶段0: 双端目标抽象层 (Weixin/WeCom per-target 档案, 单一真相源)
 mod taskbar_uia;       // MERGE-20261130 阶段1d: 任务栏 UIA 只读定位 (幽灵残影复核/兜底, 从企微仓搬, 不搬 Win+B 托盘恢复)
+mod uia_nav;          // v0.3.5 零注入改造 (老板 12-01 C24-A): UIA 通用导航 (选会话/聚焦输入框/子树文本扫描)
+mod zero_inject;      // v0.3.5 零注入改造 (老板 12-01 C24-A): PostMessage 直投目标窗口, 不产生注入签名
 mod uia_send;          // α″ 支柱③: UIA 点微信「发送」按钮 (媒体路径消灭全局 Enter)
 mod ime;
 pub mod rules;  // A43: pub 化供 example 集成验证
@@ -235,7 +239,7 @@ pub fn tsf_send_with_guard(text: &str) -> String {
     }
 }
 
-/// 全局 AppHandle (status.rs 转发线程用, 避免传参; wx_distill 授权进度同用)
+/// 全局 AppHandle (status.rs 转发线程用, 避免传参)
 pub static APP_HANDLE: once_cell::sync::Lazy<std::sync::Mutex<Option<tauri::AppHandle>>> =
     once_cell::sync::Lazy::new(|| std::sync::Mutex::new(None));
 
@@ -471,8 +475,9 @@ fn voice_scan() -> Result<serde_json::Value, String> {
 
 // 批 D4 v2: 触发微信内置"语音转文字" (右键声波图标 + Down + Enter)
 #[tauri::command(async)] // v5.9.17: 右键菜单链含 sleep 序列
-fn voice_convert(icon_x: i32, icon_y: i32) -> Result<String, String> {
-    crate::input::convert_voice_to_text(icon_x, icon_y)?;
+fn voice_convert(hwnd: i64, icon_x: i32, icon_y: i32) -> Result<String, String> {
+    let hwnd = windows::Win32::Foundation::HWND(hwnd as isize as *mut std::ffi::c_void);
+    crate::input::convert_voice_to_text(hwnd, icon_x, icon_y)?;
     Ok(format!("右键 + Down + Enter 已发, 声波图标 ({},{})", icon_x, icon_y))
 }
 
@@ -1208,17 +1213,20 @@ fn ensure_fresher_than_local(remote_version: &str, local_version: &str) -> Resul
 }
 
 #[tauri::command(async)] // v5.9.17: 拟人发送序列含多处 sleep (生产链本就在 worker 线程跑同款, COM 各调用自初始化)
-fn send_image(path: String) -> Result<String, String> {
+fn send_image(path: String, target: Option<String>) -> Result<String, String> {
+    let target = parse_optional_target(target)?;
+    ensure_wecom_allowed(target)?;
     let abs = gate_sendable_path(&path)?;
-    // v5.38.3 (老板 9/9 拍板): send_image 加 hwnd 参数, 找当前前台微信窗口
-    let hwnd = crate::watcher::find_wechat_main_window()
-        .ok_or_else(|| "找不到微信主窗口".to_string())?;
+    let hwnd = crate::watcher::find_target_main_window(target)
+        .ok_or_else(|| format!("找不到{}主窗口", target.display_name()))?;
     crate::input::send_image(&abs.to_string_lossy(), hwnd)?;
     Ok(format!("image sent: {}", path))
 }
 
 #[tauri::command(async)]
-fn send_file(paths: Vec<String>) -> Result<String, String> {
+fn send_file(paths: Vec<String>, target: Option<String>) -> Result<String, String> {
+    let target = parse_optional_target(target)?;
+    ensure_wecom_allowed(target)?;
     // 先全量过闸, 再统一发送 (部分过闸部分拒绝 = 半途发送, 不允许)
     let mut abs_all: Vec<String> = Vec::with_capacity(paths.len());
     for p in &paths {
@@ -1226,9 +1234,8 @@ fn send_file(paths: Vec<String>) -> Result<String, String> {
         abs_all.push(abs.to_string_lossy().to_string());
     }
     let p: Vec<&str> = abs_all.iter().map(|s| s.as_str()).collect();
-    // v5.38.3 (老板 9/9 拍板): send_file 加 hwnd 参数
-    let hwnd = crate::watcher::find_wechat_main_window()
-        .ok_or_else(|| "找不到微信主窗口".to_string())?;
+    let hwnd = crate::watcher::find_target_main_window(target)
+        .ok_or_else(|| format!("找不到{}主窗口", target.display_name()))?;
     crate::input::send_file(&p, hwnd)?;
     Ok(format!("{} file(s) sent", p.len()))
 }
@@ -1257,9 +1264,10 @@ fn kb_list() -> Vec<kb::KbEntry> {
 }
 
 // 资料页手动 KB (老板 8/27 17:14+ 拍板: 资料 = 知识库, 保存结构化文字 KB)
+// 12-01 双端: scope 可选 "shared"(通用, 默认) / "weixin"(仅个微) / "wecom"(仅企微)
 #[tauri::command]
-fn kb_manual_add(q: String, a: String) -> Result<kb::KbEntry, String> {
-    kb::kb_general_add(q, a)
+fn kb_manual_add(q: String, a: String, scope: Option<String>) -> Result<kb::KbEntry, String> {
+    kb::kb_general_add_scoped(q, a, scope)
 }
 
 #[tauri::command]
@@ -1352,11 +1360,11 @@ async fn trace_recent(limit: Option<usize>) -> Result<Vec<crate::history_store::
     crate::history_store::HISTORY.trace_recent(n)
 }
 
-// ══ 11/29 (老板令): 首页 AI 看板 — 问答卡片 / 改答 / 存知识库 ══
+// ══ 11/29 (老板令·极简版): 消息处理记录一条列表 = 过程结果 + AI 回答(可改/可存知识库) ══
 #[tauri::command]
-fn feed_cards(limit: Option<usize>) -> Result<Vec<crate::history_store::FeedCard>, String> {
-    let n = limit.unwrap_or(50).min(200);
-    crate::history_store::HISTORY.feed_cards(n)
+fn feed_log(limit: Option<usize>) -> Result<Vec<crate::history_store::FeedEntry>, String> {
+    let n = limit.unwrap_or(200).min(2000);
+    crate::history_store::HISTORY.feed_entries(n)
 }
 
 /// 人工优化某条 AI 回答 (只改留档, 不改已发出的消息; 想影响以后就再存知识库)
@@ -1369,6 +1377,24 @@ fn feed_update_reply(id: i64, reply: String) -> Result<usize, String> {
 #[tauri::command]
 fn feed_save_kb(q: String, a: String) -> Result<kb::KbEntry, String> {
     kb::kb_general_add(q, a)
+}
+
+/// 11/29 (老板令): 一键汇总当天"待确认"回答 (置信度低) → 可入库的知识条目建议。
+///   线程里调 LLM (秒级阻塞不能占主线程), 结果经 "feed-summary" 事件回前端;
+///   只给建议, **绝不自动写知识库** —— 老板逐条改完点「保存并存入知识库」才落库。
+///   事件 payload: {ok:true, text, count} 或 {ok:false, error}。
+#[tauri::command]
+fn feed_summary(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let payload = match crate::feed_summary::summarize_today() {
+            Ok((text, count)) => serde_json::json!({ "ok": true, "text": text, "count": count }),
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[feed] 一键汇总失败: {}", e));
+                serde_json::json!({ "ok": false, "error": e })
+            }
+        };
+        let _ = app.emit("feed-summary", payload);
+    });
 }
 
 // A16(老板 9/3 拍板): 套包条目编辑命令 (前端契约: entries(industry)→KbEntry[], entry_edit/add→1, entry_delete→删除数)
@@ -2442,18 +2468,46 @@ fn check_rect_changed() -> bool {
 /// v5.4.1 老板 8/27 21:00+ P0 拍板: run_now 5s 节流 (避免反复点击压垮微信)
 /// runtime.log 实测: 老板 59 秒内点 5 次 → 5 次 process_once × 7s = 35s 持续抢占 + OCR
 /// 微信 19:57:50 进程列表变空 → 卡死。本节流让前端的按钮在 5s 内变灰。
-static LAST_RUN_NOW_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static LAST_RUN_NOW_WEIXIN_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static LAST_RUN_NOW_WECOM_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// 立即回复冷却按端分桶: 个微刚点过不能挡住企微的手动轮 (双端并发监控要求)。
+fn run_now_slot(t: crate::target::Target) -> &'static std::sync::atomic::AtomicI64 {
+    match t {
+        crate::target::Target::Weixin => &LAST_RUN_NOW_WEIXIN_MS,
+        crate::target::Target::WeCom => &LAST_RUN_NOW_WECOM_MS,
+    }
+}
+
+/// 前端可选 target → 内部 Target; 缺省个微 (单端老客户端零回归)。
+fn parse_optional_target(t: Option<String>) -> Result<crate::target::Target, String> {
+    match t {
+        None => Ok(crate::target::Target::Weixin),
+        Some(s) => s.parse::<crate::target::Target>(),
+    }
+}
+
+/// 企微功能门禁 (C21: 标准版灰显, 专业版/畅享版才可用)。
+fn ensure_wecom_allowed(t: crate::target::Target) -> Result<(), String> {
+    if t == crate::target::Target::WeCom && !crate::limits::wecom_feature_enabled() {
+        return Err("企业微信自动回复需要专业版及以上套餐，请先升级后再试。".to_string());
+    }
+    Ok(())
+}
 
 /// 立即回复: 手动触发一次完整链路 (对标老款 RunNow)
 /// 老板 8/25 13:28+ 拍板: 点击立即回复 → 先激活微信窗口 (拉到前台), 再走 pipeline
 /// v5.4.1 老板 8/27 21:00+ P0: 加 5s 节流, 防止老板反复点击压垮微信
 #[tauri::command]
-fn run_now() -> Result<String, String> {
+fn run_now(target: Option<String>) -> Result<String, String> {
+    let target = parse_optional_target(target)?;
+    ensure_wecom_allowed(target)?;
+    let slot = run_now_slot(target);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let prev_ms = LAST_RUN_NOW_MS.load(std::sync::atomic::Ordering::SeqCst);
+    let prev_ms = slot.load(std::sync::atomic::Ordering::SeqCst);
     let elapsed_ms = now_ms.saturating_sub(prev_ms);
     const COOLDOWN_MS: i64 = 5000;
     if elapsed_ms < COOLDOWN_MS {
@@ -2464,16 +2518,17 @@ fn run_now() -> Result<String, String> {
         ));
         return Err(format!("立即回复冷却中, 还需 {} 秒", remain));
     }
-    LAST_RUN_NOW_MS.store(now_ms, std::sync::atomic::Ordering::SeqCst);
+    slot.store(now_ms, std::sync::atomic::Ordering::SeqCst);
+    let label = target.display_name().to_string();
     std::thread::spawn(move || {
         // 0+1) 前置检查 + 统一门卫 — v5.4.4 (老板 8/29 15:30+ 最优方案)
         //    find 失败 = 微信未运行 → 中止; prepare 失败 (托盘/激活失败) → 中止
         //    门卫保证: 链路开始时微信必定 前台+可见+非最小化, 后续点击安全
-        let hwnd = match crate::watcher::find_wechat_main_window() {
+        let hwnd = match crate::watcher::find_target_main_window(target) {
             Some(h) => h,
             None => {
-                crate::runtime_log::warn("[run_now] 微信未运行, 中止 (老板铁令: 微信没开不得回复)");
-                crate::status::STATUS.publish(crate::status::BotStage::Skipped, "", "微信未运行, 无法立即回复");
+                crate::runtime_log::warn(&format!("[run_now] {}未运行, 中止", label));
+                crate::status::STATUS.publish_for(target, crate::status::BotStage::Skipped, "", format!("{}未运行, 无法立即回复", label));
                 return;
             }
         };
@@ -2481,15 +2536,15 @@ fn run_now() -> Result<String, String> {
             crate::runtime_log::warn(&format!("[run_now] 门卫未通过: {} (中止)", e));
             // v5.9.8 (老板 9/18 令): 事件流禁英文 — 错误串带英文字母就用人话替代
             let shown = if e.chars().any(|c| c.is_ascii_alphabetic()) {
-                "微信窗口暂时无法激活, 请确认微信已打开, 稍后自动重试".to_string()
+                format!("{}窗口暂时无法激活, 请确认已打开, 稍后自动重试", label)
             } else {
-                format!("无法激活微信窗口: {}", e)
+                format!("无法激活{}窗口: {}", label, e)
             };
             crate::status::STATUS.publish(crate::status::BotStage::Skipped, "", shown);
             return;
         }
         // 2) 完整链路 (v5.30 老板 8/31 23:06+ 拍 A: 立即回复传 manual=true → 1 轮不回两句话)
-        match crate::main_loop::process_once(true) {
+        match crate::main_loop::process_once_for(true, target) {
             Ok((chat, reply)) => {
                 crate::runtime_log::info(&format!("[run_now] 立即回复完成: {} → {}", chat, reply));
                 // 写最近记录 (Phase E 画像 touch + 记录)
@@ -2504,12 +2559,16 @@ fn run_now() -> Result<String, String> {
 /// v5.4.1 老板 8/27 21:00+ P0: 前端轮询 cooldown, 按钮 5s 内变灰
 /// 返回 cooldown_remaining_ms (距下次可点)
 #[tauri::command]
-fn run_now_cooldown_ms() -> i64 {
+fn run_now_cooldown_ms(target: Option<String>) -> i64 {
+    let target = match parse_optional_target(target) {
+        Ok(t) => t,
+        Err(_) => crate::target::Target::Weixin,
+    };
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let prev_ms = LAST_RUN_NOW_MS.load(std::sync::atomic::Ordering::SeqCst);
+    let prev_ms = run_now_slot(target).load(std::sync::atomic::Ordering::SeqCst);
     let elapsed_ms = now_ms.saturating_sub(prev_ms);
     const COOLDOWN_MS: i64 = 5000;
     if elapsed_ms < COOLDOWN_MS { COOLDOWN_MS - elapsed_ms } else { 0 }
@@ -2549,28 +2608,39 @@ fn set_close_behavior(behavior: String) -> Result<String, String> {
 
 /// 前端弹窗选择后执行动作 (action: "minimize" | "exit")
 /// v5.3.6 DEBUG (老板 8/26 21:33+ 拍板): 强制让光标移到 row1 位置, 老板肉眼确认命中
+/// 12-01 安全审计: 排障命令只保留在测试版 —— 正式包整段编译掉 (连注册表里的真实点击实现都不存在),
+///   防止正式版被本机任意页面/脚本唤起一次真实点击 (风控红线: 生产不得有"可远程触发的点击"入口)。
 #[tauri::command]
 fn debug_force_row1_click() -> Result<String, String> {
-    let rect = crate::calibrate::find_wechat_window().ok_or_else(|| {
-        crate::runtime_log::warn("[debug_force_row1_click] 找不到微信窗口");
-        "找不到微信窗口".to_string()
-    })?;
-    let win_left = rect.left;
-    let win_top = rect.top;
-    // R3 (9/29): 与 switch_to_unread 真链完全同源 — 内缩 60 与 y 全过 scaled_cur
-    //   (K5 落地后此命令若仍用裸常量, 高 DPI 排障命中点与真链不一致会误导下次 DPI 事故定位)
-    let row_x = win_left + crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
-    let row_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::ROW1_DY_FOR_DEBUG);
-    let tab_x = win_left + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DX_FOR_DEBUG);
-    let tab_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DY_FOR_DEBUG);
-    let summary = format!(
-        "WEIXIN rect=({},{})-({},{}) {}x{} | win_left={} win_top={} | green_dot_screen=({},{}) row1_screen=({},{}) | 已点击 row1 (v5.3.6 debug auto)",
-        rect.left, rect.top, rect.right, rect.bottom, rect.width, rect.height,
-        win_left, win_top, tab_x, tab_y, row_x, row_y
-    );
-    crate::runtime_log::info(&format!("[debug_force_row1_click] {}", summary));
-    crate::input::click_at(row_x, row_y)?;
-    Ok(summary)
+    #[cfg(debug_assertions)]
+    {
+        let rect = crate::calibrate::find_wechat_window().ok_or_else(|| {
+            crate::runtime_log::warn("[debug_force_row1_click] 找不到微信窗口");
+            "找不到微信窗口".to_string()
+        })?;
+        let win_left = rect.left;
+        let win_top = rect.top;
+        // R3 (9/29): 与 switch_to_unread 真链完全同源 — 内缩 60 与 y 全过 scaled_cur
+        //   (K5 落地后此命令若仍用裸常量, 高 DPI 排障命中点与真链不一致会误导下次 DPI 事故定位)
+        let row_x = win_left + crate::roi_detector::chat_list_left_cur() - crate::roi_detector::scaled_cur(60);
+        let row_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::ROW1_DY_FOR_DEBUG);
+        let tab_x = win_left + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DX_FOR_DEBUG);
+        let tab_y = win_top + crate::roi_detector::scaled_cur(crate::unread_jumper::GREEN_CIRCLE_DY_FOR_DEBUG);
+        let summary = format!(
+            "WEIXIN rect=({},{})-({},{}) {}x{} | win_left={} win_top={} | green_dot_screen=({},{}) row1_screen=({},{}) | 已点击 row1 (v5.3.6 debug auto)",
+            rect.left, rect.top, rect.right, rect.bottom, rect.width, rect.height,
+            win_left, win_top, tab_x, tab_y, row_x, row_y
+        );
+        crate::runtime_log::info(&format!("[debug_force_row1_click] {}", summary));
+        // v0.3.5 零注入改造: debug 排障命令与生产链同通道 (PostMessage), 不再产生注入事件
+        let hwnd = crate::watcher::find_wechat_main_window().ok_or("找不到微信窗口")?;
+        crate::zero_inject::post_click_at(hwnd, row_x, row_y)?;
+        Ok(summary)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        Err("该功能仅在测试版可用".to_string())
+    }
 }
 
 #[tauri::command]
@@ -2738,7 +2808,7 @@ fn focus_window_no_keys(window: &tauri::WebviewWindow) {
     use windows::Win32::Foundation::HWND as WinHWND;
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, SwitchToThisWindow,
     };
     let _ = window.unminimize();
     let hwnd = match window.hwnd() {
@@ -2763,7 +2833,7 @@ fn focus_window_no_keys(window: &tauri::WebviewWindow) {
         let cur_tid = GetCurrentThreadId();
         let attached =
             fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
-        let _ = BringWindowToTop(h);
+        let _ = SwitchToThisWindow(h, true);
         let _ = SetForegroundWindow(h);
         if attached {
             let _ = AttachThreadInput(fg_tid, cur_tid, false);
@@ -2982,7 +3052,7 @@ fn early_single_instance_or_exit() {
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        FindWindowW, SetForegroundWindow, SwitchToThisWindow,
     };
     unsafe {
         // 故意泄漏句柄: 持有到进程退出, 生命周期 = 单实例锁生命周期
@@ -2991,7 +3061,8 @@ fn early_single_instance_or_exit() {
             let hwnd = FindWindowW(PCWSTR::null(), windows::core::w!("微客AI助手"));
             if let Ok(hwnd) = hwnd {
                 if !hwnd.0.is_null() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    // 仅唤醒本软件自己的窗口 (单实例), SwitchToThisWindow 不产生跨进程同步消息
+                    let _ = SwitchToThisWindow(hwnd, true);
                     let _ = SetForegroundWindow(hwnd);
                 }
             }
@@ -3200,9 +3271,10 @@ pub fn run() {
             cache_stats,
             cache_clear,
             trace_recent,
-            feed_cards,
+            feed_log,
             feed_update_reply,
             feed_save_kb,
+            feed_summary,
             sched_list,
             sched_save,
             sched_delete,

@@ -169,6 +169,7 @@ mod tests {
             ref_text: String::new(),
             stamped: false,
             kb_source_ref: String::new(),
+            scope: "shared".to_string(),
         }
     }
 

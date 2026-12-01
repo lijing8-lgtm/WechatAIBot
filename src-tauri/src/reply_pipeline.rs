@@ -1049,7 +1049,7 @@ impl ReplyPipeline {
 
         // 7. 存 history + dedup mark + 联系人画像 touch (对标 alpha9 L250-251)
         //   v3.1 老板 8/28 拍"完整全部执行并检验": 画像接入主链路
-        if let Err(e) = self.history.save(chat_title, user_text, &reply_text, "auto") {
+        if let Err(e) = self.history.save_with_meta(chat_title, user_text, &reply_text, "auto", result.confidence) {
             crate::runtime_log::warn(&format!("[pipeline] 步骤7: history.save 失败: {}", e));
         }
         // v5.17 (老板 8/31 18:10+ 拍板 B): 存 LLM 最后回复, watcher OCR 比对剔除死循环
@@ -1131,7 +1131,8 @@ impl ReplyPipeline {
     /// 加载 KB 条目 (从 kb.rs 的统一检索结果转成 KbEntry 数组)
     /// 对标 alpha9 KbStore.List()
     fn load_kb_entries(&self) -> Vec<KbEntry> {
-        crate::kb::kb_entries_snapshot()
+        // 12-01 双端: 按本轮归属取 KB (shared 两端共用 + 该线专属; 另一线专属条目不进来)
+        crate::kb::kb_entries_snapshot_for(Some(crate::target::round_target()))
     }
 
     /// LLM 调用 (对标 alpha9 LlmClient.ChatAsync, 走现有 ai.rs AI_CLIENT)
@@ -2079,6 +2080,7 @@ mod tests {
             ref_text: String::new(),
             stamped: false,
             kb_source_ref: String::new(),
+            scope: "shared".to_string(),
         }];
         let matches = KbMatcher::search(&entries, "多少钱", 3);
         assert!(!matches.is_empty());

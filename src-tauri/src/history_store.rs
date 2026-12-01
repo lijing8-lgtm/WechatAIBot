@@ -21,7 +21,10 @@ CREATE TABLE IF NOT EXISTS history (
     source TEXT NOT NULL DEFAULT 'auto',
     created_at TEXT NOT NULL,
     confidence REAL NOT NULL DEFAULT 0,
-    edited INTEGER NOT NULL DEFAULT 0
+    edited INTEGER NOT NULL DEFAULT 0,
+    -- 12-01 双端: 这条记录属于哪条线 (weixin 个微 / wecom 企微)。
+    --   存量行全部是单端时代写的个微 → 默认值即正确归属, 老库零破坏。
+    target TEXT NOT NULL DEFAULT 'weixin'
 );
 CREATE INDEX IF NOT EXISTS idx_history_user_msg ON history(user_msg);
 -- 9/20 老板拍板(排障地基): 轮次轨迹表 —— history 只记成功发出的回复, 于是
@@ -34,7 +37,8 @@ CREATE TABLE IF NOT EXISTS msg_trace (
     outcome TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
     latency_ms INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT 'weixin'
 );
 CREATE INDEX IF NOT EXISTS idx_msg_trace_created ON msg_trace(created_at);
 ";
@@ -50,6 +54,8 @@ pub struct MsgTrace {
     pub reason: String,
     pub latency_ms: i64,
     pub created_at: String,
+    /// 12-01 双端: weixin / wecom (存量行默认 weixin)
+    pub target: String,
 }
 
 /// 历史条目
@@ -64,17 +70,49 @@ pub struct HistoryItem {
     pub created_at: String,
 }
 
-/// AI 看板卡片 (11/29 老板令: 首页信息流改 AI 看板; 一卡 = 一问一答)
+/// 11/29 (老板令·极简版): "消息处理记录"一行 = 一次落库处理 (成功/跳过/失败都算)。
+///   骨架来自 msg_trace (每轮必写), 成功轮再按 会话+时间邻近 挂上 history 的问答 —
+///   前端一张卡里同时看到"过程结果"和"AI 回答", 并能直接改答/存知识库, 不再单做看板页。
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct FeedCard {
+pub struct FeedEntry {
+    /// history 行 id (0 = 该轮没落 history: 跳过/失败, 或历史已被裁剪)
     pub id: i64,
     pub chat: String,
+    /// trace 里的消息预览 (跳过/失败轮也有内容)
+    pub preview: String,
     pub q: String,
     pub a: String,
     pub source: String,
     pub confidence: f64,
     pub edited: bool,
+    /// ok / skipped / failed (msg_trace 口径)
+    pub outcome: String,
+    pub reason: String,
+    pub latency_ms: i64,
     pub created_at: String,
+    /// 12-01 双端: 这条处理记录属于哪条线 (weixin / wecom)
+    pub target: String,
+}
+
+/// 当天列表口径: 本机本地 0 点换算成 UTC rfc3339 (created_at 全存 UTC, 字符串可直接比大小)
+fn local_day_start_utc() -> String {
+    use chrono::{Local, Utc};
+    let now = Local::now();
+    let naive = now
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap_or_else(|| now.naive_local());
+    match chrono::TimeZone::from_local_datetime(&Local, &naive).earliest() {
+        Some(dt) => dt.with_timezone(&Utc).to_rfc3339(),
+        None => Utc::now().to_rfc3339(),
+    }
+}
+
+/// rfc3339 → epoch 秒 (解析失败按 0, 只用于配对时间差)
+fn parse_ts_secs(s: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .map(|d| d.timestamp())
+        .unwrap_or(0)
 }
 
 /// 历史存储 (对标 alpha9 HistoryStore L11-130)
@@ -155,7 +193,23 @@ impl HistoryStore {
         conn.execute_batch(CREATE_SCHEMA_SQL)
             .map_err(|e| format!("初始化 history 表失败: {}", e))?;
         self.migrate_add_chat_title(&conn)?;
-        self.migrate_add_feed_cols(&conn)
+        self.migrate_add_feed_cols(&conn)?;
+        self.migrate_add_target_cols(&conn)
+    }
+
+    /// 12-01 双端: 老库补 target 列 (两张表各自独立补, 容忍并发重复加列)。
+    fn migrate_add_target_cols(&self, conn: &Connection) -> Result<(), String> {
+        for sql in [
+            "ALTER TABLE history ADD COLUMN target TEXT NOT NULL DEFAULT 'weixin'",
+            "ALTER TABLE msg_trace ADD COLUMN target TEXT NOT NULL DEFAULT 'weixin'",
+        ] {
+            if let Err(e) = conn.execute_batch(sql) {
+                if !e.to_string().to_lowercase().contains("duplicate column name") {
+                    return Err(format!("迁移双端归属列失败: {}", e));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 11/29: AI 看板用 — 置信度与"人工改过"标记 (老库补列, 容忍并发)
@@ -362,8 +416,8 @@ impl HistoryStore {
         let conn = self.connect()?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![user_msg, bot_reply, source, now, chat_title],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, target) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![user_msg, bot_reply, source, now, chat_title, crate::target::round_target().key()],
         )
         .map_err(|e| format!("保存 history 失败: {}", e))?;
         Ok(())
@@ -374,39 +428,181 @@ impl HistoryStore {
         let conn = self.connect()?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, confidence) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![user_msg, bot_reply, source, now, chat_title, confidence],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, confidence, target) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![user_msg, bot_reply, source, now, chat_title, confidence, crate::target::round_target().key()],
         )
         .map_err(|e| format!("保存 history 失败: {}", e))?;
         Ok(())
     }
 
-    /// 11/29 AI 看板: 最近 limit 张问答卡 (新→旧)
-    pub fn feed_cards(&self, limit: usize) -> Result<Vec<FeedCard>, String> {
+    /// 11/29 (老板令·极简版): "消息处理记录"当天列表 (新→旧)。
+    ///   骨架取 msg_trace (每轮必写, 跳过/失败也在), outcome=ok 的行按
+    ///   会话名 + 时间邻近 (≤300s) 挂上 history 的问答;
+    ///   当天没用掉的 history 行再补成 outcome=ok (防 trace 被裁剪后问答丢失)。
+    pub fn feed_entries(&self, limit: usize) -> Result<Vec<FeedEntry>, String> {
+        let limit = limit.clamp(1, 2000);
         let conn = self.connect()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, chat_title, user_msg, bot_reply, source, confidence, edited, created_at \
-                 FROM history WHERE user_msg != '' AND bot_reply != '' ORDER BY id DESC LIMIT ?1",
-            )
-            .map_err(|e| format!("查询看板失败: {}", e))?;
-        let rows = stmt
-            .query_map(params![limit as i64], |row| {
-                Ok(FeedCard {
-                    id: row.get(0)?,
-                    chat: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    q: row.get(2)?,
-                    a: row.get(3)?,
-                    source: row.get(4)?,
-                    confidence: row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
-                    edited: row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
-                    created_at: row.get(7)?,
+        let day_start = local_day_start_utc();
+
+        // 1) 当天 history (待配对池) —— 末位 target 用于同行配对 (双端绝不串)
+        let mut hist: Vec<(i64, String, String, String, String, f64, bool, String, String)> = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, chat_title, user_msg, bot_reply, source, confidence, edited, created_at, target \
+                     FROM history WHERE created_at >= ?1 AND bot_reply != '' ORDER BY id DESC LIMIT ?2",
+                )
+                .map_err(|e| format!("查询处理记录失败: {}", e))?;
+            let rows = stmt
+                .query_map(params![day_start, limit as i64], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                        row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, Option<String>>(8)?.unwrap_or_else(|| "weixin".into()),
+                    ))
                 })
-            })
-            .map_err(|e| format!("读取看板失败: {}", e))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("解析看板行失败: {}", e))
+                .map_err(|e| format!("读取处理记录失败: {}", e))?;
+            for r in rows {
+                hist.push(r.map_err(|e| format!("解析处理记录行失败: {}", e))?);
+            }
+        }
+
+        // 2) 当天 msg_trace (骨架)
+        let mut traces: Vec<MsgTrace> = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, chat_title, preview, outcome, reason, latency_ms, created_at, target \
+                     FROM msg_trace WHERE created_at >= ?1 ORDER BY id DESC LIMIT ?2",
+                )
+                .map_err(|e| format!("查询处理记录失败: {}", e))?;
+            let rows = stmt
+                .query_map(params![day_start, limit as i64], |row| {
+                    Ok(MsgTrace {
+                        id: row.get(0)?,
+                        chat_title: row.get(1)?,
+                        preview: row.get(2)?,
+                        outcome: row.get(3)?,
+                        reason: row.get(4)?,
+                        latency_ms: row.get(5)?,
+                        created_at: row.get(6)?,
+                        target: row.get(7)?,
+                    })
+                })
+                .map_err(|e| format!("读取处理记录失败: {}", e))?;
+            for r in rows {
+                traces.push(r.map_err(|e| format!("解析处理记录行失败: {}", e))?);
+            }
+        }
+
+        const PAIR_WINDOW_SECS: i64 = 300;
+        let mut used = vec![false; hist.len()];
+        let hist_ts: Vec<i64> = hist.iter().map(|h| parse_ts_secs(&h.7)).collect();
+        let mut entries: Vec<FeedEntry> = Vec::with_capacity(traces.len() + hist.len());
+
+        for t in &traces {
+            let mut entry = FeedEntry {
+                id: 0,
+                chat: t.chat_title.clone(),
+                preview: t.preview.clone(),
+                q: String::new(),
+                a: String::new(),
+                source: String::new(),
+                confidence: 0.0,
+                edited: false,
+                outcome: t.outcome.clone(),
+                reason: t.reason.clone(),
+                latency_ms: t.latency_ms,
+                created_at: t.created_at.clone(),
+                target: t.target.clone(),
+            };
+            // 成功轮: 连线 history。trace 的 chat_title 写库前截到 60 字, history 存全名 → 前缀匹配。
+            if t.outcome == "ok" {
+                let t_ts = parse_ts_secs(&t.created_at);
+                let mut best: Option<usize> = None;
+                let mut best_gap = i64::MAX;
+                for (i, h) in hist.iter().enumerate() {
+                    if used[i] {
+                        continue;
+                    }
+                    // 双端隔离: 个微的轨迹绝不挂企微的回答 (反之亦然)
+                    if h.8 != t.target {
+                        continue;
+                    }
+                    let chat_ok = h.1 == t.chat_title
+                        || (!t.chat_title.is_empty() && h.1.starts_with(&t.chat_title));
+                    if !chat_ok {
+                        continue;
+                    }
+                    let gap = (hist_ts[i] - t_ts).abs();
+                    if gap <= PAIR_WINDOW_SECS && gap < best_gap {
+                        best = Some(i);
+                        best_gap = gap;
+                    }
+                }
+                if let Some(i) = best {
+                    used[i] = true;
+                    let h = &hist[i];
+                    entry.id = h.0;
+                    entry.q = h.2.clone();
+                    entry.a = h.3.clone();
+                    entry.source = h.4.clone();
+                    entry.confidence = h.5;
+                    entry.edited = h.6;
+                    if entry.preview.is_empty() {
+                        entry.preview = crate::reply_pipeline::truncate_chars(&h.2, 120);
+                    }
+                }
+            }
+            entries.push(entry);
+        }
+
+        // 3) 没用掉的 history 行补位 (trace 裁剪/漏记时的兜底)
+        for (i, h) in hist.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            entries.push(FeedEntry {
+                id: h.0,
+                chat: h.1.clone(),
+                preview: crate::reply_pipeline::truncate_chars(&h.2, 120),
+                q: h.2.clone(),
+                a: h.3.clone(),
+                source: h.4.clone(),
+                confidence: h.5,
+                edited: h.6,
+                outcome: "ok".into(),
+                reason: String::new(),
+                latency_ms: 0,
+                created_at: h.7.clone(),
+                target: h.8.clone(),
+            });
+        }
+
+        entries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        entries.truncate(limit);
+        Ok(entries)
+    }
+
+    /// 11/29 (老板令「一键汇总低置信度的信息」): "待确认" = 当天有 AI 回答、但置信度低的轮次。
+    ///   置信度档由回复路径决定 (1.0 知识库/关键词直答、0.9 语义缓存复用、0.8 模型临场生成),
+    ///   所以"低"就是模型自己编的那批 —— 最该老板过一眼、改完存知识库。
+    ///   老库没有档的行 (0.0) 也算待确认, 宁可多看一眼。
+    pub const PENDING_CONF_THRESHOLD: f64 = 0.85;
+
+    pub fn pending_entries(&self, limit: usize) -> Result<Vec<FeedEntry>, String> {
+        let all = self.feed_entries(limit.max(1))?;
+        Ok(all
+            .into_iter()
+            .filter(|e| !e.a.trim().is_empty() && e.confidence < Self::PENDING_CONF_THRESHOLD)
+            .collect())
     }
 
     /// 11/29 AI 看板: 人工修改某条 AI 回答 (留档 edited=1; 不影响已发出的消息)
@@ -463,18 +659,40 @@ impl HistoryStore {
         reason: &str,
         latency_ms: u64,
     ) -> Result<(), String> {
+        // 兼容旧调用: 归属取当轮钉住的端 (轮内调用即精确; 轮外默认 weixin)
+        self.trace_add_for_target(
+            crate::target::round_target().key(),
+            chat_title,
+            preview,
+            outcome,
+            reason,
+            latency_ms,
+        )
+    }
+
+    /// 12-01 双端: 显式指定归属端的轨迹写入 (主循环/定时任务在轮外调用时用)。
+    pub fn trace_add_for_target(
+        &self,
+        target: &str,
+        chat_title: &str,
+        preview: &str,
+        outcome: &str,
+        reason: &str,
+        latency_ms: u64,
+    ) -> Result<(), String> {
         let conn = self.connect()?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO msg_trace (chat_title, preview, outcome, reason, latency_ms, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO msg_trace (chat_title, preview, outcome, reason, latency_ms, created_at, target) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 crate::reply_pipeline::truncate_chars(chat_title, 60),
                 crate::reply_pipeline::truncate_chars(preview, 120),
                 outcome,
                 crate::reply_pipeline::truncate_chars(reason, 200),
                 latency_ms as i64,
-                now
+                now,
+                target
             ],
         )
         .map_err(|e| format!("写 msg_trace 失败: {}", e))?;
@@ -486,22 +704,23 @@ impl HistoryStore {
         let conn = self.connect()?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, chat_title, preview, outcome, reason, latency_ms, created_at \
+                "SELECT id, chat_title, preview, outcome, reason, latency_ms, created_at, target \
                  FROM msg_trace ORDER BY id DESC LIMIT ?1",
             )
             .map_err(|e| format!("查询 msg_trace 失败: {}", e))?;
-        let rows = stmt
-            .query_map(params![limit as i64], |row| {
-                Ok(MsgTrace {
-                    id: row.get(0)?,
-                    chat_title: row.get(1)?,
-                    preview: row.get(2)?,
-                    outcome: row.get(3)?,
-                    reason: row.get(4)?,
-                    latency_ms: row.get(5)?,
-                    created_at: row.get(6)?,
+            let rows = stmt
+                .query_map(params![limit as i64], |row| {
+                    Ok(MsgTrace {
+                        id: row.get(0)?,
+                        chat_title: row.get(1)?,
+                        preview: row.get(2)?,
+                        outcome: row.get(3)?,
+                        reason: row.get(4)?,
+                        latency_ms: row.get(5)?,
+                        created_at: row.get(6)?,
+                        target: row.get(7)?,
+                    })
                 })
-            })
             .map_err(|e| format!("读取 msg_trace 失败: {}", e))?;
         let mut out = Vec::new();
         for r in rows {
@@ -1225,6 +1444,120 @@ mod tests {
         std::fs::remove_file(path).ok();
     }
 
+    // 11/29 极简版: 处理记录列表(空回复剔除/把握度带回) + 改答留档 edited=1 + 空答拒绝
+    #[test]
+    fn test_feed_entries_pair_and_update_reply() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save_with_meta("张女士", "问1", "答1", "auto", 0.82).unwrap();
+        s.save_with_meta("张女士", "问2", "答2", "auto", 0.5).unwrap();
+        s.save("张女士", "问3", "", "auto").unwrap(); // 空回复(未发出)不得进列表
+        s.save("", "问4", "答4", "auto").unwrap(); // 无会话名也允许, chat 为空串
+        let mut entries = s.feed_entries(10).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().all(|e| e.outcome == "ok"));
+        assert!(!entries.iter().any(|e| e.q == "问3"), "空回复不出现");
+        let e2 = entries.iter().find(|e| e.q == "问2").unwrap().clone();
+        assert_eq!(e2.a, "答2");
+        assert_eq!(e2.chat, "张女士");
+        assert_eq!(e2.source, "auto");
+        assert!((e2.confidence - 0.5).abs() < 1e-6, "把握度必须落库带回");
+        assert!(!e2.edited);
+        assert!(!e2.created_at.is_empty());
+        assert_eq!(s.feed_entries(1).unwrap().len(), 1, "limit 生效");
+        // 改答: 写入 + edited=1 (只留档, 不动已发出的消息)
+        assert_eq!(s.update_reply(e2.id, "  改好的答2  ").unwrap(), 1);
+        entries = s.feed_entries(10).unwrap();
+        let row = entries.iter().find(|e| e.id == e2.id).unwrap();
+        assert_eq!(row.a, "改好的答2", "应去掉首尾空白");
+        assert!(row.edited, "改过必须标记 edited");
+        // 空答拒绝 / 不存在的 id 不报错但 0 行
+        assert!(s.update_reply(e2.id, "   ").is_err());
+        assert_eq!(s.update_reply(999999, "x").unwrap(), 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    // 11/29 极简版: trace 做骨架 —— 跳过/失败也出现, 成功轮按 会话+时间邻近 挂上问答
+    #[test]
+    fn test_feed_entries_trace_skeleton_and_pairing() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.trace_add("张女士", "问1预览", "ok", "", 1200).unwrap();
+        s.save_with_meta("张女士", "问1", "答1", "auto", 0.9).unwrap();
+        s.trace_add("李先生", "问2预览", "skipped", "群聊未启用", 5).unwrap();
+        s.trace_add("王女士", "问3预览", "failed", "发送超时", 900).unwrap();
+        let entries = s.feed_entries(10).unwrap();
+        assert_eq!(entries.len(), 3, "三个轮次都要出现");
+        let ok = entries.iter().find(|e| e.outcome == "ok").unwrap();
+        assert_eq!(ok.q, "问1", "成功轮挂上 history 问答");
+        assert_eq!(ok.a, "答1");
+        assert!(ok.id > 0);
+        let sk = entries.iter().find(|e| e.outcome == "skipped").unwrap();
+        assert_eq!(sk.chat, "李先生");
+        assert_eq!(sk.preview, "问2预览");
+        assert_eq!(sk.reason, "群聊未启用");
+        assert!(sk.a.is_empty());
+        assert_eq!(sk.id, 0, "没落 history 的行 id=0");
+        assert!(entries.iter().any(|e| e.outcome == "failed"));
+        assert!(!entries.iter().any(|e| e.q == "问2" && e.outcome == "ok"), "跳过轮不冒充问答");
+        std::fs::remove_file(path).ok();
+    }
+
+    // 11/29 (老板令): 一键汇总只挑"待确认" —— 模型临场生成的低置信度回答 (含老库无档行),
+    //   知识库/关键词直答 (1.0) 和缓存复用 (0.9) 不进清单
+    #[test]
+    fn test_pending_entries_only_low_confidence() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save_with_meta("张女士", "知识库问", "知识库答", "auto", 1.0).unwrap();
+        s.save_with_meta("张女士", "缓存问", "缓存答", "auto", 0.9).unwrap();
+        s.save_with_meta("张女士", "模型问", "模型答", "auto", 0.8).unwrap();
+        s.save_with_meta("张女士", "老库问", "老库答", "auto", 0.0).unwrap();
+        s.save("张女士", "空答问", "", "auto").unwrap();
+        let pending = s.pending_entries(20).unwrap();
+        assert_eq!(pending.len(), 2, "只有 0.8 和 0.0 两行进待确认");
+        assert!(pending.iter().any(|e| e.q == "模型问"));
+        assert!(pending.iter().any(|e| e.q == "老库问"));
+        assert!(!pending.iter().any(|e| e.q == "知识库问"));
+        assert!(!pending.iter().any(|e| e.q == "缓存问"));
+        assert!(!pending.iter().any(|e| e.q == "空答问"), "没回答的轮次不算待确认");
+        std::fs::remove_file(path).ok();
+    }
+
+    // 11/29: 老库(无 confidence/edited)开库自动补列, 旧行按 0 / 未改 展示
+    #[test]
+    fn test_migrate_add_feed_cols() {
+        let dir = std::env::temp_dir().join("waib_test_migrate_feed");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_old_feed.db");
+        std::fs::remove_file(&path).ok();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, user_msg TEXT NOT NULL,
+                 bot_reply TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'auto', created_at TEXT NOT NULL,
+                 chat_title TEXT NOT NULL DEFAULT '');",
+            )
+            .unwrap();
+            let now = chrono::Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES ('旧问', '旧答', 'auto', ?1, '旧会话')",
+                [&now],
+            )
+            .unwrap();
+        }
+        let s = HistoryStore::new(path.clone()).unwrap();
+        let entries = s.feed_entries(10).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].chat, "旧会话");
+        assert_eq!(entries[0].confidence, 0.0);
+        assert!(!entries[0].edited);
+        // 补列后改答照常可用
+        assert_eq!(s.update_reply(entries[0].id, "新答").unwrap(), 1);
+        assert!(s.feed_entries(10).unwrap()[0].edited);
+        std::fs::remove_file(path).ok();
+    }
+
     #[test]
     fn prune_history_bounds_growth_and_keeps_newest() {
         // v5.8.9 根治回归: history 表原本**无限增长** (只有哨兵小表有上限),
@@ -1684,5 +2017,80 @@ mod tests {
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(csv).ok();
         std::fs::remove_dir(dir).ok();
+    }
+
+    // ===== 12-01 双端: 历史/轨迹归属 target =====
+
+    /// 老库补列 + 存量行默认 weixin (单端时代的记录必须仍归属个微, 不能变成"未知")。
+    #[test]
+    fn legacy_db_without_target_column_migrates_to_weixin() {
+        let path = temp_db();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, user_msg TEXT NOT NULL,
+                    bot_reply TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'auto', created_at TEXT NOT NULL);
+                 INSERT INTO history (user_msg, bot_reply, source, created_at) VALUES ('旧问', '旧答', 'auto', '2026-01-01T00:00:00Z');
+                 CREATE TABLE msg_trace (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_title TEXT NOT NULL DEFAULT '',
+                    preview TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+                    latency_ms INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);",
+            ).unwrap();
+        }
+        let s = HistoryStore::new(path.clone()).unwrap();
+        let conn = s.connect().unwrap();
+        let t: String = conn.query_row("SELECT target FROM history WHERE user_msg = '旧问'", [], |r| r.get(0)).unwrap();
+        assert_eq!(t, "weixin", "存量行必须默认归个微");
+        // 新写入走 round_target (未钉 = weixin)
+        crate::target::clear_round_target();
+        s.save("张女士", "问", "答", "auto").unwrap();
+        let t2: String = conn.query_row("SELECT target FROM history ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(t2, "weixin");
+        drop(conn);
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// 轮内钉企微 → history/trace 都记 wecom; 轮后自动回落 weixin。
+    #[test]
+    fn round_target_pins_history_and_trace_ownership() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        {
+            let _g = crate::target::RoundTargetGuard::enter(crate::target::Target::WeCom);
+            s.save("企微客户", "在吗", "在的", "auto").unwrap();
+            s.trace_add("企微客户", "在吗", "ok", "已回复", 10).unwrap();
+        }
+        let traces = s.trace_recent(5).unwrap();
+        assert_eq!(traces[0].target, "wecom");
+        let feeds = s.feed_entries(5).unwrap();
+        assert!(feeds.iter().any(|f| f.target == "wecom"), "处理记录要带企微归属");
+        // 轮外 (清钉后) 再写 → weixin
+        s.save("个微客户", "你好", "您好", "auto").unwrap();
+        let conn = s.connect().unwrap();
+        let t: String = conn.query_row(
+            "SELECT target FROM history WHERE chat_title = '个微客户'", [], |r| r.get(0)).unwrap();
+        assert_eq!(t, "weixin");
+        drop(conn);
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// 显式 target 写入 (轮外调用方) + 处理记录配对不同线时绝不互挂。
+    #[test]
+    fn explicit_target_trace_never_pairs_with_other_line_history() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        crate::target::clear_round_target();
+        // history 是个微的
+        s.save("张女士", "个微的问题", "个微的回答", "auto").unwrap();
+        // trace 却是企微的 (显式) —— 同会话名 + 同时间也不许配成一条
+        s.trace_add_for_target("wecom", "张女士", "企微的问题", "ok", "已回复", 0).unwrap();
+        let traces = s.trace_recent(3).unwrap();
+        assert_eq!(traces[0].target, "wecom");
+        let feeds = s.feed_entries(10).unwrap();
+        let wecom_row = feeds.iter().find(|f| f.target == "wecom").expect("企微轨迹在");
+        assert_eq!(wecom_row.q, "", "不得挂上个微的问答");
+        let weixin_row = feeds.iter().find(|f| f.target == "weixin").expect("个微历史补位在");
+        assert_eq!(weixin_row.q, "个微的问题");
+        assert_eq!(weixin_row.a, "个微的回答");
+        std::fs::remove_file(&path).ok();
     }
 }

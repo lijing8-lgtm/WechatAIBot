@@ -30,7 +30,7 @@ pub const UNL_DAILY: u32 = 2_000; // 畅享版唯一闸: 防脚本
 ///   扣法与语音回复一致 (note_reply_weighted): 直接落到 月池+周池 的已用数上。
 pub const LEARN_COST_MSGS: u32 = 5;
 
-pub const PACK_SIZE: u32 = 700; // 加油包条数 (≈ 标准版一周用量, 救急不肉痛)
+pub const PACK_SIZE: u32 = 500; // 加油包条数 (C21 定价终令: ¥19.9/500, 单一加油包可购 1-99)
 
 const WEEK_SECS: i64 = 7 * 24 * 3600;
 const QUOTA_PATH: &str = "data/quota_state.json";
@@ -821,7 +821,7 @@ pub fn cloud_quota_fetch_impl() -> Result<serde_json::Value, String> {
         .ok_or("config.json ai.endpoint missing")?;
     let url = format!("{}/api/ai/quota", endpoint.trim_end_matches('/'));
     crate::auth::AUTH_CLIENT.with_token_retry(|token| {
-        let resp = reqwest::blocking::Client::builder()
+        let resp = crate::net::client_builder()
             .timeout(std::time::Duration::from_secs(8))
             .build()
             .map_err(|e| format!("http build: {e}"))?
@@ -988,14 +988,14 @@ mod tests {
         let mut s = super::QuotaState::default();
         s.month_key = "2000-01".to_string(); // 上个月
         s.month_used = 1234;
-        s.bonus = 700; // 还有 700 条没用完
+        s.bonus = 500; // 还有 500 条没用完
         s.week_anchor = now; // 周没到期 → 周滚动不该动
         s.week_used = 5;
 
         let changed = super::roll_state(&mut s, now);
         assert!(changed, "跨月必须报告变化 (否则不会落盘)");
         assert_eq!(s.month_used, 0, "月计数重置");
-        assert_eq!(s.bonus, 700, "加油包不得随月度刷新清零 ← 本条铁律");
+        assert_eq!(s.bonus, 500, "加油包不得随月度刷新清零 ← 本条铁律");
         assert_eq!(s.week_used, 5, "周未到期不得动周计数");
     }
 

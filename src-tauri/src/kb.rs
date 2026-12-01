@@ -35,6 +35,34 @@ pub struct KbEntry {
     /// 来源引用 (旧: "kb_seed.json"; 新: "image:data/media/images/foo.png" / "doc:data/media/files/bar.pdf")
     #[serde(default)]
     pub source_ref: String,
+    /// 12-01 双端: 适用线 — "shared"(通用, 默认) / "weixin"(仅个微) / "wecom"(仅企微)。
+    ///   检索时按当轮归属过滤 (shared 两端都命中), 存量条目无此字段 = shared (零破坏)。
+    #[serde(default = "default_scope")]
+    pub scope: String,
+}
+
+/// KB 适用线缺省值: 通用 (两端共用) —— 存量库无 scope 字段时按它反序列化。
+pub fn default_scope() -> String {
+    "shared".to_string()
+}
+
+/// 归一化用户写入的 scope; 非法值一律落回 shared (防手工 JSON 写错把知识"藏起来")。
+pub fn normalize_scope(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "weixin" | "wechat" => "weixin".to_string(),
+        "wecom" | "wxwork" => "wecom".to_string(),
+        _ => "shared".to_string(),
+    }
+}
+
+/// 该 scope 的条目能否被 target 端使用 (纯函数, 可单测)。
+pub fn scope_allows(scope: &str, target: crate::target::Target) -> bool {
+    match normalize_scope(scope).as_str() {
+        "shared" => true,
+        "weixin" => target == crate::target::Target::Weixin,
+        "wecom" => target == crate::target::Target::WeCom,
+        _ => true,
+    }
 }
 
 /// 通用 KB 文件 (手动录入, 旧 kb_seed.json 风格)
@@ -132,9 +160,17 @@ pub fn kb_general_save() -> Result<(), String> {
 
 /// 手动添加一条结构化 KB (q + a), 持久化 + 返回新条目
 pub fn kb_general_add(q: String, a: String) -> Result<KbEntry, String> {
+    kb_general_add_scoped(q, a, None)
+}
+
+/// 12-01 双端: 带适用线的添加 (None/非法值 → shared)。同 q 覆盖时一并更新适用线。
+pub fn kb_general_add_scoped(q: String, a: String, scope: Option<String>) -> Result<KbEntry, String> {
     if q.trim().is_empty() || a.trim().is_empty() {
         return Err("问题和答案都不能为空".into());
     }
+    let scope = scope
+        .map(|s| normalize_scope(&s))
+        .unwrap_or_else(default_scope);
     let entry = KbEntry {
         q: q.trim().to_string(),
         a: a.trim().to_string(),
@@ -145,11 +181,13 @@ pub fn kb_general_add(q: String, a: String) -> Result<KbEntry, String> {
         created_at: crate::auth::now_unix_pub(),
         checked_at: 0,
         source_ref: String::new(),
+        scope,
     };
     let mut k = KB_GENERAL.write();
     // 同 q 覆盖更新
     if let Some(old) = k.entries.iter_mut().find(|e| e.q == entry.q) {
         old.a = entry.a.clone();
+        old.scope = entry.scope.clone();
     } else {
         k.entries.push(entry.clone());
     }
@@ -649,16 +687,32 @@ fn remove_entry_by_qa(store: &str, q: &str, a: &str) -> Result<(), String> {
 /// 对标 alpha9 KbStore.List() — pipeline 转换层, 不替代 kb.rs 现有 API
 /// A16(老板 9/3): goutoujunshi (id 20000+) 和 business_builtin (id 30000+) 两个内置源已移除
 pub fn kb_entries_snapshot() -> Vec<crate::kb_matcher::KbEntry> {
+    kb_entries_snapshot_for(None)
+}
+
+/// 12-01 双端: 按归属线过滤的 KB 快照 (reply_pipeline 每轮调用)。
+///   Some(t) → 只留 shared + 该线专属条目; None → 不过滤 (UI 列表/向量回填要全量)。
+pub fn kb_entries_snapshot_for(target: Option<crate::target::Target>) -> Vec<crate::kb_matcher::KbEntry> {
     let mut out = Vec::new();
+    let allow = |e: &KbEntry| match target {
+        Some(t) => scope_allows(&e.scope, t),
+        None => true,
+    };
     {
         let k = KB_GENERAL.read();
         for (i, e) in k.entries.iter().enumerate() {
+            if !allow(e) {
+                continue;
+            }
             out.push(to_matcher_entry(i as i64 + 1, e, "general"));
         }
     }
     {
         let k = KB_AUTO.read();
         for (i, e) in k.entries.iter().enumerate() {
+            if !allow(e) {
+                continue;
+            }
             out.push(to_matcher_entry(10000 + i as i64 + 1, e, "auto"));
         }
     }
@@ -666,14 +720,19 @@ pub fn kb_entries_snapshot() -> Vec<crate::kb_matcher::KbEntry> {
     // 顺序敏感: 行业包在 base 包之前 (同分时行业包 override 条目赢 base, 与 tools/sim_packs.py 验证语义一致);
     // 两者都在用户 manual/auto 之后, 用户数据永远赢
     { let k = crate::kb_pack::pack_entries_industry();
-      for (i, e) in k.iter().enumerate() { out.push(to_matcher_entry(40000 + i as i64 + 1, e, "pack_industry")); } }
+      for (i, e) in k.iter().enumerate() {
+          if !allow(e) { continue; }
+          out.push(to_matcher_entry(40000 + i as i64 + 1, e, "pack_industry"));
+      } }
     { let k = crate::kb_pack::pack_entries_base();
-      for (i, e) in k.iter().enumerate() { out.push(to_matcher_entry(50000 + i as i64 + 1, e, "pack_base")); } }
+      for (i, e) in k.iter().enumerate() {
+          if !allow(e) { continue; }
+          out.push(to_matcher_entry(50000 + i as i64 + 1, e, "pack_base"));
+      } }
     out
 }
 
-pub(crate) fn to_matcher_entry(id: i64, e: &KbEntry, source: &str) -> crate::kb_matcher::KbEntry {
-    // A29-D11(老板 9/3 拍板): upload 来源的价格/库存类卡超 14 天 → 注入侧追加"先确认"降级提示
+pub(crate) fn to_matcher_entry(id: i64, e: &KbEntry, source: &str) -> crate::kb_matcher::KbEntry {    // A29-D11(老板 9/3 拍板): upload 来源的价格/库存类卡超 14 天 → 注入侧追加"先确认"降级提示
     //   只改 answer (注入可见), 不动 question/keywords/ref_text (匹配面不变)
     let stale_hint = crate::fact_card::stale_hint_for(e);
     let answer = match &stale_hint {
@@ -696,7 +755,28 @@ pub(crate) fn to_matcher_entry(id: i64, e: &KbEntry, source: &str) -> crate::kb_
         ref_text: e.source_ref.rsplit('/').next().unwrap_or("").to_string(),
         stamped,
         kb_source_ref: e.source_ref.clone(),
+        scope: normalize_scope(&e.scope),
     }
+}
+
+/// 12-01 双端: 按 source_ref 反查条目适用线 (语义缓存/向量检索命中时用)。
+///   用户条目按自身 scope; 找不到 (套包/建议/AI 生成) 或无来源 → shared。
+pub fn scope_for_source_ref(sr: &str) -> String {
+    if !sr.is_empty() {
+        {
+            let k = KB_GENERAL.read();
+            if let Some(e) = k.entries.iter().find(|e| e.source_ref == sr) {
+                return normalize_scope(&e.scope);
+            }
+        }
+        {
+            let k = KB_AUTO.read();
+            if let Some(e) = k.entries.iter().find(|e| e.source_ref == sr) {
+                return normalize_scope(&e.scope);
+            }
+        }
+    }
+    default_scope()
 }
 
 // A16(老板 9/3): kb_search_unified 及 goutoujunshi/business_builtin 检索已删
@@ -757,6 +837,7 @@ mod tests {
             created_at: 0,
             checked_at: 0,
             source_ref: "".into(),
+            scope: default_scope(),
         }
     }
 
@@ -842,5 +923,69 @@ mod tests {
         let n2 = kb_import_json(r#"[{"q":"a","a":"b","keywords":["k"]}]"#.into()).unwrap();
         assert_eq!(n2, 1);
         assert_eq!(kb_count(), 1);
+    }
+
+    // ===== 12-01 双端: KB 适用线 (shared / weixin / wecom) =====
+
+    /// 合法性: 通用两端都命中, 专属只命中本线; 非法值归一成 shared (不把知识藏起来)。
+    #[test]
+    fn scope_allows_matches_line_and_defaults_to_shared() {
+        use crate::target::Target;
+        assert!(scope_allows("shared", Target::Weixin));
+        assert!(scope_allows("shared", Target::WeCom));
+        assert!(scope_allows("weixin", Target::Weixin));
+        assert!(!scope_allows("weixin", Target::WeCom));
+        assert!(scope_allows("wecom", Target::WeCom));
+        assert!(!scope_allows("wecom", Target::Weixin));
+        // 非法/大小写/别名统一归一
+        assert_eq!(normalize_scope(" WECOM "), "wecom");
+        assert_eq!(normalize_scope("wxwork"), "wecom");
+        assert_eq!(normalize_scope("wechat"), "weixin");
+        assert_eq!(normalize_scope("乱写"), "shared");
+        assert!(scope_allows("乱写", Target::WeCom), "非法值不得让条目消失");
+    }
+
+    /// 检索快照: 按端过滤, shared 始终在; None = 全量 (UI 列表/向量回填用)。
+    #[test]
+    fn snapshot_for_filters_by_scope_without_losing_shared() {
+        let _kb_guard = KB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        KB_GENERAL.write().entries.clear();
+        KB_AUTO.write().entries.clear();
+        KB_GENERAL.write().entries.push(KbEntry { scope: "shared".into(), ..mk("通用问", &["通用"], "通用答", "manual") });
+        KB_GENERAL.write().entries.push(KbEntry { scope: "weixin".into(), ..mk("个微问", &["个微"], "个微答", "manual") });
+        KB_GENERAL.write().entries.push(KbEntry { scope: "wecom".into(), ..mk("企微问", &["企微"], "企微答", "manual") });
+
+        let all = kb_entries_snapshot_for(None);
+        assert!(all.iter().any(|e| e.question == "通用问"));
+        assert!(all.iter().any(|e| e.question == "个微问"));
+        assert!(all.iter().any(|e| e.question == "企微问"));
+
+        let wx = kb_entries_snapshot_for(Some(crate::target::Target::Weixin));
+        assert!(wx.iter().any(|e| e.question == "通用问"));
+        assert!(wx.iter().any(|e| e.question == "个微问"));
+        assert!(!wx.iter().any(|e| e.question == "企微问"), "个微轮不能用企微专属知识");
+
+        let wc = kb_entries_snapshot_for(Some(crate::target::Target::WeCom));
+        assert!(wc.iter().any(|e| e.question == "通用问"));
+        assert!(wc.iter().any(|e| e.question == "企微问"));
+        assert!(!wc.iter().any(|e| e.question == "个微问"));
+    }
+
+    /// 新增条目: 不传 scope = shared; 传 wecom 就只给企微; 同 q 覆盖会连同适用线一起更新。
+    #[test]
+    fn manual_add_respects_scope_and_updates_on_overwrite() {
+        let _kb_guard = KB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        KB_GENERAL.write().entries.clear();
+        let e1 = kb_general_add_scoped("退货运费谁出".into(), "我们承担".into(), None).unwrap();
+        assert_eq!(e1.scope, "shared");
+        let e2 = kb_general_add_scoped("企业开票怎么开".into(), "联系财务".into(), Some("wecom".into())).unwrap();
+        assert_eq!(e2.scope, "wecom");
+        let e3 = kb_general_add_scoped("企业开票怎么开".into(), "联系财务开专票".into(), Some("shared".into())).unwrap();
+        assert_eq!(e3.scope, "shared");
+        let list = kb_list();
+        assert_eq!(list.len(), 2, "同 q 覆盖, 不新增行");
+        let one = list.iter().find(|e| e.q == "企业开票怎么开").expect("覆盖后的条目在");
+        assert_eq!(one.a, "联系财务开专票");
+        assert_eq!(one.scope, "shared", "覆盖时适用线跟着更新");
     }
 }

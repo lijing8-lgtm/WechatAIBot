@@ -403,6 +403,7 @@ fn card_to_entry(card: &FactCard) -> KbEntry {
         created_at: now_unix(),
         checked_at: 0,
         source_ref: card.source_ref.clone(),
+        scope: crate::kb::default_scope(),
     }
 }
 

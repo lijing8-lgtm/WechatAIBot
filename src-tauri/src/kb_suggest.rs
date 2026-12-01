@@ -319,6 +319,7 @@ pub fn adopt(id: i64) -> Result<usize, String> {
         created_at: now_secs(),
         checked_at: 0,
         source_ref: format!("suggest:{}", id),
+        scope: crate::kb::default_scope(),
     };
     crate::kb::kb_auto_add(entry)?;
     let auto_path = crate::screenshot::data_path("kb_auto.json");
