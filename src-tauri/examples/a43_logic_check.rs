@@ -11,7 +11,7 @@ fn main() {
     // ============ 1. KbMatcher 关键词命中 ============
     let entries = vec![KbEntry {
         id: 1, question: "你们几点下班".into(), answer: "晚上九点".into(),
-        keywords: "几点,下班".into(), hit_count: 0, ref_text: String::new(), stamped: false, kb_source_ref: String::new(),
+        keywords: "几点,下班".into(), hit_count: 0, ref_text: String::new(), stamped: false, kb_source_ref: String::new(), scope: "shared".into(),
     }];
     let hits = KbMatcher::search(&entries, "几点关门啊", 3);
     if !hits.is_empty() && hits[0].score >= 0.6 { pass += 1; println!("1 关键词命中: PASS (score={:.2})", hits[0].score); } else { fail += 1; println!("1 关键词命中: FAIL"); }
@@ -25,7 +25,7 @@ fn main() {
         question: e["q"].as_str().unwrap_or("").into(),
         answer: e["a"].as_str().unwrap_or("").into(),
         keywords: e["keywords"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
-        hit_count: 0, ref_text: String::new(), stamped: false, kb_source_ref: format!("kb_general:{}", i),
+        hit_count: 0, ref_text: String::new(), stamped: false, kb_source_ref: format!("kb_general:{}", i), scope: "shared".into(),
     }).collect();
     println!("\n2. 销售 KB 共 {} 条, 语料检验:", entries.len());
 

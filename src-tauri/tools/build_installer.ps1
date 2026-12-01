@@ -127,10 +127,6 @@ if (Test-Path $WebView2Dll) { Copy-Item $WebView2Dll $StagingDir } else { Write-
 Copy-Item $Ime32Dll $StagingDir
 Copy-Item $Ime64Dll $StagingDir
 
-# v5.9.64 (老板 11/25 拍板): 聊天记录蒸馏的读取器 chatlog-keeper **不随包分发** (上游 sjzar/chatlog 已被
-#   微信官方发函关停, 随包分发有合规风险)。客户端首次使用时引导用户自行放置到 data\tools\,
-#   详见 wx_distill.rs::guide_text()。此处刻意不打包含任何 chatlog* 文件。
-
 # v5.9.11 (老板 9/18 拍板 A+B): VB-CABLE 驱动包随装 (语音"一键安装"的材料)。
 #   官方 Pack45 原件未改动 (来源/许可见 src-tauri\vbcable\PROVENANCE.md)。
 #   供应链硬闸: 4 个文件逐一 SHA256 比对留档值, 被改动 = 拒绝打包 (内核驱动, 不能只 Test-Path)。
@@ -224,6 +220,14 @@ if (Test-Path $StagePacksDir) {
   [System.IO.Directory]::Delete($StagePacksDir, $true)
   Write-Host '[stage/brain] 剔除 data\packs (出厂语料改云端下发, 见 cloud-brain/brain.js)'
 }
+# C21 破例: industry_weikeai.json 是唯一直接随 NSIS 安装包分发的语料 (装机位覆盖).
+#   其余商业语料继续走云端下发且不得明文落盘; 白名单之外一律不准进 staging.
+$WeikePackSrc = Join-Path $DataDir 'packs\industry_weikeai.json'
+$WeikePackDst = Join-Path $StagePacksDir 'industry_weikeai.json'
+if (-not (Test-Path $WeikePackSrc)) { throw '随包语料缺失: data\packs\industry_weikeai.json — 拒绝打包.' }
+New-Item -ItemType Directory -Force -Path $StagePacksDir | Out-Null
+Copy-Item $WeikePackSrc $WeikePackDst -Force
+Write-Host '[stage/brain] 白名单例外: industry_weikeai.json 随包分发 (其余语料仍云端下发)'
 $StagePersona = Join-Path $StagingDir 'data\persona.json'
 if (Test-Path $StagePersona) {
   # 用 Node 做精确 JSON 剥离 (PS5.1 ConvertTo-Json 会把空数组写成 null, 害 serde 解析)
@@ -231,8 +235,12 @@ if (Test-Path $StagePersona) {
   if ($LASTEXITCODE -ne 0) { throw 'persona.json 剥离内置预设失败 — 拒绝打包.' }
 }
 # 硬闸: staging 语料残留 = 拒绝打包 (仓库 data/ 是语料打包源, 混进 staging 就是事故)
-if (Test-Path $StagePacksDir) { throw '大脑上云闸: staging data\packs 仍存在 — 拒绝打包.' }
-$leftover = @(Get-ChildItem (Join-Path $StagingDir 'data') -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'packs' })
+if (Test-Path $StagePacksDir) {
+  $allowed = @('industry_weikeai.json')
+  $extras = @(Get-ChildItem $StagePacksDir -Recurse -File | Where-Object { $allowed -notcontains $_.Name })
+  if ($extras.Count -gt 0) { throw ('大脑上云闸: staging 语料白名单外文件: ' + $extras[0].FullName) }
+}
+$leftover = @(Get-ChildItem (Join-Path $StagingDir 'data') -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'packs' -and $_.FullName -ne $StagePacksDir })
 if ($leftover.Count -gt 0) { throw ('大脑上云闸: staging 残留语料目录: ' + $leftover[0].FullName) }
 # 孤儿话术文件同样不随包 (代码已不加载, 但内容可读 — kb_unified=63条合并话术/few_shot=54条示例/kb_seed)
 $OrphanScripts = @('data\kb_unified.json', 'data\kb_seed.json', 'data\few_shot_business.json', 'data\few_shot_goutoujunshi.json')
@@ -245,7 +253,7 @@ if (Test-Path $StagePersona) {
   $builtinLeft = @($chk.presets | Where-Object { $_.is_builtin })
   if ($builtinLeft.Count -gt 0) { throw ('大脑上云闸: staging persona.json 仍含 ' + $builtinLeft.Count + ' 个内置预设 — 拒绝打包.') }
 }
-Write-Host '[gate/brain] 出厂语料与内置人设已确认不随包 (5.9.19 大脑上云)'
+Write-Host '[gate/brain] 出厂语料与内置人设已确认不随包 (唯一例外: industry_weikeai.json)'
 
 # v5.8.10: staging 落地后再验一次模板 (防 Copy-Item 静默漏拷)
 $StageTpl = Join-Path (Join-Path $StagingDir 'data') 'templates'

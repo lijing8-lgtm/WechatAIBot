@@ -12,7 +12,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.9.66"
+!define APP_VERSION "5.9.72"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -248,7 +248,6 @@ Section "${APP_NAME} (必须)" SecMain
   ${EndIf}
   File "${STAGING_DIR}\WechatAIBot.IME.dll"
   SetOverwrite on
-  ; v5.9.64: chatlog-keeper 不随包分发 (老板 11/25 拍板, 合规), 用户按引导自行放置
   ; v5.6.0 (9/6): 不在安装期间 regsvr32 注册 TSF — 老板机装 OPENLESS 语言输入法, 注册瞬间被 OPENLESS
   ;   检测到新 TSF 组件, 触发其语音输入自动开启 (弹录音), 影响体验. 改为 exe 首次启动后由 ime_register::boot_register
   ;   后台线程静默注册 (不影响功能, 客户首次需要打字时已生效)
@@ -295,7 +294,11 @@ Section "${APP_NAME} (必须)" SecMain
   Delete "$INSTDIR\data\packs\industry_custom.json.kwbak"
 
   SetOutPath "$INSTDIR\data"
+  ; C21 破例语料: 覆盖装机位 (升级时客户改过的同名字段不保留, 以出厂版本为准)
+  SetOverwrite on
   File /r "${STAGING_DIR}\data\*.*"
+  ; 显式再落一份到 data\packs (oname 指到 packs 子目录; 不写 oname 会落到 data\ 根目录成为垃圾文件)
+  File "/oname=packs\industry_weikeai.json" "${STAGING_DIR}\data\packs\industry_weikeai.json"
   ; 还原客户文件 (注意: Rename 目标存在会静默失败, 必须先 Delete 模板)
   IfFileExists "$INSTDIR\data\config.json.bak_upgrade" 0 +3
     Delete "$INSTDIR\data\config.json"
@@ -453,7 +456,7 @@ Section "Uninstall"
   Delete "$INSTDIR\onnxruntime_providers_shared.dll"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\WechatAIBot.IME.dll"
-  ; v5.9.64: 兼容清理旧版若曾装过的 chatlog.exe (现不随包)
+  ; 兼容清理旧版遗留的第三方工具 (现不随包)
   Delete "$INSTDIR\chatlog.exe"
   ; v5.5.5: 先注销输入法再删 DLL (顺序不可换)
   ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\WechatAIBotIme64.dll"'
