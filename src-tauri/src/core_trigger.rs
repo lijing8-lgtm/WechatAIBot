@@ -51,6 +51,14 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 30;
 /// 全程仅 GetWindowTextW: 不截图、不点击、不抢焦点、不动窗口。
 const TITLE_HEARTBEAT_BASE_MS: u64 = 25_000;
 const TITLE_HEARTBEAT_JITTER_MS: u64 = 5_000;
+/// 12-02 企微前台不响根因修复 (老板拍板「加视觉兜底轮询」):
+///   企微窗口标题恒为「企业微信」不带未读数 → 上面的标题心跳对企微永远 0→0 不触发;
+///   企微在前台时又不出通知音 → 音频触发也哑。两条路全堵死 = 「来信息它不响」(老板实发实锤)。
+///   修法: 低频视觉轮询 — 每 8s±3s 对企微窗 PrintWindow 一次 (零点击零抢焦点, 后台窗口照样截),
+///   用 unread_jumper::find_unread_badge_centers 扫会话列表红角标; 未读条数**增加**才合成
+///   一次 fire (走同一个按 pid 路由的消费者)。个微不轮询 (标题心跳+音频已覆盖, 省 CPU)。
+const VISUAL_POLL_BASE_MS: u64 = 8_000;
+const VISUAL_POLL_JITTER_MS: u64 = 3_000;
 
 // ============ 共享状态 ============
 
@@ -408,6 +416,7 @@ pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, Str
     let poll_pids = weixin_pids.clone();
     let poll_polls = polls.clone();
     let poll_fires = fires.clone();
+    let vis_tx = tx.clone();
     let poll_thread = std::thread::Builder::new()
         .name("es-poll".into())
         .spawn(move || {
@@ -415,13 +424,22 @@ pub fn try_start(tx: Sender<TriggerEvent>, pids: Vec<i32>) -> Result<String, Str
         })
         .map_err(|e| format!("spawn worker: {}", e))?;
 
+    // 12-02 企微前台不响根因修复: 视觉角标轮询线程 (企微线兜底触发, 见 visual_poll_thread_main)
+    let vis_stop = stop.clone();
+    let vis_thread = std::thread::Builder::new()
+        .name("es-visual".into())
+        .spawn(move || {
+            visual_poll_thread_main(vis_stop, vis_tx);
+        })
+        .map_err(|e| format!("spawn visual poll: {}", e))?;
+
     *guard = Some(TriggerState {
         stop,
         weixin_pids,
         meters,
         polls,
         fires,
-        threads: vec![com_thread, poll_thread],
+        threads: vec![com_thread, poll_thread, vis_thread],
     });
 
     Ok("event-driven trigger started".to_string())
@@ -914,6 +932,82 @@ fn poll_thread_main(
     }
     crate::runtime_log::info("[core] 检测线程退出");
 }
+
+/// 12-02 企微前台不响根因修复: 视觉角标轮询线程 (企微线专用)。
+///   每 8s±3s 对企微窗 PrintWindow (零点击/零抢焦点, 后台窗口照样截), 扫会话列表红角标,
+///   未读条数**增加**才合成一次 fire (同一个按 pid 路由的消费者)。
+///   - 个微不轮询 (标题心跳+音频已覆盖, 省 CPU)。
+///   - 本轮进行中 (PROCESS_LOCK 被占) → 跳过且不更新基线, 让忙轮的多轮排干先处理,
+///     排不掉的 (发送失败/角标还在) 下一拍自然补 fire。
+///   - 窗口最小化 → capture_window 直接 Err (老板 C10: 不还原), 跳过。
+fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
+    crate::runtime_log::info(&format!(
+        "[core] 视觉轮询线程启动: {}s±{}s 扫企微红角标 (前台无通知音的兜底触发)",
+        VISUAL_POLL_BASE_MS / 1000,
+        VISUAL_POLL_JITTER_MS / 1000
+    ));
+    let mut last_unread: usize = 0;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let dur = Duration::from_millis(crate::input::jitter_ms(
+            VISUAL_POLL_BASE_MS - VISUAL_POLL_JITTER_MS,
+            VISUAL_POLL_BASE_MS + VISUAL_POLL_JITTER_MS,
+        ));
+        std::thread::sleep(dur);
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        // 只对已开启的企微线轮询
+        let wecom_active = ACTIVE_LINES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&Target::WeCom);
+        if !wecom_active {
+            last_unread = 0;
+            continue;
+        }
+        let Some(hwnd) = crate::watcher::find_wecom_main_window() else {
+            last_unread = 0;
+            continue;
+        };
+        // 本轮进行中 → 跳过, 不更新基线 (忙轮的多轮排干会处理; 处理不掉的下一拍补 fire)
+        // parking_lot::Mutex::try_lock 返回 Option (拿到=Some=空闲, 当场释放; 拿不到=None=忙)
+        if crate::main_loop::PROCESS_LOCK.try_lock().is_none() {
+            continue;
+        }
+        match crate::capture::capture_window(hwnd) {
+            Ok(cap) => {
+                let centers = crate::unread_jumper::find_unread_badge_centers(&cap, Target::WeCom);
+                let n = centers.len();
+                if n > last_unread {
+                    if let Some(pid) = hwnd_pid(hwnd) {
+                        let nn = VISUAL_FIRES.fetch_add(1, Ordering::Relaxed) + 1;
+                        crate::runtime_log::warn(&format!(
+                            "[core] ★ 视觉轮询触发 #{}: 企微未读 {}→{} (前台无通知音兜底)",
+                            nn, last_unread, n
+                        ));
+                        let _ = tx.send(TriggerEvent {
+                            kind: "fire".to_string(),
+                            peak: 0.0,
+                            duration_ms: 0,
+                            pid: pid as i32,
+                            msg: "企微会话列表出现未读角标".to_string(),
+                        });
+                    }
+                }
+                last_unread = n;
+            }
+            Err(e) => {
+                crate::runtime_log::debug(&format!("[core] 视觉轮询截图失败 (跳过本拍): {}", e));
+            }
+        }
+    }
+    crate::runtime_log::info("[core] 视觉轮询线程退出");
+}
+
+static VISUAL_FIRES: AtomicI64 = AtomicI64::new(0);
 
 // ============ 测试 ============
 

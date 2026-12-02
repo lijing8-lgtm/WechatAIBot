@@ -157,8 +157,7 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
     //    合并版每轮双击同一像素点 = 机器轨迹特征 (企微仓 unread_jumper.rs:136-139)。
     let tab_x = win_left + green_dx + (crate::input::jitter_ms(0, 6) as i32 - 3);
     let tab_y = win_top + green_dy + (crate::input::jitter_ms(0, 6) as i32 - 3);
-    let row_x = win_left + row1_dx + (crate::input::jitter_ms(0, 8) as i32 - 4);
-    let row_y = win_top + row1_dy + (crate::input::jitter_ms(0, 8) as i32 - 4);
+    // row_x/row_y 移到步骤4 计算 (12-02 第二轮: 企微点未读角标行, 不再恒点 row1)
     crate::runtime_log::info(&format!("[jumper] 硬编码双击绿圆 屏幕 ({},{})", tab_x, tab_y));
     // v0.3.5 零注入改造 (老板 2026-12-01 C24 拍板 A): 真实鼠标双击 → PostMessage 直投。
     //   注入鼠标 (LLMHF_INJECTED) × 远控环境 = 12-01 企微风控确证触发源; PostMessage
@@ -192,10 +191,38 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
         std::thread::sleep(std::time::Duration::from_millis(500));
         return Ok(SwitchResult::NoBadge);
     }
-    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读) → 点 row1");
+    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读) → 选靶点击");
 
-    // 4) 点 row1 (硬编码坐标)
-    crate::runtime_log::info(&format!("[jumper] 硬编码点 row1 屏幕 ({},{})", row_x, row_y));
+    // 4) 点未读行 (12-02 第二轮根因修复, 老板定性: 企微置顶把未读挤到 row1-row10 任意行)
+    //    - WeCom: 扫列表逐行红角标 (find_unread_badge_centers), 点**最上面那条未读行**
+    //      (行中心 = 角标中心 y + scaled(16), 实测钉死; x 沿用钳制后的文字区 row1_dx)。
+    //      扫不到红点 (绿圆角标与行扫描矛盾, 如角标刚被清) → 保守回落点 row1 (旧行为, 不更差)。
+    //    - Weixin: 零回归, 恒点 row1 (个微无置顶错位问题, 老板 8/25 v11 拍板口径)。
+    let (click_dx, click_dy_phys, target_desc) = if target == Target::WeCom {
+        let centers = find_unread_badge_centers(&cap2, target);
+        if let Some(&cy) = centers.first() {
+            let row_cy = cy + crate::roi_detector::scaled_cur(BADGE_TO_ROW_DY);
+            (
+                row1_dx,
+                row_cy,
+                format!("未读角标行 (badge_y={}, 共 {} 条未读)", cy, centers.len()),
+            )
+        } else {
+            (
+                row1_dx,
+                row1_dy,
+                "角标矛盾-回落row1".to_string(),
+            )
+        }
+    } else {
+        (row1_dx, row1_dy, "row1 (个微)".to_string())
+    };
+    let row_x = win_left + click_dx + (crate::input::jitter_ms(0, 8) as i32 - 4);
+    let row_y = win_top + click_dy_phys + (crate::input::jitter_ms(0, 8) as i32 - 4);
+    crate::runtime_log::warn(&format!(
+        "[jumper] 点击目标: {} → 屏幕 ({},{})",
+        target_desc, row_x, row_y
+    ));
     // v0.3.5 零注入改造: 真实鼠标单击 → PostMessage 直投 (同双击绿圆, 无注入签名)
     crate::zero_inject::post_click_at(hwnd, row_x, row_y)?;
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -410,6 +437,164 @@ pub fn clamp_row1_dx(boundary_opt: Option<i32>, fallback_dx: i32) -> i32 {
     }
 }
 
+// ============================================================
+// 12-02 企微不回复根因修复·第二轮 (老板实发实锤 + 亲口定性):
+//   老板原话: "企微和个微不一样, 它双击信息图标后, 最新信息往往不会到 row1,
+//     因为有一些置顶的对话在上面。所以可能会在 row1-row10 都有可能。"
+//   老板补充: "红点有个问题, 它可能是 1, 也可能显示 2, 也可能 3, 红点内部有数字会变化。"
+//   → 盲点 row1 在企微根本不成立 (置顶把未读挤到任意行, 13:16 实锤: 点 row1 命中置顶
+//     云告警, 真客户 crocodile tears 在 row2 被跳过、机器人把到期提醒发给了云告警)。
+//   → 修法: 扫会话列表逐行**红角标**, 点真正带未读的那一行。判据只问「这一行有没有
+//     一小块红色方块」, **绝不读红点里的数字** (v5.39.2 血泪: 数字 1→2 NCC 0.9259 分不开,
+//     想读数字 = 永远误判 = 比盲点更糟)。红底白字, 白字写几, 那一小块红底都在。
+//
+//   真机像素验证 (C:\Users\Administrator\ego\wecom-probe-20261202, 老板本机企微 1175x836):
+//     正样本 live-134013.png: crocodile tears 未读红「1」→ 严格红判据命中 1 块 16x16
+//       @ 中心(114,139), 落在 row2 (行带 132..178, 中心 155, 角标比行中心高 16px)。
+//     负样本 live-133434 / p2-row1-clamped / p4-crocodile-clean (全列表无未读) → 0 命中。
+//     噪声样本: 某头像红衬衫 RGB(211,131,78) 被**宽松**判据 (R-G>60) 误伤 18px,
+//       但**严格**判据 R-G>110 直接拒 (211-131=80<110) → 颜色即天然区分「角标红」与「头像红」。
+//     角标红实测 RGB(252,90,78): R-G=162, 远过 110。
+// ============================================================
+
+/// 角标红判据 (企微未读红点专属色, 严格到能甩掉橙/红头像):
+///   R>200 且 G<140 且 B<140 且 R-G>110。
+///   实测角标 (252,90,78): 252>200 ✓ 90<140 ✓ 78<140 ✓ 162>110 ✓ → 命中。
+///   实测红衬衫 (211,131,78): 211>200 ✓ 131<140 ✓ 78<140 ✓ 80>110 ✗ → 拒 (R-G 不够)。
+///   数字 1/2/3/99 全免疫: 白字写在红底上, 只要那一小块红在, 判据就为真。
+pub fn is_badge_red(r: u8, g: u8, b: u8) -> bool {
+    (r as i32) > 200 && (g as i32) < 140 && (b as i32) < 140 && (r as i32 - g as i32) > 110
+}
+
+/// 角标在头像右上角, 头像左锚定 (相对窗口左边固定), 与列表宽度无关
+/// (老板 C21: 窗口大小用户自己调 → 列表可拖宽拖窄, 但头像/角标 x 恒在左缘固定偏移)。
+/// 实测 100% DPI: 角标 bbox x=106..121 → 扫描竖条取 x=[100,128] 带余量, 且左界 100
+///   天然甩掉红衬衫噪声 (x=94..97)。y 从导航栏下 (50) 扫到窗底上方 (h-40)。
+const BADGE_STRIP_X0: i32 = 100;
+const BADGE_STRIP_X1: i32 = 128;
+const BADGE_STRIP_Y0: i32 = 50;
+const BADGE_STRIP_Y_BOTTOM_MARGIN: i32 = 40;
+
+/// 角标方块尺寸窗口 (100% DPI 实测角标 16x16): 高 [8,28] 排掉整张红头像 (高≈48) 与
+///   零星杂点 (高<8); 红像素总数 ≥40 (角标 173) 排掉小片红。全部过 scaled_cur。
+const BADGE_MIN_H: i32 = 8;
+const BADGE_MAX_H: i32 = 28;
+const BADGE_MIN_PIXELS: i32 = 40;
+
+/// 角标中心 → 会话行中心的垂直偏移 (实测: 角标中心 y=139, 所在行中心 y=155 → +16)。
+///   点行中心最稳 (落在文字区, 触发老板 C18「点联系人行即聚焦发送框」)。
+pub const BADGE_TO_ROW_DY: i32 = 16;
+
+/// 纯函数 (可单测): 把角标竖条的红色命中网格按 y 聚成连续 run, 返回每个「够格角标」的
+///   (y_start, y_end, 红像素总数)。连续 = 相邻行至少 1 个红像素; 断一行即封口。
+///   过滤: run 高度 ∈ [min_h, max_h] 且红像素总数 ≥ min_count。
+///   grid 行主序 (row-major), 宽 strip_w 高 strip_h。
+pub fn red_runs_in_strip(
+    grid: &[bool],
+    strip_w: usize,
+    strip_h: usize,
+    min_h: i32,
+    max_h: i32,
+    min_count: i32,
+) -> Vec<(i32, i32, i32)> {
+    let mut out = Vec::new();
+    let mut y = 0usize;
+    while y < strip_h {
+        let rc = (0..strip_w).filter(|&x| grid[y * strip_w + x]).count() as i32;
+        if rc > 0 {
+            let start = y;
+            let mut count = rc;
+            let mut end = y;
+            y += 1;
+            while y < strip_h {
+                let rc2 = (0..strip_w).filter(|&x| grid[y * strip_w + x]).count() as i32;
+                if rc2 > 0 {
+                    count += rc2;
+                    end = y;
+                    y += 1;
+                } else {
+                    break;
+                }
+            }
+            let h = (end - start + 1) as i32;
+            if h >= min_h && h <= max_h && count >= min_count {
+                out.push((start as i32, end as i32, count));
+            }
+        } else {
+            y += 1;
+        }
+    }
+    out
+}
+
+/// 纯函数 (可单测, 真机裁条直接喂): 扫描一条 x 固定的 BGR 竖条, 返回每个够格角标的
+///   **中心 y (相对条顶, 升序)**。grid 判据 = is_badge_red; 连续 run 过滤走 red_runs_in_strip。
+///   min_h/max_h/min_count 传**已 scaled** 值 (调用方按 DPI 缩放后传入, 本函数不再读全局)。
+pub fn scan_badge_strip(
+    bgr: &[u8],
+    strip_w: usize,
+    strip_h: usize,
+    min_h: i32,
+    max_h: i32,
+    min_count: i32,
+) -> Vec<i32> {
+    let mut grid = vec![false; strip_w * strip_h];
+    for yy in 0..strip_h {
+        let row_base = yy * strip_w * 3;
+        for xx in 0..strip_w {
+            let o = row_base + xx * 3;
+            if o + 2 >= bgr.len() {
+                break;
+            }
+            // 条内 bgr 顺序: [o]=B [o+1]=G [o+2]=R
+            grid[yy * strip_w + xx] = is_badge_red(bgr[o + 2], bgr[o + 1], bgr[o]);
+        }
+    }
+    red_runs_in_strip(&grid, strip_w, strip_h, min_h, max_h, min_count)
+        .into_iter()
+        .map(|(ys, ye, _)| (ys + ye) / 2)
+        .collect()
+}
+
+/// 扫企微会话列表, 返回每个可见未读行的**角标中心 y** (窗口相对坐标, 升序 = 最上未读在前)。
+/// 个微返回空 (零回归: 个微走既有 row1 路径, 老板定性此为企微差异)。
+/// 判据 = is_badge_red 严格红 + 方块尺寸窗口; 数字变化免疫。
+pub fn find_unread_badge_centers(cap: &crate::capture::WindowCapture, target: Target) -> Vec<i32> {
+    if target != Target::WeCom {
+        return Vec::new();
+    }
+    let w = cap.width as i32;
+    let h = cap.height as i32;
+    let x0 = crate::roi_detector::scaled_cur(BADGE_STRIP_X0);
+    let x1 = crate::roi_detector::scaled_cur(BADGE_STRIP_X1);
+    let y0 = crate::roi_detector::scaled_cur(BADGE_STRIP_Y0);
+    let y1 = h - crate::roi_detector::scaled_cur(BADGE_STRIP_Y_BOTTOM_MARGIN);
+    if x1 > w || y1 <= y0 {
+        // 窗口太窄/太矮 (异常形态) → 不猜, 交回调用方兜底
+        return Vec::new();
+    }
+    let strip_w = (x1 - x0) as usize;
+    let strip_h = (y1 - y0) as usize;
+    // 从整窗 BGR 抠出竖条 (逐行 memcpy 式拷贝)
+    let mut strip = Vec::with_capacity(strip_w * strip_h * 3);
+    for yy in 0..strip_h {
+        let row_base = (((y0 + yy as i32) * w + x0) as usize) * 3;
+        let end = (row_base + strip_w * 3).min(cap.bgr.len());
+        strip.extend_from_slice(&cap.bgr[row_base..end]);
+    }
+    scan_badge_strip(
+        &strip,
+        strip_w,
+        strip_h,
+        crate::roi_detector::scaled_cur(BADGE_MIN_H),
+        crate::roi_detector::scaled_cur(BADGE_MAX_H),
+        crate::roi_detector::scaled_cur(BADGE_MIN_PIXELS),
+    )
+    .into_iter()
+    .map(|rel| y0 + rel)
+    .collect()
+}
+
 /// row1_hash 的 ROI 几何 (提取成纯函数供测试钉判据):
 /// 中心必须与点击链同几何 (switch_to_unread: x=clamp_row1_dx(...), y=scaled(ROW1_DY)) —
 /// R3 (9/29): 旧裸 (135,82,60,60) 在 125%/150% 高 DPI 与动态边界 (5.9.41 只改了点击没改 hash,
@@ -607,6 +792,83 @@ mod tests {
         assert_eq!(crate::roi_detector::current_list_boundary_opt(), Some(280));
         crate::roi_detector::set_current_list_boundary_for(Target::Weixin, 0);
         crate::roi_detector::set_current_list_boundary_for(Target::WeCom, 0);
+    }
+
+    // ==== 12-02 企微不回复根因修复·第二轮: 逐行红角标选靶 (置顶错位 + 数字免疫) ====
+
+    #[test]
+    fn is_badge_red_accepts_real_badge_rejects_avatar_red() {
+        // 真机实测角标红 (252,90,78) 必须命中
+        assert!(is_badge_red(252, 90, 78), "角标红必须命中");
+        // 真机实测头像红衬衫 (211,131,78): R-G=80 < 110 → 必须拒 (宽松判据当年误伤过它)
+        assert!(!is_badge_red(211, 131, 78), "头像红衬衫必须拒");
+        assert!(!is_badge_red(208, 120, 68), "头像红衬衫变体必须拒");
+        // 橙色行业资讯图标 (240,160,40) 类: G≥140 → 拒
+        assert!(!is_badge_red(240, 160, 40), "橙色图标必须拒");
+        // 数字白字 (254,244,210): G≥140 → 拒 (判据只看红底, 白字不算)
+        assert!(!is_badge_red(254, 244, 210), "角标白字不算红");
+        // 灰底 (240,243,247) → 拒
+        assert!(!is_badge_red(240, 243, 247), "列表底色不算红");
+    }
+
+    #[test]
+    fn red_runs_in_strip_filters_by_height_and_count() {
+        // 8px 宽条, 24 行: 行 0..17 = 16 行连续红 (高 16, 128 px) → 够格角标
+        // 行 20..21 = 2 行短 run (高 2) → 高度闸拒; 行 23 单行 1px → 拒
+        let mut grid = vec![false; 8 * 24];
+        for y in 0..16 { for x in 0..8 { grid[y * 8 + x] = true; } }
+        for y in 20..22 { for x in 0..8 { grid[y * 8 + x] = true; } }
+        grid[23 * 8] = true;
+        let runs = red_runs_in_strip(&grid, 8, 24, 8, 28, 40);
+        assert_eq!(runs.len(), 1, "只应命中长 run");
+        assert_eq!(runs[0].0, 0);
+        assert_eq!(runs[0].1, 15);
+        assert_eq!(runs[0].2, 128);
+    }
+
+    // 真机裁条 fixture (老板本机企微 1175x836, 竖条 x=100..128, y=50..796, BGR 行主序):
+    //   wecom_strip_unread.bin = live-134013.png (crocodile tears 未读红「1」在 row2)
+    //   wecom_strip_clean.bin  = live-133434.png (全列表无未读)
+    //   wecom_strip_clean2.bin = p2-row1-clamped.png (全列表无未读, 另一时刻)
+    // 探针实测 (unreadscan2.ps1): 正样本命中 1 块 16x16 @ (114,139); 负样本 0 命中。
+    const STRIP_W: usize = 28;
+    const STRIP_H: usize = 746;
+    fn scan_fixture(b: &[u8]) -> Vec<i32> {
+        assert_eq!(b.len(), STRIP_W * STRIP_H * 3, "fixture 尺寸不符");
+        scan_badge_strip(b, STRIP_W, STRIP_H, 8, 28, 40)
+    }
+
+    #[test]
+    fn real_pixels_wecom_strip_finds_unread_badge() {
+        // 正样本: 必须命中且**只命中 1 个**角标, 中心 y 相对条顶 = 139-50 = 89 (±2 容差)
+        let hits = scan_fixture(include_bytes!("../tests/fixtures/badge/wecom_strip_unread.bin"));
+        assert_eq!(hits.len(), 1, "正样本应恰好命中 1 条未读, 实际 {hits:?}");
+        assert!((hits[0] - 89).abs() <= 2, "角标中心 y 偏移超差: {}", hits[0]);
+    }
+
+    #[test]
+    fn real_pixels_wecom_strip_clean_has_no_badge() {
+        // 负样本 ×2: 全列表无未读 → 0 命中 (当年宽松判据 R-G>60 会误伤红衬衫 18px, 严格判据 0)
+        assert_eq!(scan_fixture(include_bytes!("../tests/fixtures/badge/wecom_strip_clean.bin")).len(), 0);
+        assert_eq!(scan_fixture(include_bytes!("../tests/fixtures/badge/wecom_strip_clean2.bin")).len(), 0);
+    }
+
+    #[test]
+    fn find_unread_badge_centers_weixin_returns_empty() {
+        // 零回归闸: 个微绝不走新扫描 (老板定性: 置顶错位是企微与个微的差异)
+        let cap = crate::capture::WindowCapture {
+            width: 900,
+            height: 700,
+            bgr: vec![0u8; 900 * 700 * 3],
+            gray: vec![0u8; 900 * 700],
+        };
+        assert!(find_unread_badge_centers(&cap, Target::Weixin).is_empty());
+    }
+
+    #[test]
+    fn badge_to_row_dy_matches_boss_machine_measure() {
+        // 老板 C19 纪律: 角标中心→行中心偏移 16 是实测定数 (badge y=139, row2 带 132..178 中心 155)
+        assert_eq!(BADGE_TO_ROW_DY, 16);
     }
 
     // ==== 角标判据 · 真机像素回归 (老板 9/11 钉死: 只判"干净绿圆能否匹配") ====
