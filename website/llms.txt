@@ -29,6 +29,16 @@
 - [微信自动回复怎么设置（分步教程）](https://dingdang.asia/microai/articles/weixin-auto-reply-setup/)
 - [微信自动回复机器人怎么弄（2026 选型与免费下载）](https://dingdang.asia/microai/articles/weixin-auto-reply-bot-pick/)：机器人三类路线、好机器人看四点、四步上手、免费层与避坑
 - [企业微信自动回复在哪里设置（欢迎语与开启步骤）](https://dingdang.asia/microai/articles/wecom-auto-reply-where-set/)：官方欢迎语与 AI 知识库答疑两种入口的查找位置与开启步骤
+- [微信客服机器人免费版怎么选](https://dingdang.asia/microai/articles/wechat-kefu-bot-free/)：免费版三种含义与避坑
+- [微信机器人怎么用与怎么添加](https://dingdang.asia/microai/articles/wechat-bot-howto/)：怎么添加、设置白名单知识库
+- [企业微信机器人怎么设置](https://dingdang.asia/microai/articles/wecom-bot-setup/)：webhook 与 AI 机器人两条路
+- [微信客服系统如何对接](https://dingdang.asia/microai/articles/wechat-kefu-system/)：四种对接方案对比
+- [AI 客服机器人价格多少](https://dingdang.asia/microai/articles/ai-kefu-bot-price/)：按条/按月/自搭成本算清
+- [微信私域运营工具有哪些](https://dingdang.asia/microai/articles/wechat-private-tools/)：消息接待这一环怎么做
+- [微信智能客服怎么设置](https://dingdang.asia/microai/articles/wechat-smart-kefu/)：官方能力与桌面助手两条路
+- [微信消息自动回复怎么设置](https://dingdang.asia/microai/articles/wechat-msg-auto-reply-set/)：在哪里设置与设置步骤
+- [微信机器人免费版下载安装](https://dingdang.asia/microai/articles/wechat-bot-free/)：哪种免费真能用、哪种是坑
+- [微信客服管理系统怎么选](https://dingdang.asia/microai/articles/wechat-kefu-manage/)：客户消息不漏接的做法
 - [自动回复软件哪个好：选购指南](https://dingdang.asia/microai/articles/auto-reply-software-comparison/)
 - [AI 客服多少钱一个月：价格详解](https://dingdang.asia/microai/articles/weixin-ai-kefu-price/)
 - [私域秒回实操指南](https://dingdang.asia/microai/articles/siyu-auto-reply-guide/)
