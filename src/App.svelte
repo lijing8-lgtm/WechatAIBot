@@ -2959,6 +2959,34 @@
       wcBusy = false;
     }
   }
+  // 12-02 (老板令「在顶部加一个总开关, 可以同时控制两个」): 一键起停双端监控。
+  //   复用既有 startBot/stopBot/startWecom/stopWecom 状态机 —— IME 授权闸、C21 升级闸、
+  //   后端对账全在那些函数里, 本函数只做编排; allBusy 防总开关自身连点 (C14)。
+  let allBusy = $state(false);
+  async function toggleAll() {
+    if (allBusy || wcBusy) return;
+    allBusy = true;
+    try {
+      if (running || wcOn) {
+        if (running) await stopBot();
+        if (wcOn) await stopWecom();
+        statusKind = "idle";
+        statusText = "已停止运行";
+      } else {
+        // 两条都停 → 先起个微 (可能弹 IME 授权窗, 弹了即止等老板拍板), 再起企微
+        await startBot();
+        await syncLines();
+        if (!running) return; // 个微没真起来 (闸未过/没找到窗口) → 不动企微
+        if (wecomLocked) {
+          notify("企业微信自动回复需升级专业版 / 畅享版 — 已先开始个人微信监控", "ok");
+          return;
+        }
+        await startWecom();
+      }
+    } finally {
+      allBusy = false;
+    }
+  }
   // 以后端为准对账两条线 (开关态 + 挂接态)。后端 ACTIVE_LINES 是唯一真相:
   //   窗口没开时线在"已开启待挂接"态, 心跳补挂后 attached 转真 —— 5s 轮询自然跟上。
   async function syncLines() {
@@ -4633,42 +4661,59 @@
         </div>
       {/if}
 
+      <!-- 12-02 总开关 (老板令「在顶部加一个总开关, 可以同时控制两个」): 一键起停双端监控。
+           任一条线在跑 → "全部暂停"(停两条); 两条都停 → "全部开始"(起两条, 企微未解锁则只起个微并提示)。 -->
+      <div class="master-bar">
+        <button class="master-toggle" class:on={running || wcOn} onclick={toggleAll} disabled={allBusy || wcBusy}
+                title={running || wcOn ? "点一下, 同时暂停两条线的监控" : "点一下, 同时开始个人微信与企业微信监控"}>
+          <span class="master-dot"></span>
+          <span class="master-label">{running && wcOn ? "双端监控中" : running ? "个微监控中" : wcOn ? "企微监控中" : "个人微信 + 企业微信"}</span>
+          <span class="master-action">{running || wcOn ? "全部暂停" : "全部开始"}</span>
+        </button>
+      </div>
+
       <!-- 主操作 — v5.9.30 小白化定稿 + MERGE-20261130 阶段3 (老板 11-30 形态令):
            双端独立监控开关, 无切换下拉; 两线并发监控, 回复串行执行 -->
       <div class="actions">
         <div class="line-card" class:line-card-on={running}>
-          <div class="line-card-top">
+          <div class="line-card-row">
             <span class="line-card-name">个人微信</span>
-            <span class="line-card-state" class:ok={running && wxAttached} class:pend={running && !wxAttached}>
+            <span class="line-card-badge" class:ok={running && wxAttached} class:pend={running && !wxAttached}>
+              <span class="line-card-dot"></span>
               {running ? (wxAttached ? "监控中" : "等窗口打开") : "未监控"}
             </span>
           </div>
-          {#if running}
-            <button class="btn btn-cta-danger btn-sm" onclick={stopBot} title="点一下, 立刻停止读微信消息和回复, 随时可以再开始">先歇会儿</button>
-          {:else}
-            <button class="btn btn-cta-primary btn-sm" onclick={startBot} title="点一下, 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
-          {/if}
-          <button class="btn btn-secondary btn-sm" onclick={() => runNow("weixin")} disabled={runNowCooldown.weixin > 0} title="强制触发一次个人微信回复">
-            {runNowCooldown.weixin > 0 ? `冷却 ${runNowCooldown.weixin}s` : '立即回复'}
-          </button>
+          <div class="line-card-btns">
+            {#if running}
+              <button class="btn btn-cta-danger btn-sm" onclick={stopBot} title="点一下, 立刻停止读微信消息和回复, 随时可以再开始">先歇会儿</button>
+            {:else}
+              <button class="btn btn-cta-primary btn-sm" onclick={startBot} title="点一下, 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
+            {/if}
+            <button class="btn btn-secondary btn-sm" onclick={() => runNow("weixin")} disabled={runNowCooldown.weixin > 0} title="强制触发一次个人微信回复">
+              {runNowCooldown.weixin > 0 ? `冷却 ${runNowCooldown.weixin}s` : '立即回复'}
+            </button>
+          </div>
         </div>
         <div class="line-card" class:line-card-on={wcOn} class:line-card-locked={wecomLocked && !wcOn}>
-          <div class="line-card-top">
+          <div class="line-card-row">
             <span class="line-card-name">企业微信</span>
-            <span class="line-card-state" class:ok={wcOn && wcAttached} class:pend={wcOn && !wcAttached}>
+            <span class="line-card-badge" class:ok={wcOn && wcAttached} class:pend={wcOn && !wcAttached}>
+              <span class="line-card-dot"></span>
               {wcOn ? (wcAttached ? "监控中" : "等窗口打开") : (wecomLocked ? "专业版可用" : "未监控")}
             </span>
           </div>
-          {#if wcOn}
-            <button class="btn btn-cta-danger btn-sm" onclick={stopWecom} disabled={wcBusy} title="点一下, 立刻停止读企业微信消息和回复, 随时可以再开始">先歇会儿</button>
-          {:else}
-            <button class="btn btn-cta-primary btn-sm" onclick={startWecom} disabled={wcBusy} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "点一下, 开始盯着企业微信, 名单里的人来消息就自动回"}>
-              {wecomLocked ? "升级解锁" : "开始接消息"}
+          <div class="line-card-btns">
+            {#if wcOn}
+              <button class="btn btn-cta-danger btn-sm" onclick={stopWecom} disabled={wcBusy} title="点一下, 立刻停止读企业微信消息和回复, 随时可以再开始">先歇会儿</button>
+            {:else}
+              <button class="btn btn-cta-primary btn-sm" onclick={startWecom} disabled={wcBusy} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "点一下, 开始盯着企业微信, 名单里的人来消息就自动回"}>
+                {wecomLocked ? "升级解锁" : "开始接消息"}
+              </button>
+            {/if}
+            <button class="btn btn-secondary btn-sm" onclick={() => runNow("wecom")} disabled={runNowCooldown.wecom > 0 || wecomLocked} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "强制触发一次企业微信回复"}>
+              {runNowCooldown.wecom > 0 ? `冷却 ${runNowCooldown.wecom}s` : '立即回复'}
             </button>
-          {/if}
-          <button class="btn btn-secondary btn-sm" onclick={() => runNow("wecom")} disabled={runNowCooldown.wecom > 0 || wecomLocked} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "强制触发一次企业微信回复"}>
-            {runNowCooldown.wecom > 0 ? `冷却 ${runNowCooldown.wecom}s` : '立即回复'}
-          </button>
+          </div>
         </div>
       </div>
 
@@ -4725,8 +4770,9 @@
           <div class="empty">{feedLoading ? "读取中…" : "今天还没有处理记录 — 收到消息后, 每一轮的处理结果和 AI 回答会显示在这里, 回答可随时修改并存入知识库"}</div>
         {:else}
           {#each feedVisible as e, i (feedKey(e, i))}
-            <div class="feed-card">
+            <div class="feed-card" class:feed-card-slim={!e.a}>
               <div class="feed-meta">
+                <span class="feed-src" class:feed-src-wecom={e.target === "wecom"}>{e.target === "wecom" ? "企微" : "个微"}</span>
                 <span class="feed-chat">{e.chat || "未知会话"}</span>
                 <span class="feed-time">{feedClock(e.created_at)}</span>
                 <span class="feed-tag" class:feed-tag-ok={e.outcome === "ok" || e.outcome === "scheduled_ok"} class:feed-tag-skip={e.outcome === "skipped"} class:feed-tag-bad={e.outcome === "failed" || e.outcome === "scheduled_failed"}>{feedOutcomeLabel(e)}</span>
@@ -4749,7 +4795,7 @@
                   </div>
                 {:else}
                   <div class="feed-a"><b>AI:</b> {e.a}</div>
-                  <div class="row" style="gap: 6px; margin-top: 6px; flex-wrap: wrap;">
+                  <div class="row feed-acts" style="gap: 6px; margin-top: 6px; flex-wrap: wrap;">
                     <button class="btn btn-sm" onclick={() => feedCopy(e.a)}>复制</button>
                     <button class="btn btn-sm" onclick={() => startFeedEdit(e, feedKey(e, i))}>修改</button>
                     <button class="btn btn-primary btn-sm" onclick={() => saveFeedKb(e, feedKey(e, i), e.a)} disabled={feedBusyKey === feedKey(e, i)}>存入知识库</button>
@@ -7728,9 +7774,9 @@
   /* 状态横幅 */
   .status-banner {
     display: flex; align-items: center; gap: 10px;
-    padding: 13px 16px; background: var(--card); border-radius: var(--radius-lg);
+    padding: 8px 14px; background: var(--card); border-radius: var(--radius-lg);
     border: none; box-shadow: var(--neu-out);
-    margin-bottom: 14px; flex-shrink: 0;
+    margin-bottom: 10px; flex-shrink: 0;
   }
   .status-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
   .status-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
@@ -7738,21 +7784,41 @@
   .status-dot.kind-warn { background: var(--status-warn); }
   .status-dot.kind-error { background: var(--status-err); }
   .status-dot.kind-idle { background: var(--status-idle); }
-  .status-text { font-size: 15px; font-weight: 600; letter-spacing: .2px; }
+  .status-text { font-size: 13.5px; font-weight: 600; letter-spacing: .2px; }
 
   /* 主操作 */
-  .actions { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; flex-shrink: 0; }
+  /* 12-02 总开关 (老板令): 双端一键起停, 一条通栏胶囊, 置于两卡之上 */
+  .master-bar { margin-bottom: 10px; flex-shrink: 0; }
+  .master-toggle {
+    width: 100%; display: flex; align-items: center; gap: 8px;
+    height: 36px; padding: 0 14px; border: none; border-radius: var(--radius-lg);
+    background: var(--card); box-shadow: var(--neu-out); cursor: pointer;
+    font-family: var(--font); font-size: 13px; font-weight: 600; color: var(--text-2);
+    transition: box-shadow var(--motion-fast) var(--ease-out), background var(--motion-fast);
+  }
+  .master-toggle:hover:not(:disabled) { filter: brightness(1.04); }
+  .master-toggle:active:not(:disabled) { box-shadow: var(--neu-in); }
+  .master-toggle:disabled { opacity: .5; cursor: not-allowed; }
+  .master-toggle.on { color: var(--success); }
+  .master-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex-shrink: 0; }
+  .master-toggle.on .master-dot { background: var(--success); animation: pulse 1.6s infinite; }
+  .master-label { flex: 1; text-align: left; }
+  .master-action { font-size: 12px; font-weight: 700; color: var(--text); background: var(--bg-button-secondary); padding: 4px 12px; border-radius: 12px; }
+  .master-toggle.on .master-action { color: var(--danger); background: rgba(255, 69, 58, 0.1); }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; flex-shrink: 0; }
   /* MERGE-20261130 阶段3: 双端监控开关卡片 (个微/企微各一张, 状态一眼可辨) */
-  .line-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); transition: border-color var(--motion-fast); }
-  .line-card-on { border-color: var(--success); }
+  .line-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border: none; border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--neu-out); transition: box-shadow var(--motion-fast); }
+  .line-card-on { box-shadow: 0 4px 12px rgba(16, 185, 129, 0.15); }
   /* 12-01 定价终令 C21: 标准版企微卡片灰显 (专业版/畅享版解锁) */
   .line-card-locked { opacity: .55; }
   .line-card-locked .line-card-name { color: var(--fg-mute, #9ca3af); }
-  .line-card-top { display: flex; align-items: baseline; gap: 8px; }
+  .line-card-row { display: flex; align-items: center; gap: 8px; }
   .line-card-name { font-weight: 600; color: var(--fg); }
-  .line-card-state { font-size: 12px; color: var(--text-3); }
-  .line-card-state.ok { color: var(--success); }
-  .line-card-state.pend { color: var(--warn); }
+  .line-card-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-3); background: var(--bg-button-secondary); padding: 2px 8px; border-radius: 10px; margin-left: auto; }
+  .line-card-badge.ok { color: var(--success); background: rgba(16, 185, 129, 0.1); }
+  .line-card-badge.pend { color: var(--warn); background: rgba(245, 166, 35, 0.1); }
+  .line-card-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .line-card-btns { display: flex; gap: 8px; }
   /* v5.4.4 (老板 8/29 13:56+ 拍板): 首页重排版 — 锁定一屏高, 事件流弹性伸缩,
      画像卡固定上限内部滚动, 状态条钉底; 修复画像卡被挤出只剩标题条 */
   .home { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; }
@@ -7796,10 +7862,10 @@
   .btn-ghost:hover:not(:disabled) { background: var(--hover-bg); color: var(--text); }
   .btn-sm { height: 28px; padding: 0 12px; font-size: 12px; border-radius: var(--radius-sm); box-shadow: var(--neu-out-sm); }
 
-  /* 首页主操作: 同高/同字号/同圆角的立体键 (保留老板 9/10 拍板黄金比例 1.618:1) */
+  /* 首页主操作: 同高/同字号/同圆角的立体键 (12-02 UI 收紧: 48px 大键 → 34px, 主开关:立即回复 = 1.3:1) */
   .btn-cta-primary, .btn-cta-danger, .actions .btn-secondary {
-    flex: 1.618; min-height: 48px; height: 48px; font-size: 15.5px; font-weight: 600;
-    border-radius: 16px; border: none; cursor: pointer;
+    flex: 1.3; min-height: 34px; height: 34px; font-size: 13px; font-weight: 600;
+    border-radius: 10px; border: none; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     transition: all var(--motion-fast) var(--ease-out);
   }
@@ -7838,7 +7904,17 @@
   /* 11/29 消息处理记录卡片 (极简版: 过程结果 + AI 问答同一张卡) */
   .feed-card { padding: 8px 2px; border-bottom: 1px solid var(--border); }
   .feed-card:last-child { border-bottom: none; }
+  .feed-card-slim { padding: 6px 2px; }
+  .feed-card-slim .feed-q { margin-bottom: 1px; }
+  /* 12-02 UI 收紧: 卡片操作键轻量化 (24px / 淡灰无边框文字键, 存库键淡蓝主色) */
+  .feed-acts .btn { height: 24px; padding: 0 9px; font-size: 11.5px; border-radius: 8px; box-shadow: none; background: transparent; color: var(--text-3); }
+  .feed-acts .btn:hover:not(:disabled) { background: var(--bg-button-secondary); color: var(--text-2); }
+  .feed-acts .btn:active:not(:disabled) { box-shadow: var(--neu-in); }
+  .feed-acts .btn-primary { background: rgba(10, 132, 255, 0.1); color: var(--accent); }
+  .feed-acts .btn-primary:hover:not(:disabled) { background: rgba(10, 132, 255, 0.18); color: var(--accent); }
   .feed-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-hint); margin-bottom: 4px; }
+  .feed-src { font-size: 10px; padding: 1px 6px; border-radius: 6px; background: var(--bg-button-secondary); color: var(--text-2); font-weight: 500; }
+  .feed-src-wecom { background: rgba(59, 130, 246, 0.1); color: var(--accent); }
   .feed-chat { font-weight: 600; }
   .feed-tag { padding: 0 6px; border-radius: 8px; background: var(--bg-button-secondary); font-size: 10px; }
   .feed-tag-ok { color: var(--success); }
@@ -8234,7 +8310,7 @@
   .kb-group-hint { font-size: 11px; color: var(--text-3); flex: 1; }
 
   /* A41: 首页今日累计数字卡片 */
-  .today-cards { display: flex; gap: 10px; margin: 0 0 14px; }
+  .today-cards { display: flex; gap: 10px; margin: 0 0 10px; }
   /* v5.8.11 首启引导 + 空名单告警 */
   .onboard-warn {
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -8287,12 +8363,12 @@
     border: none;
     border-radius: var(--radius-lg);
     box-shadow: var(--neu-out);
-    padding: 14px 14px 12px;
+    padding: 10px 12px;
     text-align: center;
     min-width: 0;
   }
   /* v5.8.24 立体化: 大数字 tabular-nums + 凸起卡片 */
-  .tcard-num { font-size: 24px; font-weight: 700; color: var(--text); line-height: 1.1; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
+  .tcard-num { font-size: 20px; font-weight: 700; color: var(--text); line-height: 1.1; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
   .tcard-unit { font-size: 13px; font-weight: 600; color: var(--text-2); margin-left: 2px; }
   .tcard-label { font-size: 12px; font-weight: 600; color: var(--text-2); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 老板 9/10 重构: 卡内小字分解 (原独立卡片降级), 减卡片数不减信息 */

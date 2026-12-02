@@ -450,8 +450,13 @@ impl HistoryStore {
         {
             let mut stmt = conn
                 .prepare(
+                    // 12-02 (老板实机报「消息处理记录混进哨兵行」): last_reply::/sent_bubble::/
+                    //   sent_card:: 哨兵行 bot_reply 非空, 逃过下方 bot_reply != '' 过滤, trace 配对
+                    //   失败后走「补位」分支被渲染成真问答。统一排除 source 含 "::" 的哨兵行
+                    //   (比逐条 NOT LIKE 更简洁, 天然覆盖未来新增哨兵前缀; 与 SENTINEL_EXCL 同源口径)。
                     "SELECT id, chat_title, user_msg, bot_reply, source, confidence, edited, created_at, target \
-                     FROM history WHERE created_at >= ?1 AND bot_reply != '' ORDER BY id DESC LIMIT ?2",
+                     FROM history WHERE created_at >= ?1 AND bot_reply != '' AND source NOT LIKE '%::%' \
+                     ORDER BY id DESC LIMIT ?2",
                 )
                 .map_err(|e| format!("查询处理记录失败: {}", e))?;
             let rows = stmt
@@ -1474,6 +1479,33 @@ mod tests {
         // 空答拒绝 / 不存在的 id 不报错但 0 行
         assert!(s.update_reply(e2.id, "   ").is_err());
         assert_eq!(s.update_reply(999999, "x").unwrap(), 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    // 12-02 (老板实机报「消息处理记录混进哨兵行」): last_reply::/sent_bubble::/sent_card::
+    //   三类哨兵行 bot_reply 非空, 曾逃过 feed_entries 的 bot_reply != '' 过滤, 在 trace
+    //   配对失败后走补位分支被渲染成真问答。本测试钉死: 任何 source 含 "::" 的行
+    //   绝不进 feed_entries / pending_entries。
+    #[test]
+    fn test_feed_entries_excludes_sentinel_rows() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        // 一条真问答 (低置信度, 正常应进 pending)
+        s.save_with_meta("张女士", "问1", "答1", "auto", 0.5).unwrap();
+        // 三类哨兵 (全部 bot_reply 非空, 且都不带对应 trace → 旧版会走补位漏进列表)
+        s.save_last_reply("李女士", "哨兵-上次回复").unwrap();
+        s.save_sent_bubble("王先生", "哨兵-气泡1").unwrap();
+        s.save_sent_bubble("王先生", "哨兵-气泡2").unwrap();
+        s.save_sent_card("赵小姐", "哨兵-卡片").unwrap();
+        let entries = s.feed_entries(10).unwrap();
+        assert_eq!(entries.len(), 1, "只留真问答, 哨兵行一条都不许进");
+        assert!(entries.iter().all(|e| !e.source.contains("::")), "source 不得含 :: 哨兵前缀");
+        assert_eq!(entries[0].q, "问1");
+        // pending_entries 复用 feed_entries, 同样不得漏哨兵 (哨兵行 confidence=0.0 最易中招)
+        let pending = s.pending_entries(10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].q, "问1");
+        assert!(pending.iter().all(|e| !e.source.contains("::")));
         std::fs::remove_file(path).ok();
     }
 
