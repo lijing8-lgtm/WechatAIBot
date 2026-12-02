@@ -332,13 +332,8 @@ pub fn process_once_for(
             //   "客户说没回"时无据可查。终审 9/22: 落库存人话 (原始串上面 runtime.log 已留;
             //   此前直接落库会把 processing_lock_stale 这类内部代号渲染进「最近处理记录」,
             //   界面还引导客户截图外传)。
-            let outcome = if e.contains("停") || e.contains("跳过") || e.contains("未运行")
-                || e.contains("未登录") || e.contains("切走")
-            {
-                "skipped"
-            } else {
-                "failed"
-            };
+            // 12-02 第三轮: 分类提成纯函数 classify_round_outcome (单测钉死, 见 tests)
+            let outcome = classify_round_outcome(&e);
             // v5.9.33 (真机 09:17 三行空 chat 实锤): 失败轮也要能查出"是谁被拦了"。
             //   旧写法无条件传 ("", "") —— 09:17 那三次"会话已切走"在排障表里 chat/preview 全空,
             //   「最近处理记录」看不出对象 (排障地基在这条路径上有洞)。
@@ -395,6 +390,30 @@ fn dump_watchdog_snapshot(stage_code: u64, age_ms: i64) {
     }
 }
 
+/// 12-02 第三轮 (老板报「只显示失败、按钮点不了」根因): 失败轮落库时的 outcome 分类 (纯函数, 可单测)。
+///   旧版只认「停/跳过/未运行/未登录/切走」五个关键词, 漏了两类**本质是跳过**的串:
+///   ① watcher 内部规则跳过 (新面孔/白名单/黑名单/冷却/去重) → "规则: ..." 前缀;
+///   ② 窗口被最小化/收托盘时步骤2 中止 → "{}窗口不可用" (等用户恢复窗口, 非真失败)。
+///   这两类被误判成 failed 后, 前端 feedSkipKind 要求 outcome==="skipped" 才渲染
+///   「让它自动回」按钮 → 按钮消失 + 标签显示「失败」盖住真实原因 (DB 行 421-426 实锤)。
+fn classify_round_outcome(e: &str) -> &'static str {
+    if e.contains("停")
+        || e.contains("跳过")
+        || e.contains("未运行")
+        || e.contains("未登录")
+        || e.contains("切走")
+        || e.contains("规则")
+        || e.contains("窗口不可用")
+        || e.contains("无法激活到前台")
+        || e.contains("最小化")
+        || e.contains("托盘")
+    {
+        "skipped"
+    } else {
+        "failed"
+    }
+}
+
 /// v5.37 (9/9 目标模式 "出错有温度"): 事件流兜底文案人话化 —
 ///   旧版把内部错误串原样端给用户 ("跳过: 步骤9 重试前激活失败: 鼠标操作失败",
 ///   9/9 凌晨锁屏/虚拟鼠标脱离时实测刷屏)。
@@ -403,7 +422,25 @@ fn humanize_skip_err(e: &str) -> String {
     // 激活/点击类失败: 锁屏、无鼠标、任务栏找不到图标都落在这类
     //   R9 历史回放发现: watcher 把底层操作失败包装成 "微信窗口无法激活"
     //   (事件流最常见的错, 按人话关键词统一映射, 绝不把内部术语端给用户)
-    if e.contains("激活失败") || e.contains("窗口无法激活") || e.contains("窗口不可用") || e.contains("窗口句柄已失效") {
+    // 12-02 第三轮 (老板报「企微没最小化、只是被别的软件挡住, 也提示回复不了让我点击」):
+    //   旧版把 NoFocus (窗口明明可见、只是在别的软件后面, 两段激活阶梯没抢到前台) 和真最小化/托盘
+    //   统统塞进 "电脑暂时操作不了目标窗口 (可能锁屏或窗口暂时不可用)" → 老板窗口在眼前却被告知
+    //   "操作不了/窗口不可用", 以为软件冤枉他最小化了。拆成两句各说各话:
+    //   ① 抢前台失败 (遮挡) → 只说"被其他软件挡住", 绝不提锁屏/最小化;
+    //   ② 窗口真没了 (IsIconic/收托盘) → 才说"最小化或收进托盘"。
+    if e.contains("无法激活到前台") {
+        let label = if e.contains("企业微信") { "企业微信" } else { "微信" };
+        return format!(
+            "{label}窗口被其他软件挡住了, 自动切到最前面没成功, 这条先跳过 —— 手动点一下{label}窗口到最前, 下一条会自动回复"
+        );
+    }
+    if e.contains("窗口不可用") {
+        let label = if e.contains("企业微信") { "企业微信" } else { "微信" };
+        return format!(
+            "{label}窗口被最小化或收进托盘了, 请点开窗口 (可以放在其他软件后面, 但别点 × 收进托盘), 之后新消息会自动继续回复"
+        );
+    }
+    if e.contains("激活失败") || e.contains("窗口无法激活") || e.contains("窗口句柄已失效") {
         return "电脑暂时操作不了目标窗口 (可能锁屏或窗口暂时不可用), 恢复后新消息会自动继续回复".to_string();
     }
     // 阶段一-5: 必须先匹配企业微信, 否则 "企业微信未运行" 会掉进"微信未运行"分支,
@@ -449,6 +486,11 @@ fn humanize_skip_err(e: &str) -> String {
     }
     if e.contains("上一条消息处理异常") || e.contains("processing_lock_stale") {
         return "上一条消息处理异常, 已恢复接收新消息".to_string();
+    }
+    // 12-02 第三轮: watcher 的规则跳过串 ("规则: 新面孔 — 点下方…" / "规则: 在黑名单…") 后半段
+    //   本来就是给小白写好的成品文案, 只需摘掉内部前缀, 不再叠一层 "跳过: 规则: " (客户看不懂"规则")。
+    if let Some(rest) = e.strip_prefix("规则: ") {
+        return rest.to_string();
     }
     // 最后防线: 只要错误串里带英文字母 = 内部细节 (函数名/错误码/字段名), 绝不原样端给客户;
     // 细节已在运行日志里, 界面上只给人话。纯中文的原因 (如"在黑名单, 跳过") 保留原样。
@@ -668,7 +710,7 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
 
 #[cfg(test)]
 mod humanize_tests {
-    use super::humanize_skip_err;
+    use super::{classify_round_outcome, humanize_skip_err};
 
     #[test]
     fn test_cursor_failures_map_to_human_text() {
@@ -788,6 +830,40 @@ mod humanize_tests {
         assert!(out.contains("锁屏"), "应映射到锁屏/鼠标类提示: {}", out);
         assert!(out.contains("自动继续"), "应说明会自动恢复: {}", out);
         assert!(!out.contains("微信窗口无法激活"), "不得泄露原文 (内部术语包装串): {}", out);
+    }
+
+    // 12-02 第三轮 (老板报「企微没最小化、只是被挡住, 也提示回复不了让我点击」):
+    //   humanize 拆遮挡/最小化两套文案, 不再把抢前台失败误报成「可能锁屏」。
+    #[test]
+    fn test_v5933_obscured_vs_minimized_separate_wording() {
+        // 遮挡 (窗口可见、被别的软件挡住、抢前台没成功) → 只说"被其他软件挡住", 不提锁屏/最小化
+        let obscured = humanize_skip_err("企业微信窗口无法激活到前台 (已尝试切到最前台仍未就绪)");
+        assert!(obscured.contains("被其他软件挡住了"), "遮挡应说挡住: {}", obscured);
+        assert!(!obscured.contains("锁屏"), "遮挡不提锁屏: {}", obscured);
+        assert!(!obscured.contains("最小化"), "遮挡不提最小化: {}", obscured);
+
+        // 真最小化 (IsIconic) → 才说"最小化或收进托盘"
+        let minimized = humanize_skip_err("企业微信窗口不可用");
+        assert!(minimized.contains("最小化"), "最小化应说最小化: {}", minimized);
+        assert!(minimized.contains("托盘"), "最小化应提托盘: {}", minimized);
+    }
+
+    // 12-02 第三轮: classify_round_outcome 纯函数单测 (钉死 outcome 分类, 防回归)。
+    #[test]
+    fn test_classify_round_outcome_skips_rules_and_window_states() {
+        // 规则跳过 (新面孔/白名单/黑名单/冷却/去重) → skipped
+        assert_eq!(classify_round_outcome("规则: 新面孔 — 点下方「让它自动回」就开始回"), "skipped");
+        assert_eq!(classify_round_outcome("规则: 在黑名单, 跳过"), "skipped");
+        // 窗口不可用 (最小化/收托盘) → skipped (等用户恢复窗口, 非真失败)
+        assert_eq!(classify_round_outcome("企业微信窗口不可用"), "skipped");
+        // 遮挡抢前台失败 (窗口可见、在别的软件后面) → skipped (人话文案明说"这条先跳过")
+        assert_eq!(classify_round_outcome("企业微信窗口无法激活到前台 (已尝试切到最前台仍未就绪)"), "skipped");
+        // 旧关键词保留
+        assert_eq!(classify_round_outcome("已停止运行"), "skipped");
+        assert_eq!(classify_round_outcome("跳过: 最新一条是自己发的"), "skipped");
+        // 发送失败 → failed (真失败)
+        assert_eq!(classify_round_outcome("发送未成功 (微信窗口暂时无法操作)"), "failed");
+        assert_eq!(classify_round_outcome("步骤9 文字气泡发送失败"), "failed");
     }
 }
 

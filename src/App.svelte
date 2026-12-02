@@ -153,12 +153,19 @@
       case "scheduled_ok": return "定时已发";
       case "scheduled_failed": return "定时失败";
       case "skipped": return "跳过";
-      default: return "失败";
+      default:
+        // 12-02 第三轮: 存量旧行 (后端分类修复前落库) 把名单跳过误标 failed ——
+        //   reason 带跳过关键词就按「跳过」显示, 不再冤枉成「失败」(与 feedSkipKind 同判据)
+        if (feedSkipKind(e)) return "跳过";
+        return "失败";
     }
   }
   // 名单拦下的跳过 → 就地给修复出口 (判据与事件流时代一致: 文案对齐后端 humanize)
+  // 12-02 第三轮: 去掉 outcome==="skipped" 硬闸 —— 修复前落库的存量行把"新面孔"等名单跳过
+  //   误标成了 failed (DB 行 426 实锤), 硬闸让「让它自动回」按钮直接消失 = 老板"按钮点不了"。
+  //   reason 关键词本身就只在名单跳过场景出现, 按 reason 判即可; 成功行 (a 有值) 走另一渲染分支。
   function feedSkipKind(e) {
-    if (e.outcome !== "skipped") return "";
+    if (e.outcome === "ok" || e.outcome === "scheduled_ok") return "";
     const t = String(e.reason || "");
     if (t.indexOf("新面孔") >= 0 || t.indexOf("还没设置自动回复") >= 0 || t.indexOf("不在自动回复名单") >= 0) return "white";
     if (t.indexOf("黑名单") >= 0) return "black";

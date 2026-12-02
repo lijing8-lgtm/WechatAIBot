@@ -877,7 +877,10 @@ fn verify_ready(hwnd: HWND, timeout_ms: u64) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(150));
     }
-    let msg = "微信窗口激活失败 (点击任务栏后仍未就绪)".to_string();
+    // 12-02 第三轮: 去「点击任务栏后」过时字样 (任务栏注入点击 v0.3.5 已退役, 现走窗口 API 激活链);
+    //   措辞改含「无法激活到前台」→ humanize 走遮挡分支 (窗口可见、被别的软件挡住), 不再误报"可能锁屏"
+    //   (老板 12-02 报「企微没最小化、只是被挡住, 也提示回复不了让我点击」根因, DB 行 421-423 实锤)。
+    let msg = "微信窗口无法激活到前台 (已尝试切到最前台仍未就绪)".to_string();
     runtime_log::warn(&format!("[taskbar] 门卫: {}", msg));
     Err(msg)
 }

@@ -972,6 +972,14 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
             last_unread = 0;
             continue;
         };
+        // 12-02 第三轮 (老板报「遮挡/最小化刷屏」实锤): 窗口最小化时 PrintWindow 抓不到图,
+        //   capture_window 会每拍 WARN「窗口最小化, 跳过截图」刷屏 (15:16 起几十条)。视觉轮询
+        //   是后台静默兜底, 最小化态不该反复撞墙。此处 IsIconic 短路: 基线清零后静默跳过本拍
+        //   (窗口恢复到前台时若仍有未读 → 下一拍 0→N 正常 fire, 不漏触发), 绝不进 capture。
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) }.as_bool() {
+            last_unread = 0;
+            continue;
+        }
         // 本轮进行中 → 跳过, 不更新基线 (忙轮的多轮排干会处理; 处理不掉的下一拍补 fire)
         // parking_lot::Mutex::try_lock 返回 Option (拿到=Some=空闲, 当场释放; 拿不到=None=忙)
         if crate::main_loop::PROCESS_LOCK.try_lock().is_none() {

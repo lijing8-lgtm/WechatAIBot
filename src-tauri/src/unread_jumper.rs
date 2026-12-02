@@ -191,31 +191,15 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
         std::thread::sleep(std::time::Duration::from_millis(500));
         return Ok(SwitchResult::NoBadge);
     }
-    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读) → 选靶点击");
+    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读) → 点 row1 (双端同机制: 有未读时新消息必排 row1)");
 
-    // 4) 点未读行 (12-02 第二轮根因修复, 老板定性: 企微置顶把未读挤到 row1-row10 任意行)
-    //    - WeCom: 扫列表逐行红角标 (find_unread_badge_centers), 点**最上面那条未读行**
-    //      (行中心 = 角标中心 y + scaled(16), 实测钉死; x 沿用钳制后的文字区 row1_dx)。
-    //      扫不到红点 (绿圆角标与行扫描矛盾, 如角标刚被清) → 保守回落点 row1 (旧行为, 不更差)。
-    //    - Weixin: 零回归, 恒点 row1 (个微无置顶错位问题, 老板 8/25 v11 拍板口径)。
-    let (click_dx, click_dy_phys, target_desc) = if target == Target::WeCom {
-        let centers = find_unread_badge_centers(&cap2, target);
-        if let Some(&cy) = centers.first() {
-            let row_cy = cy + crate::roi_detector::scaled_cur(BADGE_TO_ROW_DY);
-            (
-                row1_dx,
-                row_cy,
-                format!("未读角标行 (badge_y={}, 共 {} 条未读)", cy, centers.len()),
-            )
-        } else {
-            (
-                row1_dx,
-                row1_dy,
-                "角标矛盾-回落row1".to_string(),
-            )
-        }
-    } else {
-        (row1_dx, row1_dy, "row1 (个微)".to_string())
+    // 4) 点 row1 (12-02 第三轮老板机制纠错)
+    //    老板实发定性：「双击信息图标-如果有角标-最新信息确实会自动排列到row1，和个微是一样的机制」
+    //    → 双端统一恒点 row1。之前第二轮做的「逐行红角标选靶」反而点错置顶会话（云告警），
+    //    因为红角标扫描会命中置顶会话的红点，而不是刚来的新消息。
+    //    红角标扫描函数 find_unread_badge_centers 保留给 core_trigger 视觉轮询用（只看不点）。
+    let (click_dx, click_dy_phys, target_desc) = {
+        (row1_dx, row1_dy, format!("row1 ({})", target.display_name()))
     };
     let row_x = win_left + click_dx + (crate::input::jitter_ms(0, 8) as i32 - 4);
     let row_y = win_top + click_dy_phys + (crate::input::jitter_ms(0, 8) as i32 - 4);
