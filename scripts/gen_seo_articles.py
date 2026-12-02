@@ -15,6 +15,7 @@ def seg(a, b):  # 1-based inclusive
 CSS = seg(27, 773)           # <style> ... </style>
 NAV = seg(904, 927)          # <!-- Nav --> ... </nav>
 FOOTER = seg(1018, len(lines))  # <!-- Footer --> ... </html>
+FOOTER = FOOTER.replace("个人微信与企业微信双端 AI 自动回复", "微信生态多场景 AI 智能客服")  # 12-02 隐晦化
 
 TAIL = """
 <script src="/microai/tr.js" defer></script>
