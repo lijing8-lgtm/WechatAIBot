@@ -200,6 +200,42 @@ impl Target {
         }
     }
 
+    /// 12-02 企微不回复根因修复: 输入框聚焦点击点 (窗口相对坐标, 已含 DPI 缩放)。
+    ///
+    /// 探针实锤 (C:\Users\Administrator\ego\wecom-probe-20261202, 老板本机企微
+    /// 1175x836 / 列表边界 299):
+    ///   - 旧口径「右下-100」= client(1075,736) 落在「快速会议」按钮列 → 点了个空,
+    ///     会话没切换时 (NoBadge 路径) 键入全部落空 → 回复发不出 (probe11 负向实锤)。
+    ///   - 动态中心 client(500,750) = 列表右缘 + 聊天区宽度/3, 底部上方 input_box/2:
+    ///     点它必进输入框 (probe14 n1 截图实锤「框中心点击测试」进框)。
+    ///
+    /// 算法 (全动态, 适配老板 C21「窗口大小用户自己调」):
+    ///   - Weixin: 维持 (win_w-100, win_h-100) —— 老板 8/26 23:53 拍板口径, 零回归。
+    ///   - WeCom x: list_right + (win_w - list_right)/3, 再钳进
+    ///     [list_right+40, win_w-60] (左避列表/右避按钮列); list_right 探不到时
+    ///     吃 chat_list_width_fallback (与 row1 同源)。
+    ///   - WeCom y: win_h - (input_box_height/2 + bottom_border_height), 即输入框垂直中心。
+    ///
+    /// 单位: 入参 win_w/win_h/list_right_opt 均为**已 scaled** 的物理像素; 返回也是。
+    pub fn input_focus_point(self, win_w: i32, win_h: i32, list_right_opt: Option<i32>) -> (i32, i32) {
+        match self {
+            Target::Weixin => (win_w - 100, win_h - 100),
+            Target::WeCom => {
+                let list_right = list_right_opt
+                    .unwrap_or_else(|| crate::roi_detector::scaled_cur(self.chat_list_width_fallback()));
+                let chat_w = (win_w - list_right).max(1);
+                let mut x = list_right + chat_w / 3;
+                // 钳制: 不越进列表 (右缘+40 起), 不越进右侧按钮列 (窗宽-60 止)。
+                // R2-P1-K5 纪律: 边距过 scaled_cur, 125%/150% 屏不失真。
+                let lo = list_right + crate::roi_detector::scaled_cur(40);
+                let hi = (win_w - crate::roi_detector::scaled_cur(60)).max(lo);
+                x = x.max(lo).min(hi);
+                let y = win_h - crate::roi_detector::scaled_cur(self.input_box_height() / 2 + self.bottom_border_height());
+                (x, y)
+            }
+        }
+    }
+
     // ===== per-target 模板文件名（src-tauri/data/templates/ 下） =====
 
     /// 未读跳转用的「消息」图标干净态模板。
@@ -765,5 +801,56 @@ mod tests {
         set_round_target(Target::Weixin);
         assert_eq!(round_target(), Target::Weixin);
         clear_round_target();
+    }
+
+    // ===== 12-02 企微不回复根因修复: input_focus_point 单测 =====
+    // 测试环境 scaled_cur(v) == v (DPI=1.0, 未设置)
+
+    #[test]
+    fn input_focus_point_weixin_zero_regression() {
+        // 个微: 右下-100, 零回归 (老板 8/26 拍板口径)
+        let (x, y) = Target::Weixin.input_focus_point(1175, 836, None);
+        assert_eq!((x, y), (1075, 736));
+        // 不同窗口尺寸也成立
+        let (x, y) = Target::Weixin.input_focus_point(800, 600, Some(280));
+        assert_eq!((x, y), (700, 500));
+    }
+
+    #[test]
+    fn input_focus_point_wecom_dynamic_center() {
+        // 老板本机企微: win 1175x836, 列表边界 299
+        // 公式: x = list_right + (win_w - list_right)/3 = 299 + 876/3 = 299+292 = 591
+        //       y = win_h - (input_box_height/2 + bottom_border) = 836 - (68+17) = 751
+        // 探针实锤 client(500,750) 进框 (probe14 n1); 591 同在输入框水平跨度内
+        let (x, y) = Target::WeCom.input_focus_point(1175, 836, Some(299));
+        assert_eq!((x, y), (591, 751));
+    }
+
+    #[test]
+    fn input_focus_point_wecom_fallback_no_boundary() {
+        // 首轮/探不到边界 → 吃 chat_list_width_fallback=411
+        // x = 411 + (1175-411)/3 = 411+254 = 665; y = 751
+        let (x, y) = Target::WeCom.input_focus_point(1175, 836, None);
+        assert_eq!((x, y), (665, 751));
+    }
+
+    #[test]
+    fn input_focus_point_wecom_clamp_lo() {
+        // 窄窗: 列表占满大部分, 动态中心 < lo → 钳到 lo = list_right + 40
+        let (x, _y) = Target::WeCom.input_focus_point(500, 600, Some(400));
+        // chat_w=100, x=400+33=433, lo=440, hi=max(440,440)=440 → x=440
+        assert_eq!(x, 440);
+    }
+
+    #[test]
+    fn input_focus_point_wecom_clamp_hi() {
+        // 超宽聊天区: 动态中心 > hi → 钳到 hi = win_w - 60 (避按钮列)
+        let (x, _y) = Target::WeCom.input_focus_point(2000, 836, Some(300));
+        // chat_w=1700, x=300+566=866, lo=340, hi=1940 → x=866 (不触发钳制)
+        assert_eq!(x, 866);
+        // 极端: 列表极窄 + 窗口极宽 → 触发 hi 钳制
+        let (x2, _y) = Target::WeCom.input_focus_point(5000, 836, Some(100));
+        // chat_w=4900, x=100+1633=1733, lo=140, hi=4940 → x=1733 (仍在范围内)
+        assert_eq!(x2, 1733);
     }
 }

@@ -133,9 +133,14 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
     //   不再让企微帧回落到个微的 280 → row1 点进头像。
     // 阶段2d: 动态边界本身也改读 **target 分槽** —— 双端并发时个微轮的 switch_to_unread
     //   跑在 ROI detect 之前, 若还读全局单槽会吃到上一轮企微残留的 411 → row1 点偏。
-    let row1_dx = crate::roi_detector::current_list_boundary_opt_for(target)
-        .unwrap_or_else(|| crate::roi_detector::scaled_cur(target.chat_list_width_fallback()))
-        - crate::roi_detector::scaled_cur(60);
+    // 12-02 企微不回复根因修复 (本机探针实锤): row1 点击 x 必须钳制进列表内。
+    //   企微兜底列宽 411 来自 11-30 那台宽列表机; 老板本机列表实际只有 299 宽 (动态扫描
+    //   探得到, 但双端并发/首轮 detect 前读不到槽 → 吃兜底) → 411-60=351 越界点进聊天区
+    //   → 没点到会话行 → 没触发「切换即聚焦输入框」(老板 12-02 实锤机制) → 回复发不出。
+    //   修法: 探到边界 → 文字区 b-60 (钳进 [120, b-20]); 探不到 → 历史验证过的固定 x=165。
+    let boundary_opt = crate::roi_detector::current_list_boundary_opt_for(target);
+    let fallback_dx = crate::roi_detector::scaled_cur(target.row1_offset().0);
+    let row1_dx = clamp_row1_dx(boundary_opt, fallback_dx);
     let (gdx, gdy) = target.msg_icon_offset();
     let green_dx = crate::roi_detector::scaled_cur(gdx);
     let green_dy = crate::roi_detector::scaled_cur(gdy);
@@ -377,8 +382,36 @@ fn gray_tpl_as_rgb_for(target: Target) -> RgbImage {
     .clone()
 }
 
+/// row1 点击 x 钳制 (12-02 企微不回复根因修复)。纯函数，便于单测覆盖。
+///
+/// 探针实锤 (C:\Users\Administrator\ego\wecom-probe-20261202, 老板本机企微):
+///   - 列表实际只有 299 宽, 但双端并发/首轮 detect 前读不到边界槽 → 吃兜底列宽 411
+///     → 411-60=351 越界点进聊天区 → 没点到会话行 → 没触发「切换即聚焦输入框」
+///     (老板 12-02 实锤机制) → 回复发不出。
+///
+/// 规则:
+///   - 探到边界 b → 点文字区 b-60, 钳进 [scaled(120), b-scaled(20)]
+///     (120 避头像, b-20 不越右缘; b<180 的极窄列表钳到 120, b<140 也不 panic)
+///   - 探不到 → 用历史验证过的固定兜底 x (v11 硬编码 row1=165, 在 299/411 两种列表里都安全),
+///     绝不再用「兜底列宽-60」(=351 越界元凶)。
+pub fn clamp_row1_dx(boundary_opt: Option<i32>, fallback_dx: i32) -> i32 {
+    let min_x = crate::roi_detector::scaled_cur(120);
+    match boundary_opt {
+        Some(b) => {
+            let raw = b - crate::roi_detector::scaled_cur(60);
+            let max_x = b - crate::roi_detector::scaled_cur(20);
+            if max_x < min_x {
+                min_x // 极窄列表 (b<140): 退到头像右缘, 不 panic
+            } else {
+                raw.max(min_x).min(max_x)
+            }
+        }
+        None => fallback_dx.max(min_x),
+    }
+}
+
 /// row1_hash 的 ROI 几何 (提取成纯函数供测试钉判据):
-/// 中心必须与点击链同几何 (switch_to_unread: x=边界-60, y=scaled(ROW1_DY)) —
+/// 中心必须与点击链同几何 (switch_to_unread: x=clamp_row1_dx(...), y=scaled(ROW1_DY)) —
 /// R3 (9/29): 旧裸 (135,82,60,60) 在 125%/150% 高 DPI 与动态边界 (5.9.41 只改了点击没改 hash,
 /// 点击点与 hash 脱节) 下盯错区域 → "hash 重复=绕一圈"退出判据提前触发 = 其余未读漏回。
 /// 边界=225 (老板 8/26 实测旧窗口形态) 且 100% DPI 时与旧值逐像素一致。
@@ -387,9 +420,12 @@ fn gray_tpl_as_rgb_for(target: Target) -> RgbImage {
 pub fn row1_hash_roi_for(target: Target) -> (i32, i32, i32, i32) {
     let half = crate::roi_detector::scaled_cur(30);
     // 阶段2d: 读 target 分槽 (与 switch_to_unread_for 同几何, hash 不脱节)
-    let cx = crate::roi_detector::current_list_boundary_opt_for(target)
-        .unwrap_or_else(|| crate::roi_detector::scaled_cur(target.chat_list_width_fallback()))
-        - crate::roi_detector::scaled_cur(60);
+    // 12-02 企微不回复根因修复: 中心 x 改调 clamp_row1_dx —— 与点击点逐像素一致
+    //   (旧版探不到边界时点击走兜底-60=351 越界, hash 也盯着 351; 现在两者一起挪回 165)。
+    let cx = clamp_row1_dx(
+        crate::roi_detector::current_list_boundary_opt_for(target),
+        crate::roi_detector::scaled_cur(target.row1_offset().0),
+    );
     let cy = crate::roi_detector::scaled_cur(target.row1_offset().1);
     (cx - half, cy - half, half * 2, half * 2)
 }
@@ -487,13 +523,60 @@ mod tests {
 
     #[test]
     fn row1_hash_roi_for_falls_back_per_target() {
-        // 动态边界没探到 (=0) 时, 兜底列宽必须 per-target: 个微 280 → cx=220,
-        //   企微 411 → cx=351。两线 hash 区不再共用个微的 280 (企微帧会点进头像)。
+        // 12-02 企微不回复根因修复后语义: 动态边界没探到 (=0) 时, 两线都用历史验证过的
+        //   固定兜底 x = row1_offset().0 = 165 (在 299 窄列表和 411 宽列表里都落在文字区,
+        //   既不越右缘点进聊天区, 也不越左缘点头像)。旧版这里企微吃 411-60=351 → 越界。
         crate::roi_detector::set_current_dpi_scale(1.0);
-        crate::roi_detector::set_current_list_boundary(0);
-        assert_eq!(row1_hash_roi_for(Target::Weixin), (190, 82, 60, 60));
-        assert_eq!(row1_hash_roi_for(Target::WeCom), (321, 82, 60, 60));
-        crate::roi_detector::set_current_list_boundary(0);
+        crate::roi_detector::set_current_list_boundary_for(Target::Weixin, 0);
+        crate::roi_detector::set_current_list_boundary_for(Target::WeCom, 0);
+        assert_eq!(row1_hash_roi_for(Target::Weixin), (135, 82, 60, 60)); // 165-30
+        assert_eq!(row1_hash_roi_for(Target::WeCom), (135, 82, 60, 60)); // 165-30 (不再 351 越界)
+        crate::roi_detector::set_current_list_boundary_for(Target::WeCom, 0);
+    }
+
+    // ==== 12-02 企微不回复根因修复: clamp_row1_dx 单测 (点击 x 永不越出列表) ====
+
+    #[test]
+    fn clamp_row1_dx_none_uses_safe_fallback() {
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        // 探不到边界 → 固定兜底 165 (绝不返回 351 越界值)
+        assert_eq!(clamp_row1_dx(None, 165), 165);
+        // 兜底 x 小于头像右缘 120 时抬到 120 (防御性, 现值 165 不触发)
+        assert_eq!(clamp_row1_dx(None, 80), 120);
+    }
+
+    #[test]
+    fn clamp_row1_dx_probed_narrow_list_boss_machine() {
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        // 老板本机企微: 列表边界 299 → raw=239, 落在 [120,279] → 239 (点文字区, 不越界)
+        assert_eq!(clamp_row1_dx(Some(299), 165), 239);
+    }
+
+    #[test]
+    fn clamp_row1_dx_probed_wide_list() {
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        // 11-30 宽列表机: 边界 411 → raw=351 ∈ [120,391] → 351 (宽列表里 351 本就安全)
+        assert_eq!(clamp_row1_dx(Some(411), 165), 351);
+    }
+
+    #[test]
+    fn clamp_row1_dx_extreme_narrow_no_panic() {
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        // 极窄列表 b=130: max=110 < min=120 → 钳到 120, 不 panic
+        assert_eq!(clamp_row1_dx(Some(130), 165), 120);
+        // b=100 (比头像还窄): max=80<min=120 → 120
+        assert_eq!(clamp_row1_dx(Some(100), 165), 120);
+    }
+
+    #[test]
+    fn clamp_row1_dx_scales_with_dpi() {
+        // 125% DPI: 边界/内缩全过 scaled_cur, 高屏不失真
+        crate::roi_detector::set_current_dpi_scale(1.25);
+        // b=374 → raw=374-75=299, min=150, max=374-25=349 → 299
+        assert_eq!(clamp_row1_dx(Some(374), 206), 299);
+        // None → fallback 206 (已 scaled) max(150)=206
+        assert_eq!(clamp_row1_dx(None, 206), 206);
+        crate::roi_detector::set_current_dpi_scale(1.0);
     }
 
     #[test]
@@ -517,7 +600,7 @@ mod tests {
         crate::roi_detector::set_current_list_boundary_for(Target::WeCom, 411);
         assert_eq!(crate::roi_detector::current_list_boundary_opt_for(Target::Weixin), Some(280));
         assert_eq!(crate::roi_detector::current_list_boundary_opt_for(Target::WeCom), Some(411));
-        // row1 兜底几何各读各槽
+        // 12-02 企微不回复根因修复后: 探到边界时按 b-60 计算 (280→220, 411→351)
         assert_eq!(row1_hash_roi_for(Target::Weixin), (190, 82, 60, 60)); // 280-60-30=190
         assert_eq!(row1_hash_roi_for(Target::WeCom), (321, 82, 60, 60)); // 411-60-30=321
         // 旧入口 = Weixin 转发 (母线既有引用零改动)

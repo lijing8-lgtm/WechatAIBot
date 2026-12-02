@@ -298,15 +298,22 @@ pub fn send_voice_message(hwnd: windows::Win32::Foundation::HWND, wav_path: &str
         }
         r
     };
-    let input_x = rect.right - 100;
-    let input_y = rect.bottom - 100;
+    // 12-02 企微不回复根因修复: 输入框坐标与文字发送链同款 —— Weixin 右下-100 (老板
+    //   8/26 拍板, 零回归), WeCom 动态中心 (右下-100 在企微落「快速会议」按钮列 = 点空)。
+    let win_w = rect.right - rect.left;
+    let win_h = rect.bottom - rect.top;
+    let target = crate::target::round_target();
+    let list_right_opt = crate::roi_detector::current_list_boundary_opt_for(target);
+    let (fdx, fdy) = target.input_focus_point(win_w, win_h, list_right_opt);
+    let input_x = rect.left + fdx;
+    let input_y = rect.top + fdy;
 
     // 0) v5.9.9: 先解析目标 + **预热播放流** — 把 WASAPI 建流/虚拟声卡上电的 1~2 秒
     //    从"录音窗口内"挪到"按下录音键之前", 根治老板 9/18 实测的"语音开头 2-3 秒静音"。
     let dev_name = find_cable_output_device().ok_or("未检测到虚拟声卡 (VB-Cable), 请先安装")?;
     let player = PreparedPlayer::prepare(&dev_name)?;
 
-    // 1) 点输入框拿焦点 (与文字发送链同款坐标纪律: 右下角偏移 100,100)
+    // 1) 点输入框拿焦点 (与文字发送链同款坐标纪律: Target::input_focus_point)
     //    v0.3.1 老板 11-30 明令: 语音链输入框聚焦点击显式豁免同位置点击禁令
     // v0.3.5 零注入改造 (老板 12-01 C24-A): 真实鼠标点击 → UIA SetFocus / PostMessage 直投。
     //   注入鼠标 (LLMHF_INJECTED) 是企微风控确证触发源, 语音链的输入框聚焦也不例外。

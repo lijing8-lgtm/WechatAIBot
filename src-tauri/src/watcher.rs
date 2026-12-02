@@ -2048,14 +2048,21 @@ fn remember_image_answered(hwnd: HWND, png: &[u8]) {
     m.insert(hwnd.0 as i64, (image_png_fingerprint(png), std::time::Instant::now()));
 }
 
-/// v5.9.25: 把草稿打进微信输入框但不回车。坐标口径抄 send_reply_to_wechat 步骤3 (右下-100)。
+/// v5.9.25: 把草稿打进微信输入框但不回车。
+/// 12-02 企微不回复根因修复: 坐标口径同步 send_reply_to_wechat 步骤2 的动态中心
+///   (Weixin 右下-100 / WeCom 动态中心), 不再写死右下-100。
 fn stage_manual_draft(hwnd: HWND, text: &str, clear_first: bool) -> Result<(), String> {
     let mut rect = windows::Win32::Foundation::RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rect) }.map_err(|e| format!("取微信窗口位置失败: {}", e))?;
-    if rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0 {
+    let win_w = rect.right - rect.left;
+    let win_h = rect.bottom - rect.top;
+    if win_w <= 0 || win_h <= 0 {
         return Err("微信窗口尺寸异常".to_string());
     }
-    crate::input::stage_text_in_box(hwnd, rect.right - 100, rect.bottom - 100, text, clear_first)
+    let target = crate::target::round_target();
+    let list_right_opt = crate::roi_detector::current_list_boundary_opt_for(target);
+    let (fdx, fdy) = target.input_focus_point(win_w, win_h, list_right_opt);
+    crate::input::stage_text_in_box(hwnd, rect.left + fdx, rect.top + fdy, text, clear_first)
 }
 
 /// v5.9.1: in_voice = 本轮对方来的是否语音消息 (语音回复时机闸用)。
@@ -5097,16 +5104,22 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     }
     crate::runtime_log::info(&format!("[send] 步骤1: window rect ({},{}) {}x{}", rect.left, rect.top, win_w, win_h));
 
-    // 2) input box 中心 (老板 8/26 23:53+ 拍板: 右下角固定偏移 (100, 100))
-    //   不再 match_template cube, 不再 ROI detect input_box_bottom_y (经常 fallback top=50 不准)
-    //   老板两张截图验证: 微信窗口右下角向上 100 像素 + 向左 100 像素 = input box 中心
+    // 2) input box 中心
+    //   Weixin: 老板 8/26 23:53+ 拍板 = 右下角固定偏移 (100, 100) (零回归)。
+    //   WeCom: 12-02 企微不回复根因修复 —— 右下-100 在企微布局落在「快速会议」按钮列
+    //     (本机实测 client(1075,736) 点了个空), 会话没切换时键入全落空 → 回复发不出。
+    //     改走 Target::input_focus_point 动态中心 (探针实锤 client(500,750) 必进框)。
+    //   坐标口径收敛到 target.rs 纯函数, 三处发送链 (本函数/语音链/手动草稿) 共用。
+    let target = crate::target::round_target();
+    let list_right_opt = crate::roi_detector::current_list_boundary_opt_for(target);
+    let (fdx, fdy) = target.input_focus_point(win_w, win_h, list_right_opt);
     // MERGE-20261130 回归修复 (企微线搬回): 输入框点击坐标加**微幅拟人偏移**。
-    //   合并版固定 (right-100, bottom-100) 每轮一模一样 → 企微风控一眼看出机器轨迹。
-    let input_x = rect.right - 100 + (crate::input::jitter_ms(0, 36) as i32 - 18);  // 窗口右边 - 100 (加微幅拟人偏移)
-    let input_y = rect.bottom - 100 + (crate::input::jitter_ms(0, 24) as i32 - 12); // 窗口底边 - 100 (加微幅拟人偏移)
+    //   合并版固定坐标每轮一模一样 → 企微风控一眼看出机器轨迹。
+    let input_x = rect.left + fdx + (crate::input::jitter_ms(0, 36) as i32 - 18);
+    let input_y = rect.top + fdy + (crate::input::jitter_ms(0, 24) as i32 - 12);
     crate::runtime_log::info(&format!(
-        "[send] 步骤2: input box 中心 ({},{}) = 右下角偏移 (rect.right-100, rect.bottom-100), 窗口 {}x{}",
-        input_x, input_y, win_w, win_h
+        "[send] 步骤2: input box 中心 ({},{}) target={} 窗口 {}x{} (右下-100/动态中心)",
+        input_x, input_y, target.key(), win_w, win_h
     ));
 
     // 3) 真实鼠标点击 input box (SendInput)
