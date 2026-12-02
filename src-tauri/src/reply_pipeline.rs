@@ -595,7 +595,8 @@ impl ReplyPipeline {
         //   旧写法无条件跑检索, 到组装 prompt 时又用 empty_ctx/empty_rag 把它整个丢掉 ——
         //   白付一次云端 embed HTTP 往返 (3s 超时, 还受全局 2s 节流约束), "在吗/收到/好的"
         //   这 28 个字每一条都要白跑。现在寒暄轮直接走空上下文。
-        //   下游一致性: 空 kb_ctx 的 mode=None → 额度撞墙分支照旧走"留言模式"(不再 KB 直出),
+        //   下游一致性: 空 kb_ctx 的 mode=None → (12-02 额度撞墙已改为直接 skip, 不再有
+        //   "留言模式/KB直出"分支, 此段仅描述寒暄轮空上下文的候选池影响)。
         //   未命中候选池门槛从 `mode==None` 变 true —— 但 record_miss 内部本来就有
         //   短消息拒收闸 (should_capture: MSG_MIN_CHARS), 寒暄字串一律被它挡掉, 行为不变。
         stage_mark(2); // A45 看门狗埋点: KB/检索段
@@ -872,39 +873,27 @@ impl ReplyPipeline {
         //   与 9/19 误发报价单同一机制 (对面话术命中即外发文件), 且绕过 9/4「学习素材绝不进客户窗口」铁律。
         //   素材发送从此只有一条通路: AI 在回复里输出 [SEND_FILE]/[SEND_IMAGE] 标记 →
         //   watcher.rs 步骤 9.5 带末闸发送 (全部前置断言集中在那里)。
-        // M2 额度三闸 (老板 9/4 拍板): 月池/周释放撞墙 → 不走 LLM。
-        //   三级降级: KB 命中 → KB 直出 (0 token, 实质答案); 未命中 → 留言模式。
-        //   客户微信永不沉默; 客户侧永不出现额度字样。降级回复 degraded=true 禁入语义缓存。
+        // M2 额度闸 (12-02 老板两令覆盖 9/4 旧拍板):
+        //   ①「周额度取消, 买了月卡就直接释放月卡额度」→ 只判月池 (见 limits.rs reply_blocked);
+        //   ②「额度用完就不能自动回复了」→ 撞墙**直接 skip 停发**, 不再降级。
+        //   旧「客户永不沉默」三级降级 (KB命中→KB直出 / 未命中→留言模式) 已整体作废:
+        //   那会让客户以为仍在正常服务, 与「每发一条扣一条额度」的黑盒口径直接冲突 (老板 12-02)。
+        //   店主侧信号 = 顶栏额度横幅 (quota.state==="blocked" → 升级入口) + 事件流跳过行,
+        //   不再逐条 notify_boss_needed (撞墙后每条都弹 = 刷屏; 横幅已常驻)。
         let quota_blocked = crate::limits::reply_blocked_cached(); // v5.5.4: 无锁读标志 (后台30分钟tick), 回复链路零额度锁
         stage_mark(41); // v5.5.3 埋点: 额度检查已返回, 进入回复决策
         crate::runtime_log::warn(&format!("[p4] 额度检查完成 blocked={:?}", quota_blocked));
-        let llm_resp = if quota_blocked.is_some() {
-            let kb_ans = if kb_ctx.mode == KbMode::InPrompt {
-                kb_ctx.top_match.as_ref().map(|m| m.entry.answer.clone()).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let kb_direct = crate::limits::wrap_kb_direct(chat_title, &kb_ans);
-            if !kb_direct.is_empty() {
-                crate::runtime_log::warn("[pipeline] 额度撞墙 → KB 直出模式 (0 token 实质回复)");
-                result.reason = if result.reason.is_empty() {
-                    "quota_kb_direct".to_string()
-                } else {
-                    format!("{}+quota_kb_direct", result.reason)
-                };
-                Some((kb_direct, true))
-            } else {
-                crate::runtime_log::warn("[pipeline] 额度撞墙 → 留言模式 (KB 未命中)");
-                result.reason = if result.reason.is_empty() {
-                    "quota_message_mode".to_string()
-                } else {
-                    format!("{}+quota_message_mode", result.reason)
-                };
-                // A42: 留言模式 = 客户在等一个没人给的答复 → 真人老板必须知道
-                notify_boss_needed(chat_title, &format!("额度已满留言模式: {}", user_text.chars().take(40).collect::<String>()), "quota");
-                Some((crate::limits::message_mode_text(), true))
-            }
-        } else {
+        if let Some(reason) = quota_blocked {
+            result.action = "skip".to_string();
+            result.reason = reason.to_string();
+            result.reply = None;
+            result.latency_ms = sw.elapsed().as_millis() as u64;
+            crate::runtime_log::warn(&format!(
+                "[pipeline] 额度撞墙 ({reason}) → 停止自动回复 (12-02 老板令: 用完即停, 不再降级)"
+            ));
+            return result;
+        }
+        let llm_resp = {
             stage_mark(42); // v5.5.3 埋点: 进入 LLM 调用包装层
             // 大脑上云 (v5.9.19, 老板 9/20 拍板): 决策模式启用 → 原文+本地渲染块+素材清单+上下文
             //   上报云端组提示词+调 LLM (模板收归服务端); 失败 fallthrough 本地组装链
@@ -940,12 +929,29 @@ impl ReplyPipeline {
         let (llm_resp, llm_degraded) = match llm_resp {
             Some((text, degraded)) => {
                 // M2 计费口径: 只有真实 LLM 成功回复才计数 (降级/缓存/寒暄不计)
-                if !degraded && quota_blocked.is_none() {
+                //   12-02: 额度撞墙已在上方 early-return skip, 走到这里必然有额度,
+                //   旧的 `quota_blocked.is_none()` 守卫成了恒真死条件, 移除。
+                if !degraded {
                     crate::limits::note_llm_reply();
                 }
                 (text, degraded)
             }
             None => {
+                // 12-02 (老板令「额度用完就不能自动回复了」): 若这次 LLM 失败的根因是
+                //   云端额度拒单 (ai.rs 收 429 quota_* → note_cloud_reject 已同步置标志),
+                //   绝不能 mock 兜底「行 我看到啦」照发 —— 那正是"用完还在回"的漏网洞。
+                //   重查一次闸 (入口检查后、本次调用中才置位的窗口期): 额度类 → skip。
+                //   真·网络抖动/超时不受影响: 标志只在 quota_* 拒单与 tick 结算时置位。
+                if let Some(qr) = crate::limits::reply_blocked_cached() {
+                    result.action = "skip".to_string();
+                    result.reason = qr.to_string();
+                    result.reply = None;
+                    result.latency_ms = sw.elapsed().as_millis() as u64;
+                    crate::runtime_log::warn(&format!(
+                        "[pipeline] LLM 失败根因=额度耗尽 ({qr}) → 停止自动回复, 不走 mock 兜底"
+                    ));
+                    return result;
+                }
                 // LLM 失败 → mock reply (对标 alpha9 L214-217)
                 result.reason = if result.reason.is_empty() {
                     "llm_fallback_mock".to_string()

@@ -139,12 +139,14 @@
     return same ? `今天 ${t}` : `${d.getMonth() + 1}/${d.getDate()} ${t}`;
   }
   function feedSourceLabel(src) {
+    // 12-02 (老板令·黑盒口径): 回复走知识库还是大模型属内部实现, 客户侧一律显示
+    //   "AI 回复" —— 每发一条扣一条额度, 不暴露匹配方式 (kb_direct 不再单列"知识库直答")。
     switch (src) {
-      case "auto": return "AI 自动";
-      case "kb_direct": return "知识库直答";
+      case "auto": return "AI 回复";
+      case "kb_direct": return "AI 回复";
       case "manual": return "手动";
       case "suggest": return "建议采纳";
-      default: return src || "AI";
+      default: return "AI 回复";
     }
   }
   function feedOutcomeLabel(e) {
@@ -392,10 +394,12 @@
       });
     }
     if (quota) {
+      // 12-02 (老板两令): 周额度取消 → 横幅只看月额度; 用完即停 → 不再写"转基础接待模式",
+      //   而是明说"已停止自动回复"并给出路 (加油包/升级/次月刷新)。state 由后端月池闸给出。
       if (quota.state === "blocked") {
-        list.push({ level: "yellow", text: "本周额度已用完, 已临时转知识库直答 (客户提问照常回答)", btns: [{ label: "升级", act: "plans", primary: true }] });
-      } else if (quota.state === "warn" || (quota.week_cap && quota.week_left / quota.week_cap <= 0.1)) {
-        list.push({ level: "yellow", text: `本周额度仅剩 ${quota.week_left} 条 (共 ${quota.week_cap})`, btns: [{ label: "升级", act: "plans", primary: true }] });
+        list.push({ level: "red", text: "本月额度已用完, 已停止自动回复 — 买加油包或升级套餐后立即恢复", btns: [{ label: "去充值", act: "plans", primary: true }] });
+      } else if (quota.state === "warn" || (quota.month_cap && quota.month_left / quota.month_cap <= 0.1)) {
+        list.push({ level: "yellow", text: `本月额度仅剩 ${quota.month_left} 条 (共 ${quota.month_cap})`, btns: [{ label: "升级", act: "plans", primary: true }] });
       }
     }
     if (needGroupNickname && !groupNicknameSkipped) list.push({
@@ -1117,7 +1121,7 @@
     } catch (e) { console.log("[limits] fail:", e); }
   }
 
-  // 老板 9/6 需求: 额度改专门按钮, 点开看详情 — 云端实时账本 (权威) + 本机周/学习计数
+  // 老板 9/6 需求: 额度改专门按钮, 点开看详情 — 云端实时账本 (权威) + 本机说明 (12-02 周额度已取消)
   let quotaDetailOpen = $state(false);
   let quotaDetail = $state(null);
   let quotaDetailLoading = $state(false);
@@ -1141,9 +1145,9 @@
     return Math.min(100, Math.round((used / cap) * 100));
   }
 
-  // v5.8.16 (老板 9/14 截图问"没显示什么时间更新周额度，比如几月几号几点"):
-  //   本机门禁的周额度是"滚动 7 天"窗口 (首次启用时刻 + 7×24h), 刷新时刻由后端
-  //   limits_status 的 week_reset_ts 给出 —— 前端只负责显示成人看得懂的时间。
+  // v5.8.16 (老板 9/14 截图问"没显示什么时间更新额度，比如几月几号几点"):
+  //   刷新时刻由后端 limits_status 给出 (12-02 周额度取消后只剩月额度 month_reset_ts),
+  //   前端只负责把 unix 时间戳显示成人看得懂的"几月几号几点 + 还有几天"。
   function fmtResetAt(ts) {
     if (!ts) return "—";
     const d = new Date(ts * 1000);
@@ -4377,7 +4381,7 @@
 
   <!-- ═══ v5.5b 主管理界面 (单窗口, 老板 8/31 10:00 拍板: 不做前后台分离, 与微泡划清界限) ═══ -->
   <!-- 顶栏: V LOGO + 名称 + 运行状态 -->
-  <header class="topbar">
+  <header class="topbar" class:collapsed={sideCollapsed}>
     <!-- v5.7: 侧栏折叠按钮 (老板 11:23 拍板: 需要时可折叠消失) -->
     <button class="top-fold" onclick={toggleSide} title={sideCollapsed ? "展开侧栏" : "折叠侧栏"}>
       {#if sideCollapsed}
@@ -4400,8 +4404,23 @@
       </button>
     </div>
     <div class="top-status">
-      <span class="dot" class:ok={running} class:off={!running}></span>
-      <span>{running ? "运行中" : "已停止"}</span>
+      <!-- 12-02 (老板令「这3行合并为1行」): 原首页 status-banner + master-bar 两行并入顶栏 ——
+           状态点/文案 = 原横幅语义 (bannerText/bannerKind), 额度 chip 与总开关同排。
+           侧栏折叠 (窗口 520) 时 .top-status-text/.quota-chip 自动隐藏, 只剩点+开关。 -->
+      <span class="status-dot kind-{bannerKind}"></span>
+      <span class="top-status-text" title={bannerText}>{bannerText}</span>
+      {#if quota}
+        <button class="quota-chip" onclick={openQuotaDetail} title="点开查看额度详情">
+          {quota.tier} · 剩 {quota.month_cap ? quota.month_left : "∞"} 条
+        </button>
+      {/if}
+      <!-- 12-02 总开关 (老板令「顶部加一个总开关, 可以同时控制两个」): 一键起停双端监控。
+           任一线在跑 → "全部暂停"; 两条都停 → "全部开始" (企微未解锁则只起个微并提示)。 -->
+      <button class="master-toggle" class:on={running || wcOn} onclick={toggleAll} disabled={allBusy || wcBusy}
+              title={running || wcOn ? "点一下, 同时暂停个人微信与企业微信两条线的监控" : "点一下, 同时开始个人微信与企业微信监控"}>
+        <span class="master-label">{running && wcOn ? "双端监控" : running ? "个微监控" : wcOn ? "企微监控" : "双端监控"}</span>
+        <span class="master-action">{running || wcOn ? "全部暂停" : "全部开始"}</span>
+      </button>
       <!-- v5.6 (老板 8/31 拍板 A): 运行时窗口顶置 (always_on_top), 防止被微信遮住 -->
       <button
         class="top-pin"
@@ -4475,21 +4494,12 @@
   {#if page === "home"}
     <!-- v5.3.3 老板 16:46+ 拍板 A: 实时事件流为主区 (对标 .NET 8/23 WinForms 主列表) -->
     <section class="home">
-      <!-- 老板 9/10 拍板重构: 状态横幅 = 运行 + 微信 + 额度 三合一 (原来流水文本当大标题, 额度/微信在页面 3 处重复)
-           注: 原 class:kind={x} 是 Svelte 误用 (只加 "kind" 类, kind-* CSS 从未生效), 改为真类名拼接 -->
-      <div class="status-banner" class:kind={bannerKind}>
-        <span class="status-dot kind-{bannerKind}"></span>
-        <span class="status-text">{bannerText}</span>
-        {#if quota}
-          <button class="quota-chip" onclick={openQuotaDetail} title="点开查看额度详情">
-            {quota.tier} · 剩 {quota.week_cap ? quota.week_left : "∞"} 条
-          </button>
-        {/if}
-      </div>
+      <!-- 12-02 (老板令「这3行合并为1行」): 原"状态横幅"与"总开关"两行已并入顶栏
+           (.top-status), 首页从双端控制卡开始; 红色警示条 (winTooSmall) 仍在原位最上方。 -->
 
       <!-- v5.9.2 (老板 9/17): 微信窗口太小 → 常驻红色警示条。
-           必须在"状态横幅"正下方常显: 窗口太小时后端整轮中止, bannerText 仍可能是
-           "正在等待消息中" (假活), 只有这条能明确告诉用户"现在真的没在工作"。 -->
+           12-02 三合一后状态横幅并入顶栏, 本条仍是首页正文第一行常显: 窗口太小时后端整轮中止,
+           bannerText 仍可能是 "正在等待消息中" (假活), 只有这条能明确告诉用户"现在真的没在工作"。 -->
       {#if winTooSmallActive}
         <div class="todo-list">
           <div class="todo-banner red" style="cursor:pointer;" onclick={() => { winTooSmallPopup = true; }}>
@@ -4552,8 +4562,8 @@
 
             <div class="quota-cloud">
               <!-- v5.8.16: 这句话原来写"按激活日 7 天循环" —— 云端账本根本没有周期循环概念
-                   (服务端只有"月池 + 日池", 见 quota.js peek), 7 天循环是本机门禁那边的事。
-                   写错会让客户拿两个不同口径的数字自己较劲。 -->
+                   (服务端只有"月池 + 日池", 见 quota.js peek)。12-02 周额度取消后,
+                   本机门禁也只剩"按月一个池", 两边口径彻底一致。 -->
               <div class="quota-cloud-tag">云端账本 · 实时权威 · 按月统计</div>
               {#if quotaDetailLoading && !quotaDetail}
                 <div class="quota-panel-hint">云端查询中…</div>
@@ -4601,23 +4611,17 @@
 
             {#if quota}
               <div class="quota-local">
-                <div class="quota-cloud-tag">本机门禁 · 周额度每 7 天滚动刷新</div>
-                <!-- 9/9 老板纠偏: "剩余"是单数概念, 不能渲染成 X/Y 分数 (700/700 看着像已用满);
-                     剩余给单值, 上限作小字附注 -->
-                <div class="quota-row"><span>本周剩余</span><b>{quota.week_cap ? quota.week_left + " 条" : "∞"}<small class="quota-cap-hint">{quota.week_cap ? `（上限 ${quota.week_cap} 条）` : ""}</small></b></div>
-                <!-- v5.8.16 (老板 9/14 "没显示什么时间更新周额度，比如几月几号几点"):
-                     week_reset_ts 是本机门禁的权威刷新时刻 (首次启用 + 7 天), 一直在接口里,
-                     只是从来没显示出来 —— 客户因此不知道额度什么时候回来。 -->
-                {#if quota.week_cap}
-                  <div class="quota-row"><span>周额度刷新</span><b>{fmtResetAt(quota.week_reset_ts)}<small class="quota-cap-hint">{fmtResetIn(quota.week_reset_ts)}</small></b></div>
-                {/if}
+                <!-- 12-02 (老板令「周额度取消」): 原"本机门禁 · 周额度每 7 天滚动刷新"整块
+                     作废 —— 月卡额度一次性全额可用, 本机与云端同为"按月一个池"。
+                     这里只保留与额度联动的功能说明 (学习消耗), 数字以上方云端账本为准。 -->
+                <div class="quota-cloud-tag">本机说明</div>
                 <!-- v5.9.2 (老板 9/17 拍板): 学习额度并入消息额度后, 不再有独立的学习字数/图片上限。
                      这里只说明"学一份资料消耗几条", 客户自己能从上面的"剩余条数"算出还能学几份。 -->
                 <div class="quota-row"><span>资料学习消耗</span><b>每份 {quota.learn_cost ?? 5} 条消息</b></div>
               </div>
             {/if}
 
-            <div class="quota-panel-foot">额度用完自动转知识库直答，客户提问照常回答
+            <div class="quota-panel-foot">额度用完即停止自动回复，买加油包或升级后立即恢复
               <a href="#plans" onclick={(e) => { e.preventDefault(); page = "plans"; quotaDetailOpen = false; }}>升级套餐</a>
             </div>
           </div>
@@ -4660,17 +4664,6 @@
           </div>
         </div>
       {/if}
-
-      <!-- 12-02 总开关 (老板令「在顶部加一个总开关, 可以同时控制两个」): 一键起停双端监控。
-           任一条线在跑 → "全部暂停"(停两条); 两条都停 → "全部开始"(起两条, 企微未解锁则只起个微并提示)。 -->
-      <div class="master-bar">
-        <button class="master-toggle" class:on={running || wcOn} onclick={toggleAll} disabled={allBusy || wcBusy}
-                title={running || wcOn ? "点一下, 同时暂停两条线的监控" : "点一下, 同时开始个人微信与企业微信监控"}>
-          <span class="master-dot"></span>
-          <span class="master-label">{running && wcOn ? "双端监控中" : running ? "个微监控中" : wcOn ? "企微监控中" : "个人微信 + 企业微信"}</span>
-          <span class="master-action">{running || wcOn ? "全部暂停" : "全部开始"}</span>
-        </button>
-      </div>
 
       <!-- 主操作 — v5.9.30 小白化定稿 + MERGE-20261130 阶段3 (老板 11-30 形态令):
            双端独立监控开关, 无切换下拉; 两线并发监控, 回复串行执行 -->
@@ -4717,17 +4710,21 @@
         </div>
       </div>
 
-      <!-- 老板 9/10 定稿: 3 卡商家语言 (秒答占比/平均速度, ms 自动换算秒); 原独立"AI智能回复/秒答"卡降为小字 -->
+      <!-- 老板 9/10 定稿: 3 卡商家语言; 12-02 老板令: 中间卡撤下"秒答占比"(黑盒不暴露
+           知识库匹配方式), 改"今日挡下" (名单外/群聊/重复自动不答, 不扣额度) -->
       <div class="today-cards">
         <div class="tcard">
           <div class="tcard-num">{stats.today.replies || 0}</div>
           <div class="tcard-label">今日回复</div>
-          <div class="tcard-sub">AI 智能回复 {stats.today.llm_replies || 0} · 秒答 {(stats.today.kb_hits || 0) + (stats.today.cache_hits || 0)}</div>
+          <div class="tcard-sub">每回复 1 条扣 1 条额度</div>
         </div>
+        <!-- 12-02 (老板令): 撤下「秒答占比」—— 回复走知识库还是 AI 属内部黑盒,
+             客户只按条扣额度, 不该看到匹配方式占比。换成「今日挡下」(名单外/群聊/
+             重复等按规则自动不答的条数, 与额度口径自洽: 挡下的不扣额)。 -->
         <div class="tcard">
-          <div class="tcard-num">{(stats.today.hit_rate || 0).toFixed(0)}<span class="tcard-unit">%</span></div>
-          <div class="tcard-label">秒答占比</div>
-          <div class="tcard-sub">客户提问由知识库直接答出</div>
+          <div class="tcard-num">{(stats.today.dedup_skips || 0) + (stats.today.blacklist_skips || 0) + (stats.today.group_skips || 0) + (stats.today.dead_loops || 0)}</div>
+          <div class="tcard-label">今日挡下</div>
+          <div class="tcard-sub">名单外 / 群聊 / 重复消息自动不答</div>
         </div>
         <div class="tcard">
           <div class="tcard-num">{avgLatencyText}<span class="tcard-unit">{avgLatencyUnit}</span></div>
@@ -5611,7 +5608,7 @@
       <div class="section-title">购买套餐</div>
       <!-- v5.6.0 (老板 9/6 拍板): 重新组织说明 — 先讲"怎么算额度", 再讲"套餐怎么选", 末尾 FAQ -->
       <p class="hint">
-        套餐按 <b>7 天循环</b> 自动释放周额度, 从你激活时刻起算 (不管周几)。额度按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 知识库命中在正常状态下也由 AI 组织回复、同样计 1 条, 只有额度用尽后的直答与留言模式才不扣。微信扫码支付, 一般几分钟内到账, 以页面状态为准, 无须重启。
+        套餐额度<b>按月一次性全额释放</b> (12-02 起不再有周分批), 从你激活时刻起算每月同日刷新。额度按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 知识库命中在正常状态下也由 AI 组织回复、同样计 1 条。<b>额度用完即停止自动回复</b>, 买加油包或升级后立即恢复, 无须重启。微信扫码支付, 一般几分钟内到账, 以页面状态为准。
       </p>
       {#if plans.length === 0}
         <div class="empty">
@@ -5679,15 +5676,14 @@
         </button>
         <details class="plan-faq">
           <summary>额度规则说明</summary>
-          <p>· 每周额度按开通日每 7 天循环释放, 当周未用完不滚存到下周</p>
-          <p>· 月度套餐总额是硬顶 — 例如标准版 2,000 条/月 = 4 周 × 500 条/周 (超额时按月池剩余自动收敛)</p>
-          <p>· 按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语不扣条数</p>
-          <p>· 额度用完自动转知识库直答, 客户提问照常回答, 7 天后自动刷新</p>
+          <p>· 套餐额度按月一次性全额释放, 从激活日起每月同日刷新 (12-02 起已取消周分批)</p>
+          <p>· 按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计</p>
+          <p>· <b>额度用完即停止自动回复</b> — 买加油包 (¥19.9/500 条, 永久有效不清零) 或升级套餐立即恢复; 什么都不买的话, 次月额度刷新后自动继续</p>
           <p>· 资料学习 (上传图片/PDF 让 AI 学): 每学 1 份资料消耗 5 条消息额度 (与回复共用同一个额度池)</p>
           <p>· 推荐有礼: 朋友用你的推荐码注册成功, 你俩各得 500 条回复额度, 有效期 1 个月 (「账号」页查看)</p>
           <p>· 年卡 7 天内且用量未超 50 条可退</p>
         </details>
-        <p class="plans-tip">支付完成后套餐自动激活, 无须刷新页面; 未激活前回复走兜底话术 (知识库命中即直出, 未命中即友好留言)</p>
+        <p class="plans-tip">支付完成后套餐自动激活, 无须刷新页面; 额度未激活期间新消息不会自动回复, 激活后立即恢复</p>
       {/if}
     </section>
 
@@ -6795,12 +6791,18 @@
 
           <!-- 一、这是什么软件 -->
           <h3 class="help-h2">一、这是什么软件</h3>
-          <p>微客AI助手是一款<strong>微信消息自动回复工具</strong>。它会一直帮你在电脑上看管微信消息:</p>
+          <p>微客AI助手是一款<strong>微信消息自动回复工具</strong>,一个软件同时看管<strong>两个入口</strong>:</p>
+          <ul>
+            <li><strong>个人微信</strong> —— 好友、客户发来的消息自动接待</li>
+            <li><strong>企业微信</strong> —— 加了你企业微信的客户消息同样自动接待(专业版 / 畅享版功能)</li>
+          </ul>
+          <p>它会一直帮你在电脑上看管这两个微信的消息:</p>
           <ul>
             <li>收到指定联系人的消息后,<strong>自动调用人工智能</strong>思考回复内容,然后<strong>自动发送</strong>给对方</li>
             <li>不在名单里的联系人,会自动跳过,<strong>大幅降低误发风险</strong></li>
+            <li>两边<strong>共用同一份名单、知识库和套餐额度</strong> —— 学一次,两边都会;买一次,两边都用</li>
           </ul>
-          <p>适合做客服、销售、微商、个人助理等需要自动回复微信消息的场景。</p>
+          <p>适合做客服、销售、微商、个人助理等需要自动回复消息的场景。</p>
 
           <hr class="help-hr" />
 
@@ -6815,9 +6817,9 @@
           <p>本软件<strong>必须在您主动授权之后才能使用</strong>:</p>
           <ul>
             <li>第一次打开软件时,需要您<strong>登录账号</strong>(用手机号和密码)</li>
-            <li>登录之后,<strong>您必须主动点击"开始接消息"</strong>按钮,软件才会开始工作</li>
-            <li><strong>不点击"开始接消息",软件不会读取微信内容,也不会操作鼠标和键盘</strong></li>
-            <li>您可以随时点击"先歇会儿"让软件立即停止工作</li>
+            <li>登录之后,<strong>您必须主动点击"全部开始"(或单张卡片上的"开始接消息")</strong>,软件才会开始工作</li>
+            <li><strong>不点击开始,软件不会读取微信内容,也不会操作微信</strong></li>
+            <li>您可以随时点击"全部暂停"(或"先歇会儿")让软件立即停止工作</li>
           </ul>
           <p>整个过程<strong>完全由您掌控</strong>,没有您的同意,软件什么都不会做。</p>
 
@@ -6825,9 +6827,9 @@
           <p>本软件是这样工作的:</p>
           <ol>
             <li><strong>读取微信窗口里显示的内容</strong> —— 使用系统提供的标准界面读取能力</li>
-            <li><strong>自动操作鼠标和键盘</strong> —— 用自动化的方式模拟人类点击和输入</li>
+            <li><strong>通过系统标准的界面消息通道操作微信窗口</strong> —— 不占用您的鼠标,您照常做自己的事</li>
             <li><strong>用人工智能分析聊天内容</strong> —— 识别聊天窗口里的消息,自动生成回复内容</li>
-            <li><strong>自动发送给客户</strong> —— 通过真实的鼠标点击和键盘输入,把回复内容发送到微信里</li>
+            <li><strong>自动发送给客户</strong> —— 把回复内容逐字输入到微信聊天框并发送,节奏接近真人打字</li>
           </ol>
 
           <h4 class="help-h3">合规设计说明</h4>
@@ -6836,8 +6838,8 @@
             <li><strong>不修改任何软件</strong> —— 不修改微信、不修改操作系统、不修改其他任何程序</li>
             <li><strong>不破解任何协议</strong> —— 不破解微信协议、不读取您的微信账号密码</li>
             <li><strong>不干扰任何程序</strong> —— 不改动微信本体,也不干扰其他程序运行</li>
-            <li><strong>和真人一样的键鼠操作</strong> —— 软件的所有操作都通过鼠标点击和键盘输入完成,就像您本人在操作</li>
-            <li><strong>您随时可以停止</strong> —— 任何时候点"先歇会儿"软件就立刻停止</li>
+            <li><strong>不抢您的鼠标键盘</strong> —— 软件通过系统标准的界面消息通道操作微信窗口,打字逐字输入、节奏拟人,您仍可正常使用电脑</li>
+            <li><strong>您随时可以停止</strong> —— 任何时候点"全部暂停"或"先歇会儿",软件就立刻停止</li>
           </ul>
           <p>本软件<strong>不涉及破解、协议模拟等操作</strong>,所有功能都基于<strong>系统标准的公开界面能力</strong>实现。</p>
 
@@ -6854,15 +6856,15 @@
 
           <!-- 三、怎么开始使用 -->
           <h3 class="help-h2">三、怎么开始使用(快速上手)</h3>
-          <p>按顺序完成下面 7 步就能开始使用:</p>
+          <p>按顺序完成下面几步就能开始使用:</p>
           <ol>
             <li><strong>下载并安装软件</strong>(找卖家或官网下载)</li>
             <li><strong>注册一个账号</strong>(手机号 + 验证码, 需勾选同意《用户协议》和《隐私政策》)</li>
             <li><strong>登录账号</strong>(用刚才注册的手机号和密码登录)</li>
-            <li><strong>打开微信并登录</strong>(微信要保持登录状态)</li>
+            <li><strong>打开微信并登录</strong>(微信要保持登录状态; 要回企业微信消息的, 同样打开企业微信并登录)</li>
             <li><strong>选一个行业方案</strong>(在"资料"页选择您的行业, 话术和人设一键换好; 没有合适行业就用"通用基础方案")</li>
-            <li><strong>设置"AI 回谁"</strong>(在"名单"页的「自动回复」标签添加要 AI 接待的客户名字, 要和微信里显示的一致; 保持顶部"<strong>只回名单里的人</strong>"开着 —— 没设置的人一律不回, 防止误回无关的人。也可以在"联系人"页直接给某个人点亮「自动回」)</li>
-            <li><strong>点击"开始接消息"</strong>(回到"主页", 点击"开始接消息"按钮)</li>
+            <li><strong>设置"AI 回谁"</strong>(在"名单"页的「自动回复」标签添加要 AI 接待的客户名字, 要和微信里显示的一致; 保持顶部"<strong>只回名单里的人</strong>"开着 —— 没设置的人一律不回, 防止误回无关的人。也可以在"联系人"页直接给某个人点亮「自动回」; 名单两边通用)</li>
+            <li><strong>点顶部"全部开始"</strong>(回到"主页", 点顶部的总开关; 也可以只在"个人微信"/"企业微信"卡片上单独开始某一边)</li>
           </ol>
           <p>完成后,你就可以不管它了。软件会在后台安静运行,有人发消息过来就自动回复。</p>
 
@@ -6919,6 +6921,12 @@
             <li>客户问了、知识库没答上的问题,会自动攒在资料页"AI 建议"里</li>
             <li>点"采纳",AI 会把这条回复收进知识库,下次同样的问题就能答上</li>
           </ul>
+          <h4 class="help-h3">两个微信,一套大脑</h4>
+          <ul>
+            <li>个人微信和企业微信是<strong>同一个 AI 在接待</strong>:同一份方案、同一个知识库、同一套名单、同一个套餐额度池</li>
+            <li>教它的知识、攒的画像、设的名单,<strong>两边都生效</strong>,不用重复设置</li>
+            <li>额度按实际回复扣,<strong>两边合在一起算</strong>,不是各买一份</li>
+          </ul>
 
           <!-- 六、各页面说明 -->
           <h3 class="help-h2">六、各页面说明</h3>
@@ -6928,17 +6936,17 @@
           <p><strong>作用</strong>:控制软件的启动和停止,查看实时运行情况。</p>
           <p><strong>能看到什么</strong>:</p>
           <ul>
-            <li><strong>顶部状态横幅</strong>:当前软件状态(比如"运行中 · 微信在线, 等待新消息"、"已停止 — 点「开始接消息」让 AI 上岗"、"套餐已到期"等)</li>
-            <li><strong>额度标记</strong>:顶部显示您现在的套餐和剩余条数(如"专业版 · 剩 8213 条")</li>
-            <li><strong>微信在线/离线提示</strong>:微信没打开或退出登录时会提示离线</li>
+            <li><strong>顶部一行</strong>:软件状态(如"运行中 · 等待新消息"、"已停止 — 点「开始接消息」让 AI 上岗"、"套餐已到期"等)、当前套餐与剩余条数(如"专业版 · 剩 8213 条",点开看详情)、<strong>总开关</strong>("全部开始 / 全部暂停"一键控制两边)、窗口顶置按钮</li>
+            <li><strong>两张监控卡</strong>:「个人微信」「企业微信」各一张,右上角小徽章显示各自状态(监控中 / 等窗口打开 / 未监控);企业微信需专业版或畅享版,标准版卡片显示"升级解锁"</li>
+            <li><strong>今日统计</strong>:今日回复(每回复 1 条扣 1 条额度)、今日挡下(名单外/群聊/重复消息自动不答,不扣额度)、平均速度(AI 生成一条回复用时)</li>
           </ul>
           <p><strong>能做什么</strong>:</p>
           <ul>
-            <li><strong>开始接消息</strong> 按钮:点一下,软件开始接收并回复消息</li>
-            <li><strong>先歇会儿</strong> 按钮(运行中才会出现):点一下,软件立即停止</li>
-            <li><strong>立即回复</strong> 按钮:不等待,马上强制触发一次自动回复</li>
+            <li><strong>全部开始 / 全部暂停</strong>(顶部总开关):一键同时启停两边监控</li>
+            <li><strong>开始接消息 / 先歇会儿</strong>(各张卡片上):只启停那一边</li>
+            <li><strong>立即回复</strong>:不等待,马上强制触发一次该边的自动回复</li>
           </ul>
-          <p><strong>实时事件流</strong>:主页中部会滚动显示最近消息的处理记录,比如"收到消息"、"已回复"、"新面孔 — 点下方「让它自动回」就开始回"等,谁回了什么一目了然;被拦下的人,记录下方直接有按钮给您点。</p>
+          <p><strong>消息处理记录</strong>:主页下方滚动显示当天每一轮的处理结果(已回复 / 跳过 / 失败 + 原因),每条带"个微 / 企微"来源标签,谁回了什么一目了然;被拦下的人,记录下方直接有按钮给您点;AI 的回答可以直接改,改完可存入知识库。</p>
 
           <h4 class="help-h3">2. 规则</h4>
           <p><strong>作用</strong>:自定义哪些消息要自动回复、什么时间段才回复。</p>
@@ -7012,8 +7020,8 @@
           <ul>
             <li>四档套餐:<strong>免费版</strong>(注册即用 · 永久免费 · 每天 30 条)、<strong>标准版</strong>(2,000 条/月)、<strong>专业版</strong>(6,000 条/月,含语音回复/快递查询/天气/企业微信)、<strong>畅享版</strong>(2 万条/月;含专业版全部功能)</li>
             <li>每档都可以按月 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)</li>
-            <li>套餐含每月回复条数,<strong>用完了不会停止回复</strong>(自动转知识库直答,客户提问照常能答);着急可以买"加油包"补条数</li>
-            <li>按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语<strong>不扣</strong>条数</li>
+            <li>套餐含每月回复条数,<strong>额度用完即停止自动回复</strong>;买"加油包"(¥19.9/500 条,永久有效)或升级套餐立即恢复,次月额度刷新后也会自动继续</li>
+            <li>按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计</li>
             <li>详细规则见下面的"<strong>套餐说明</strong>"章节</li>
           </ul>
 
@@ -7082,16 +7090,15 @@
           <ul>
             <li><strong>免费版</strong>:注册即用 · 永久免费 · 每天 30 条</li>
             <li><strong>标准版</strong>:2,000 条/月</li>
-            <li><strong>专业版</strong>:6,000 条/月,含语音回复、快递查询、天气查询</li>
+            <li><strong>专业版</strong>:6,000 条/月,含语音回复、快递查询、天气查询、<strong>企业微信自动回复</strong></li>
             <li><strong>畅享版</strong>:2 万条/月,含专业版全部功能</li>
           </ul>
           <p>每档都可按月 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)。具体价格看"购买套餐"页面。</p>
           <p><strong>条数怎么算</strong>:</p>
           <ul>
-            <li>按 <strong>每条 AI 成功生成的回复</strong>计 1 条, 手动回复与关键词固定回复不计; 额度用尽后知识库直答、留言模式、欢迎语<strong>不扣</strong>条数</li>
-            <li>每周额度按您的开通日每 7 天释放一次,当周没用完<strong>不滚存</strong>到下周</li>
-            <li>月度套餐总额是硬顶:例如标准版 2,000 条/月 = 4 周 × 500 条/周</li>
-            <li><strong>条数用完不会停止回复</strong> —— 软件自动转成知识库直答,客户提问照常能答,7 天后额度自动刷新</li>
+            <li>按 <strong>每条 AI 成功生成的回复</strong>计 1 条, 手动回复与关键词固定回复不计</li>
+            <li>套餐额度<strong>按月一次性全额释放</strong>:例如标准版 2,000 条/月,从激活日起每月同日刷新 (12-02 起已取消"每 7 天放一批"的周额度)</li>
+            <li><strong>条数用完即停止自动回复</strong> —— 买加油包或升级套餐立即恢复;什么都不买的话,次月额度刷新后自动继续</li>
             <li>着急用可以买<strong>加油包</strong>(¥19.9 / 500 条,一次最多买 99 包):直接加额度,<strong>永久有效 · 没用完不会清零</strong> —— 一直留到用完为止</li>
           </ul>
           <p><strong>资料学习</strong>(上传图片/文档让 AI 学):每学 1 份消耗若干条消息额度(以软件页面显示的条数为准),与 AI 回复共用同一个额度池。</p>
@@ -7111,7 +7118,7 @@
 
           <h4 class="help-h3">1. 软件显示"微信离线"怎么办?</h4>
           <ul>
-            <li>检查微信是否打开了</li>
+            <li>检查微信是否打开了(企业微信那一边同理,检查企业微信是否开着)</li>
             <li>检查微信窗口是否被最小化</li>
             <li>把微信窗口拉大(至少 <strong>800 × 600</strong> 像素),否则软件找不到聊天窗口</li>
           </ul>
@@ -7140,7 +7147,7 @@
           <p>聊天记录、知识库都存在<strong>您的电脑本地</strong>,服务器不留存;学习资料仅在您主动上传时存入您自己的账号(只有您可见)。需要说明的是:当自动回复触发时,被回复的那条<strong>消息文本</strong>会经运营方的 AI 代理服务加密发送给大模型,仅用于生成回复(详见《隐私政策》,设置页可查看全文)。</p>
 
           <h4 class="help-h3">6. 软件会偷偷操作微信吗?</h4>
-          <p><strong>不会</strong>。软件不会修改微信本体、不会干扰微信运行、不会读取您的微信账号密码。所有操作都通过真实的鼠标和键盘完成,和您自己点击是一样的。</p>
+          <p><strong>不会</strong>。软件不会修改微信本体、不会干扰微信运行、不会读取您的微信账号密码。所有操作都走系统标准的界面消息通道,效果与您自己点击输入一致,而且不会抢走您的鼠标键盘。</p>
 
           <h4 class="help-h3">7. 重新打开软件后,为什么不再自动回复了?</h4>
           <p>为了安全,每次重新打开软件(包括重启电脑后)都需要您<strong>再点一次"开始接消息"</strong>,软件才会开始读消息、自动回复。<strong>这是设计如此,不是故障</strong>。</p>
@@ -7159,7 +7166,7 @@
           <p>表情由 AI 根据语境自动判断使用,没有单独开关 —— 只在轻松闲聊时偶尔带 1 个,报价、投诉、售后等正式内容不会带。如果对方消息本身很简短(比如只发"在吗"),AI 也可能选择不带。不想带表情的联系人, 把他设为「不回复」或调整人设即可。</p>
 
           <h4 class="help-h3">10. 条数用完了会怎样?</h4>
-          <p><strong>不会停止回复</strong>。软件会自动转成知识库直答 —— 客户提问照常能答上,7 天后额度自动刷新。着急补充可以买"加油包"(直接加额度,没用完不会清零,用不完一直留着)。</p>
+          <p><strong>自动回复会停止</strong>,不会偷偷降级成别的模式 —— 主页顶部会提示"本月额度已用完"。买"加油包"(¥19.9 / 500 条,永久有效不清零)或升级套餐,付完立即恢复自动回复;什么都不买的话,次月额度刷新后也会自动继续。停止期间来的新消息不会自动回复,记得自己到微信里看一眼、手动回一下。</p>
 
           <h4 class="help-h3">11. 更新软件会丢数据吗?</h4>
           <p><strong>不会</strong>。知识库、聊天记录、素材、名单都保存在您电脑本地,自动更新或覆盖安装都会保留。</p>
@@ -7186,6 +7193,20 @@
             <li>到点没赶上(软件没开/微信掉线)会标"已错过·不补发",不会半夜突然补一条;详见"各页面说明"第 6 节</li>
           </ul>
 
+          <h4 class="help-h3">15. 企业微信怎么开始自动回复?</h4>
+          <ul>
+            <li>前提:套餐是<strong>专业版或畅享版</strong>(企业微信自动回复是这两档的功能;标准版卡片上会显示"升级解锁")</li>
+            <li>在电脑上<strong>打开企业微信并登录</strong>,回到主页点「企业微信」卡片上的"开始接消息"(或点顶部"全部开始"两边一起开)</li>
+            <li>名单、知识库、人设和个人微信<strong>完全共用</strong> —— 不用为企微单独设置一遍</li>
+            <li>卡片显示"等窗口打开"= 企业微信没开着或收进了托盘;点开企业微信窗口即可自动接上(可以放到其他软件后面,但不要用右上角 × 收进托盘)</li>
+          </ul>
+
+          <h4 class="help-h3">16. 两边同时开着会互相抢吗?先回哪边?</h4>
+          <p>不会乱。两条线<strong>同时监听</strong>消息,但发送是<strong>排队串行</strong>的 —— 哪边先来消息就先回哪边,一条回完再回下一条,不会同时操作导致内容错乱。处理记录里每条都标了"个微 / 企微"来源,方便核对。</p>
+
+          <h4 class="help-h3">17. 企业微信窗口位置、大小变了要不要重新校准?</h4>
+          <p>不用。软件按窗口实时位置动态计算点击区域,窗口大小您随意调整(建议不小于 800 × 600),不需要像老软件那样手动标定。</p>
+
           <hr class="help-hr" />
 
           <!-- 九、数据与隐私 (A23: 如实描述数据流) -->
@@ -7195,7 +7216,7 @@
             <li><strong>消息文本的处理</strong>:自动回复触发时,该条消息文本会经运营方的 AI 代理服务发送给大模型,用于生成回复;完整说明见《隐私政策》(设置页可查看全文)</li>
             <li><strong>云端只管账号</strong>:注册、登录、有效期、支付信息存在云端(用于验证你买了套餐)</li>
             <li><strong>不干扰任何程序</strong>:不修改微信客户端,也不通过任何非官方通道操作它</li>
-            <li><strong>真人的键鼠操作方式</strong>:所有自动化操作都是通过真实的鼠标和键盘完成</li>
+            <li><strong>不占用您的鼠标键盘</strong>:软件通过系统标准的界面消息通道操作微信窗口,您仍可正常使用电脑</li>
             <li><strong>你的控制权</strong>:点"先歇会儿"立即停止一切读取和操作;知识库和聊天记录随时可自行删除</li>
           </ul>
 
@@ -7747,7 +7768,7 @@
   }
   .top-fold:hover { color: var(--fg); background: var(--surface-2); border-color: var(--border); }
   .topbar > .top-fold { margin-right: 8px; }
-  .top-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }  /* v5.6: 13→12 */
+  .top-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); flex: 1; min-width: 0; justify-content: flex-end; }  /* v5.6: 13→12; 12-02 三合一: 吸收弹性空间, 右对齐 */
   /* v5.6: 顶置按钮 (运行时不让微信遮窗口) */
   .top-pin {
     display: inline-flex; align-items: center; gap: 4px;
@@ -7771,40 +7792,35 @@
   .dot.kind-idle { background: var(--status-idle); }
   @keyframes pulse { 50% { opacity: .4; } }
 
-  /* 状态横幅 */
-  .status-banner {
-    display: flex; align-items: center; gap: 10px;
-    padding: 8px 14px; background: var(--card); border-radius: var(--radius-lg);
-    border: none; box-shadow: var(--neu-out);
-    margin-bottom: 10px; flex-shrink: 0;
-  }
+  /* 状态横幅 —— 12-02 (老板令「这3行合并为1行」): 首页横幅行并入顶栏, 只留状态点样式;
+     .status-dot.kind-* 供顶栏使用, 颜色语义与 bannerKind 对齐 */
   .status-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
   .status-dot.kind-working { background: var(--brand); animation: pulse 1s infinite; }
   .status-dot.kind-success { background: var(--status-ok); }
   .status-dot.kind-warn { background: var(--status-warn); }
   .status-dot.kind-error { background: var(--status-err); }
   .status-dot.kind-idle { background: var(--status-idle); }
-  .status-text { font-size: 13.5px; font-weight: 600; letter-spacing: .2px; }
+  .top-status-text { font-size: 12.5px; font-weight: 600; letter-spacing: .2px; color: var(--text-2); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+  /* 侧栏折叠 (窗口 520px): 顶栏放不下长文案/额度 chip/开关标签, 自动隐藏, 只剩 点 + 启停键 + 顶置 */
+  .topbar.collapsed .top-status-text, .topbar.collapsed .quota-chip, .topbar.collapsed .master-label { display: none; }
 
   /* 主操作 */
-  /* 12-02 总开关 (老板令): 双端一键起停, 一条通栏胶囊, 置于两卡之上 */
-  .master-bar { margin-bottom: 10px; flex-shrink: 0; }
+  /* 12-02 总开关 (老板令): 并入顶栏的紧凑胶囊 (原通栏版随三合一并入此排) */
   .master-toggle {
-    width: 100%; display: flex; align-items: center; gap: 8px;
-    height: 36px; padding: 0 14px; border: none; border-radius: var(--radius-lg);
-    background: var(--card); box-shadow: var(--neu-out); cursor: pointer;
-    font-family: var(--font); font-size: 13px; font-weight: 600; color: var(--text-2);
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 26px; padding: 0 4px 0 10px; border: none; border-radius: 999px;
+    background: var(--bg-button-secondary); cursor: pointer;
+    font-family: var(--font); font-size: 12px; font-weight: 600; color: var(--text-2);
+    box-shadow: var(--neu-out-sm);
     transition: box-shadow var(--motion-fast) var(--ease-out), background var(--motion-fast);
   }
-  .master-toggle:hover:not(:disabled) { filter: brightness(1.04); }
+  .master-toggle:hover:not(:disabled) { filter: brightness(1.06); }
   .master-toggle:active:not(:disabled) { box-shadow: var(--neu-in); }
   .master-toggle:disabled { opacity: .5; cursor: not-allowed; }
-  .master-toggle.on { color: var(--success); }
-  .master-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex-shrink: 0; }
-  .master-toggle.on .master-dot { background: var(--success); animation: pulse 1.6s infinite; }
-  .master-label { flex: 1; text-align: left; }
-  .master-action { font-size: 12px; font-weight: 700; color: var(--text); background: var(--bg-button-secondary); padding: 4px 12px; border-radius: 12px; }
-  .master-toggle.on .master-action { color: var(--danger); background: rgba(255, 69, 58, 0.1); }
+  .master-toggle.on { color: var(--success); background: rgba(16, 185, 129, 0.1); }
+  .master-label { white-space: nowrap; }
+  .master-action { font-size: 11.5px; font-weight: 700; color: var(--text); background: var(--card); padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+  .master-toggle.on .master-action { color: var(--danger); background: rgba(255, 69, 58, 0.12); }
   .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; flex-shrink: 0; }
   /* MERGE-20261130 阶段3: 双端监控开关卡片 (个微/企微各一张, 状态一眼可辨) */
   .line-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border: none; border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--neu-out); transition: box-shadow var(--motion-fast); }
@@ -8376,10 +8392,10 @@
 
   /* 老板 9/10 重构: 状态横幅右侧额度芯片 (替代原独立 quota-btn 大按钮) */
   .quota-chip {
-    margin-left: auto; flex-shrink: 0;
+    flex-shrink: 0;
     border: none; background: linear-gradient(180deg, var(--surface-2), var(--bg-button-secondary)); color: var(--text-2);
-    border-radius: 999px; padding: 5px 13px; font-size: 12px; font-weight: 600; cursor: pointer;
-    box-shadow: var(--neu-out-sm);
+    border-radius: 999px; padding: 4px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    box-shadow: var(--neu-out-sm); white-space: nowrap;
   }
   .quota-chip:hover { color: var(--text); }
   .quota-chip:active { box-shadow: var(--neu-in); }
@@ -8770,7 +8786,8 @@
   /* ---- v3 卡片/按钮/输入 皮肤覆盖 (后置覆盖旧规则) ---- */
   /* v5.8.24: .btn-* 皮肤覆盖整块删除 —— 按钮唯一真身已上移到统一按钮体系。
      卡片: 立体凸起 (同色面 + 双向光影), 无边框靠光影造体积 */
-  .card, .rule-card, .flow, .status-banner, .status-bar, .kb-item, .list-item,
+  /* 12-02 三合一：.status-banner 已并入顶栏，死类从共享选择器摘除 */
+  .card, .rule-card, .flow, .status-bar, .kb-item, .list-item,
   .account-detail, .account-status-card, .kb-add-card, .help-dialog, .close-dialog, .qr-card {
     background: var(--card);
     border: none;

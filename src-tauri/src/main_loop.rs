@@ -460,8 +460,16 @@ fn humanize_skip_err(e: &str) -> String {
     // v5.38.1 (老板 9/9 拍板): 四条异常路径全覆盖 — 断网 / 额度耗尽 / 云端限流
     //   顺序: 必须先判特征最具体的 (429 / quota_exhausted), 否则会被前面"ai send"等
     //   通用关键词误判为"网络问题"。这是单测 test_cloud_throttle_humanized 实测发现。
-    if e.contains("quota_exhausted") || e.contains("额度") && (e.contains("耗尽") || e.contains("用尽") || e.contains("上限")) {
-        return "本周回复次数已用完, 下周一自动恢复 (老客户不受影响)".to_string();
+    // 12-02 (老板两令): 旧文案"本周回复次数已用完, 下周一自动恢复"两处都错 ——
+    //   ①周额度已取消 (月卡一次性全额释放), 没有"本周/下周"概念;
+    //   ②额度用完不再降级、也不会自动恢复, 须充值/升级 (或等次月额度刷新)。
+    //   日防刷 (quota_daily) 先判: 它才是"明天自动恢复"。
+    if e.contains("quota_daily") || e.contains("今日") && e.contains("上限") {
+        return "今日回复已达上限, 明天自动恢复".to_string();
+    }
+    if e.contains("quota_exhausted") || e.contains("quota_monthly")
+        || e.contains("额度") && (e.contains("耗尽") || e.contains("用尽") || e.contains("上限") || e.contains("用完")) {
+        return "本月额度已用完, 已停止自动回复 — 买加油包或升级套餐后立即恢复, 否则次月额度刷新后自动继续".to_string();
     }
     if e.contains("429") || e.contains("限流") || e.contains("throttle") || e.contains("rate limit") {
         return "云端暂时有点忙 (限流保护), 等几秒会自己恢复".to_string();
@@ -788,15 +796,29 @@ mod humanize_tests {
     #[test]
     fn test_quota_exhausted_humanized() {
         // 额度耗尽 路径 (云端 quota_exhausted 错误码)
+        // 12-02 (老板两令): 周额度已取消 + 用完即停 → 文案不得再写"下周自动恢复",
+        // 必须给出可行动出路 (加油包/升级/次月刷新)。
         for raw in [
             "quota_exhausted",
-            "周额度上限 0, 无法生成回复",
-            "本周额度已用尽",
+            "quota_monthly",
+            "本月额度已用尽",
+            "额度已用完, 无法生成回复",
         ] {
             let out = humanize_skip_err(raw);
-            assert!(out.contains("下周"), "应说明下周自动恢复: {} -> {}", raw, out);
+            assert!(out.contains("已用完"), "应说明额度已用完: {} -> {}", raw, out);
+            assert!(
+                out.contains("加油包") || out.contains("升级") || out.contains("次月"),
+                "应给可行动出路: {} -> {}",
+                raw,
+                out
+            );
+            assert!(!out.contains("下周"), "周额度已取消, 不得再承诺下周恢复: {} -> {}", raw, out);
             assert!(!out.contains("quota_exhausted"), "不得泄露内部术语: {}", out);
+            assert!(!out.contains("quota_monthly"), "不得泄露内部术语: {}", out);
         }
+        // 日防刷是另一码事: 明天自动恢复 (仍成立)
+        let d = humanize_skip_err("quota_daily");
+        assert!(d.contains("今日") && d.contains("明天"), "日上限应说明明天恢复: {}", d);
     }
 
     #[test]

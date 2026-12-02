@@ -36,7 +36,7 @@ mod fact_card;      // A29(老板 9/3 拍板 D4/D11/D12): 上传→原子事实�
 mod kb_context_builder; // v5.2 Phase 2
 pub mod kb_matcher;  // v5.2 Phase 2 (A43: pub 化供 example 集成验证)
 mod kb_embedding;     // A40(老板 9/4 拍板): 词库坐标检索 — 远程 DashScope text-embedding-v3 双路并行
-mod limits;           // M2(老板 9/4 拍板): 分层限额引擎 — 月池+周释放+加油包, 撞墙 KB直出/留言模式
+mod limits;           // M2: 分层限额引擎 — 月池+加油包 (12-02 老板令: 周额度取消, 撞墙即停不再降级)
 mod main_loop;
 mod media;
 mod ocr;

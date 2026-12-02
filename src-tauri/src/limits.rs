@@ -1,7 +1,12 @@
 // limits.rs - M2 分层限额引擎 (12-01 定价终令: 免费版¥0永久30条/天; 标准¥68/专业¥178/畅享¥488, 首月48; 数字以云端 quota 为准)
-// 三闸: 月池(日历月硬顶) × 周释放(开通日锚定 7 天, 过期不滚存) × 日防刷(仅体验/无限)
-// 撞墙降级 (老板 9/4 拍板三级阶梯): KB 命中 → KB 直出(0 token); 未命中 → 留言模式。
-//   客户微信永不沉默; 客户侧永不出现"额度/套餐"字样。
+// 三闸: 月池(日历月硬顶) × 日防刷(仅体验/无限)。
+//   12-02 (老板令「周额度取消, 买了月卡就直接释放月卡额度」): 原「周释放」闸整体撤除 ——
+//   月卡额度一次性全额可用, 不再每 7 天放一批、当周不滚存。周计数 (week_used) 仍记账
+//   (roll/learn 写它, 老账本兼容), 但不再参与任何拦截/预警判定。
+// 撞墙行为 (12-02 老板令「额度用完就不能自动回复了」): 月池耗尽 → 直接停发, 不再降级。
+//   旧「客户永不沉默」三级降级 (KB直出/留言模式) 已作废 —— 那会让客户以为还在正常服务,
+//   与「每条扣额度」的黑盒口径冲突。现在撞墙即 skip + 提醒老板充值。
+//   (9/4 旧拍板口径见 git 历史, 本条覆盖之。)
 // 计数口径 (老板拍板): 只计真实 LLM 回复; 语义缓存命中/寒暄短路由/兜底/留言/KB直出/抽卡均不计数。
 // 加油包: 单一 ¥19.9/500 (12-01 定价终令, 旧三档 14.9/39.9/99 停售), 永久有效不清零, 付费档可购数量 1-99 ...
 // 状态持久化: data/quota_state.json (本地计数, 云端按 userId 硬闸列 M3)
@@ -112,8 +117,10 @@ pub fn note_llm_reply_weighted(weight: u32) {
 }
 
 fn caps() -> (u32, u32, Option<u32>) {
-    // (月池, 周释放, 日防刷?)
+    // (月池, 周记账?, 日防刷?)
     //   v5.9.2 (老板 9/17): 原第 4/5 项 "学习字数/学习图片" 已随"学习并入消息额度"取消。
+    //   12-02 (老板令「周额度取消」): 第二项周释放**不再参与任何拦截/预警判定**,
+    //   仅保留 roll/learn 的 week_used 记账 (老账本字段兼容, 不参与决策)。
     match tier() {
         Tier::Trial => (TRIAL_MONTH, TRIAL_WEEK, Some(TRIAL_DAILY)),
         Tier::Std => (STD_MONTH, STD_WEEK, None),
@@ -123,15 +130,14 @@ fn caps() -> (u32, u32, Option<u32>) {
 }
 
 /// v5.9.2: 学习余量只看消息额度 —— 学习并入消息额度后, 判断依据就是"还能不能付得起 5 条"。
+///   12-02 (老板令「周额度取消」): 只判月池 —— 周计数仍在记账, 不再参与拦截。
 fn learn_shortfall() -> Option<u64> {
     if tier() == Tier::Unl {
-        return None; // 畅享版月/周池无限, 只有日防刷 (学习不吃日防刷, 与回复口径一致)
+        return None; // 畅享版月池无限, 只有日防刷 (学习不吃日防刷, 与回复口径一致)
     }
-    let (month_cap, week_cap, _daily) = caps();
+    let (month_cap, _week_cap, _daily) = caps();
     let s = QUOTA.read();
-    let month_left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
-    let week_left = (week_cap as u64 + s.bonus as u64).saturating_sub(s.week_used as u64);
-    let left = month_left.min(week_left);
+    let left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
     if left < LEARN_COST_MSGS as u64 {
         Some(left)
     } else {
@@ -141,7 +147,8 @@ fn learn_shortfall() -> Option<u64> {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct QuotaState {
-    /// 周周期锚 (unix 秒): 每 7 天滚动一周额度
+    /// 周周期锚 (unix 秒): 12-02 周额度取消后仅作**记账** (roll 仍按 7 天归零 week_used),
+    /// 不再参与任何拦截/预警判定; status_json 仍透出供老接口消费方兼容读取。
     #[serde(default)]
     week_anchor: i64,
     #[serde(default)]
@@ -195,13 +202,19 @@ fn loaded() -> bool {
 // 用户多发几十条消息无所谓 (云端按 userId 硬闸, 客户端只是宽松提示)。
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU8, Ordering};
 static BLOCKED_FLAG: AtomicU8 = AtomicU8::new(0); // 0=不拦 1=日防刷 2=额度耗尽
+/// 12-02 (老板令「额度用完就不能自动回复了」): 云端权威拒额标志 —— ai.rs 收到 429
+///   error=quota_monthly/quota_daily 时**立即**置位并同步 BLOCKED_FLAG, 不等 30 分钟 tick。
+///   机理: 本地月池是建议值估算 (9/13 审计口径), 云端才是扣额权威; 没有这道即时标志,
+///   云端拒额会被当"云端忙" → LLM 失败 → pipeline mock 兜底照发 = 用完还在回的漏网洞。
+///   0=无 1=月池尽 2=日尽; 一次成功调用或云端快照显示有余量即清除。
+static CLOUD_EXHAUSTED: AtomicU8 = AtomicU8::new(0);
 static PENDING_MONTH: AtomicU32 = AtomicU32::new(0);
 static PENDING_WEEK: AtomicU32 = AtomicU32::new(0);
 static TICK_STARTED: AtomicBool = AtomicBool::new(false);
 static LAST_TICK: AtomicI64 = AtomicI64::new(0);
 
 // ===== v5.6.0 (老板 9/6) 云端快照: 显示口径以云端为准, 本地只做撞墙拦截 =====
-//   云端 /api/ai/quota 7 天滚动权威账本 (v3 月池预扣+周池释放)
+//   云端 /api/ai/quota 权威账本 (月池 + 日池; 12-02 周额度取消后本地与云端同为按月口径)
 //   后台 quota_tick_once 每 30 分钟拉一次; 老账本没值不影响, 新账本下完全替代本地显示
 //   畅享版 (Unl) 不走云端覆盖 — 它月池无限, 云端 quota_info 字段可能是 0 / Infinity 噪声
 static CLOUD_SNAP: parking_lot::RwLock<Option<serde_json::Value>> = parking_lot::RwLock::new(None);
@@ -294,6 +307,9 @@ pub fn quota_tick_once() {
         }
         persist(s);
     });
+    // 12-02: 先刷云端快照 (内含 CLOUD_EXHAUSTED 同步), 再算拦截标志 ——
+    // 让标志反映最新云端权威, 而不是先算完才拿到新快照。
+    refresh_cloud_snap();
     let blocked = reply_blocked();
     match blocked {
         Some("quota_daily") => BLOCKED_FLAG.store(1, Ordering::Relaxed),
@@ -301,8 +317,6 @@ pub fn quota_tick_once() {
         None => BLOCKED_FLAG.store(0, Ordering::Relaxed),
     }
     LAST_TICK.store(now_unix(), Ordering::Relaxed);
-    // 云端快照刷新 (best-effort, 失败保留上次值不报错, 不影响本地闸)
-    refresh_cloud_snap();
 }
 
 /// v5.6.0 老板 9/6 拍板: 显示口径以云端为准, 本地账本只做撞墙拦截
@@ -316,7 +330,28 @@ fn refresh_cloud_snap() {
                     // 必须至少有 weekly/week_used 之一才算有效快照, 避免空响应覆盖
                     if inner.contains_key("weekly") || inner.contains_key("week_used") || inner.contains_key("monthly") {
                         let wl = inner.get("week_left").and_then(|x| x.as_i64()).unwrap_or(-1);
-                        *CLOUD_SNAP.write() = Some(obj);
+                        *CLOUD_SNAP.write() = Some(obj.clone());
+                        // 12-02 (老板令「额度用完就不能自动回复了」): 云端是扣额权威,
+                        // 快照直接校准 CLOUD_EXHAUSTED —— 月池(含加油包)算尽→置 1, 日尽→置 2,
+                        // 有余量→清 0。补上 30 分钟 tick 与"上一条 429 即时置位"之外的
+                        // 自愈路径 (续费/购包后最迟一个 tick 恢复, 不必等成功调用)。
+                        // monthly 为 null/缺 = 无限档 (畅享), 不置位; 老云端无此键时不动旧值。
+                        let monthly = inner.get("monthly").and_then(|x| x.as_i64());
+                        let month_used = inner.get("month_used").and_then(|x| x.as_i64()).unwrap_or(0);
+                        let daily = inner.get("daily").and_then(|x| x.as_i64());
+                        let day_used = inner.get("day_used").and_then(|x| x.as_i64()).unwrap_or(0);
+                        let cloud_flag: u8 = match monthly {
+                            Some(m) if m > 0 && m - month_used <= 0 => 1,
+                            _ if daily.map(|d| d > 0 && day_used >= d).unwrap_or(false) => 2,
+                            _ => 0,
+                        };
+                        let old = CLOUD_EXHAUSTED.swap(cloud_flag, Ordering::Relaxed);
+                        if old != cloud_flag {
+                            crate::runtime_log::warn(&format!(
+                                "[quota-tick] 云端权威耗尽标志 {} → {} (monthly={:?} used={})",
+                                old, cloud_flag, monthly, month_used
+                            ));
+                        }
                         // v5.6.1: 成功也留一行 — 9/7 截图 700/700 疑云无法排查 (成功是静默的, 失败才有日志)
                         crate::runtime_log::info(&format!("[quota-tick] cloud snap OK (week_left={})", wl));
                     }
@@ -484,52 +519,111 @@ fn roll_state(s: &mut QuotaState, now: i64) -> bool {
     changed
 }
 
-/// 回复闸: Some(原因) = 撞墙 (不走 LLM); None = 放行
-pub fn reply_blocked() -> Option<&'static str> {
-    crate::runtime_log::debug("[p4] reply_blocked 进入"); // 终审 9/22: 每轮心跳行, release 下无诊断价值
-    roll_if_needed();
-    crate::runtime_log::debug("[p4] roll_if_needed 完成");
-    let (month_cap, week_cap, daily) = caps();
-    // 日防刷 (体验/无限)
+/// 回复闸的**纯决策** (12-02 抽函数, 可单测钉住两令口径):
+///   入参全部由调用方给出, 不读全局 —— 返回 Some(原因)=撞墙停发, None=放行。
+///   cloud_flag: 0=云端未拒 1=月池尽 2=日尽 (ai.rs 429 即时置位 / tick 快照校准)。
+///   12-02 两令落点: ①周额度取消 → 参数表里根本没有 week_*;
+///   ②用完即停 → 月池(含加油包)归零即 quota_exhausted, 不做任何降级。
+fn gate_decision(
+    t: Tier,
+    month_cap: u64,
+    daily: Option<u32>,
+    bonus: u64,
+    month_used: u64,
+    daily_llm_used: u64,
+    cloud_flag: u8,
+) -> Option<&'static str> {
+    match cloud_flag {
+        1 => return Some("quota_exhausted"),
+        2 => return Some("quota_daily"),
+        _ => {}
+    }
     if let Some(dg) = daily {
-        if crate::stats::today_llm_replies() >= dg {
+        if daily_llm_used >= dg as u64 {
             return Some("quota_daily");
         }
     }
-    if tier() == Tier::Unl {
+    if t == Tier::Unl {
         return None; // 畅享版: 只有防脚本闸
     }
-    // 口径边界 (9/13 审计残留项, 有意保留): 本地 caps() 按本地 plan_type 估算, 可能比云端真实池
-    // 宽松 —— 这里只做"撞墙拦截"的建议值闸, 真正扣额与硬闸在云端 quota.consume / license_gate;
-    // 显示口径以云端为准 (apply_cloud_overlay)。勿把本地周池当真源, 也勿用云端快照收紧本地闸
-    // (快照最长滞后一个 tick, 收紧会造成"云端没停本地先停"的付费客户误伤)。
-    let s = QUOTA.read();
-    let month_left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
-    let week_left = (week_cap as u64 + s.bonus as u64).saturating_sub(s.week_used as u64);
-    if month_left == 0 || week_left == 0 {
+    let month_left = (month_cap + bonus).saturating_sub(month_used);
+    if month_left == 0 {
         Some("quota_exhausted")
     } else {
         None
     }
 }
 
+/// 回复闸: Some(原因) = 撞墙 (不走 LLM); None = 放行
+///   12-02 (老板两令): ①「周额度取消, 买了月卡就直接释放月卡额度」→ 只判月池,
+///   周计数仍记账但不再拦; ②「额度用完就不能自动回复了」→ 撞墙原因供 pipeline
+///   直接 skip (旧 KB直出/留言降级链已作废, 见 reply_pipeline.rs 步骤4)。
+///   另: CLOUD_EXHAUSTED —— 云端 429 拒额 (quota_monthly/quota_daily) 即时置位,
+///   不等 30 分钟 tick。没有它, 本地月池估算比云端宽松 (云端含加油包结转) 时
+///   LLM 失败会掉进 mock 兜底照发 = "用完还在回" 的漏网洞。
+pub fn reply_blocked() -> Option<&'static str> {
+    crate::runtime_log::debug("[p4] reply_blocked 进入"); // 终审 9/22: 每轮心跳行, release 下无诊断价值
+    roll_if_needed();
+    crate::runtime_log::debug("[p4] roll_if_needed 完成");
+    let t = tier();
+    let (month_cap, _week_cap, daily) = caps();
+    let s = QUOTA.read();
+    // 口径边界 (9/13 审计残留项, 有意保留): 本地 caps() 按本地 plan_type 估算, 可能比云端真实池
+    // 宽松 —— 这里只做"撞墙拦截"的建议值闸, 真正扣额与硬闸在云端 quota.consume / license_gate;
+    // 显示口径以云端为准 (apply_cloud_overlay)。勿把本地月池当真源, 也勿用云端快照收紧本地闸
+    // (快照最长滞后一个 tick, 收紧会造成"云端没停本地先停"的付费客户误伤)。
+    // 注: 不叠 PENDING_MONTH —— 与旧闸逐字节同口径 (审计钉住的"本地宽松"边界);
+    // 即时精度由 CLOUD_EXHAUSTED (429 拒单置位) 负责, 两层互补。
+    gate_decision(
+        t,
+        month_cap as u64,
+        daily,
+        s.bonus as u64,
+        s.month_used as u64,
+        crate::stats::today_llm_replies() as u64,
+        CLOUD_EXHAUSTED.load(Ordering::Relaxed),
+    )
+}
+
+/// 12-02 (老板令「额度用完就不能自动回复了」): ai.rs 收到云端 429 拒额时调用 ——
+///   立即置权威耗尽标志并同步刷新拦截标志, 本条之后的消息直接停发, 不等 30 分钟 tick。
+///   reason: "quota_monthly" → 月池尽; "quota_daily" → 日防刷尽。
+pub fn note_cloud_reject(reason: &str) {
+    let flag = match reason {
+        "quota_daily" => 2,
+        _ => 1,
+    };
+    CLOUD_EXHAUSTED.store(flag, Ordering::Relaxed);
+    BLOCKED_FLAG.store(if flag == 2 { 1 } else { 2 }, Ordering::Relaxed);
+    crate::runtime_log::warn(&format!(
+        "[limits] 云端拒额 ({reason}) → 自动回复即时停发 (额度用完即停, 12-02 老板令)"
+    ));
+}
+
+/// 一次成功的 AI 调用 → 云端明确还有额度, 清除权威耗尽标志。
+///   (续费/买加油包/跨日跨月, 云端放行即自愈; 与 set_license_active 同款防"一次误判永久停摆"。)
+pub fn note_cloud_accept() {
+    if CLOUD_EXHAUSTED.swap(0, Ordering::Relaxed) != 0 {
+        crate::runtime_log::info("[limits] 云端放行 → 解除权威耗尽标志");
+    }
+}
+
 /// 80% 预警 (每周期一次; 展示方调用 ack 后本周期不再出现)
+///   12-02 (老板令「周额度取消」): 只按月池算, 周计数不参与。
 #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn reply_warn() -> bool {
     roll_if_needed();
-    let (month_cap, week_cap, daily) = caps();
+    let (month_cap, _week_cap, daily) = caps();
     if daily.is_some() {
-        return false; // 体验/无限不走周预警
+        return false; // 体验/无限不走月预警
     }
     let s = QUOTA.read();
     if s.warn_ack {
         return false;
     }
     let month_left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
-    let week_left = week_cap.saturating_sub(s.week_used);
     // 剩余 ≤20% 即预警
-    (s.week_used as u64 * 5 >= week_cap as u64 * 4 && week_left > 0)
-        || (s.month_used as u64 * 5 >= (month_cap as u64 + s.bonus as u64) * 4 && month_left > 0)
+    s.month_used as u64 * 5 >= (month_cap as u64 + s.bonus as u64) * 4 && month_left > 0
 }
 
 pub fn ack(kind: &str) {
@@ -589,7 +683,7 @@ fn take_learn_cost() {
     });
 }
 
-/// 加油包到账 (支付轮询确认 PAID 后调): 绕开周窗口, 直接加到本周+本月剩余
+/// 加油包到账 (支付轮询确认 PAID 后调): 加到 bonus 池 (12-02 周额度取消, 与月池合并可用)
 /// 该订单号是否**应该**入账 (纯函数, 可单测)。
 ///
 /// v5.8.8 (9/13 P1-4): 判据 = 订单号清单 + 合法 id, **与单调水位无关**。
@@ -637,10 +731,13 @@ pub fn add_pack(order_id: i64) -> bool {
 }
 
 /// KB 直出包装: 短事实加口语引子 (A26 rot_pick 轮换), 长话术原样直出。
+/// 12-02 (老板令「额度用完就不能自动回复了」): 额度撞墙的 KB直出/留言降级链已作废,
+///   本函数与 message_mode_text 仅剩单测钉住措辞 (话术池将来给别的兜底场景复用), 主链无调用方。
 /// v5.9.22 改良 (老板 9/22 拍板"上"):
 ///   ①前缀池 3→5, 口径对齐称谓硬约束 (无"您") 与"哈少用" (无"哈");
 ///   ②同一联系人第二次撞到同一个答案 → "跟你说过了"短确认, 不再原样直出
 ///     (KB 直出没有 LLM 参与不换说法, 同题直出两遍最穿帮; 内容仍一致, 变的是说法)。
+#[allow(dead_code)]
 pub fn wrap_kb_direct(chat_title: &str, ans: &str) -> String {
     let a = ans.trim();
     if a.is_empty() {
@@ -679,7 +776,9 @@ fn kb_last_direct() -> std::sync::MutexGuard<'static, std::collections::HashMap<
 }
 
 /// 留言模式话术 (KB 未命中时的 0 token 兜底, 轮换防模板感)。
+/// 12-02: 额度撞墙降级链已作废 (见 wrap_kb_direct 注释), 仅剩单测钉住措辞。
 /// v5.9.22 改良 (老板 9/22 拍板"上"): 3→8 条, 去掉"您" (对齐称谓硬约束) 与"哈"。
+#[allow(dead_code)]
 pub fn message_mode_text() -> String {
     crate::ai::rot_pick(&[
         "稍等 我核实下再回",
@@ -712,7 +811,7 @@ pub fn status_json() -> serde_json::Value {
                 "week_reset_ts": 0, "bonus": 0, "daily_guard": serde_json::Value::Null,
                 "daily_used": crate::stats::today_llm_replies(),
                 "learn_cost": LEARN_COST_MSGS,
-                "warn_ack": false, "block_ack": false, "kb_direct_mode": true,
+                "warn_ack": false, "block_ack": false,
             });
         }
     };
@@ -734,14 +833,14 @@ pub fn status_json() -> serde_json::Value {
         "blocked"
     } else {
         // v5.5.4: 预警用读到的快照就地算 (reply_warn 内部会拿写锁, 持读时调用 = 死锁)
-        let week_used_now = s.week_used as u64 + PENDING_WEEK.load(Ordering::Relaxed) as u64;
+        //   12-02 (老板令「周额度取消」): 只按月池算。注意 month_cap==u32::MAX
+        //   (畅享) 时 MAX+bonus 饱和后永不为 0, 必须显式排除, 否则无限档误显"额度将尽"。
         let month_used_now = s.month_used as u64 + PENDING_MONTH.load(Ordering::Relaxed) as u64;
-        let warn_w = daily.is_none()
-            && week_used_now * 5 >= week_cap as u64 * 4
-            && week_cap.saturating_sub(s.week_used) > 0;
-        let warn_m = month_used_now * 5 >= (month_cap as u64 + s.bonus as u64) * 4
+        let warn_m = daily.is_none()
+            && month_cap != u32::MAX
+            && month_used_now * 5 >= (month_cap as u64 + s.bonus as u64) * 4
             && (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64) > 0;
-        if warn_w || warn_m { "warn" } else { "ok" }
+        if warn_m { "warn" } else { "ok" }
     };
     let mut j = serde_json::json!({
         "plan": crate::auth::account_plan_cached(),
@@ -762,7 +861,6 @@ pub fn status_json() -> serde_json::Value {
         "warn_ack": s.warn_ack,
         "block_ack": s.block_ack,
         "state": state,
-        "kb_direct_mode": t != Tier::Unl,
         "cloud_snap": CLOUD_SNAP.read().clone(),
     });
     // v5.6.0 (老板 9/6) 云端显示覆盖 — 语义见 apply_cloud_overlay (9/15 夜班抽取成纯函数+单测, 行为零变化)
@@ -861,6 +959,7 @@ pub fn cloud_quota_fetch_impl() -> Result<serde_json::Value, String> {
 mod tests {
     use super::plan_allows_express;
     use super::plan_allows_voice;
+    use super::Tier;
 
     /// v5.9.22 改良 (老板 9/22 拍板"上"): KB 直出 — 同题二次短确认 + 前缀池口径
     #[test]
@@ -1096,5 +1195,58 @@ mod tests {
         let mut j4 = serde_json::json!({ "week_left": 9 });
         super::apply_cloud_overlay(&mut j4, None, false);
         assert_eq!(j4["week_left"], 9);
+    }
+
+    /// 12-02 (老板两令): 额度闸纯决策 —— 钉死「周额度取消」与「用完即停」两条口径。
+    ///   旧闸在 week_left==0 时拦 (即便月池充足); 新闸的函数签名里根本没有周参数 ——
+    ///   这条测试同时是"回归防线": 谁把周闸接回来, 这里必红。
+    #[test]
+    fn gate_month_only_and_hard_stop() {
+        // ① 月池有余 → 放行。旧周口径下 500/周 早已用满, 新闸不看周 —— 这就是"直接释放月卡额度"
+        assert_eq!(
+            super::gate_decision(Tier::Std, 2000, None, 0, 1900, 0, 0),
+            None,
+            "月池剩 100 必须放行 (周额度已取消)"
+        );
+        // ② 月池用尽 → quota_exhausted (用完即停, 不再 KB直出/留言降级)
+        assert_eq!(
+            super::gate_decision(Tier::Std, 2000, None, 0, 2000, 0, 0),
+            Some("quota_exhausted"),
+            "月池归零必须停发"
+        );
+        // ③ 加油包垫后 → 仍放行 (bonus 计入月池口径, 与云端 consume 扣序一致)
+        assert_eq!(
+            super::gate_decision(Tier::Std, 2000, None, 500, 2000, 0, 0),
+            None,
+            "套餐月池用尽但加油包有余 → 放行"
+        );
+        // ④ 云端权威拒单 (429 quota_monthly) → 本地估算再宽松也停 (显示/拦截以云端为准)
+        assert_eq!(
+            super::gate_decision(Tier::Std, 2000, None, 0, 100, 0, 1),
+            Some("quota_exhausted"),
+            "云端说月池尽 → 立即停, 不等本地算"
+        );
+        // ⑤ 云端日闸 (quota_daily) → 明天自动恢复 (与月尽区分开)
+        assert_eq!(
+            super::gate_decision(Tier::Std, 2000, None, 0, 100, 0, 2),
+            Some("quota_daily")
+        );
+        // ⑥ 体验版日防刷: 到量即拦 (不受两令影响)
+        assert_eq!(
+            super::gate_decision(Tier::Trial, 500, Some(150), 0, 10, 150, 0),
+            Some("quota_daily"),
+            "体验版日防刷照常"
+        );
+        // ⑦ 畅享版: 月池无限不看用量, 只有日防刷
+        assert_eq!(
+            super::gate_decision(Tier::Unl, u32::MAX as u64, Some(2000), 0, u64::MAX, 1999, 0),
+            None,
+            "畅享版不看月池"
+        );
+        assert_eq!(
+            super::gate_decision(Tier::Unl, u32::MAX as u64, Some(2000), 0, u64::MAX, 2000, 0),
+            Some("quota_daily"),
+            "畅享版日防刷到量即拦"
+        );
     }
 }

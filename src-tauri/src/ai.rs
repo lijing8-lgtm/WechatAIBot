@@ -609,12 +609,30 @@ impl AiClient {
                 crate::limits::set_license_inactive(&msg);
                 return Err(format!("license_expired: {}", msg));
             }
+            // 12-02 (老板令「额度用完就不能自动回复了」): 云端额度硬闸对月池/日池耗尽回 429
+            //   (error=quota_monthly/quota_daily, server.js consume 拒单)。旧行为: 429 被当
+            //   "云端忙" → Err → pipeline mock 兜底「行 我看到啦」照发 = 用完还在回的漏网洞。
+            //   现在: 置权威耗尽标志 (limits::note_cloud_reject, 下一条起闸直接 skip),
+            //   本条错误串带 quota_exhausted 供 pipeline 在 mock 兜底前复查停发。
+            //   注意与 rate_limit(请求过快)区分: 那只认 quota_* 错误码, 限流仍走原重试语义。
+            if status.as_u16() == 429 {
+                let err_code = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+                if matches!(err_code.as_deref(), Some("quota_monthly") | Some("quota_daily")) {
+                    let code = err_code.unwrap();
+                    crate::limits::note_cloud_reject(&code);
+                    return Err(format!("quota_exhausted: {}", code));
+                }
+            }
             return Err(format!("ai HTTP {}: {}", status.as_u16(), &text.chars().take(200).collect::<String>()));
         }
         // 成功即授权有效 → 解除本地停发 (客户续费后无需重启软件)
         if crate::limits::license_state() != "active" {
             crate::limits::set_license_active();
         }
+        // 12-02: 成功调用 = 云端明确还有额度 → 清除权威耗尽标志 (续费/购包/跨日自愈)
+        crate::limits::note_cloud_accept();
         self.parse_and_fallback_media(text, &req)
     }
 

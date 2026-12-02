@@ -4298,6 +4298,15 @@ fn pipeline_reason_zh(reason: &str) -> String {
     if r.starts_with("kb_inprompt:") {
         return "知识库提示已加入".to_string();
     }
+    // 12-02 (老板令「额度用完就不能自动回复了」): 撞墙停发的事件流文案 ——
+    //   店主看得懂"额度用完"+知道下一步 (充值/升级), 不出现英文代号, 不再写"下周自动恢复"
+    //   (周额度已取消)。
+    if r.contains("quota_exhausted") {
+        return "本月额度已用完, 已停止自动回复 — 购买加油包或升级套餐后立即恢复".to_string();
+    }
+    if r.contains("quota_daily") {
+        return "今日回复已达上限, 明天自动恢复".to_string();
+    }
     if r.contains("llm_fallback_mock") {
         return "AI 调用失败, 已用兜底回复".to_string();
     }
@@ -4914,8 +4923,16 @@ pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
         .try_lock_for(std::time::Duration::from_secs(180))
         .ok_or_else(|| "上一条消息处理未结束, 本次稍后重试".to_string())?;
     // 额度闸 (绕过 pipeline 的外发必须自查: 否则白烧商家额度且不撞墙)
+    //   12-02: 错误串会原样进「定时任务·运行记录」表格 (scheduled.rs 把它写进 trace reason,
+    //   前端 r.reason 直显), 所以**绝不嵌英文代号** (旧版 "额度已用尽 (quota_exhausted)" 是既有泄露);
+    //   原始 reason 只进 runtime.log 供排查。
     if let Some(reason) = crate::limits::reply_blocked_cached() {
-        return Err(format!("额度已用尽 ({})", reason));
+        let zh = match reason {
+            "quota_daily" => "今日回复已达上限, 明天自动恢复",
+            _ => "本月额度已用完, 已停止自动回复 — 买加油包或升级后立即恢复",
+        };
+        crate::runtime_log::warn(&format!("[sched] 额度闸拦截 ({reason}) → 本次未发送"));
+        return Err(format!("已停止外发: {zh}"));
     }
     let t0 = std::time::Instant::now();
     crate::taskbar_actuator::prepare_wechat_foreground(hwnd)?;

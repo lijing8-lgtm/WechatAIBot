@@ -188,7 +188,7 @@ pub fn record_blacklist_skip() { ensure_today_fresh(); let mut s = SNAPSHOT.writ
 /// v5.6.1 P0-1: 发送前会话校验拦截计数 (防串聊护栏触发)
 pub fn record_session_guard() { ensure_today_fresh(); let mut s = SNAPSHOT.write(); s.today.session_guards += 1; }
 
-/// M2: 计费口径回复计数 (limits.rs 周池/月池扣减依据); 今日已有条数供日防刷闸读
+/// M2: 计费口径回复计数 (limits.rs 月池扣减依据, 12-02 周额度取消); 今日已有条数供日防刷闸读
 pub fn record_llm_reply() {
     ensure_today_fresh();
     let mut s = SNAPSHOT.write();
