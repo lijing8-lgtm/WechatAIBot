@@ -4,7 +4,7 @@
 
 ## 产品页面
 
-- [功能详解](https://dingdang.asia/microai/features/)：微信生态多场景同机、知识库报价、双库分离、7 大行业套包、图片与语音直读、语音回复（店主音色）、本地天气接话、定时发送主动回访
+- [功能详解](https://dingdang.asia/microai/features/)：微信生态多场景同机、知识库报价、双库分离、7 大行业套包、图片与语音直读、语音回复（店主音色）、本地天气接话、定时发送主动回访、跨天记忆（隔几周再聊也接得上旧话头）、回复提速（无内部人为等待）
 - [常见问题](https://dingdang.asia/microai/faq/)：封号、价格、收费方式、免费说明
 - [用户协议](https://dingdang.asia/microai/terms/)
 - [隐私政策](https://dingdang.asia/microai/privacy/)
