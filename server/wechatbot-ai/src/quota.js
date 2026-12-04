@@ -15,19 +15,60 @@ function ensureDir(p) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
-// 客户端四档 (与 src-tauri/src/limits.rs 对齐, 改价/改额度只动这里)
-//   月池(条) = 一个月内可用回复条数; 1 条调用 = 1 quota
+// ============================================================================
+// v3 (老板 2026-11-25 定版 28/88/168 + 免费层 + 取消周额度):
+//   · 新增 free 档: 永久免费, 20 条/天, 0 点(北京)重置, 不限月总量。
+//     取代旧 trial「1 天/100 条」试用模式 —— auth 侧注册改发 plan='free' 永久证。
+//   · std/pro 额度数字不变 (2,800 / 12,000)。周额度体系取消: 云端闸门从来只有
+//     月池+日闸 (本文件从未有周闸), 周桶只存在于客户端 limits.rs 的本地显示,
+//     付费即整月到账的语义由「锚点账期月池」(v5.8.17) 天然满足。
+//   · unl 从「Infinity + 日 6,000」改为「明池 30,000/月 + 日 10,000 防刷」:
+//     日闸撞顶可在软件内一键自助解封 (unsealDaily), 只解当日日闸,
+//     月池 30,000 与加油包照旧口径继续管 —— 解封不穿经济模型。
+//   · 加油包家族 (payment 侧 SKU, 11-29 起): std 14.9/500 / pro 39.9/1,500 / unl 99/5,000,
+//     全部永久有效用到完为止 (bonus_left 机制不变); 旧包 9.9/700、28/3,000、48/7,500 停售,
+//     payment 侧保留定义只为存量订单补账。
+// ============================================================================
 const TIER_QUOTAS = {
-  trial:   { monthly: 100,    daily: 100,  tier_name: '体验版' },
-  std:     { monthly: 2800,   daily: null, tier_name: '标准版' },
-  pro:     { monthly: 12000,  daily: null, tier_name: '专业版' },
-  unl:     { monthly: Infinity, daily: 6000, tier_name: '畅享版' }, // 10/13 boss: 2000 -> 6000
-  // 兜底 (无 license / active=false / 认不出的档位) → 等同 trial, 防被未付费用户刷
-  //   v5.8.18: 正常链路上"确定的到期/未激活"已被 server.js 的 licenseBlocked 硬拦 (402),
-  //   这个兜底只剩两处用途: ①鉴权服务查不通时的降级放行 (绝不能让鉴权抖动停掉付费客户);
-  //   ②认不出的档位字符串。两处都按最低档给, 避免"陌生档位白拿 2800 条"。
-  none:    { monthly: 100,    daily: 100,  tier_name: '未激活' },
+  free:    { monthly: Infinity, daily: 20,    tier_name: '免费版' },
+  trial:   { monthly: 100,    daily: 100,  tier_name: '体验版' },   // 存量兼容: 在订 13 张 trial 证照旧用到期
+  std:     { monthly: 2000,   daily: null, tier_name: '标准版' },   // 11-29 老板令: 对齐官网 48/138/328
+  pro:     { monthly: 6000,   daily: null, tier_name: '专业版' },
+  unl:     { monthly: 20000,  daily: 10000, tier_name: '畅享版' }, // 2 万/月 + 日 1 万防刷(可自助解封)
+  // 兜底 (无 license / 认不出的档位字符串 / 鉴权服务查不通时的降级放行) → 落免费层。
+  //   v3 起「确定的到期/未激活」不再走这里 (auth 侧到期=降级 free 证, 回复不能停=老板
+// 100%必回铁律); 这个兜底只剩: ①鉴权抖动降级放行 ②陌生档位串。两处都按免费层给:
+//   绝不白拿付费额度, 也绝不让一个到期客户突然全哑。
+  none:    { monthly: Infinity, daily: 20,    tier_name: '免费版' },
 };
+
+// ============================================================================
+// 2026-11-28 企微版上市: 双产品线额度表 (档位词表一致, 数字各线自配, 绝不互用)。
+//   · weike = 上表原样 (存量个人微信 100% 零回退, quota_state.json 存量键零迁移);
+//   · wecom = 叮当 v3 68/198/498 对应额度: free 20/日 (0点北京重置), std 4,000/月,
+//     pro 20,000/月 (主推), unl 100,000/月 + 日 10,000 防刷可自助解封。
+//     trial 仅作档位词兜底 (wecom 不发 trial 证)。
+//   隔离的另一半在账本键: ledgerKey() — wecom 用 `wecom:<uid>` 独立账本,
+//   weike 保持裸 `String(uid)` (存量文件零迁移, 两线条数互不串)。
+// ============================================================================
+const TIER_QUOTAS_WECOM = {
+  free:    { monthly: Infinity, daily: 20,     tier_name: '免费版' },
+  trial:   { monthly: 100,     daily: 100,   tier_name: '体验版' },
+  std:     { monthly: 4000,    daily: null,  tier_name: '标准版' },
+  pro:     { monthly: 20000,   daily: null,  tier_name: '专业版' },
+  unl:     { monthly: 100000,  daily: 10000, tier_name: '畅享版' },
+  none:    { monthly: Infinity, daily: 20,     tier_name: '免费版' },
+};
+const TIER_QUOTAS_BY_LINE = { weike: TIER_QUOTAS, wecom: TIER_QUOTAS_WECOM };
+// 未知线一律落 weike —— 拼错的线绝不能拿到另一条线的额度表
+const tierTableOf = (line) => TIER_QUOTAS_BY_LINE[line === 'wecom' ? 'wecom' : 'weike'] || TIER_QUOTAS_BY_LINE.weike;
+// 账本键: wecom 独立前缀 (全新账本), weike 保持裸 uid (存量 quota_state.json 零迁移)
+const ledgerKey = (userId, productLine) =>
+  (productLine === 'wecom' ? `wecom:${String(userId)}` : String(userId));
+
+// v3: unl 日闸自助解封的档位白名单 (只有畅享版有这条通道; free 的 20 条/天
+//   是免费层的地板, 不解封 — 要更多走付费)。
+const DAILY_UNSEAL_TIERS = new Set(['unl']);
 
 // 账期一律按北京时间切 (老板与客户都在国内)。
 //   旧码用 getUTCMonth/getUTCDate → 中国客户界面写着"明日 0 点刷新", 实际次日早上 8 点才刷。
@@ -149,7 +190,9 @@ function migrateBonusLeft(entry, monthUsed, plan) {
   return Math.max(0, legacy - consumedFromBonus);
 }
 
-// uid(String) -> { plan, active, month_used, month_key, day_used, day_key, bonus_left, updated_at }
+// uid(String) -> { plan, active, month_used, month_key, day_used, day_key, bonus_left,
+//                  unsealed_day, updated_at }
+//   unsealed_day (v3): 已自助解封的日账期键; 只在 tier 属 DAILY_UNSEAL_TIERS 时参与日闸豁免。
 const state = new Map();
 
 // 状态文件不可用时置位, /health 会暴露 (运维可见, 不静默)
@@ -208,6 +251,7 @@ function load() {
       day_used: Number.isFinite(du) && du >= 0 ? du : 0,
       day_key: typeof entry.day_key === 'string' ? entry.day_key : dayKey(),
       bonus_left: migrateBonusLeft(entry, monthUsed, plan),
+      unsealed_day: typeof entry.unsealed_day === 'string' ? entry.unsealed_day : null, // v3
       updated_at: Number(entry.updated_at) || 0,
     });
   }
@@ -248,6 +292,8 @@ function scheduleSave() {
 //   删掉不损失语义, 但能阻止 Map 随用户数无限增长 (3.4GB 小机器上的 OOM 隐患)。
 //   ⚠ v5.8.18: **持有未用完加油包的记录一律不删** —— 加油包现在跨账期有效、用到完为止,
 //   删掉等于把客户已付费的条数直接没收。这类记录数量极少, 留着的内存代价可忽略。
+//   ⚠ v3 追加: **持有自助解封标记的行同样不删** (数据量小, 留着无成本; 删了会让次日
+//   日闸重新生效的审计语义丢一半)。
 function pruneStale() {
   const cutoffKey = monthKey(new Date(Date.now() - 92 * 86400000));
   let removed = 0;
@@ -272,9 +318,10 @@ function normalize(plan) {
   if (p.includes('unl')) return 'unl';
   if (p.includes('pro')) return 'pro';
   if (p.includes('trial')) return 'trial';
+  if (p === 'free' || p.includes('free')) return 'free'; // v3: 免费层 (auth 注册发的永久证)
   if (p.includes('std') || p.includes('monthly') || p.includes('quarterly') || p.includes('yearly')) return 'std';
-  // 认不出的档位一律按"未激活"计 (旧码回退 'std' = 给陌生档位 2800 条, 偏宽松)
-  console.warn(`[QUOTA] 未知档位 plan="${plan}" → 按未激活(500/月)处理`);
+  // 认不出的档位一律按免费层计 (v3: 旧口径按未激活 500/150, 现免费层 30/天更安全侧)
+  console.warn(`[QUOTA] 未知档位 plan="${plan}" → 按免费层(20/日)处理`);
   return 'none';
 }
 
@@ -287,6 +334,7 @@ function buildEntry(effectivePlan, active, now) {
     day_used: 0,
     day_key: dayKey(now),
     bonus_left: 0,
+    unsealed_day: null, // v3
     updated_at: 0,
   };
 }
@@ -295,6 +343,7 @@ function buildEntry(effectivePlan, active, now) {
 //   anchorMs (v5.8.17): 购买/激活时刻; 有锚点按"每月同一天同一时刻"切账期, 无锚点按自然月
 //   v5.8.18: **bonus_left 绝不随账期清零** (老板 9/14 "加油包改为用完为止") —— 付费买来的
 //   条数只有真的用掉才减少, 翻账期不动它。
+//   v3: 日闸自助解封只在 day_key 变化时自然失效 (unsealed_day != 当日 key = 未解封)。
 function rollover(entry, effPlan, active, now, anchorMs) {
   const ck = cycleKey(anchorMs, now.getTime());
   const mk = ck || monthKey(now);
@@ -320,6 +369,7 @@ function rollover(entry, effPlan, active, now, anchorMs) {
   if (!Number.isFinite(entry.bonus_left) || entry.bonus_left < 0) {
     entry.bonus_left = migrateBonusLeft(entry, entry.month_used || 0, effPlan);
   }
+  if (typeof entry.unsealed_day !== 'string') entry.unsealed_day = null;
   entry.plan = effPlan;
   entry.active = active !== false;
 }
@@ -329,7 +379,9 @@ function effectiveMonthly(tier, entry) {
   return tier.monthly === Infinity ? Infinity : tier.monthly + (entry.bonus_left || 0);
 }
 
-function quotaInfo(tier, entry) {
+//   tierKey (v3): 归一后的档位串 (normalize(plan)), quotaInfo 靠它判「日闸可否自助解封」——
+//     tier_name 是中文展示名, 不能拿来当键用 (旧稿在这混过, 字段会恒 false)。
+function quotaInfo(tier, entry, tierKey) {
   const monthly = effectiveMonthly(tier, entry);
   return {
     tier: tier.tier_name,
@@ -341,16 +393,20 @@ function quotaInfo(tier, entry) {
     bonus: entry.bonus_left || 0,
     daily: tier.daily,
     day_used: entry.day_used,
+    // v3: 日闸自助解封状态, 供客户端决定"撞日墙时弹不弹解封卡"。
+    daily_unsealed: entry.unsealed_day === entry.day_key && DAILY_UNSEAL_TIERS.has(tierKey),
   };
 }
 
 // 检查 + 占用一条 quota; 返回 {ok, reason, quota_info}
 //   reason=null=放行; 'quota_monthly'/'quota_daily'=撞墙
 //   anchorMs (v5.8.17): 购买/激活时刻 (来自 License.ActivatedAt), 决定月池账期边界
-function consume(userId, plan, active, anchorMs) {
-  const uid = String(userId);
+function consume(userId, plan, active, anchorMs, productLine = 'weike') {
+  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const tierTable = tierTableOf(line);
+  const uid = ledgerKey(userId, line); // wecom: `wecom:<uid>` 独立账本; weike: 存量裸 uid
   const effectivePlan = (active === false) ? 'none' : normalize(plan);
-  const tier = TIER_QUOTAS[effectivePlan] || TIER_QUOTAS.none;
+  const tier = tierTable[effectivePlan] || tierTable.none;
   const now = new Date();
   let entry = state.get(uid);
   if (!entry) {
@@ -362,17 +418,19 @@ function consume(userId, plan, active, anchorMs) {
   } else {
     rollover(entry, effectivePlan, active, now, anchorMs);
   }
-  // 日闸
-  if (tier.daily != null && entry.day_used >= tier.daily) {
-    return { ok: false, reason: 'quota_daily', quota_info: quotaInfo(tier, entry) };
+  // 日闸 (v3: 命中 DAILY_UNSEAL_TIERS 且当日已自助解封 → 跳过日闸; 月池与包照管)
+  const unsealedToday =
+    entry.unsealed_day === dayKey(now) && DAILY_UNSEAL_TIERS.has(effectivePlan);
+  if (tier.daily != null && !unsealedToday && entry.day_used >= tier.daily) {
+    return { ok: false, reason: 'quota_daily', quota_info: quotaInfo(tier, entry, effectivePlan) };
   }
   // 月闸 (v5.8.18): 两个桶 —— 套餐月池 (每账期重置) 与 剩余加油包 (用到完为止)。
-  //   任一还有余量即放行; 都空了才拦。无限版 (Infinity) 永不触发。
+  //   任一还有余量即放行; 都空了才拦。免费/旧不限量 (Infinity) 不触发。
   const cap = tier.monthly;
   const monthlyLeft = cap === Infinity ? Infinity : Math.max(0, cap - entry.month_used);
   const bonusLeft = entry.bonus_left || 0;
   if (monthlyLeft <= 0 && bonusLeft <= 0) {
-    return { ok: false, reason: 'quota_monthly', quota_info: quotaInfo(tier, entry) };
+    return { ok: false, reason: 'quota_monthly', quota_info: quotaInfo(tier, entry, effectivePlan) };
   }
   // 扣费: 先动套餐月池 (每月会重置, 先用对客户更有利), 用满后再动加油包
   if (monthlyLeft > 0) {
@@ -383,7 +441,7 @@ function consume(userId, plan, active, anchorMs) {
   entry.day_used += 1;
   entry.updated_at = now.getTime();
   scheduleSave();
-  return { ok: true, reason: null, quota_info: quotaInfo(tier, entry) };
+  return { ok: true, reason: null, quota_info: quotaInfo(tier, entry, effectivePlan) };
 }
 
 // 退还一条 (上游 5xx/超时等"我方原因没给出回复"时调用)。
@@ -394,8 +452,8 @@ function consume(userId, plan, active, anchorMs) {
 //   month_used == 套餐上限 这一点上无法精确还原 (没有逐条流水)。取舍原则 = **绝不误增
 //   永久性资产**: month_used > 0 就退回月池 (月池本来每账期重置, 退多一条零成本),
 //   只有 month_used 已是 0 时才回补加油包。宁可客户少拿一条永久额度, 也不能凭白多给。
-function refund(userId) {
-  const uid = String(userId);
+function refund(userId, productLine = 'weike') {
+  const uid = ledgerKey(userId, productLine === 'wecom' ? 'wecom' : 'weike');
   const entry = state.get(uid);
   if (!entry) return false;
   const hadMonth = Number.isFinite(entry.month_used) && entry.month_used > 0;
@@ -414,10 +472,11 @@ function refund(userId) {
 //   ⚠ 旧版根本没有这个函数, 而 /internal/quota-bonus 路由却在调它 (TypeError → 500),
 //     于是"客户花钱买的加油包"在云端**从未生效** —— 客户端本地看到 +700,
 //     真正做硬闸的云端却仍在 2800 处砍断 → 客户付了钱还是被限流。
-function addBonus(userId, amount) {
+function addBonus(userId, amount, productLine = 'weike') {
   const n = Math.floor(Number(amount));
   if (userId === undefined || userId === null || !Number.isFinite(n) || n <= 0) return 0;
-  const uid = String(userId);
+  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const uid = ledgerKey(userId, line); // 条数入对应产品线账本 (绝不互用)
   const now = new Date();
   let entry = state.get(uid);
   if (!entry) {
@@ -430,7 +489,7 @@ function addBonus(userId, amount) {
   entry.bonus_left = (Number(entry.bonus_left) || 0) + n;
   entry.updated_at = Date.now();
   scheduleSave();
-  console.log(`[QUOTA] addBonus uid=${uid} +${n} → bonus_left=${entry.bonus_left}`);
+  console.log(`[QUOTA] addBonus uid=${uid} line=${line} +${n} → bonus_left=${entry.bonus_left}`);
   return entry.bonus_left;
 }
 
@@ -440,14 +499,16 @@ function addBonus(userId, amount) {
 //   (解析也是用户的实际消耗, 不占日池会与"日上限"口径打架)。
 //   余量不足 = 整笔拒绝 (ok:false), 绝不部分扣 —— 否则解析失败客户既没拿到知识又被扣残条数。
 //   返回 {ok, reason, deducted, quota_info}: deducted=实际扣除条数 (无限版仍记 month_used)。
-function deduct(userId, plan, active, anchorMs, amount) {
+function deduct(userId, plan, active, anchorMs, amount, productLine = 'weike') {
   const n = Math.floor(Number(amount));
   if (userId === undefined || userId === null || !Number.isFinite(n) || n <= 0) {
     return { ok: false, reason: 'bad_amount', deducted: 0 };
   }
-  const uid = String(userId);
+  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const tierTable = tierTableOf(line);
+  const uid = ledgerKey(userId, line);
   const effectivePlan = (active === false) ? 'none' : normalize(plan);
-  const tier = TIER_QUOTAS[effectivePlan] || TIER_QUOTAS.none;
+  const tier = tierTable[effectivePlan] || tierTable.none;
   const now = new Date();
   let entry = state.get(uid);
   if (!entry) {
@@ -463,7 +524,7 @@ function deduct(userId, plan, active, anchorMs, amount) {
   const bonusLeft = entry.bonus_left || 0;
   // 余量判定: 无限版永放行; 否则月池+加油包之和必须 >= n
   if (cap !== Infinity && monthlyLeft + bonusLeft < n) {
-    return { ok: false, reason: 'quota_monthly', deducted: 0, quota_info: quotaInfo(tier, entry) };
+    return { ok: false, reason: 'quota_monthly', deducted: 0, quota_info: quotaInfo(tier, entry, effectivePlan) };
   }
   // 先月池后加油包 (与 consume 同向); 无限版只记 used, 不必碰桶
   let rest = n;
@@ -472,20 +533,22 @@ function deduct(userId, plan, active, anchorMs, amount) {
   rest -= fromMonth;
   if (rest > 0) entry.bonus_left = bonusLeft - rest;
   entry.day_used += n;
-  entry.updated_at = now.getTime();
+  entry.updated_at = Date.now();
   scheduleSave();
   console.log(`[QUOTA] deduct uid=${uid} -${n} (月池-${fromMonth}${rest > 0 ? ` 加油包-${rest}` : ''}) → month_used=${entry.month_used} bonus_left=${entry.bonus_left || 0}`);
-  return { ok: true, reason: null, deducted: n, quota_info: quotaInfo(tier, entry) };
+  return { ok: true, reason: null, deducted: n, quota_info: quotaInfo(tier, entry, effectivePlan) };
 }
 
 // 检查 (不消耗) — 用于前端 GET /quota 状态展示
 //   anchorMs (v5.8.17): 购买/激活时刻。返回 month_reset_ts(下一次刷新, unix 秒) 与
 //   month_anchor(是否按购买日锚定), 客户端据此显示"本月额度刷新" —— 权威值来自服务端,
 //   客户端不再自己按自然月推算 (两边口径不一致会出现"显示 10/1 实际 9/26 刷新")。
-function peek(userId, plan, active, anchorMs) {
+function peek(userId, plan, active, anchorMs, productLine = 'weike') {
+  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const tierTable = tierTableOf(line);
   const effectivePlan = (active === false) ? 'none' : normalize(plan);
-  const tier = TIER_QUOTAS[effectivePlan] || TIER_QUOTAS.none;
-  const entry = state.get(String(userId));
+  const tier = tierTable[effectivePlan] || tierTable.none;
+  const entry = state.get(ledgerKey(userId, line));
   const now = new Date();
   const anchored = Number.isFinite(anchorMs);
   const month_reset_ts = nextMonthResetTs(anchorMs, now.getTime());
@@ -503,6 +566,7 @@ function peek(userId, plan, active, anchorMs) {
       day_used: 0,
       bonus_left: 0,
       bonus: 0,
+      daily_unsealed: false, // v3
     };
   }
   // 只读: 不改内存状态 (旧码在 peek 里就地改账期, 读接口带了副作用)
@@ -525,7 +589,43 @@ function peek(userId, plan, active, anchorMs) {
     day_used,
     bonus_left: bonusLeft,
     bonus: bonusLeft,
+    daily_unsealed: entry.unsealed_day === dk && DAILY_UNSEAL_TIERS.has(effectivePlan), // v3
   };
+}
+
+// ============================================================================
+// v3 (老板 2026-11-25 定版): 畅享版日闸自助解封 (对齐叮当 v3 unseal_today 口径)。
+//   · 只解**当日日闸** (10,000/天); 月池 30,000 与加油包不受影响 → 解封不穿经济模型。
+//   · 只对 DAILY_UNSEAL_TIERS (unl) 开放; free 的 20 条/天是地板, 不可解。
+//   · unsealed_day 存当日 day_key; 次日自然失效。审计: quota_state 行内字段 +
+//     /var/log/wechatbot-ai.log 一行 (不记聊天内容, 只记 uid/动作)。
+//   · 服务端鉴权 (谁能调这个接口) 在 server.js 侧: 环回 + INTERNAL_TOKEN (与现网一致)。
+//   返回 {ok, reason?, daily_left_hint}
+// ============================================================================
+function unsealDaily(userId, plan, productLine = 'weike') {
+  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const uid = ledgerKey(userId, line);
+  const effectivePlan = normalize(plan);
+  if (!DAILY_UNSEAL_TIERS.has(effectivePlan)) {
+    return { ok: false, reason: 'tier_not_allowed' };
+  }
+  const now = new Date();
+  let entry = state.get(uid);
+  if (!entry) {
+    entry = buildEntry(effectivePlan, true, now);
+    state.set(uid, entry);
+  } else {
+    rollover(entry, effectivePlan, entry.active !== false, now);
+  }
+  const dk = dayKey(now);
+  if (entry.unsealed_day === dk) {
+    return { ok: true, reason: 'already', daily_left_hint: Infinity };
+  }
+  entry.unsealed_day = dk;
+  entry.updated_at = now.getTime();
+  scheduleSave();
+  console.log(`[QUOTA] unsealDaily uid=${uid} line=${line} day=${dk} (畅享版当日日闸自助解封, 月池照管)`);
+  return { ok: true, daily_left_hint: Infinity };
 }
 
 load();
@@ -552,9 +652,14 @@ module.exports = {
   refund,
   addBonus,
   deduct,
+  unsealDaily, // v3
   isDegraded,
   degradedReason,
   TIER_QUOTAS,
+  // 2026-11-28 双产品线: 独立账本键与按线额度表 (weike 存量零迁移, wecom 全新账本)
+  ledgerKey,
+  TIER_QUOTAS_BY_LINE,
+  tierTableOf,
   monthKey,
   dayKey,
   // v5.8.17: 导出账期函数供自测 (scripts/quota-cycle-selftest.cjs) 与运维核对

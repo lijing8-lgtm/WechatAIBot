@@ -64,10 +64,25 @@ for (const f of fs.readdirSync(packsDir)) {
 const personaRaw = JSON.parse(fs.readFileSync(path.join(DATA, "persona.json"), "utf8"));
 const builtins = (personaRaw.presets || []).filter((p) => p && p.is_builtin);
 
+// 2026-12-03: 套包内嵌人设也并入 presets。
+//   云端 decide 模式按 persona_builtin=id 在 corpus.persona.presets 里解析人设;
+//   旧版只收 data/persona.json 的 builtin, 行业包 (pack_b2b/ecommerce/onsite/local_store/hr)
+//   一个都查不到 → 直接落 40 字 PERSONA_FALLBACK, 行业人设在云端口径下形同虚设。
+const byId = new Map();
+for (const p of builtins) {
+  if (p && p.id) byId.set(p.id, p);
+}
+for (const [key, pk] of Object.entries(packs)) {
+  if (key === "industry_weikeai") continue; // 2026-12-03 已下线方案
+  const p = pk && pk.persona;
+  if (p && p.id && !byId.has(p.id)) byId.set(p.id, { ...p, is_builtin: true });
+}
+const presets = [...byId.values()];
+
 const corpus = {
   version: corpusVersion,
   generated_at: new Date().toISOString(),
-  persona: { active_hint: personaRaw.active || "microai_sales", presets: builtins },
+  persona: { active_hint: personaRaw.active || "pack_common", presets },
   packs,
 };
 
