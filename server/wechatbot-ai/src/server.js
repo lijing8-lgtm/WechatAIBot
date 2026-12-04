@@ -10,6 +10,7 @@
 //
 // 老板铁令: AI key 必须由服务端持有, wechatbot-ai 持 key, 客户端零 key
 require("dotenv").config();
+const fs = require("fs");   // v5.9.35: dsOfficialKey 读 key 文件用（本文件此前未引 fs）
 // A38 应修6: DashScope key 加密存储
 //   .env 只放 DASHSCOPE_KEYS_CIPHER (openssl aes-256-cbc -pbkdf2) + DASHSCOPE_KEY_PASS
 //   启动时解密还原成 process.env.DASHSCOPE_KEYS, 旧版 .env 的明文 DASHSCOPE_KEYS 仍兼容
@@ -77,6 +78,28 @@ const GLM_BASE = process.env.GLM_BASE || "https://open.bigmodel.cn/api/coding/pa
 // v5.9.25 当晚老板看账单拍板回退: "后台大模型还是要改回qwen3.7-flash, 其他太贵" →
 //   glm 不再默认上位, 改由 GLM_PRIMARY=1 显式开启 (key 与通道保留, 想切回改一行 .env 重启即可)。
 const GLM_PRIMARY = process.env.GLM_PRIMARY === "1";
+// v5.9.34 (老板 11-13 令 "用deepseek flash作为主通道，glm5.3-flash作为兜底"): DS 主通道开关,
+//   缺省开。走 DashScope 兼容端点同 key 池 (callFallbackAI 同路径 9/14 实测可用),
+//   模型名复用 FALLBACK_MODEL (deepseek 系 flash)。DS_PRIMARY=0 一键回退 glm 主链。
+const DS_PRIMARY = process.env.DS_PRIMARY === undefined ? true : process.env.DS_PRIMARY === "1";
+// v5.9.35 (老板 11-13 令 "用官方deepseek apikey，就是叮当小宝CS刚接入的那个"): 官方 DeepSeek 主通道。
+//   key 从文件读（与 dingdong-server/.deepseek.key 同源复制，600 root，不进 env/代码/git）；
+//   端点 https://api.deepseek.com（OpenAI 兼容），模型 deepseek-flash（官方 Vision 指南实测：
+//   data URI base64 直吃=生产 APK 图形式零转换；URL 图/文本均 200 实测通过 11-13）。
+const DS_OFFICIAL_KEY_FILE = process.env.DS_OFFICIAL_KEY_FILE || "/opt/wechatbot-ai/.deepseek.key";
+const DS_OFFICIAL_URL = process.env.DS_OFFICIAL_URL || "https://api.deepseek.com/chat/completions";
+const DS_OFFICIAL_MODEL = process.env.DS_OFFICIAL_MODEL || "deepseek-flash";
+let _dsKeyCache = { t: 0, key: null };
+function dsOfficialKey() {
+  const _t = Date.now();
+  if (_t - _dsKeyCache.t > 5000) {
+    let k = null;
+    try { const x = fs.readFileSync(DS_OFFICIAL_KEY_FILE, "utf8").trim(); k = x || null; } catch (e) { k = null; }
+    _dsKeyCache = { t: _t, key: k };
+  }
+  return _dsKeyCache.key;
+}
+
 // glm 上位后, DashScope 池 (看图直答 + glm 失败兜底) 钉死用 qwen —— 不能拿 glm 模型名去调 DashScope
 const QWEN_MODEL = process.env.QWEN_MODEL || "qwen3.7-flash";
 const FALLBACK_TIMEOUT_MS = parseInt(process.env.FALLBACK_TIMEOUT_MS || "20000", 10);
@@ -85,7 +108,14 @@ const FALLBACK_TIMEOUT_MS = parseInt(process.env.FALLBACK_TIMEOUT_MS || "20000",
 const MAX_CHAT_MESSAGES = parseInt(process.env.MAX_CHAT_MESSAGES || "120", 10);
 const MAX_CHAT_CHARS = parseInt(process.env.MAX_CHAT_CHARS || "60000", 10);
 const MAX_OUTPUT_TOKENS = parseInt(process.env.MAX_OUTPUT_TOKENS || "4096", 10);
-const DEFAULT_MAX_TOKENS = parseInt(process.env.DEFAULT_MAX_TOKENS || "128", 10);
+// 2026-12-04(老板令"给客户发半截话"): 128→512 — 客户端 ai.rs 同步改 512。
+//   ECS 现役本同步回仓: 含 v5.9.34/35 DeepSeek 官方主通道 (老板 11-13 令, 当年只改线上未入仓),
+//   本仓此前缺该段 — 推云前必须以 ECS 现役为基底外科改行, 严禁整文件覆盖。
+//   history.db 620 条实锤: 历史最长 5 条全部卡 118~120 字 = 128 token 硬截指纹
+//   (brain 云脑链 decide 无拆条, 一次出全文顶得更死)。
+//   max_tokens 是保险丝不是软引导: 实际输出仍由 STYLE_RULES 压短, 上限抬高
+//   不抬输出费 (按实际生成计费)。兜底老客户端 (直连不带 max_tokens 的请求)。
+const DEFAULT_MAX_TOKENS = parseInt(process.env.DEFAULT_MAX_TOKENS || "512", 10);
 const MAX_EMBED_BATCH = parseInt(process.env.MAX_EMBED_BATCH || "32", 10);
 
 // 解析 6 DashScope key (逗号分隔)
@@ -283,6 +313,48 @@ async function callFallbackAI(messages, options, primaryErr) {
   }
 }
 
+// v5.9.34: deepseek 主通道 (老板 11-13 令)。与 callFallbackAI 同端点同 key 池, 但作为主入口:
+//   失败必须抛出(不吞)以便降级链接手; 单 key 尝试, key 层 cooldown 复用 keyPool 语义。
+// v5.9.35: 官方 DeepSeek 主通道（文本+图全接；data URI 实测 11-13）。失败抛出降级，不吞错。
+async function callDsOfficial(messages, options = {}) {
+  const k = dsOfficialKey();
+  if (!k) throw new Error("ds_official_key_missing");
+  const body = { model: DS_OFFICIAL_MODEL, messages };
+  if (options.max_tokens) body.max_tokens = options.max_tokens;
+  if (options.temperature !== undefined) body.temperature = options.temperature;
+  const r = await axios.post(DS_OFFICIAL_URL, body, {
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${k}` },
+    timeout: UPSTREAM_TIMEOUT_MS,
+    validateStatus: () => true,
+  });
+  const content = r.data && r.data.choices && r.data.choices[0] && r.data.choices[0].message && r.data.choices[0].message.content;
+  if (r.status >= 200 && r.status < 300 && content) {
+    console.log(`[DS-OFFICIAL] OK model=${DS_OFFICIAL_MODEL} respLen=${content.length}`);
+    return r.data;
+  }
+  throw new Error(`ds_official_failed status=${r.status} body=${typeof r.data === "string" ? r.data.slice(0, 120) : JSON.stringify(r.data).slice(0, 120)}`);
+}
+async function callDsPrimary(messages, options = {}) {
+  if (!FALLBACK_MODEL) throw new Error("FALLBACK_MODEL empty");
+  const k = keyPool.pickNext();
+  if (!k) throw new Error("all keys cooling down");
+  const body = { model: FALLBACK_MODEL, messages };
+  if (options.max_tokens) body.max_tokens = options.max_tokens;
+  if (options.temperature !== undefined) body.temperature = options.temperature;
+  body.enable_thinking = false; // 同 callFallbackAI: deepseek 兼容端点接受该参数
+  const r = await axios.post(`${UPSTREAM_BASE}${UPSTREAM_CHAT_PATH}`, body, {
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${k.key}` },
+    timeout: UPSTREAM_TIMEOUT_MS,
+    validateStatus: () => true,
+  });
+  const content = r.data && r.data.choices && r.data.choices[0] && r.data.choices[0].message && r.data.choices[0].message.content;
+  if (r.status >= 200 && r.status < 300 && content) {
+    console.log(`[DS] deepseek 主通道 OK model=${FALLBACK_MODEL} respLen=${content.length}`);
+    return r.data;
+  }
+  throw new Error(`ds_primary_failed status=${r.status} body=${typeof r.data === "string" ? r.data.slice(0, 120) : JSON.stringify(r.data).slice(0, 120)}`);
+}
+
 // ============ v5.9.25: GLM coding-plan 池 (老板 9/22 令) ============
 const GLM_KEYS = (process.env.GLM_KEYS || "").split(",").map((s) => s.trim()).filter(Boolean);
 const glmPool = {
@@ -372,6 +444,24 @@ async function callGlmPool(messages, options = {}) {
 async function callUpstreamAI(messages, options = {}) {
   const hasImages = messagesHaveImages(messages);
   const glmUsable = GLM_PRIMARY && glmPool.keys.length > 0 && !hasImages;
+  // v5.9.35 老板 11-13 令: 官方 DeepSeek (deepseek-flash) 为最高优先主通道, 文本+图全接;
+  //   失败降级百炼 DS → glm → qwen。官方 key 缺失时静默跳过（不报错，走既有链）。
+  if (DS_PRIMARY) {
+    try {
+      return await callDsOfficial(messages, options);
+    } catch (e) {
+      console.warn(`[DS-OFFICIAL] 主通道失败 (${String(e.message).slice(0, 120)}) → 降级下一层`);
+    }
+  }
+  // v5.9.34 老板 11-13 令: deepseek flash 主通道 (纯文本), 失败降级 glm 兜底;
+  //   带图请求不走 DS (deepseek 不支持视觉), 维持 qwen 池不变
+  if (DS_PRIMARY && !hasImages && FALLBACK_MODEL) {
+    try {
+      return await callDsPrimary(messages, options);
+    } catch (e) {
+      console.warn(`[DS] deepseek 主通道失败 (${String(e.message).slice(0, 120)}) → 回退 GLM 兜底`);
+    }
+  }
   if (glmUsable) {
     try {
       return await callGlmPool(messages, options);
@@ -436,21 +526,44 @@ if (_sweep.unref) _sweep.unref();
 // A38: user plan/active 60s 内存缓存, 避免每请求查 auth 服务
 const _userCache = new Map(); // userId -> {plan, active, cachedAt}
 const AUTH_URL = process.env.AUTH_URL || 'http://127.0.0.1:4460';
+
+// ============================================================================
+// 2026-11-28 企微版上市: 双产品线 (weike=微客AI助手/个人微信, wecom=微客企微AI助手)。
+//   · 所有未带 X-Product-Line / product_line 的请求一律按 weike —— 存量客户端 100% 零回退;
+//   · 档位查询/额度账本/日限频键全按线隔离: wecom 账本键走 quota.ledgerKey('wecom:<uid>'),
+//     60s 缓存键 wecom 加前缀 (绝不把个人微信的档位缓存喂给企微客户);
+//   · 未知值一律落 weike —— 拼错标头绝不能把客户落到另一条线的账上。
+// ============================================================================
+const PRODUCT_LINES = new Set(["weike", "wecom"]);
+function productLineOf(req) {
+  const raw = String(
+    (req && req.headers && req.headers["x-product-line"]) ||
+    (req && req.body && req.body.product_line) ||
+    (req && req.query && req.query.product_line) ||
+    ""
+  ).trim().toLowerCase();
+  return PRODUCT_LINES.has(raw) ? raw : "weike";
+}
+
 // 取用户档位。三条铁律:
 //   ① auth 说"查不出来"时, 绝不凭空造一个付费档位 (旧码 fallback = {plan:'std', active:true},
 //      任何人只要赶上 auth 抖动/被打挂, 就能拿到 2800 条/月的免费额度);
 //   ② 也绝不把"查不出来"当成"没付费" (旧码 auth 的 active:false 会被直接采纳,
 //      而 auth 在查库失败时也返回 active:false → 一次 DB 抖动会把所有付费客户降级);
 //   ③ 优先沿用"上一次确实查到过"的档位 → 付费客户不会因为一次网络抖动被限流。
-async function getUserPlanActive(userId, token) {
+async function getUserPlanActive(userId, token, productLine = 'weike') {
+  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  // 2026-11-28 双产品线: 缓存键按线隔离 (wecom 加前缀) —— 绝不把个人微信的档位缓存喂给企微客户
+  const cacheKey = line === 'wecom' ? `wecom:${userId}` : String(userId);
   const now = Date.now();
-  const cached = _userCache.get(userId);
+  const cached = _userCache.get(cacheKey);
   if (cached && now - cached.cachedAt < 60000) return cached;
   let determinate = false;
   try {
     // 用调用方的 JWT 调 auth /api/auth/verify 拿 active/plan (需要同一个 JWT_SECRET)
+    // 2026-11-28: verify 带产品线 → auth 按 (UserId, ProductLine) 查证, wecom 客户拿 wecom 证
     const r = await axios.get(`${AUTH_URL}/api/auth/verify`,
-      { headers: { Authorization: `Bearer ${token}` }, timeout: 5000, validateStatus: () => true });
+      { headers: { Authorization: `Bearer ${token}`, "X-Product-Line": line }, timeout: 5000, validateStatus: () => true });
     if (r.status >= 200 && r.status < 300 && r.data && r.data.data) {
       const acct = r.data.data.account || {};
       // auth 把"查库失败"也包成 200 + active:false (status=unknown) —— 那不是"客户没付费"
@@ -475,10 +588,10 @@ async function getUserPlanActive(userId, token) {
         if (!Number.isFinite(activatedAt)) {
           console.warn(`[QUOTA] uid=${userId} account.activated_at 缺失/非法 (${acct.activated_at}) → 月池按自然月切`);
         }
-        _userCache.set(userId, entry);
+        _userCache.set(cacheKey, entry);
         return entry;
       }
-      console.warn(`[QUOTA] auth 未能判定 uid=${userId} (status=${acct.status}) → 走降级路径`);
+      console.warn(`[QUOTA] auth 未能判定 uid=${userId} line=${line} (status=${acct.status}) → 走降级路径`);
     } else {
       console.warn(`[QUOTA] auth 非 2xx uid=${userId} status=${r.status}`);
     }
@@ -491,36 +604,39 @@ async function getUserPlanActive(userId, token) {
     ? { plan: cached.plan, active: cached.active, activatedAt: cached.activatedAt, good: false, cachedAt: now }
     : { plan: 'none', active: false, activatedAt: NaN, good: false, cachedAt: now };
   if (cached) {
-    console.warn(`[QUOTA] uid=${userId} 降级: 沿用上次已知档位 plan=${kept.plan} active=${kept.active}`);
+    console.warn(`[QUOTA] uid=${userId} line=${line} 降级: 沿用上次已知档位 plan=${kept.plan} active=${kept.active}`);
   } else {
-    console.warn(`[QUOTA] uid=${userId} 降级: 无历史档位可沿用 → 按未激活处理`);
+    console.warn(`[QUOTA] uid=${userId} line=${line} 降级: 无历史档位可沿用 → 按未激活处理`);
   }
-  _userCache.set(userId, kept);
+  _userCache.set(cacheKey, kept);
   return kept;
 }
 
 // ============================================================================
-// v5.8.18 (老板 9/14 令 "到期需要强制停止AI回复")
-//   旧口径: active=false 只是"降级成未激活档 (500/月, 150/天)" → 到期的客户照样能一直白拿回复,
-//   等于"到期不停服"。新口径: **明确的到期/未激活 → 硬停** (402), 且不扣任何额度。
-//
-//   判定本身抽在 ./license_gate.js (纯函数 + 单独单测) —— 这个闸决定"客户还能不能用",
-//   两个方向都会出事 (该停不停 / 不该停却停), 必须有测试钉住边界。改这里同时看那个文件顶部
-//   与客户端 src-tauri/src/limits.rs 的契约注释。
+// v5.8.18 (老板 9/14 令 "到期需要强制停止AI回复") → **v3 改版 (老板 2026-11-25 付费体系定版)**:
+//   v5.8.18~v5.9.60 的行为: 确定的到期/未激活 → 402 硬停。
+//   v3 起: 到期/未激活**不再硬停**, 就地降级免费层 (plan='free': 20 条/天, 0 点重置)。
+//   理由: ① 100% 必回铁律 —— 客户微信不能因为到期突然全哑 (硬停恰好违反它);
+//         ② 免费层上线后,「到期」的自然归宿就是免费版, 硬停只是把同一件事做得更难看。
+//   边界不变: 判定仍走 licenseGate, **只认 auth 的确定答复** (good===true); auth 抖动
+//   (good=false) 绝不降级 —— 那会把付费客户误按 20 条/天限死 (不该停却停的老事故)。
+//   降级只改本次请求的 planActive (plan=free/active=true), 不落库不动 License;
+//   下游 consume/deduct/peek 按 normalize('free') → TIER_QUOTAS.free 扣。
+//   (客户端契约同步在 5.9.61: limits.rs 不再把 license_expired 当停发信号。
+//    老客户端收到 quota_daily 429 的文案「今日回复已达上限」语义依然成立。)
 // ============================================================================
 const licenseGate = require("./license_gate");
 
 function licenseBlocked(res, planActive) {
   const blocked = licenseGate.hardBlockReason(planActive);
   if (!blocked) return false;
-  res.status(402).json({
-    success: false,
-    error: "license_expired",
-    license_expired: true,
-    reason: blocked.reason,
-    message: blocked.message,
-  });
-  return true;
+  if (planActive && planActive.good === true) {
+    planActive.plan = "free";
+    planActive.active = true;
+    planActive.reason = null;
+    console.log(`[LICENSE] 到期/未激活 → 降级免费层 30条/天 (原=${blocked.reason})`);
+  }
+  return false; // v3: 永不硬停
 }
 
 app.use((req, res, next) => {
@@ -535,7 +651,8 @@ if (ALLOWED_ORIGINS.has(reqOrigin)) {
 }
 res.setHeader("Access-Control-Allow-Credentials", "true");
   res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+  // 2026-11-28 企微版: 追加 X-Product-Line (双产品线客户端共用本服务, 按线分账)
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Product-Line");
   if (req.method === "OPTIONS") {
     res.writeHead(200);
     return res.end();
@@ -555,11 +672,13 @@ app.use(require("./brain").makeBrainRouter({
   rateLimit,
   callUpstreamAI,
   getUserPlanActive,
+  productLineOf, // 2026-11-28 双产品线: brain 路由按线查档/记账 (weike 缺省零回退)
   licenseBlocked,
   licenseGate,
   quota,
   UPSTREAM_MODEL,
   DEFAULT_MAX_TOKENS,
+  embedViaKeyPool,
 }));
 
 // 健康检查
@@ -590,14 +709,16 @@ app.get("/api/ai/quota", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
     const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
-    const planActive = await getUserPlanActive(userId, token);
-    const info = quota.peek(userId, planActive.plan, planActive.active, planActive.activatedAt);
+    const productLine = productLineOf(req); // 缺省 weike
+    const planActive = await getUserPlanActive(userId, token, productLine);
+    const info = quota.peek(userId, planActive.plan, planActive.active, planActive.activatedAt, productLine);
     // v5.8.18: 把"授权状态"单独喂给客户端 —— 客户端据此在界面上显示"套餐已到期, AI 回复已停止"
     //   并本地停发 (不再每条消息都白打一次上游)。unknown 表示鉴权服务当前判不了, 客户端
     //   不得据此停发 (与 licenseBlocked 同一条边界: 只有确定的 inactive 才算数)。
     res.json({
       success: true,
       user_id: userId,
+      product_line: productLine, // 客户端可回显自检 (拿错线当场能看出来)
       plan: planActive.plan,
       active: planActive.active,
       license_state: licenseGate.licenseStateOf(planActive),
@@ -613,6 +734,51 @@ app.get("/api/ai/quota", authMiddleware, async (req, res) => {
 // A40(9/4): text-embedding-v3 (512 维). 老板 9/5 拍板 v5.5.5-poc3 切换 qwen3.7-text-embedding-flash (0.063 元/百万向量, 比 v4 多语言+AIRBench-zh 提升)
 //   复用 DashScope keyPool 6 keys + cooldown 30s + JWT 鉴权
 //   老板拍板: 双路并行取高分 (关键词 + embedding), 0.0007 元/千 token
+// [BRAIN-EMBED-V1] 2026-11-13 企微桥线知识库语义向量：/api/brain/embed 孪生端点的核心（与下方 /api/embed 同 keyPool 同上游同参数，
+// 桥持 brain token 走 brain.js 路由进这里；桌面端 /api/embed 一行未动）。返回 {vectors, usage}，失败 throw（路由层统一 503）。
+async function embedViaKeyPool(texts, dimension) {
+  if (keyPool.keys.length === 0) {
+    throw new Error("DASHSCOPE_KEYS empty");
+  }
+  const maxRetries = Math.min(3, keyPool.keys.length);
+  let lastErr = null;
+  for (let i = 0; i < maxRetries; i++) {
+    const k = keyPool.pickNext();
+    if (!k) throw new Error("all_keys_cooling_down");
+    const url = `${UPSTREAM_BASE.replace("/compatible-mode/v1", "")}/compatible-mode/v1/embeddings`;
+    const body = {
+      model: "qwen3.7-text-embedding-flash",
+      input: texts,
+      encoding_format: "float",
+    };
+    if (dimension !== 1024) body.dimensions = dimension;  // qwen3.7-text-embedding-flash 默认 1024, 可改 512/768/1024
+    try {
+      const r = await axios.post(url, body, {
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${k.key}` },
+        timeout: UPSTREAM_TIMEOUT_MS,
+        validateStatus: () => true,
+      });
+      if (r.status >= 200 && r.status < 300 && r.data?.data) {
+        keyPool.markSuccess(k.id);
+        const vectors = r.data.data.map(d => d.embedding);   // 按输入顺序返回向量
+        return { vectors, usage: r.data.usage || null };
+      }
+      lastErr = `status=${r.status} body=${JSON.stringify(r.data).slice(0, 200)}`;
+      keyPool.markFailed(k.id, r.status);
+      if (r.status === 401 || r.status === 403) {
+        throw new Error(`embed_key#${k.id} permanently failed`);
+      }
+    } catch (e) {
+      lastErr = e.message;
+      keyPool.markFailed(k.id, 0);
+      if (e.code === "ECONNABORTED" || /timeout/i.test(e.message)) {
+        throw new Error(`embed_timeout: ${e.message}`);
+      }
+    }
+  }
+  throw new Error(`all_keys_failed: ${lastErr}`);
+}
+
 app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
   try {
     const texts = (req.body || {}).texts || (req.body || {}).text;
@@ -637,7 +803,7 @@ app.post("/api/embed", authMiddleware, rateLimit, async (req, res) => {
     {
       const uid = req.user.user_id;
       const tok = req.headers.authorization.replace(/^Bearer\s+/i, '');
-      const pa = await getUserPlanActive(uid, tok);
+      const pa = await getUserPlanActive(uid, tok, productLineOf(req)); // 按线查证 (缺省 weike)
       if (licenseGate.shouldHardBlock(pa)) {
         const r = licenseGate.hardBlockReason(pa);
         return res.status(402).json({ success: false, error: "license_expired", license_expired: true, reason: r.reason, message: r.message });
@@ -757,12 +923,14 @@ function maskNumber(n) {
 const KD100_DAILY_LIMIT = parseInt(process.env.KUAIDI100_DAILY_LIMIT || "20", 10); // 默认 20 次/天/账号
 const _kdDaily = new Map(); // userId -> { day: "YYYY-MM-DD", count: n }
 
-function kdDailyTake(userId) {
+function kdDailyTake(userId, productLine = 'weike') {
+  // 2026-11-28 双产品线: 日限频键按线隔离 (wecom 加前缀), weike 保持裸 uid
+  const key = productLine === 'wecom' ? `wecom:${String(userId)}` : String(userId);
   const day = new Date().toISOString().slice(0, 10); // UTC 日切, 与 quota.js 口径一致
-  const cur = _kdDaily.get(userId);
+  const cur = _kdDaily.get(key);
   if (!cur || cur.day !== day) {
     if (_kdDaily.size > 20000) _kdDaily.clear(); // 防无界增长
-    _kdDaily.set(userId, { day, count: 1 });
+    _kdDaily.set(key, { day, count: 1 });
     return { ok: true, used: 1, limit: KD100_DAILY_LIMIT };
   }
   if (cur.count >= KD100_DAILY_LIMIT) {
@@ -826,7 +994,7 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
     // 判档口径与 quota.js 保持一致: plan 含 unl 或 pro 放行, 其余一律拒绝。
     // getUserPlanActive 带 60s 内存缓存, 常态零额外开销; auth 不可达时它兜底 'std' → 拒绝(安全侧)。
     const _tk = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
-    const _pa = await getUserPlanActive(req.user.user_id, _tk);
+    const _pa = await getUserPlanActive(req.user.user_id, _tk, productLineOf(req)); // 按线查证 (缺省 weike)
     // R2-P1-C2 (二轮审计 9/29): 过期的 pro/unl 用户 plan 字符串不变, 只判档位拦不住 →
     //   到期硬停与 chat/tts 同口径 (402 + license_expired, 客户端契约见 license_gate.js 头注释)。
     if (licenseGate.shouldHardBlock(_pa)) {
@@ -852,7 +1020,7 @@ app.post("/api/express/query", authMiddleware, rateLimit, async (req, res) => {
     }
 
     // 每日配额闸: 超了就不再发外网请求 (成本控制, 不是错误)
-    const q = kdDailyTake(req.user.user_id);
+    const q = kdDailyTake(req.user.user_id, productLineOf(req)); // 按线隔离日限频键
     if (!q.ok) {
       console.warn(`[EXPRESS] quota_exceeded user=${req.user.user_id} num=${maskedNum} used=${q.used}/${q.limit}`);
       return res.status(429).json({
@@ -959,10 +1127,12 @@ const SYNTH_PER_USER_PER_DAY = parseInt(process.env.SYNTH_PER_USER_PER_DAY || "6
 const TTS_PRESET_VOICES = (process.env.TTS_PRESET_VOICES || "longanlingxin,longanlufeng").split(","); // plus 系统音色: 灵心(女)/鲁风(男)
 const TTS_PRESET_LEGACY = { Cherry: "longanlingxin", Nofish: "longanlingxin", Jennifer: "longanlingxin", Ethan: "longanlufeng" }; // 5.9.0 旧客户端兼容
 const _ttsDaily = new Map(); // uid -> { day, enroll, synth }  (进程内计数, 重启归零可接受)
-function ttsDailyBump(uid, field, cap) {
+function ttsDailyBump(uid, field, cap, productLine = 'weike') {
+  // 2026-11-28 双产品线: 日限频键按线隔离 (wecom 加前缀), weike 保持裸 uid
+  const key = productLine === 'wecom' ? `wecom:${String(uid)}` : String(uid);
   const day = new Date().toISOString().slice(0, 10);
-  let b = _ttsDaily.get(uid);
-  if (!b || b.day !== day) { b = { day, enroll: 0, synth: 0 }; _ttsDaily.set(uid, b); }
+  let b = _ttsDaily.get(key);
+  if (!b || b.day !== day) { b = { day, enroll: 0, synth: 0 }; _ttsDaily.set(key, b); }
   if (b[field] >= cap) return false;
   b[field] += 1;
   return true;
@@ -970,7 +1140,7 @@ function ttsDailyBump(uid, field, cap) {
 async function ttsLicenseGate(req, res) {
   const uid = req.user.user_id;
   const tok = req.headers.authorization.replace(/^Bearer\s+/i, "");
-  const pa = await getUserPlanActive(uid, tok);
+  const pa = await getUserPlanActive(uid, tok, productLineOf(req)); // 按线查证 (缺省 weike)
   if (licenseGate.shouldHardBlock(pa)) {
     const r = licenseGate.hardBlockReason(pa);
     res.status(402).json({ success: false, error: "license_expired", license_expired: true, reason: r.reason, message: r.message });
@@ -1019,7 +1189,7 @@ app.post("/api/tts/enroll", authMiddleware, rateLimit, async (req, res) => {
   try {
     if (!(await ttsLicenseGate(req, res))) return;
     const uid = req.user.user_id;
-    if (!ttsDailyBump(uid, "enroll", ENROLL_PER_USER_PER_DAY)) {
+    if (!ttsDailyBump(uid, "enroll", ENROLL_PER_USER_PER_DAY, productLineOf(req))) {
       return res.status(429).json({ success: false, error: "enroll_daily_limit", message: "今日复刻次数已用完, 请明天再试" });
     }
     const audio = (req.body || {}).audio;
@@ -1053,7 +1223,7 @@ app.post("/api/tts/synthesize", authMiddleware, rateLimit, async (req, res) => {
   try {
     if (!(await ttsLicenseGate(req, res))) return;
     const uid = req.user.user_id;
-    if (!ttsDailyBump(uid, "synth", SYNTH_PER_USER_PER_DAY)) {
+    if (!ttsDailyBump(uid, "synth", SYNTH_PER_USER_PER_DAY, productLineOf(req))) {
       return res.status(429).json({ success: false, error: "synth_daily_limit", message: "今日语音合成次数已用完" });
     }
     const text = (req.body || {}).text;
@@ -1188,26 +1358,26 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
 
   // ===== 2) 额度闸 (按 user_id 月度限额, 与客户端 limits.rs 四档对齐) =====
   const userId = req.user.user_id;
+  const productLine = productLineOf(req); // 缺省 weike (2026-11-28 双产品线分账)
   // 拿 active/plan: 内存 60s 缓存, 命中即放, 未命中查 auth 服务
   const token = req.headers.authorization.replace(/^Bearer\s+/i, '');
-  const planActive = await getUserPlanActive(userId, token);
+  const planActive = await getUserPlanActive(userId, token, productLine);
   // 2.0) v5.8.18 到期硬闸 (老板 9/14 "到期需要强制停止AI回复"): 确定的到期/未激活 → 直接停,
   //   且**不扣额度** (先于 consume, 否则每次被拒都白扣一条)。判定与放行边界见 licenseBlocked。
   if (licenseBlocked(res, planActive)) {
-    console.warn(`[LICENSE] uid=${userId} 硬停 AI 回复 (reason=${planActive.reason || 'inactive'} plan=${planActive.plan})`);
+    console.warn(`[LICENSE] uid=${userId} line=${productLine} 硬停 AI 回复 (reason=${planActive.reason || 'inactive'} plan=${planActive.plan})`);
     return;
   }
-  const quotaResult = quota.consume(userId, planActive.plan, planActive.active, planActive.activatedAt);
+  const quotaResult = quota.consume(userId, planActive.plan, planActive.active, planActive.activatedAt, productLine);
   if (!quotaResult.ok) {
     console.warn(`[QUOTA] userId=${userId} REJECT ${quotaResult.reason} (tier=${quotaResult.quota_info.tier} month=${quotaResult.quota_info.month_used}/${quotaResult.quota_info.monthly})`);
     return res.status(429).json({
       success: false,
       error: quotaResult.reason,
+      // v3: 周额度取消 (付费=整月到账), 撞月墙文案改月口径; 到期不再出现在这里 (已降级免费层)
       message: quotaResult.reason === 'quota_daily'
         ? "今日回复已达上限, 请明天再试"
-        : (quotaResult.quota_info?.tier === '未激活'
-            ? "当前套餐未激活或已到期, 续费后即可继续智能回复"
-            : "本周额度已用完, 下周自动释放; 升级套餐可立即获得更多额度"),
+        : "本月额度已用完, 下月自动恢复; 购买加油包可立即继续",
       quota_info: quotaResult.quota_info,
     });
   }
@@ -1249,7 +1419,7 @@ app.post("/api/ai/chat", authMiddleware, rateLimit, async (req, res) => {
     console.error(`[WECHATBOT-AI] ERROR: ${e.message}`);
     // ===== 3) 我方原因导致"这次没产出回复" → 把刚扣的那一条退回去 =====
     //   否则客户每次遇到上游抖动都被白扣一条, 撞墙时还会看到"额度已用完"这种无法理解的提示。
-    try { quota.refund(userId); } catch (_) {}
+    try { quota.refund(userId, productLine); } catch (_) {}
     if (e.message.includes("all_keys_failed") || e.message.includes("cooling down") || e.message.includes("upstream_timeout")) {
       return res.status(503).json({
         success: false,
@@ -1335,9 +1505,41 @@ app.post("/internal/quota-bonus", (req, res) => {
   if (!Array.isArray(user_ids) || user_ids.length === 0 || !(amount > 0)) {
     return res.status(400).json({ success: false, error: "user_ids[] 与 amount 必填" });
   }
-  const results = user_ids.map((uid) => ({ user_id: uid, bonus: quota.addBonus(uid, amount) }));
-  console.log(`[INTERNAL] quota-bonus amount=${amount} users=[${user_ids.join(",")}]`);
+  // 2026-11-28 双产品线: payment 侧 creditPackToCloud 显式带 product_line; 缺省 weike 零回退
+  const productLine = productLineOf(req);
+  const results = user_ids.map((uid) => ({ user_id: uid, bonus: quota.addBonus(uid, amount, productLine) }));
+  console.log(`[INTERNAL] quota-bonus amount=${amount} line=${productLine} users=[${user_ids.join(",")}]`);
   res.json({ success: true, results });
+});
+
+// ============================================================================
+// POST /internal/quota-unseal (v3 老板 2026-11-25 定版): 畅享版日闸自助解封的服务端落点。
+//   撞 10,000 条/天 → 客户端弹「安全保护」卡 → 用户点一下 → 客户端经本端点解当日日闸。
+//   与 quota-bonus 同鉴权 (环回 + Bearer INTERNAL_TOKEN); 语义与审计见 quota.js unsealDaily:
+//   只解当日日闸, 月池 30,000/加油包照旧口径管; 次日自然失效。
+//   注意: 这条路径**不经** licenseBlocked 降级闸 —— 即便 auth 侧刚到期, 当日的畅享存量
+//   解冻也不该被顺带吞掉 (解冻只影响日闸判定, 月池闸仍在)。
+// ============================================================================
+app.post("/internal/quota-unseal", (req, res) => {
+  if (!loopbackOnly(req, res)) return;
+  if (!INTERNAL_TOKEN) {
+    return res.status(503).json({ success: false, error: "INTERNAL_TOKEN not configured" });
+  }
+  const auth = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  if (auth !== INTERNAL_TOKEN) {
+    return res.status(401).json({ success: false, error: "unauthorized" });
+  }
+  const { user_id, plan } = req.body || {};
+  if (user_id === undefined || user_id === null || user_id === "" || !plan) {
+    return res.status(400).json({ success: false, error: "user_id 与 plan 必填" });
+  }
+  const productLine = productLineOf(req); // 缺省 weike (解封入对应线账本)
+  const r = quota.unsealDaily(user_id, String(plan), productLine);
+  if (!r.ok) {
+    return res.status(400).json({ success: false, error: r.reason || "unseal_rejected" });
+  }
+  console.log(`[INTERNAL] quota-unseal uid=${user_id} line=${productLine} reason=${r.reason || "unsealed"}`);
+  res.json({ success: true, already: r.reason === "already" });
 });
 
 // ============================================================================
@@ -1396,15 +1598,17 @@ app.post("/internal/gzh/parse-doc", async (req, res) => {
   const text = doc.text.slice(0, 12000);   // 上限: 控制 LLM 输入与费用 (超大文件请拆分)
 
   // ===== 2) 到期闸 + 扣 5 条 (先闸后扣, 同 /api/gzh/chat 口径) =====
+  //   2026-11-28: 桥侧 body 显式带 product_line (缺省 weike 零回退), 档位/账本全按线隔离
+  const productLine = productLineOf(req);
   let quotaTaken = false;
   let planActive = null;
   if (uid !== 0) {
-    planActive = await getUserPlanActiveByUid(uid);
+    planActive = await getUserPlanActiveByUid(uid, productLine);
     if (licenseBlocked(res, planActive)) {
-      console.warn(`[PARSE-DOC] uid=${uid} 硬停 (reason=${planActive.reason || "inactive"})`);
+      console.warn(`[PARSE-DOC] uid=${uid} line=${productLine} 硬停 (reason=${planActive.reason || "inactive"})`);
       return;
     }
-    const qr = quota.deduct(uid, planActive.plan, planActive.active, planActive.activatedAt, PARSE_COST);
+    const qr = quota.deduct(uid, planActive.plan, planActive.active, planActive.activatedAt, PARSE_COST, productLine);
     if (!qr.ok) {
       console.warn(`[PARSE-DOC] uid=${uid} REJECT ${qr.reason} (tier=${qr.quota_info?.tier} month=${qr.quota_info?.month_used}/${qr.quota_info?.monthly})`);
       return res.status(429).json({
@@ -1460,8 +1664,8 @@ app.post("/internal/gzh/parse-doc", async (req, res) => {
       if (q && a) entries.push({ q, a, keywords });
     }
     if (!entries.length) throw new Error("模型未产出有效条目");
-    const qInfo = quotaTaken ? quota.peek(uid, planActive.plan, planActive.active, planActive.activatedAt) : null;
-    console.log(`[PARSE-DOC] uid=${uid} file=${filename} kind=${doc.kind} chars=${doc.text.length} entries=${entries.length} cost=${PARSE_COST}`);
+    const qInfo = quotaTaken ? quota.peek(uid, planActive.plan, planActive.active, planActive.activatedAt, productLine) : null;
+    console.log(`[PARSE-DOC] uid=${uid} line=${productLine} file=${filename} kind=${doc.kind} chars=${doc.text.length} entries=${entries.length} cost=${PARSE_COST}`);
     res.json({
       success: true,
       entries,
@@ -1471,8 +1675,8 @@ app.post("/internal/gzh/parse-doc", async (req, res) => {
   } catch (e) {
     // 解析没产出 = 客户没拿到知识 → 5 条必须退回 (与 /api/gzh/chat 失败退款同纪律)
     if (quotaTaken) {
-      for (let i = 0; i < PARSE_COST; i++) { try { quota.refund(uid); } catch (_) {} }
-      console.warn(`[PARSE-DOC] uid=${uid} 失败退款 ${PARSE_COST} 条: ${String(e.message).slice(0, 120)}`);
+      for (let i = 0; i < PARSE_COST; i++) { try { quota.refund(uid, productLine); } catch (_) {} }
+      console.warn(`[PARSE-DOC] uid=${uid} line=${productLine} 失败退款 ${PARSE_COST} 条: ${String(e.message).slice(0, 120)}`);
     }
     console.error(`[PARSE-DOC] uid=${uid} ERROR: ${String(e.message).slice(0, 140)}`);
     res.status(502).json({
@@ -1539,14 +1743,16 @@ app.post("/internal/chat", async (req, res) => {
 //   {plan, active, activatedAt(ms), reason, good, cachedAt} —— good 语义同现链路:
 //   auth 查不出来 (reason=query_failed / status=unknown / 非2xx / 网络失败) 一律
 //   good=false 降级, 不硬拦也不凭空造付费档位。
-async function getUserPlanActiveByUid(uid) {
-  const cacheKey = "u:" + String(uid); // 与 JWT 路径的键 (user_id 原值) 隔离
+async function getUserPlanActiveByUid(uid, productLine = 'weike') {
+  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  // 2026-11-28 双产品线: 缓存键按线隔离; wecom 走 auth 的 ?product_line=wecom 查证
+  const cacheKey = (line === 'wecom' ? "u:wecom:" : "u:") + String(uid);
   const now = Date.now();
   const cached = _userCache.get(cacheKey);
   if (cached && now - cached.cachedAt < 60000) return cached;
   try {
     const r = await axios.get(`${AUTH_URL}/internal/gzh/license/${uid}`,
-      { headers: { Authorization: `Bearer ${INTERNAL_TOKEN}` }, timeout: 5000, validateStatus: () => true });
+      { headers: { Authorization: `Bearer ${INTERNAL_TOKEN}`, "X-Product-Line": line }, timeout: 5000, validateStatus: () => true });
     if (r.status >= 200 && r.status < 300 && r.data && typeof r.data === "object") {
       const acct = r.data; // 契约 §4: 顶层四字段 {plan, active, activated_at, reason}
       // auth 把"查库失败"包成 reason:"query_failed" (与 /api/auth/verify 的 account 同源) ——
@@ -1598,14 +1804,15 @@ const QUOTA_TOKEN_MAX = 5000;
 const _gzhTokens = new Map();
 // 清理风格照桥 sessions 滑窗 (wechatbot-gzh/server.js:152 getSession):
 //   发票时惰性清过期; 仍超上限则按插入序 (最老在前) 驱逐一半 —— 只增不减在这里不允许。
-function gzhTokenIssue(uid) {
+function gzhTokenIssue(uid, productLine = 'weike') {
   const now = Date.now();
   for (const [t, v] of _gzhTokens) if (now - v.ts > QUOTA_TOKEN_TTL_MS) _gzhTokens.delete(t);
   if (_gzhTokens.size > QUOTA_TOKEN_MAX) {
     for (const t of [..._gzhTokens.keys()].slice(0, QUOTA_TOKEN_MAX >> 1)) _gzhTokens.delete(t);
   }
   const token = crypto.randomBytes(8).toString("hex"); // 16 hex 字符, 契约 "<hex16>"
-  _gzhTokens.set(token, { uid: String(uid), ts: now, used: false });
+  // 2026-11-28: 票里存产品线 — 补退必须退回消费时那条线的账本
+  _gzhTokens.set(token, { uid: String(uid), productLine: productLine === 'wecom' ? 'wecom' : 'weike', ts: now, used: false });
   return token;
 }
 
@@ -1659,15 +1866,17 @@ app.post("/api/gzh/chat", async (req, res) => {
   const _temp = typeof temperature === "number" ? temperature : 0.7;
 
   let quotaTaken = false; // 只有真的发生 consume 才置 true; refund 与发票都只认它
+  // 2026-11-28 双产品线: 桥 body/query 显式带 product_line (缺省 weike 零回退) — 档位与账本按线隔离
+  const productLine = productLineOf(req);
   if (uid !== 0) {
     // ===== 1) 到期硬闸: 先于 consume (否则每次被拒白扣一条), 形状复用 licenseBlocked =====
-    const planActive = await getUserPlanActiveByUid(uid);
+    const planActive = await getUserPlanActiveByUid(uid, productLine);
     if (licenseBlocked(res, planActive)) {
       console.warn(`[GZH-CHAT] uid=${uid} 硬停 (reason=${planActive.reason || 'inactive'} plan=${planActive.plan})`);
       return;
     }
     // ===== 2) 额度账: anchor 口径与 /api/ai/chat:1199 逐参一致 (activatedAt, NaN=自然月) =====
-    const quotaResult = quota.consume(uid, planActive.plan, planActive.active, planActive.activatedAt);
+    const quotaResult = quota.consume(uid, planActive.plan, planActive.active, planActive.activatedAt, productLine);
     if (!quotaResult.ok) {
       console.warn(`[GZH-CHAT] uid=${uid} REJECT ${quotaResult.reason} (tier=${quotaResult.quota_info.tier} month=${quotaResult.quota_info.month_used}/${quotaResult.quota_info.monthly})`);
       return res.status(429).json({
@@ -1698,12 +1907,12 @@ app.post("/api/gzh/chat", async (req, res) => {
     if (!content) {
       // "没产出回复"与我方失败同论 (先例 /internal/chat:1368 判 empty 即 502):
       //   有 consume 就当场退, 且不发票 (无回复可谈"送达失败")。
-      if (quotaTaken) { try { quota.refund(uid); } catch (_) {} }
+      if (quotaTaken) { try { quota.refund(uid, productLine); } catch (_) {} }
       console.warn(`[GZH-CHAT] uid=${uid} empty_content cost=${Date.now() - _t0}ms`);
       return res.status(502).json({ success: false, error: "empty_content" });
     }
-    // ===== 3) 成功: 消费发生时发票 (桥凭票做"送达失败补退", 契约 §7) =====
-    const quota_token = quotaTaken ? gzhTokenIssue(uid) : null;
+    // ===== 3) 成功: 消费发生时发票 (桥凭票做"送达失败补退", 契约 §7; 票里存线 → 补退同线) =====
+    const quota_token = quotaTaken ? gzhTokenIssue(uid, productLine) : null;
     console.log(
       `[GZH-CHAT] uid=${uid} cost=${Date.now() - _t0}ms len=${content.length} msgs=${messages.length} tok=${quota_token ? 1 : 0}`
     ); // openid 不打 (租户侧身份, 桥已打码, 这里最小暴露)
@@ -1712,7 +1921,7 @@ app.post("/api/gzh/chat", async (req, res) => {
     console.error(`[GZH-CHAT] uid=${uid} ERROR: ${String(e.message).slice(0, 140)}`);
     // ===== 4) 我方原因导致"这次没产出回复" → 当场把刚扣的那一条退回去 =====
     //   与 /api/ai/chat:1251 同构 (同一把 quota.refund, 同样吞异常不掩盖错误响应)。
-    if (quotaTaken) { try { quota.refund(uid); } catch (_) {} }
+    if (quotaTaken) { try { quota.refund(uid, productLine); } catch (_) {} }
     if (e.message.includes("all_keys_failed") || e.message.includes("cooling down") || e.message.includes("upstream_timeout")) {
       return res.status(503).json({
         success: false,
@@ -1742,8 +1951,10 @@ app.post("/api/gzh/refund", (req, res) => {
   }
   rec.used = true; // 先作废再退: 即便 refund 抛错/返回 false, 这张票也绝不二次放行
   let didRefund = false;
-  try { didRefund = quota.refund(rec.uid) === true; } catch (e) { console.warn(`[GZH-REFUND] quota.refund FAIL: ${e.message}`); }
-  console.log(`[GZH-REFUND] uid=${rec.uid} token=${token.slice(0, 4)}.. refunded=${didRefund} age=${now - rec.ts}ms`);
+  // 2026-11-28: 票里存了消费时的产品线 — 补退退回同一条线账本 (绝不退到另一条线)
+  const recLine = rec.productLine === 'wecom' ? 'wecom' : 'weike';
+  try { didRefund = quota.refund(rec.uid, recLine) === true; } catch (e) { console.warn(`[GZH-REFUND] quota.refund FAIL: ${e.message}`); }
+  console.log(`[GZH-REFUND] uid=${rec.uid} line=${recLine} token=${token.slice(0, 4)}.. refunded=${didRefund} age=${now - rec.ts}ms`);
   res.json({ success: true, refunded: didRefund });
 });
 
@@ -1849,7 +2060,7 @@ app.post("/api/weather/query", authMiddleware, rateLimit, async (req, res) => {
 
     // 纵深防御: 专业版门禁 (老板 9/17 拍板, 与语音/快递同档)
     const _tk = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
-    const _pa = await getUserPlanActive(req.user.user_id, _tk);
+    const _pa = await getUserPlanActive(req.user.user_id, _tk, productLineOf(req)); // 按线查证 (缺省 weike)
     // R2-P1-C2 (二轮审计 9/29): 到期硬停与 chat/tts/express 同口径 (402 + license_expired)。
     if (licenseGate.shouldHardBlock(_pa)) {
       const r = licenseGate.hardBlockReason(_pa);

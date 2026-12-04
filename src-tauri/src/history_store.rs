@@ -652,6 +652,32 @@ impl HistoryStore {
         Ok(out)
     }
 
+    /// 2026-12-04 老板令: 人工让位期间记录的客户消息 (source='manual_hold'), 供
+    ///   恢复对话框「填写总结」参考/复制。从新到旧, 最多 limit 条。
+    pub fn load_hold_msgs(&self, chat_title: &str, limit: usize) -> Result<Vec<String>, String> {
+        if chat_title.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT user_msg FROM history \
+                 WHERE chat_title = ?1 AND source = 'manual_hold' AND user_msg != '' \
+                 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(|e| format!("查询 hold_msgs 失败: {}", e))?;
+        let rows = stmt
+            .query_map(params![chat_title, limit as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| format!("读取 hold_msgs 失败: {}", e))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("读取 hold_msgs 行失败: {}", e))?);
+        }
+        Ok(out)
+    }
+
     /// 9/20 老板拍板(排障地基): 记一条轮次轨迹。
     ///   每轮 process_once 结束都调 (Ok/Skip/Fail), 让"某条消息为什么没回"在库里可查 ——
     ///   旧实现只有 history (成功回复), 出事后只能翻内存事件流, 重启即无。

@@ -602,9 +602,14 @@ impl AiClient {
         //    拆条场景每段独立调用, 不会因截断丢第二段)
         // A31(9/4): 提取类 (reply_style=json) 4096 — 实测 15 行密集价目 ≈60 卡,
         //   2048 被打满截断致 parse_cards=0; 4096 + 紧凑 JSON 指令兜住 1200 字块
+        // 2026-12-04(老板令"给客户发半截话"): 128→512。history.db 全量 620 条实锤
+        //   历史最长 5 条全部卡在 118~120 字 (9/27~12/4 横跨 3 个月) = 128 token
+        //   硬截指纹; brain 云脑链无拆条, decide 一次出全文顶得更死。
+        //   max_tokens 是保险丝不是软引导 — 实际输出长度仍由 STYLE_RULES 压短,
+        //   上限抬高不抬输出费 (按实际生成计费)。
         let inner = serde_json::json!({
             "messages": messages,
-            "max_tokens": if req.reply_style == "json" { 4096 } else { 128 },
+            "max_tokens": if req.reply_style == "json" { 4096 } else { 512 },
             // A31(9/4 复测): 提取类降 0.2 — 0.7 下同块拆卡粒度漂移 (15 卡 ↔ 60 卡), 低温稳定
             "temperature": if req.reply_style == "json" { 0.2 } else { 0.7 },
         });

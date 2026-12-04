@@ -71,7 +71,59 @@
   // 滚动画: 最近 8 条 bot-status 事件
   let flow = $state([]);  // [{time, kind, text, _id}]
   let flowSeq = 0;        // A16(老板 9/3 拍板): each key 用自增唯一 id — 同秒同文本事件会让 keyed each 重复 key 抛异常, 运行总览打不开
-  let bossNeededCount = $state(0); // A42: 需人工介入累计 (boss-needed 事件)
+  // 2026-12-04 老板令: 人工接待状态机 — 待人工名单 (按联系人, 双线独立)
+  //   bossNeededCount 语义从"累计告警条数"改为"当前待人工联系人数" (恢复一位减一位)
+  let manualPending = $state([]); // [{line, name, since, preview}]
+  const bossNeededCount = $derived(manualPending.length);
+  let manualToast = $state(null); // 软件内小弹窗 (新进待人工时浮出): {line, name, preview}
+  let manualToastTimer = null;
+  let voiceOn = $state(true);     // 语音播报开关 (localStorage 持久化, 默认开 — 老板令: 参考叮当)
+  function lineLabel(l) { return l === "wecom" ? "企微" : l === "weixin" ? "个微" : ""; }
+  async function refreshManualPending() {
+    try { manualPending = await invoke("manual_pending_list"); } catch (_) { /* 后端未升级时静默 */ }
+  }
+  // 2026-12-04 老板令: 恢复托管前弹总结对话框 — AI 让位期间不知道你们聊了什么,
+  //   老板可总结刚说了什么 / 复制对话进去 (注入上下文), 或点「忽略」直接恢复
+  let resumeDialog = $state(null); // {line, name, note, holds: []}
+  function openResumeDialog(line, name) {
+    resumeDialog = { line, name, note: "", holds: [] };
+    invoke("manual_hold_msgs", { name })
+      .then((v) => { if (resumeDialog && resumeDialog.name === name) resumeDialog.holds = v || []; })
+      .catch(() => {});
+  }
+  async function finishResume(note) {
+    const d = resumeDialog;
+    if (!d) return;
+    try { await invoke("manual_pending_resume", { line: d.line, name: d.name, note: note || null }); } catch (_) {}
+    resumeDialog = null;
+    manualToast = null;
+    await refreshManualPending();
+  }
+  function resumeManual(line, name) { openResumeDialog(line, name); }
+  function showManualToast(entry) {
+    manualToast = entry;
+    if (manualToastTimer) clearTimeout(manualToastTimer);
+    manualToastTimer = setTimeout(() => { manualToast = null; }, 12000); // 12s 自动收起 (名单常驻待办区不丢)
+  }
+  function loadVoicePref() {
+    try { voiceOn = localStorage.getItem("weike_voice_manual") !== "0"; } catch (_) {}
+  }
+  function setVoicePref(v) {
+    voiceOn = v;
+    try { localStorage.setItem("weike_voice_manual", v ? "1" : "0"); } catch (_) {}
+  }
+  // 语音播报 (老板 12-04 令: 个微/企微各一句话, 听声即知哪条线; 参考叮当 speakPending)
+  function speakManual(line) {
+    if (!voiceOn) return;
+    try {
+      const u = new SpeechSynthesisUtterance(
+        line === "wecom" ? "企业微信有用户需要人工接待" : "个人微信有用户需要人工接待"
+      );
+      u.lang = "zh-CN";
+      speechSynthesis.cancel(); // 连发以最新为准 (叮当同款), 不排队复读
+      speechSynthesis.speak(u);
+    } catch (_) { /* TTS 不可用静默降级 (弹窗+红条仍在) */ }
+  }
   // v5.9.10 (老板 9/18 拍板: 取消自动弹出微信窗口 → 改强提醒): 微信被收进托盘时置位,
   //   用户把微信点开后由 wechatOk 轮询自动复位 (wechatOk 为真 = 窗口已可见)。
   let wechatTrayNeeded = $state(false);
@@ -324,7 +376,7 @@
     : running && !wechatOk ? "运行中 · 微信离线 — 请打开微信并登录"
     : running && !wxAttached ? "运行中 · 微信窗口没找到 — 请点开微信窗口"
     : wcOn && !wcAttached ? "运行中 · 企业微信窗口没找到 — 请打开企业微信并登录"
-    : bossNeededCount > 0 ? `运行中 · 有 ${bossNeededCount} 条消息需人工处理`
+    : bossNeededCount > 0 ? `运行中 · ${bossNeededCount} 位联系人待人工接待 — AI 已让位`
     : "运行中 · 等待新消息"
   );
   const bannerKind = $derived(licenseExpired ? "warn" : (!running && !wcOn) ? "idle"
@@ -345,7 +397,15 @@
       text: "套餐已到期 — 自动回复已停止, 续费后自动恢复",
       btns: [{ label: "去续费", act: "plans", primary: true }],
     });
-    if (bossNeededCount > 0) list.push({ level: "red", text: `需人工 ${bossNeededCount} 条 — AI 拿不准, 等你接手`, btns: [] });
+    // 2026-12-04 老板令: 待人工按联系人逐条列出 — 老板看到"是谁在哪条线"等着,
+    //   人工在微信里回复完, 点「AI 继续接待」恢复; 3 分钟没回 → 客户再来问时 AI 自动接回
+    for (const p of manualPending) {
+      list.push({
+        level: "red",
+        text: `${lineLabel(p.line) || "微信"}·${p.name} 需要人工接待 — AI 让位 3 分钟, 超时自动接回`,
+        btns: [{ label: "AI 继续接待", act: "resume_manual:" + (p.line || "") + ":" + p.name, primary: true }],
+      });
+    }
     // v5.9.10 (老板 9/18 拍板): 微信被收进托盘 → AI 找不到窗口, 排最前 (这是"完全不工作"级)
     //   文案必须给可执行动作 (点开微信窗口), 且说清"别点 × 收进托盘"防复发。
     //   v0.3.5 (老板 12-01 令): 最小化也归入此类 (AI 不动最小化窗口) —— 可藏其他软件后面,
@@ -415,6 +475,12 @@
     if (act === "plans") page = "plans";
     else if (act === "group") { page = "whitelist"; listsTab = "group"; }
     else if (act === "skip_nick") groupNicknameSkipped = true;
+    // 2026-12-04 老板令: 「AI 继续接待」— 移除该联系人待人工状态, 恢复自动回复
+    else if (act.startsWith("resume_manual:")) {
+      const rest = act.slice("resume_manual:".length);
+      const i = rest.indexOf(":");
+      if (i > 0) resumeManual(rest.slice(0, i), rest.slice(i + 1));
+    }
     // v5.9.11: 语音声卡两条通道 — 直装 / 跳设置页 (进设置本来就会重读声卡状态)
     else if (act === "voice_install") installVbcable();
     else if (act === "voice_settings") { page = "settings"; loadVoiceMaterial().catch(() => {}); }
@@ -1891,14 +1957,26 @@
 
   // 状态事件监听 (后端 emit "bot-status")
   async function initStatus() {
+    // 2026-12-04 老板令: 启动回填待人工名单 (manual_pending.json 重启不丢) + 语音偏好
+    loadVoicePref();
+    refreshManualPending();
+    // 3 分钟超时自动接回发生在后端停答闸 (懒清除), 前端 30s 轮询同步名单
+    setInterval(() => { refreshManualPending(); }, 30000);
     // v5.8.16: 下载进度事件 (老板 9/14 客户反馈"一直下载中" —— 让进度实时可见)
     await listenTracked("updater-progress", (e) => onUpdaterProgress(e.payload));
     // v5.6.0 (9/6 老板拍板): 关于页用真实版本号 (不再硬编码 v5.4.0)
     try { appVersion = await getVersion(); } catch (_) { /* keep fallback */ }
-    // A42: 真人老板介入通道 — Toast 之外, 首页红标 + 计数 (点开软件一眼看到谁在等)
+    // A42: 真人老板介入通道 — Toast 之外, 首页红标 + 待人工名单 (点开软件一眼看到谁在等)
+    //   2026-12-04 老板令: ai_mark ([NEED_BOSS] 标记/安抚句) = 进入待人工 →
+    //   刷新名单 + 语音播报 (个微/企微各一句) + 软件内小弹窗;
+    //   license/dead_loop 等告警仍只进流水, 不进待人工名单。
     await listenTracked("boss-needed", (e) => {
       const ev = e.payload || {};
-      bossNeededCount += 1;
+      if (ev.source === "ai_mark" && ev.chat) {
+        speakManual(ev.line || "");
+        showManualToast({ line: ev.line || "", name: ev.chat, preview: ev.preview || "" });
+        refreshManualPending();
+      }
       flow = [
         { _id: ++flowSeq, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
           kind: "error", stage: "need_boss", chat: ev.chat || "", text: "需人工: " + (ev.preview || "") },
@@ -4223,6 +4301,45 @@
 </script>
 
 <main class="manager-root">
+  <!-- 2026-12-04 老板令: 人工接待软件内小弹窗 — 新联系人进待人工时浮出,
+       文案「个微·张三 需要人工接待」, 12s 自动收起; 名单常驻待办红条 (不丢) -->
+  {#if manualToast}
+    <div class="manual-toast" role="alert">
+      <div class="manual-toast-title">⚠ {lineLabel(manualToast.line) || "微信"}·{manualToast.name} 需要人工接待</div>
+      <div class="manual-toast-body">{manualToast.preview || "(客户消息预览不可用)"}</div>
+      <div class="manual-toast-btns">
+        <label class="manual-voice-sw" title="人工接待语音播报 (个微/企微各一句话提醒)">
+          <input type="checkbox" checked={voiceOn} onchange={(e) => setVoicePref(e.target.checked)} /> 语音
+        </label>
+        <button class="btn btn-sm" onclick={() => { manualToast = null; }}>知道了</button>
+        <button class="btn btn-sm btn-primary" onclick={() => resumeManual(manualToast.line, manualToast.name)}>AI 继续接待</button>
+      </div>
+    </div>
+  {/if}
+  <!-- 2026-12-04 老板令: 恢复托管总结对话框 — 总结/复制 AI 不在场期间的对话,
+       注入上下文让 AI 接着聊; 可点「忽略」直接恢复 -->
+  {#if resumeDialog}
+    <div class="resume-overlay" onclick={(e) => { if (e.target === e.currentTarget) resumeDialog = null; }}>
+      <div class="resume-card">
+        <div class="resume-title">恢复 AI 接管 · {lineLabel(resumeDialog.line) || "微信"}·{resumeDialog.name}</div>
+        <div class="resume-hint">AI 让位期间不知道你们聊了什么。简单总结您刚说了什么（或把对话复制进去），AI 就能接着聊不留空档。</div>
+        {#if resumeDialog.holds.length > 0}
+          <div class="resume-holds">
+            <div class="resume-holds-title">AI 让位期间的客户消息（可参考复制）：</div>
+            {#each resumeDialog.holds as h}
+              <div class="resume-hold-item">· {h}</div>
+            {/each}
+          </div>
+        {/if}
+        <textarea class="resume-note" bind:value={resumeDialog.note} rows="3"
+          placeholder="例：我答应给他减 50，明天发货；他说要先问问家人"></textarea>
+        <div class="resume-btns">
+          <button class="btn" onclick={() => finishResume(null)}>忽略</button>
+          <button class="btn btn-primary" onclick={() => finishResume(resumeDialog.note)}>提交并恢复</button>
+        </div>
+      </div>
+    </div>
+  {/if}
   {#if !authed}
     <div class="auth-overlay">
       <div class="auth-card">
@@ -8431,6 +8548,68 @@
   }
   .quota-chip:hover { color: var(--text); }
   .quota-chip:active { box-shadow: var(--neu-in); }
+
+  /* 2026-12-04 老板令: 人工接待软件内小弹窗 — 右上角浮出, 红边醒目, 12s 自动收起 */
+  .manual-toast {
+    position: fixed; top: 14px; right: 14px; z-index: 9600;
+    background: var(--bg-card, #fff);
+    border: 1.5px solid var(--danger, #e5484d);
+    border-radius: 12px;
+    padding: 12px 14px;
+    width: 300px; max-width: calc(100vw - 28px);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+    box-sizing: border-box;
+  }
+  .manual-toast-title {
+    font-size: 13.5px; font-weight: 700; color: var(--danger, #e5484d);
+    margin-bottom: 6px;
+  }
+  .manual-toast-body {
+    font-size: 12px; color: var(--text-2, #555);
+    margin-bottom: 10px;
+    word-break: break-all;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .manual-toast-btns {
+    display: flex; align-items: center; gap: 8px; justify-content: flex-end;
+  }
+  .manual-voice-sw {
+    font-size: 11.5px; color: var(--text-3, #888); cursor: pointer;
+    display: flex; align-items: center; gap: 4px; margin-right: auto;
+    white-space: nowrap;
+  }
+  /* 2026-12-04 老板令: 恢复托管总结对话框 — 居中模态卡 */
+  .resume-overlay {
+    position: fixed; inset: 0; z-index: 9700;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .resume-card {
+    background: var(--bg-card, #fff);
+    border-radius: 14px;
+    padding: 18px 18px 14px;
+    width: 100%; max-width: 420px;
+    box-sizing: border-box;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  }
+  .resume-title { font-size: 14.5px; font-weight: 700; color: var(--text-primary, #111); margin-bottom: 8px; }
+  .resume-hint { font-size: 12px; color: var(--text-secondary, #666); margin-bottom: 10px; line-height: 1.5; }
+  .resume-holds {
+    background: var(--surface-2, #f6f6f6);
+    border-radius: 8px; padding: 8px 10px; margin-bottom: 10px;
+    max-height: 110px; overflow-y: auto;
+  }
+  .resume-holds-title { font-size: 11px; color: var(--text-3, #888); margin-bottom: 4px; }
+  .resume-hold-item { font-size: 12px; color: var(--text-2, #555); line-height: 1.5; word-break: break-all; }
+  .resume-note {
+    width: 100%; box-sizing: border-box;
+    border: 1px solid var(--border, #ddd); border-radius: 8px;
+    padding: 8px 10px; font-size: 12.5px; line-height: 1.5;
+    resize: vertical; margin-bottom: 12px;
+    font-family: inherit;
+  }
+  .resume-btns { display: flex; gap: 10px; justify-content: flex-end; }
 
   /* 老板 9/10 重构: 待办条 — 有事要老板处理时才出现, 带直达入口 */
   .todo-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; flex-shrink: 0; }

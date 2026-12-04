@@ -1,7 +1,7 @@
 {
-    "version": "5.9.78",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.78-setup.zip",
-    "sha256": "76dc71f8f8df45c64a723653551b6047627913f02afd99621d09d28a541db1f8",
-    "sig": "iOV08Uk+eOC6RRqKsvMWHfxqDUgkjzKOSv9xL5Zn6FBRJvacXN+Ux0vht8gEN41WYIHRPkacmGllKS5zNlvlAA==",
-    "changelog": "AI 回复质量优化：口径执行更稳、回复更自然，修复偶发异常格式回复"
+    "version": "5.9.79",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.79-setup.zip",
+    "sha256": "2cc2cbc70ea742456b7d81623e198bff903493e127974c8f370b3ae038fc3cba",
+    "sig": "yz46V4GjzkbremRx9WNmUElV3QxHlpZsBBWV5WQot68JJ5o0zTbhHuS0W18w7KGMcCAUcD3YQKy+pMqj+orjDg==",
+    "changelog": "AI 回复更完整不再截断；AI 拿不准时语音+弹窗提醒人工接待，超时自动恢复，恢复时可补写对话小结"
 }

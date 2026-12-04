@@ -3617,6 +3617,16 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         publish_status(BotStage::Skipped, chat_title.clone(), "在黑名单, 跳过".to_string());
         return Err(format!("在黑名单, 跳过"));
     }
+    // 2026-12-04 老板令: 人工接待停答闸 — 联系人待人工中 = 老板在个微/企微页面人工回复,
+    //   AI 静默让位不抢话筒 (判定在 AI 调用之前, 硬拦截, 叮当同款思路)。
+    //   3 分钟内人工没回复 → 客户再来消息时本闸自动清状态放行 (AI 接回, 老板 12-04 令)。
+    //   本轮消息仍进 history (bot_reply 留空 = 待处理); 老板自己发的气泡由发送/读取路径记录。
+    if crate::manual_takeover::is_pending(crate::target::round_target().key(), &chat_title) {
+        crate::runtime_log::warn(&format!("[watcher] chat='{}' 待人工接待中 → AI 静默让位 (2026-12-04 老板令)", chat_title));
+        let _ = crate::history_store::HISTORY.save(&chat_title, peer_latest.trim(), "", "manual_hold");
+        publish_status(BotStage::Skipped, chat_title.clone(), "待人工接待中, AI 让位".to_string());
+        return Err(format!("待人工接待中, AI 让位"));
+    }
     // 群聊 @我检测: chat_title 含"群"字 → 群聊模式, 必须 OCR 消息区有 "@我的昵称" 才回
     if is_group_chat(&chat_title) {
         let my_nick = crate::whitelist::get_my_nickname();

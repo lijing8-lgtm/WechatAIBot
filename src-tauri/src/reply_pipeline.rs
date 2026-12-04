@@ -24,7 +24,9 @@ use crate::status::{BotStage, STATUS};
 // A30-D16(老板 9/3 拍板): 旧死常量 MAX_TOKENS: usize = 256 已删 —
 //   实际生效值在 ai.rs ai_call_media 的 inner JSON (256→128), 此处只留注释防漂移
 /// 回复最大字符数 (对标 alpha9 L229-232)
-const MAX_REPLY_CHARS: usize = 300;
+/// 2026-12-04: 300→500 与 max_tokens 512 对齐 (512 token ≈ 350~400 字,
+///   300 会把没截断的模型输出在客户端再切半截 — 老板令"给客户发半截话"第二刀)
+const MAX_REPLY_CHARS: usize = 500;
 /// dead-loop 窗口 (对标 alpha9 L33)
 const DEAD_LOOP_WINDOW: usize = 10;
 
@@ -140,8 +142,23 @@ fn strip_sticker_marker(text: &str) -> (String, Option<String>) {
 
 /// 通知真人老板需要介入: 系统 Toast + 前端事件 (多端同步, 老板手机上直接回复)
 pub(crate) fn notify_boss_needed(chat_title: &str, preview: &str, source: &str) {
-    let body = format!("【{}】{}", chat_title, preview);
-    crate::runtime_log::warn(&format!("[boss] 需人工介入 source={} chat='{}' preview='{}'", source, chat_title, preview));
+    // 无线归属的告警 (license/dead_loop/输入框待发) 用空 line, 文案不带线名
+    notify_boss_needed_line("", chat_title, preview, source)
+}
+
+/// 2026-12-04 老板令: 带 line 版 — 弹窗/事件文案「个微·张三 需要人工接待」/「企微·李四 需要人工接待」
+pub(crate) fn notify_boss_needed_line(line: &str, chat_title: &str, preview: &str, source: &str) {
+    let line_label = match line {
+        "weixin" => "个微",
+        "wecom" => "企微",
+        _ => "",
+    };
+    let body = if line_label.is_empty() {
+        format!("【{}】{}", chat_title, preview)
+    } else {
+        format!("{}·{} 需要人工接待\n{}", line_label, chat_title, preview)
+    };
+    crate::runtime_log::warn(&format!("[boss] 需人工介入 source={} line={} chat='{}' preview='{}'", source, line, chat_title, preview));
     use tauri_plugin_notification::NotificationExt;
     // 9/9 审计: lock 中毒会让通知路径永久 panic, 沿用 write_window_geom 的 into_inner 惯例降级
     if let Some(app) = crate::APP_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -151,6 +168,7 @@ pub(crate) fn notify_boss_needed(chat_title: &str, preview: &str, source: &str) 
             .show();
         use tauri::Emitter;
         let _ = app.emit("boss-needed", serde_json::json!({
+            "line": line,
             "chat": chat_title,
             "preview": preview,
             "source": source,
@@ -1011,8 +1029,19 @@ impl ReplyPipeline {
         let reply_text = strip_trailing_periods(&reply_text);
         // A42: 剥 [NEED_BOSS] 标记 (客户看不到) + 触发真人老板 Toast (在缓存/落盘前剥, 存库无标记)
         let (reply_text, need_boss) = strip_need_boss(&reply_text);
+        // 2026-12-04 老板令: 安抚句也 = 需人工 — AI 说「我让老板来帮您看看」就该有人来接手。
+        //   [NEED_BOSS] 只在"天大的事"才加 (A42 铁律), 但安抚句话术 (让老板/负责人/主管/专员
+        //   看看) 是更常见的拿不准信号, 漏了标记也得有人接 → 正则兜底一并检测。
+        let need_boss = need_boss || crate::manual_takeover::is_soothe_boss_reply(&reply_text);
         if need_boss {
-            notify_boss_needed(chat_title, &user_text.chars().take(40).collect::<String>(), "ai_mark");
+            let line_key = round_t.key();
+            let preview = user_text.chars().take(40).collect::<String>();
+            // 登记待人工 (per-联系人, 双线各自独立): AI 停答让位, 老板人工回复后点「AI 继续接待」
+            let fresh = crate::manual_takeover::add(line_key, chat_title, &preview);
+            if fresh {
+                crate::runtime_log::warn(&format!("[pipeline] 步骤5.A42: chat='{}' 进入待人工 ({}), AI 停答让位", chat_title, line_key));
+            }
+            notify_boss_needed_line(line_key, chat_title, &preview, "ai_mark");
         }
         // 5.5 表情包: 老板 9/10 拍板 **删除该功能** — 标记只剥不发。
         //   三条理由: ① 老板上传的"表情包"真身是 1x1 占位 png (70 字节), 发出去就是坏图;

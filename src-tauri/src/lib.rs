@@ -70,6 +70,7 @@ mod uia_send;          // α″ 支柱③: UIA 点微信「发送」按钮 (媒�
 mod ime;
 pub mod rules;  // A43: pub 化供 example 集成验证
 mod whitelist;
+pub mod manual_takeover; // 2026-12-04 老板令: 人工接待状态机 (安抚句→停答→播报/弹窗→AI继续接待)
 mod voice;            // v5.9.0 老板 9/16 拍板: 声音复刻 — 录音采集(实时电平) + 素材处理链
 mod voice_out;        // v5.9.0: 语音发送链 — TTS→CABLE 定向播放 + 右Alt 录制发送 (PoC 1:1 移植)
 mod weather;          // v5.9.6 老板 9/17 拍板: 天气查询 (高德 key 在云端, pro/unl 专属, 与快递同构)
@@ -1693,7 +1694,56 @@ fn bl_check(chat_title: String) -> bool {
     whitelist::is_in_blacklist(&chat_title)
 }
 
-// v5.3 (老板 8/25 17:45+ 拍板): 群聊 @我检测用昵称
+// = 2026-12-04 老板令: 人工接待状态机 tauri commands =
+/// 待人工名单 (前端面板; Entry 已 Serialize)
+#[tauri::command]
+fn manual_pending_list() -> Vec<crate::manual_takeover::PendingEntry> {
+    crate::manual_takeover::list()
+}
+
+/// 「AI 继续接待」: 移除该联系人待人工状态, 恢复自动回复。
+///   2026-12-04 老板令: 可带人工总结 (note) — 写入对话上下文 (bot_reply 通道,
+///   recent_bot_replies 会喂进 prompt), AI 接着聊不留空档; 忽略则 note=None。
+#[tauri::command]
+fn manual_pending_resume(line: String, name: String, note: Option<String>) -> bool {
+    if let Some(n) = note.as_deref() {
+        let t = n.trim();
+        if !t.is_empty() {
+            let _ = crate::history_store::HISTORY.save(
+                &name,
+                "（人工接待中，老板亲自回复过）",
+                t,
+                "manual_resume",
+            );
+            crate::runtime_log::info(&format!(
+                "[manual] 人工总结已入上下文: {}·{} ({}字)",
+                line,
+                name,
+                t.chars().count()
+            ));
+        }
+    }
+    let removed = crate::manual_takeover::remove(&line, &name);
+    if removed {
+        crate::runtime_log::info(&format!("[manual] AI 继续接待: {}·{}", line, name));
+    }
+    removed
+}
+
+/// 恢复对话框参考区: AI 让位期间记录的客户消息 (从新到旧, 最多 8 条, 老板可复制)
+#[tauri::command]
+fn manual_hold_msgs(name: String, limit: Option<usize>) -> Vec<String> {
+    crate::history_store::HISTORY
+        .load_hold_msgs(&name, limit.unwrap_or(8))
+        .unwrap_or_default()
+}
+
+/// 语音播报开关 (前端 localStorage 持久化, 此处只回默认值)
+#[tauri::command]
+fn manual_voice_enabled() -> bool {
+    true
+}
+
 #[tauri::command]
 fn set_my_nickname(nickname: String) -> Result<String, String> {
     whitelist::set_my_nickname(nickname.clone());
@@ -3319,6 +3369,10 @@ pub fn run() {
             bl_get,
             bl_save,
             bl_check,
+            manual_pending_list,   // 2026-12-04 老板令: 人工接待面板
+            manual_pending_resume, // 「AI 继续接待」(可带人工总结注入上下文)
+            manual_hold_msgs,      // 恢复对话框参考区 (让位期间的客户消息)
+            manual_voice_enabled,
             set_my_nickname,
             get_my_nickname,
             // A27 (老板拍板 D8): 回复节奏挡位
@@ -3760,11 +3814,15 @@ pub fn run() {
                     }
                 }
 
+                // 2026-12-04 老板令: 人工接待状态机回填 (重启不丢待人工名单)
+                if let Err(e) = crate::manual_takeover::load() {
+                    crate::runtime_log::warn(&format!("[init] manual_pending 回填失败(不算致命): {}", e));
+                }
+
                 // 4) 素材索引 (OCR+PDF+LLM 总结 后可发图发文件)
                 //    v5.8.13 装机轮修复: 双层 data/data 迁移 (素材/profiles/quota) 已提到
                 //    run() 最顶 (先于窗口/线程/IPC, 根因注释见彼处) — 此处只做加载
-                match crate::media::media_load() {
-                    Ok(n) => {
+                match crate::media::media_load() {                    Ok(n) => {
                         eprintln!("[init] 素材 loaded: {} items", n);
                         crate::runtime_log::info(&format!("[init] 素材 loaded: {} items", n));
                     }
