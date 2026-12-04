@@ -1357,7 +1357,15 @@ impl HistoryStore {
     ///   简化: 全表按 created_at desc 算 (因为本机器单 bot 单聊, 不存在跨客户干扰)
     ///   进一步简化: 用 history 表里 "非 ocr_snapshot_* 的条目" 总数当作 total_count,
     ///     今日条数用 created_at >= today 00:00 算。
-    pub fn get_metadata(&self, _chat_title: &str) -> ChatMetadata {
+    /// 12-04 跨天记忆修复 (实锤 bug): 本函数此前**忽略 chat_title** — 「这个客户的近况」
+    ///   实为全库统计 (total_count 恒 ≥ 熟客阈值、"上次回对方"是全局时间), 熟客判定/
+    ///   开场白抑制全部错位。现按 (chat_title, target) 过滤, 才是 P13-D 注释里的本意。
+    pub fn get_metadata(&self, chat_title: &str) -> ChatMetadata {
+        self.get_metadata_for(chat_title, crate::target::round_target().key())
+    }
+
+    /// 显式传线版本 (锁外调用方用; 锁内走 get_metadata 即可)
+    pub fn get_metadata_for(&self, chat_title: &str, target: &str) -> ChatMetadata {
         let mut meta = ChatMetadata::default();
         let conn = match self.connect() {
             Ok(c) => c,
@@ -1366,13 +1374,16 @@ impl HistoryStore {
                 return meta;
             }
         };
+        let internal_excl = "source NOT LIKE 'ocr_snapshot::%' \
+                    AND source NOT LIKE 'last_reply::%' AND source NOT LIKE 'sent_bubble::%'";
         // 总条数 (排除 ocr_snapshot / last_reply / sent_bubble 内部防线数据 — 它们不是客户交互)
         // A27 注: last_reply 之前就被误计入, 这里一并修正
         let total: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM history WHERE source NOT LIKE 'ocr_snapshot::%'
-                    AND source NOT LIKE 'last_reply::%' AND source NOT LIKE 'sent_bubble::%'",
-                [],
+                &format!(
+                    "SELECT COUNT(*) FROM history WHERE chat_title = ?1 AND target = ?2 AND {internal_excl}"
+                ),
+                params![chat_title, target],
                 |row| row.get(0),
             )
             .unwrap_or(0);
@@ -1381,29 +1392,117 @@ impl HistoryStore {
         let today_prefix = chrono::Utc::now().format("%Y-%m-%d").to_string();
         let today: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM history WHERE source NOT LIKE 'ocr_snapshot::%'
-                    AND source NOT LIKE 'last_reply::%' AND source NOT LIKE 'sent_bubble::%'
-                    AND created_at >= ?1",
-                params![format!("{}T00:00:00", today_prefix)],
+                &format!(
+                    "SELECT COUNT(*) FROM history WHERE chat_title = ?1 AND target = ?2 AND {internal_excl} \
+                     AND created_at >= ?3"
+                ),
+                params![chat_title, target, format!("{}T00:00:00", today_prefix)],
                 |row| row.get(0),
             )
             .unwrap_or(0);
         meta.today_count = today;
-        // 上次回复时间
+        // 上次回复时间 (该客户该线最近一条真实交互)
         let last: Option<String> = conn
             .query_row(
-                "SELECT created_at FROM history WHERE source NOT LIKE 'ocr_snapshot::%' ORDER BY id DESC LIMIT 1",
-                [],
+                &format!(
+                    "SELECT created_at FROM history WHERE chat_title = ?1 AND target = ?2 AND {internal_excl} \
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                params![chat_title, target],
                 |row| row.get(0),
             )
             .optional()
             .unwrap_or(None);
         meta.last_reply_at = last.unwrap_or_default();
         crate::runtime_log::info(&format!(
-            "[history_store] get_metadata: today={} total={} last='{}'",
-            meta.today_count, meta.total_count, meta.last_reply_at
+            "[history_store] get_metadata: chat='{}' target={} today={} total={} last='{}'",
+            chat_title, target, meta.today_count, meta.total_count, meta.last_reply_at
         ));
         meta
+    }
+
+    // ── 12-04 跨天记忆 (memory.rs 用) ──
+
+    /// 该会话自 since_id 之后的新轮数与最大 rowid。
+    ///   轮 = source='auto' 的完整问答行 (主回复链每轮落一行, 含 user_msg+bot_reply)。
+    ///   返回 (新轮数, 本批最大 id); 无新轮返回 (0, since_id)。
+    pub fn memory_rounds_since(&self, chat_title: &str, target: &str, since_id: i64) -> (i64, i64) {
+        let conn = match self.connect() {
+            Ok(c) => c,
+            Err(e) => {
+                crate::runtime_log::warn(&format!("[memory] rounds_since 查询失败: {}", e));
+                return (0, since_id);
+            }
+        };
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM history WHERE chat_title = ?1 AND target = ?2 AND source = 'auto' AND id > ?3",
+                params![chat_title, target, since_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let max_id: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(id), ?3) FROM history WHERE chat_title = ?1 AND target = ?2 AND source = 'auto' AND id > ?3",
+                params![chat_title, target, since_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(since_id);
+        (count, max_id)
+    }
+
+    /// 该会话自 since_id 之后的对话原文 (从旧到新, 最多 limit 轮): (id, 客户消息, 我方回复)
+    pub fn memory_rounds_text(
+        &self,
+        chat_title: &str,
+        target: &str,
+        since_id: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String)>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_msg, bot_reply FROM history \
+                 WHERE chat_title = ?1 AND target = ?2 AND source = 'auto' AND id > ?3 \
+                 ORDER BY id ASC LIMIT ?4",
+            )
+            .map_err(|e| format!("memory_rounds_text 查询失败: {}", e))?;
+        let rows = stmt
+            .query_map(
+                params![chat_title, target, since_id, limit as i64],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    ))
+                },
+            )
+            .map_err(|e| format!("memory_rounds_text 读取失败: {}", e))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("解析记忆轮失败: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 该会话最近一次我方回复时刻 (unix 秒) — 重逢判定用; 无记录返回 None。
+    ///   created_at 是 RFC3339 (save 统一写入), 解析失败按无记录处理。
+    pub fn last_bot_reply_unix(&self, chat_title: &str, target: &str) -> Option<i64> {
+        let conn = self.connect().ok()?;
+        let last: Option<String> = conn
+            .query_row(
+                "SELECT created_at FROM history \
+                 WHERE chat_title = ?1 AND target = ?2 AND source = 'auto' AND bot_reply != '' \
+                 ORDER BY id DESC LIMIT 1",
+                params![chat_title, target],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        chrono::DateTime::parse_from_rfc3339(&last?)
+            .ok()
+            .map(|t| t.timestamp())
     }
 
     /// F1: 会话导出 CSV → data/exports/history_YYYYMMDD_HHMMSS.csv
@@ -2183,6 +2282,51 @@ mod tests {
         s.save_sent_bubble("张女士", "内部气泡").unwrap();
         let meta = s.get_metadata("张女士");
         assert_eq!(meta.total_count, 1, "内部防线数据不应计入 total_count");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir(dir).ok();
+    }
+
+    // 12-04 跨天记忆: memory_rounds_since / memory_rounds_text / last_bot_reply_unix
+    //   + get_metadata 按会话隔离 (修"这个客户的近况"实为全库统计的串味 bug)
+    #[test]
+    fn test_memory_rounds_and_metadata_per_chat() {
+        let dir = std::env::temp_dir().join("waib_test_memory");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("history_memory.db");
+        std::fs::remove_file(&path).ok();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        s.save_for_target("weixin", "张三", "q1", "a1", "auto").unwrap();
+        s.save_for_target("weixin", "张三", "q2", "a2", "auto").unwrap();
+        // 别线同名联系人: 互不串 (12-04 双线隔离口径)
+        s.save_for_target("wecom", "张三", "qw", "aw", "auto").unwrap();
+        // 哨兵行: 不算轮
+        s.save_for_target("weixin", "张三", "内部", "", "sent_bubble::weixin:张三").unwrap();
+
+        let (count, max_id) = s.memory_rounds_since("张三", "weixin", 0);
+        assert_eq!(count, 2, "个微线 2 轮 (哨兵行不计)");
+        assert!(max_id > 0);
+        let rounds = s.memory_rounds_text("张三", "weixin", 0, 40).unwrap();
+        assert_eq!(rounds.len(), 2);
+        assert_eq!(rounds[0].1, "q1", "从旧到新");
+        assert_eq!(rounds[1].2, "a2");
+        // 增量游标: 只拉首行之后
+        let (count2, _) = s.memory_rounds_since("张三", "weixin", rounds[0].0);
+        assert_eq!(count2, 1);
+        // 别线隔离
+        let (wc, _) = s.memory_rounds_since("张三", "wecom", 0);
+        assert_eq!(wc, 1);
+        // 最后回复时刻 (秒级 unix)
+        let t = s.last_bot_reply_unix("张三", "weixin").expect("应有最后回复");
+        assert!(t > 1_700_000_000, "unix 秒合理值: {}", t);
+        assert!(s.last_bot_reply_unix("李四", "weixin").is_none(), "无记录返回 None");
+
+        // get_metadata 按会话+线 (旧版全局统计 = 串味 bug)
+        let m = s.get_metadata_for("张三", "weixin");
+        assert_eq!(m.total_count, 2, "只算本会话本线");
+        assert_eq!(m.today_count, 2);
+        let m2 = s.get_metadata_for("李四", "weixin");
+        assert_eq!(m2.total_count, 0, "别的会话不串进来");
+
         std::fs::remove_file(path).ok();
         std::fs::remove_dir(dir).ok();
     }

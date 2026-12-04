@@ -73,6 +73,20 @@ pub fn is_ledger_stale(e: &LedgerEntry, now: i64) -> bool {
     now.saturating_sub(e.updated_at) > LEDGER_STALE_SECS
 }
 
+/// 12-04 老板令「必须有跨天记忆」: 情景记忆条目 — 对话窗口溢出的部分按批次
+///   压缩成带日期的要点, **永不过期** (append-only + 超限粗化, 同人脑"记 gist 不记原话")。
+///   与 ai_profile 职责分离: 画像 = 性格/风格 (9/20 手动挡, 机器绝不写);
+///   episodic = 事情经过 (机器自动写)。台账 = 待办状态 (⟦记⟧ 实时)。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct EpisodicEntry {
+    /// 显示日期 "12-04" (本地时区)
+    pub date: String,
+    /// 要点正文 (≤60 字, 只记事实: 聊了什么/什么结论/什么情绪)
+    pub text: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Profile {
     pub chat_id: String,
@@ -86,6 +100,15 @@ pub struct Profile {
     /// 9/13 拟人记账: 客户办事台账 (旧文件无此字段 → default 空_vec, 兼容)
     #[serde(default)]
     pub ledger: Vec<LedgerEntry>,
+    /// 12-04 跨天记忆: 情景记忆 (旧文件无此字段 → default 空, 兼容)
+    #[serde(default)]
+    pub episodic: Vec<EpisodicEntry>,
+    /// 情景记忆已总结覆盖到的 history rowid (增量游标; 0 = 从头)
+    #[serde(default)]
+    pub last_episodic_seq: i64,
+    /// 上次记忆任务运行时刻 (unix 秒; 节流闸用)
+    #[serde(default)]
+    pub last_memory_run: i64,
     #[serde(default)]
     pub updated_at: i64,
     #[serde(default)]
@@ -431,6 +454,48 @@ pub fn ledger_upsert(chat_id: &str, entry: LedgerEntry) {
     profile_save(&out);
 }
 
+// ── 情景记忆 (12-04 老板令「跨天记忆」): 窗口溢出对话的要点沉淀 ──
+
+/// 追加情景条目并推进增量游标 (同一条 text 已在尾部则跳过, 防重跑总结时重复入账)
+pub fn episodic_append(chat_id: &str, new_entries: Vec<EpisodicEntry>, last_seq: i64) {
+    if new_entries.is_empty() && last_seq <= 0 {
+        return;
+    }
+    let mut m = PROFILES.write();
+    let p = m.entry(chat_id.to_string()).or_insert_with(|| Profile {
+        chat_id: chat_id.to_string(),
+        ..Default::default()
+    });
+    for e in new_entries {
+        if p.episodic.last().map(|x| x.text == e.text).unwrap_or(false) {
+            continue;
+        }
+        p.episodic.push(e);
+    }
+    if last_seq > p.last_episodic_seq {
+        p.last_episodic_seq = last_seq;
+    }
+    p.last_memory_run = now_unix();
+    p.updated_at = now_unix();
+    let out = p.clone();
+    drop(m);
+    profile_save(&out);
+}
+
+/// 合并后整表回写 (粗化不丢: 只由 memory.rs 的合并流程调用)
+pub fn episodic_replace(chat_id: &str, entries: Vec<EpisodicEntry>) {
+    let mut m = PROFILES.write();
+    let p = m.entry(chat_id.to_string()).or_insert_with(|| Profile {
+        chat_id: chat_id.to_string(),
+        ..Default::default()
+    });
+    p.episodic = entries;
+    p.updated_at = now_unix();
+    let out = p.clone();
+    drop(m);
+    profile_save(&out);
+}
+
 /// 事不过三: 给进行中话题设冷却 (默认 2 小时), 到点自动恢复跟进
 pub fn ledger_set_cooldown(chat_id: &str, topic: &str, until: i64) {
     let mut m = PROFILES.write();
@@ -626,6 +691,10 @@ mod tests {
             }],
             updated_at: 123,
             message_count: 5,
+            // 12-04 跨天记忆: episodic 三字段全 serde default, 手动构造也要列全 (E0063)
+            episodic: vec![],
+            last_episodic_seq: 0,
+            last_memory_run: 0,
         };
         let s = serde_json::to_string(&p).unwrap();
         let p2: Profile = serde_json::from_str(&s).unwrap();

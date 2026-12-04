@@ -31,6 +31,29 @@ pub fn set_auto_send(on: bool) {
     AUTO_SEND.store(on, Ordering::Relaxed);
 }
 
+/// 拟人拆条 (12-04 老板拍板「拆条做成开关, 默认关」): false = 一问一答单条直发 (最快);
+///   true = 25~90 字回复拆 2 条气泡连发, 更像真人打字。计费不变 — 拆条只是显示层,
+///   一次 LLM 调用仍记 1 条 (老板令: 界面必须注明"回答 1 个问题只扣 1 条")。
+static SPLIT_BUBBLES: Lazy<AtomicBool> = Lazy::new(|| {
+    // 启动从 config.json 恢复 (AUTO_SEND 同款模式; 缺字段 = 默认 false)
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).unwrap_or_default();
+    let on = serde_json::from_str::<serde_json::Value>(&s)
+        .ok()
+        .and_then(|v| v.get("split_bubbles").and_then(|x| x.as_bool()))
+        .unwrap_or(false);
+    AtomicBool::new(on)
+});
+
+pub fn split_bubbles() -> bool {
+    SPLIT_BUBBLES.load(Ordering::Relaxed)
+}
+
+/// 仅内存置位; 落盘由 lib.rs set_split_bubbles 命令负责 (同 set_auto_send)
+pub fn set_split_bubbles(on: bool) {
+    SPLIT_BUBBLES.store(on, Ordering::Relaxed);
+}
+
 /// 人工审核判定纯函数 (单测钉死边界): 素材轮/语音轮不走草稿通道
 pub fn manual_stage(auto_send: bool, has_media: bool, is_voice: bool) -> bool {
     !auto_send && !has_media && !is_voice

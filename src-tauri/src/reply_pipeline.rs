@@ -784,6 +784,11 @@ impl ReplyPipeline {
             let m = self.history.get_metadata(chat_title);
             if m.total_count > 0 || !m.last_reply_at.is_empty() { Some(m) } else { None }
         };
+        // 12-04 老板令「跨天记忆」: 情景要点 + 重逢判词 (memory.rs 纯本地组装, 零 LLM)。
+        //   寒暄轮**也注入** — 重逢协议的意义就在隔了多天的那句"在吗"上;
+        //   KB/RAG/画像照旧按 smalltalk 跳过, 不受影响。
+        let memory_block =
+            crate::memory::memory_block_for_prompt(chat_title, crate::target::round_target());
         // A30 分层路由: 寒暄类不注 KB 块 / RAG / 画像 / 近况 (E0716 修复:
         //   空值先落局部变量, 不能在三元里造临时值再借用)
         let empty_ctx = KbContext::empty();
@@ -806,6 +811,8 @@ impl ReplyPipeline {
             if smalltalk { &empty_ledger } else { &profile.ledger },
             // v5.9.10 (老板 9/18 拍板 A): 表情块按对话决定是否注入 (同一对话内恒定)
             &chat_title,
+            // 12-04 跨天记忆块 (寒暄轮也注入 — 重逢协议)
+            memory_block.as_deref(),
         );
         // 大脑上云 (v5.9.19): core = 本地数据渲染段 (消息+KB+近况+RAG+时间+天气)。
         //   之后的 hint/快递注入全部是**尾部追加** — decide 模式把 (core, 尾巴) 分开上报,

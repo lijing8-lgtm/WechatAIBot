@@ -1345,20 +1345,21 @@
     });
   }
 
-  // A27 (拍板 D8): 回复节奏挡位 (natural=从容自然 / fast=快速响应, 后端默认 fast = 老板 9/11 拍板)
-  let replyPace = $state("natural");
+  // 12-04 老板拍板「拆条做成开关 (目的为了拟人) + 界面注明计费不变」: 真开关三件套 —
+  //   后端 settings::split_bubbles 为权威态, 拨动走 set_split_bubbles 落盘 config.json,
+  //   进规则页强制重读防丢态 (autoSend/replyPace 同款教训)。默认关 = 一问一答单条直发最快;
+  //   开 = 25~90 字回复拆 2 条气泡连发更像真人。计费不变: 回答 1 个问题只扣 1 条。
+  let splitBubbles = $state(false);
   $effect(() => {
-    // 老板 9/11 反馈"选完切页回来选中态丢失" → 依赖 page, 每次进规则页强制重读后端真实值
     if (page !== "rules" || !rulesLoaded) return;
-    invoke("get_reply_pace").then(p => { replyPace = p; }).catch(() => {});
+    invoke("get_split_bubbles").then(v => { splitBubbles = !!v; }).catch(() => {});
   });
-  function setReplyPace(p) {
-    const prev = replyPace;
-    replyPace = p;
-    invoke("set_reply_pace", { pace: p })
-      .then(np => { replyPace = np; rulesNote = ""; })
-      // 终审 9/22: 失败要回滚选中态并可见 — 此前静默, 界面选中了实际后端没存, 脱节到下次重读
-      .catch(e => { replyPace = prev; rulesNote = errText(e); });
+  function setSplitBubbles(on) {
+    const prev = splitBubbles;
+    splitBubbles = on; // 乐观更新
+    invoke("set_split_bubbles", { on }).catch(() => {
+      splitBubbles = prev; // 后端落盘失败 → 拨回, 界面绝不骗人 (5.9.21 假开关老病根)
+    });
   }
 
   // 老板 9/8 拍板: 快递查询 = 专业版/畅享版专属; 标准版/体验版点击 → 提示升级
@@ -5231,23 +5232,31 @@
         {/if}
       </div>
 
-      <!-- 规则 4: 回复节奏 (A27 老板拍板 D8 + v5.6.0 9/6 加延迟说明) -->
+      <!-- 规则 4: 回复节奏 (12-04 老板令: 人为延迟全砍 + 拆条做成开关, UI 注明计费不变) -->
       <div class="rule-card">
         <div class="rule-card-head">
           <span class="rule-card-icon"><Icon name="gear" size={18} /></span>
           <span class="rule-card-title">回复节奏</span>
         </div>
-        <p class="rule-card-desc">快速响应 = 缩短等待再回 (默认)；从容自然 = 按真人打字速度稍作停顿，适合闲聊氛围</p>
-        <div class="rule-time-row">
-          <button class="rule-input" class:active={replyPace === "natural"} onclick={() => setReplyPace("natural")}>
-            从容自然
-            <small style="display:block; font-size:11px; opacity:0.75; margin-top:2px;">约 3 - 11 秒 / 条</small>
-          </button>
-          <button class="rule-input" class:active={replyPace === "fast"} onclick={() => setReplyPace("fast")}>
-            快速响应
-            <small style="display:block; font-size:11px; opacity:0.75; margin-top:2px;">约 1.5 - 4.5 秒 / 条</small>
+        <p class="rule-card-desc">回复全速发出，不再人为等待（原"按真人打字速度停顿几秒"已去除）</p>
+        <div class="setting-row">
+          <div>
+            <span>拟人拆条</span><br/>
+            <span class="hint">
+              {#if splitBubbles}
+                开启中 · 25~90 字的回复拆成 2 条气泡连发，更像真人打字
+              {:else}
+                关闭中 · 一句回复一条气泡直达（最快）
+              {/if}
+            </span>
+          </div>
+          <button class="toggle {splitBubbles ? 'on' : ''}" onclick={() => setSplitBubbles(!splitBubbles)}>
+            {splitBubbles ? "开" : "关"}
           </button>
         </div>
+        <p class="rule-card-desc" style="margin-top:8px; color:#27ae60;">
+          计费不受影响：拆条只是把同一条回复分两条发出，回答 1 个问题，只扣 1 条。
+        </p>
       </div>
 
       <!-- 表情包回复卡片: 老板 9/10 拍板删除该功能 (上传的是 1x1 占位图 + 落在学习库禁发) → UI 一并撤掉 -->

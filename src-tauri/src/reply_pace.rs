@@ -1,11 +1,15 @@
 // A27 (老板 9/3 拍板 D8 + D6): 发送节奏 + 长回复拆条 + 逐气泡回环匹配
 //
-// D8 reply_pace 两挡 (config.json 顶层 "reply_pace" 字段):
-//   fast (默认, 老板 9/11 拍板):   base 1000ms +  80ms/字 + 0~40% 抖动
-//   natural:        打字延迟 base 2000ms + 150ms/字 + 0~40% 抖动
-//   秒回禁令由 watcher 发送链保证: 首条气泡从对方消息可见起 ≥2s (取 max(pace, 2000-elapsed))
+// 12-04 老板令「回复需要尽量快速! 去除故意增加的延迟。链路本身时间就不确定, 不需要
+//   再人为增加耗时」: D8 拟人打字延迟 (fast 挡 1s+80ms/字+40% 抖动, 50 字曾干等 5~7s,
+//   上限 15s) 与 watcher 侧秒回禁令 2s 底**整体退役** — compute_send_delay_ms 只留
+//   ≤300ms 窗口稳定微等待 (云端可调 0~300, 本地硬顶), 任何挡位/字数绝不超 300ms。
+//   原 fast/natural 挡位与云端 timing 字段保留 (向后兼容), 不再参与首条延迟计算。
 //
-// D6 长回复拆条: 25~90 字的回复拆成 2~3 条气泡依次发送, 间隔 1.5~3s 随机
+// D6 长回复拆条 (12-04 老板拍板做成设置开关, 默认关): 开启后 25~90 字回复拆 2 条
+//   气泡依次发送, 间隔 1.5~3s 随机 (拟人感的本体, 只在开关开启时生效)。
+//   计费不变: 拆条只是显示层多发气泡, 一次 LLM 调用仍记 1 条 (老板令 UI 注明
+//   "回答 1 个问题只扣 1 条")。
 //   - <25 字不拆 (拆了反而假), >90 字不拆 (LLM 结构化长文, 拆了易断列表)
 //   - 首段 ≥6 字才值得拆; 所有段 ≥6 字
 //   - 绝不打断数字/价格 ("1,000" "3.5" "1999 元")
@@ -63,23 +67,22 @@ fn next_rand() -> u64 {
     next
 }
 
-/// 首条气泡的打字延迟 (ms): base + per_char*字数 + 0~40% 抖动
-/// 防呆上限 15s: LLM 跑飞输出 500 字长文时不至于让客户等 1 分多钟
-/// 大脑上云 (v5.9.19): 数值走云端配置 (默认值与旧硬编码逐项相等; 本地做安全夹逼)
+/// 首条气泡发送前的窗口稳定等待 (ms)。
+/// 12-04 老板令「去除故意增加的延迟」: 原拟人打字延迟 (base+每字+40% 抖动) 整体退役,
+///   本函数不再按字数/挡位计延迟, 只留一个 ≤300ms 的微等待让微信把消息渲染稳。
+///   云端 fast_base_ms 仍可下发, 但本地硬顶 300ms — 云端给再大也放不出来 (防呆红线)。
 pub fn compute_send_delay_ms(text: &str) -> u64 {
-    let n = text.chars().count() as u64;
+    let _ = text;
+    const HARD_CAP_MS: u64 = 300;
     let t = crate::cloud_brain::config().timing;
-    let (base, per_char) = t.pace_params(get_pace());
-    let base = base.clamp(200, 10_000);
-    let per_char = per_char.clamp(0, 500);
-    let cap = t.cap_ms.clamp(2_000, 60_000);
-    let raw = (base.saturating_add(per_char.saturating_mul(n))).min(cap);
-    let jitter_pct = t.jitter_pct_max.clamp(0, 80);
-    let jitter = raw * jitter_pct / 100;
-    raw + next_rand() % (jitter + 1)
+    let base = t.fast_base_ms.clamp(0, HARD_CAP_MS);
+    let total = base + next_rand() % (base / 4 + 1); // 0~25% 微抖动, 防每轮精确同值
+    total.min(HARD_CAP_MS)
 }
 
-/// 拆条气泡间隔 (ms): 1500~3000 随机 (云端可调, 本地夹逼防呆)
+/// 拆条气泡间隔 (ms): 1500~3000 随机 (云端可调, 本地夹逼防呆)。
+/// 只在拆条开关开启时才会被走到 (默认关 = 单气泡, 间隔不触发); 拟人连发节奏是
+/// 该模式的本体, 12-04 全砍令砍的是"客户等回复"的首条延迟, 此间隔不在其列。
 pub fn bubble_gap_ms() -> u64 {
     let t = crate::cloud_brain::config().timing;
     let lo = t.bubble_gap_min_ms.clamp(200, 10_000);
@@ -117,8 +120,20 @@ pub fn type_punct_pause_ms(ch: char) -> u64 {
 
 // ============ D6 拆条 (纯函数) ============
 
-/// A27: 25~90 字的回复拆成 2~3 条气泡; 其余原样返回 (单元素 Vec)
+/// A27: 25~90 字的回复拆成 2~3 条气泡; 其余原样返回 (单元素 Vec)。
+/// 12-04 老板拍板「拆条做成设置开关, 默认关」: 关 = 一问一答单条直发 (最快);
+///   开 = 拟人拆条。计费不变 — 拆条只是显示层多发气泡, 一次 LLM 调用仍记 1 条
+///   (reply_pipeline 步骤4 M2 口径; 老板令 UI 注明"回答 1 个问题只扣 1 条")。
+/// 三处发送链 (watcher 被动/主动外发/scheduled 定时) 都经本入口, 闸门在此统一生效。
 pub fn split_bubbles(text: &str) -> Vec<String> {
+    if !crate::settings::split_bubbles() {
+        return vec![text.trim().to_string()];
+    }
+    split_bubbles_enabled(text)
+}
+
+/// 拆条核心 (纯函数, 与进程全局开关解耦) — 单测直测本函数, 不碰 settings 全局态
+pub fn split_bubbles_enabled(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     if n < 25 || n > 90 {
@@ -243,17 +258,17 @@ mod tests {
     #[test]
     fn test_split_short_no_split() {
         // <25 字不拆
-        assert_eq!(split_bubbles("行 我看到啦").len(), 1);
-        assert_eq!(split_bubbles("在的哈 您说").len(), 1);
+        assert_eq!(split_bubbles_enabled("行 我看到啦").len(), 1);
+        assert_eq!(split_bubbles_enabled("在的哈 您说").len(), 1);
         // 空文本
-        assert_eq!(split_bubbles("").len(), 1);
+        assert_eq!(split_bubbles_enabled("").len(), 1);
     }
 
     #[test]
     fn test_split_too_long_no_split() {
         // >90 字不拆 (LLM 结构化长文)
         let long_text = "这是一段很长的回复。".repeat(20); // 200 字
-        assert_eq!(split_bubbles(&long_text).len(), 1);
+        assert_eq!(split_bubbles_enabled(&long_text).len(), 1);
     }
 
     #[test]
@@ -262,7 +277,7 @@ mod tests {
         let text = "这个我给您确认一下具体的到货时间哈 您先别着急 我马上去仓库问一下情况";
         let n = text.chars().count();
         assert!(n >= 25 && n <= 54, "len={}", n);
-        let segs = split_bubbles(text);
+        let segs = split_bubbles_enabled(text);
         assert_eq!(segs.len(), 2, "segs={:?}", segs);
         // 每段 ≥6 字
         assert!(segs.iter().all(|s| s.chars().count() >= 6));
@@ -279,7 +294,7 @@ mod tests {
         let text = "好的这个型号我们有现货的哈 今天下单明天就能给您发出去 另外快递我们默认发顺丰 下雨天可能会晚一天到 有其他问题随时问我";
         let n = text.chars().count();
         assert!(n >= 55, "len={}", n);
-        let segs = split_bubbles(text);
+        let segs = split_bubbles_enabled(text);
         assert!(segs.len() >= 1 && segs.len() <= 2, "最多两条: segs={:?}", segs);
         assert!(segs.iter().all(|s| s.chars().count() >= 6));
     }
@@ -288,7 +303,7 @@ mod tests {
     fn test_split_never_break_price() {
         // 价格 "1999元" 不能被拆断
         let text = "这个价格是1999元，可以小刀，你要的话今天就能发，运费这边给您出";
-        let segs = split_bubbles(text);
+        let segs = split_bubbles_enabled(text);
         assert!(segs.len() >= 1);
         // "1999元" 必须完整出现在某一段里
         assert!(
@@ -302,7 +317,7 @@ mod tests {
     fn test_split_never_break_thousands_separator() {
         // 千分位 "1,000" 不能拆成 "1," + "000"
         let text = "这款活动价是1,000元整，现在下单还有赠品，需要的抓紧拍下，数量不多了哈";
-        let segs = split_bubbles(text);
+        let segs = split_bubbles_enabled(text);
         assert!(segs.iter().any(|s| s.contains("1,000")), "千分位被拆断: {:?}", segs);
     }
 
@@ -310,7 +325,7 @@ mod tests {
     fn test_split_address_sentence() {
         // 地址类: 逗号/空格边界切, 地址主体不碎
         let text = "收货地址发我一下哈 收件人和电话也要 一会我让仓库直接安排发货 你放心好了";
-        let segs = split_bubbles(text);
+        let segs = split_bubbles_enabled(text);
         assert!(segs.len() >= 2 && segs.len() <= 3, "segs={:?}", segs);
         assert!(segs.iter().all(|s| s.chars().count() >= 6));
     }
@@ -319,7 +334,7 @@ mod tests {
     fn test_split_question_ending() {
         // 问句结尾: 末段保留 '?'
         let text = "您这边是要大的还是小的呢 两个价钱差得挺多的 小的更划算一些 您平时用哪个多？";
-        let segs = split_bubbles(text);
+        let segs = split_bubbles_enabled(text);
         assert!(segs.len() >= 2, "segs={:?}", segs);
         let last = segs.last().unwrap();
         assert!(last.ends_with('？') || last.ends_with('?'), "末段问号丢失: {:?}", segs);
@@ -328,38 +343,30 @@ mod tests {
     // ============ compute_send_delay_ms ============
 
     #[test]
-    fn test_delay_natural_bounds() {
+    fn test_delay_hard_capped_300() {
+        // 12-04 老板令「人为延迟全砍」: 任何挡位/任何字数, 首条等待绝不超 300ms
         let _g = TEST_LOCK.lock().unwrap();
-        set_pace("natural");
-        // base 2000 + 150*10 + 0~40% jitter → [3500, 4900]
-        for _ in 0..20 {
-            let d = compute_send_delay_ms("一二三四五六七八九十");
-            assert!((3500..=4900).contains(&d), "d={}", d);
-        }
-        // 短文本也 ≥ base (秒回禁令的下限保障)
-        assert!(compute_send_delay_ms("好") >= 2000);
-    }
-
-    #[test]
-    fn test_delay_fast_bounds() {
-        let _g = TEST_LOCK.lock().unwrap();
-        set_pace("fast");
-        // base 1000 + 80*10 + 0~40% jitter → [1800, 2520]
-        for _ in 0..20 {
-            let d = compute_send_delay_ms("一二三四五六七八九十");
-            assert!((1800..=2520).contains(&d), "d={}", d);
-        }
-        set_pace("natural");
-    }
-
-    #[test]
-    fn test_delay_cap() {
-        let _g = TEST_LOCK.lock().unwrap();
-        set_pace("natural");
-        // 500 字长文: raw 被 cap 到 15000, jitter ≤ 40% → ≤21000
         let long = "字".repeat(500);
-        let d = compute_send_delay_ms(&long);
-        assert!(d <= 21_000, "d={}", d);
+        for pace in ["natural", "fast"] {
+            set_pace(pace);
+            for t in ["好", "一二三四五六七八九十", long.as_str()] {
+                for _ in 0..20 {
+                    let d = compute_send_delay_ms(t);
+                    assert!(d <= 300, "人为延迟未砍干净 (12-04 令): pace={} len={} d={}", pace, t.len(), d);
+                }
+            }
+        }
+        set_pace("fast");
+    }
+
+    #[test]
+    fn test_split_gate_defaults_off() {
+        // 12-04 老板拍板: 拆条默认关 — split_bubbles 入口恒单条 (进程默认无 config 字段);
+        // 开关核心 split_bubbles_enabled 不受开关影响, 该归拆还拆
+        let _g = TEST_LOCK.lock().unwrap();
+        let text = "这个我给您确认一下具体的到货时间哈 您先别着急 我马上去仓库问一下情况";
+        assert_eq!(split_bubbles(text).len(), 1, "开关默认关, 必须单条");
+        assert!(split_bubbles_enabled(text).len() >= 2, "核心拆条函数不受开关影响");
     }
 
     #[test]

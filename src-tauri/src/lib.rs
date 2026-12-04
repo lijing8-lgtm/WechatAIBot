@@ -39,6 +39,7 @@ mod kb_embedding;     // A40(老板 9/4 拍板): 词库坐标检索 — 远程 D
 mod limits;           // M2: 分层限额引擎 — 月池+加油包 (12-02 老板令: 周额度取消, 撞墙即停不再降级)
 mod main_loop;
 mod media;
+mod memory;           // 12-04 老板令「跨天记忆」: 情景记忆分层引擎 (L1 压缩沉淀 + 重逢协议)
 mod ocr;
 mod payment;
 mod pipeline;
@@ -1884,6 +1885,29 @@ fn set_auto_send(on: bool) -> Result<bool, String> {
     Ok(on)
 }
 
+// = 12-04 老板拍板「拆条做成开关, 默认关」: 真开关三件套之三 (命令+落盘, 进程态在 settings)。
+//   开 = 25~90 字回复拆 2 条气泡连发 (拟人); 关 (默认) = 一问一答单条直发 (最快)。
+//   计费不变: 拆条只是显示层, 一次 LLM 调用仍记 1 条 — 老板令 UI 必须注明
+//   "回答 1 个问题只扣 1 条" (App.svelte 回复节奏卡)。
+#[tauri::command]
+fn get_split_bubbles() -> bool {
+    crate::settings::split_bubbles()
+}
+
+#[tauri::command]
+fn set_split_bubbles(on: bool) -> Result<bool, String> {
+    crate::settings::set_split_bubbles(on);
+    // 持久化到 data/config.json split_bubbles 字段 (读失败/解析失败一律中止写入 — 同 set_auto_send 防清配置)
+    let path = screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).map_err(|e| format!("read config.json: {} (拒绝写入防止丢配置)", e))?;
+    let mut v: serde_json::Value = serde_json::from_str(&s)
+        .map_err(|e| format!("parse config.json: {} (拒绝写入防止丢配置)", e))?;
+    v["split_bubbles"] = serde_json::Value::Bool(on);
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
+        .map_err(|e| format!("write config.json: {}", e))?;
+    Ok(on)
+}
+
 // = v5.3 统计驾驶舱 =
 #[tauri::command]
 fn stats_get() -> serde_json::Value {
@@ -3457,6 +3481,9 @@ pub fn run() {
             get_reply_pace,
             set_auto_send,
             get_auto_send,
+            // 12-04 (老板拍板「拆条做成开关」): 拟人拆条, 默认关
+            set_split_bubbles,
+            get_split_bubbles,
             stats_get,
             stats_save,
             stats_load,

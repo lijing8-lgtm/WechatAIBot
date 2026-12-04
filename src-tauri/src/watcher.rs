@@ -2137,6 +2137,8 @@ fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) 
                     "[watcher] 步骤9 语音发送成功 ({secs:.1}s), chat='{}'",
                     chat_title
                 ));
+                // 12-04 跨天记忆: 发送成功后异步检查是否该沉淀情景记忆 (内部自闸, 零阻塞)
+                crate::memory::maybe_run_memory_job(chat_title.to_string(), crate::target::round_target());
                 return Ok(());
             }
             Err(e) => {
@@ -2155,7 +2157,12 @@ fn send_bubble_strict(hwnd: HWND, text: &str, chat_title: &str, in_voice: bool) 
             ));
         }
     }
-    send_reply_to_wechat(hwnd, text).map_err(|e| {
+    let sent = send_reply_to_wechat(hwnd, text);
+    if sent.is_ok() {
+        // 12-04 跨天记忆: 同上 (文字路)
+        crate::memory::maybe_run_memory_job(chat_title.to_string(), crate::target::round_target());
+    }
+    sent.map_err(|e| {
         // v5.9.8 (老板 9/18 令): 事件流禁英文/禁内部话术 — 错误串带英文字母 (函数名/错误码)
         // 就用通用人话替代, 原始错误只进运行日志; 纯中文原因 (如"微信窗口已不在前台") 原样展示。
         let msg = if e.chars().any(|c| c.is_ascii_alphabetic()) {
@@ -3802,14 +3809,15 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         crate::runtime_log::warn("[watcher] 步骤9: 回复含素材标记但未解析出路径 (格式异常, 标记会随正文发出)");
     }
     let bubbles = crate::reply_pace::split_bubbles(&send_text);
-    // 首条延迟 = max(pace 打字延迟, 秒回禁令剩余额度 2000ms - 本轮已耗时)
-    let elapsed_ms = round_start.elapsed().as_millis() as u64;
-    let pace_delay = crate::reply_pace::compute_send_delay_ms(&send_text);
-    let first_delay = pace_delay.max(2000u64.saturating_sub(elapsed_ms));
+    // 12-04 老板令「回复需要尽量快速! 去除故意增加的延迟。链路本身时间就不确定, 不需要
+    //   再人为增加耗时」: 原 pace 打字延迟 (fast 挡 1s+80ms/字+40% 抖动, 50 字干等 5~7s)
+    //   与秒回禁令 2s 底整体退役 — 首条只留 ≤300ms 窗口稳定微等待 (compute 内置硬顶)。
+    //   拟人感由拆条开关 (默认关) 的多气泡节奏承担, 不再拿客户等待时间换。
+    let first_delay = crate::reply_pace::compute_send_delay_ms(&send_text);
     crate::runtime_log::info(&format!(
-        "[watcher] 步骤9: 拆条 {} 条 (reply {} 字, pace={}, 首条延迟 {}ms, media_refs={:?})",
+        "[watcher] 步骤9: 气泡 {} 条 (reply {} 字, 拆条开关={}, 首条延迟 {}ms, media_refs={:?})",
         bubbles.len(), send_text.chars().count(),
-        crate::reply_pace::get_pace(), first_delay, media_refs
+        crate::settings::split_bubbles(), first_delay, media_refs
     ));
     let fires_before = trigger_fires_total();
     crate::reply_pipeline::stage_mark(6); // A45 看门狗埋点: 微信发送段 (TSF/剪贴板/键鼠)
@@ -5028,7 +5036,7 @@ pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
     let t0 = std::time::Instant::now();
     crate::taskbar_actuator::prepare_wechat_foreground(hwnd)?;
     open_chat_by_name(hwnd, target)?;
-    // 拟人节奏 (与被动链同款): 拆条 + 首条延迟 + 气泡间隔 — 主动外发更要像真人
+    // 拆条 (开关, 默认关) + ≤300ms 窗口稳定等待 — 12-04 老板令人为延迟全砍后与被动链同口径
     let bubbles = crate::reply_pace::split_bubbles(text);
     let first_delay = crate::reply_pace::compute_send_delay_ms(text);
     std::thread::sleep(std::time::Duration::from_millis(first_delay));
@@ -5039,10 +5047,11 @@ pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
             ));
         }
         // R2-P0-1 (二轮审计 9/29): open_chat_by_name 的标题红线通过后还要睡 first_delay
-        //   (按字数可达 10s+), 这几秒里用户在微信点开另一个客户 → 微信仍前台、全部闸照过
-        //   → 定时文案打进错误会话, 回车不可撤回。被动链同窗口期有这道闸 (v5.6.1 步骤9
-        //   P0-1), 5.9.42 新写定时链时漏接 —— 首个气泡前重识别一次; 不符/读不出一律中止
-        //   (主动外发不可撤回, 比被动链文字 fail-open 更严, 与素材链 fail-closed 同口径)。
+        //   (旧版按字数可达 10s+; 12-04 全砍后 ≤300ms), 这几秒里用户在微信点开另一个客户
+        //   → 微信仍前台、全部闸照过 → 定时文案打进错误会话, 回车不可撤回。被动链同窗口期
+        //   有这道闸 (v5.6.1 步骤9 P0-1), 5.9.42 新写定时链时漏接 —— 首个气泡前重识别一次;
+        //   不符/读不出一律中止 (主动外发不可撤回, 比被动链文字 fail-open 更严, 与素材链
+        //   fail-closed 同口径)。
         if i == 0 {
             let verified = match current_chat_title(hwnd) {
                 Some(t) if title_matches_target(&t, target) => true,

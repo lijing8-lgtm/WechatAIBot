@@ -1451,6 +1451,10 @@ pub fn build_prompt_v2(
     metadata: Option<&ChatMetadata>, // P13-D: 今日/总交互次数 + 上次回复时间
     ledger: &[crate::profile::LedgerEntry], // 9/13: 客户事项台账 (寒暄轮传空 — 寒暄不推销)
     chat_title: &str, // v5.9.10: 按对话决定表情块是否注入 (老板拍板 A)
+    // 12-04 老板令「跨天记忆」: memory.rs 组好的记忆块 (情景要点+重逢判词+手头的事)。
+    //   寒暄轮**也要传** — 重逢协议的意义就在隔了多天的那句"在吗"上 (KB/RAG/画像照旧跳过)。
+    //   放 user 段动态区 (A30: system 会话内恒定)。
+    memory_block: Option<&str>,
 ) -> (String, String) {
     // ── system: 人设 + (可选) 客户长期画像 — 会话内稳定段 ──
     let mut sys = String::from(persona);
@@ -1563,6 +1567,12 @@ pub fn build_prompt_v2(
             }
             user.push_str(&meta_block);
         }
+    }
+    // 12-04 跨天记忆块 (memory.rs 组装: 情景要点 + 重逢判词 + 手头的事) —
+    //   紧跟近况块, 同属 user 段动态区; None 时零注入
+    if let Some(mb) = memory_block {
+        user.push_str(mb);
+        user.push('\n');
     }
     if !rag_items.is_empty() {
         // v5.9.13 教材内容洗白: 场景性碎片/OCR 占位/系统消息不入范文 (指纹见 textbook_junk_hit)。
@@ -1739,11 +1749,11 @@ mod phase2_tests {
         //   本测试钉死两条: ①命中时间词 → 时间块在 user 段 (绝不在 system, 保 A30 前缀缓存);
         //   ②不命中 → 一个字都不加 (省 token)。
         let kb_ctx = KbContext::empty();
-        let (sys, user) = build_prompt_v2("你是小助手", "现在几点了", &kb_ctx, &[], None, None, &[], "测试会话");
+        let (sys, user) = build_prompt_v2("你是小助手", "现在几点了", &kb_ctx, &[], None, None, &[], "测试会话", None);
         assert!(user.contains("现在的时间"), "命中时间词时 user 段必须有时间块: {}", user);
         assert!(!sys.contains("现在的时间"), "system 段绝不允许出现逐轮变的时间块 (毁前缀缓存)");
 
-        let (_, user2) = build_prompt_v2("你是小助手", "这个多少钱", &kb_ctx, &[], None, None, &[], "测试会话");
+        let (_, user2) = build_prompt_v2("你是小助手", "这个多少钱", &kb_ctx, &[], None, None, &[], "测试会话", None);
         assert!(!user2.contains("现在的时间"), "没聊时间就一个字都不加: {}", user2);
     }
 
@@ -1752,7 +1762,7 @@ mod phase2_tests {
         // A3(老板 9/3): 断言按新格式 —— 无 "用户:" 前缀、无末尾 "回复:" 脚手架
         // 9/13 记事规则恒进 system (寒暄轮也要记账) → system 以 persona 开头 + 恒定规则尾
         let kb_ctx = KbContext::empty();
-        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None, &[], "测试会话");
+        let (sys, user) = build_prompt_v2("你是小助手", "你好", &kb_ctx, &[], None, None, &[], "测试会话", None);
         assert!(sys.starts_with("你是小助手"));
         assert!(sys.contains("记事规则"), "记事规则必须恒在 (寒暄轮办结确认高发)");
         assert!(!sys.contains("客户事项台账"), "空台账不注入台账块");
@@ -1768,7 +1778,7 @@ mod phase2_tests {
         let mut kb_ctx = KbContext::empty();
         kb_ctx.mode = KbMode::InPrompt;
         kb_ctx.prompt_block = Some("知识库参考:\n1. Q: 价格\n   参考回答: 99元".to_string());
-        let (sys, user) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[], None, None, &[], "测试会话");
+        let (sys, user) = build_prompt_v2("你是小助手", "多少钱", &kb_ctx, &[], None, None, &[], "测试会话", None);
         assert!(!sys.contains("知识库参考"), "A30: KB 块不得再进 system");
         assert!(user.contains("知识库参考"));
         assert!(user.contains("99元"));
@@ -1784,7 +1794,7 @@ mod phase2_tests {
             source: "manual".to_string(),
             created_at: "2026-08-25T00:00:00Z".to_string(),
         }];
-        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag, None, None, &[], "测试会话");
+        let (_, user) = build_prompt_v2("你是小助手", "什么时候发货", &kb_ctx, &rag, None, None, &[], "测试会话", None);
         assert!(user.contains("你之前处理过类似对话"));
         assert!(user.contains("发货时间"));
         assert!(user.contains("3天内"));
@@ -1874,7 +1884,7 @@ mod phase2_tests {
             source: "auto".to_string(),
             created_at: "2026-09-18T00:00:00Z".to_string(),
         }];
-        let (_, user) = build_prompt_v2("你是小助手", "可以测了吗", &kb_ctx, &rag, None, None, &[], "测试会话");
+        let (_, user) = build_prompt_v2("你是小助手", "可以测了吗", &kb_ctx, &rag, None, None, &[], "测试会话", None);
         assert!(user.contains("你之前处理过类似对话"), "RAG 块本身仍要在");
         assert!(user.contains("行 可以测了"), "正文必须保留");
         if crate::emoji_codes::load_whitelist().iter().any(|w| w == "微笑") {
@@ -1921,6 +1931,7 @@ mod phase2_tests {
             None,
             &[],
             "测试会话",
+            None,
         );
         assert!(sys.contains("客户长期画像"));
         assert!(sys.contains("AI 总结: 客户关注产品外观"));
@@ -1947,6 +1958,7 @@ mod phase2_tests {
             None,
             &ledger,
             "测试会话",
+            None,
         );
         assert!(!sys.contains("架子"), "画像中已办结话题必须剥除");
         assert!(sys.contains("表情包"), "无关画像内容保留");
@@ -1962,7 +1974,7 @@ mod phase2_tests {
             total_count: 12,
             last_reply_at: "2026-08-30T10:00:00Z".to_string(),
         };
-        let (sys, user) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, Some(&m), &[], "测试会话");
+        let (sys, user) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, Some(&m), &[], "测试会话", None);
         assert!(!sys.contains("这个客户的近况"), "A30: 近况块不得再进 system");
         // A3(老板 9/3): 遥测数字行改拟人提示; today_count=3 → 别重复开场白; total=12 → 熟客
         assert!(user.contains("这个客户的近况"));
@@ -2020,7 +2032,7 @@ mod phase2_tests {
                 cooldown_until: 0,
             },
         ];
-        let (sys, _) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, None, &ledger, "测试会话");
+        let (sys, _) = build_prompt_v2("你是小助手", "在吗", &kb_ctx, &[], None, None, &ledger, "测试会话", None);
         assert!(sys.contains("换纱窗"), "进行中事项应注入 (可自然跟进)");
         assert!(!sys.contains("架子安装"), "已办结事项必须从提示词整个移除");
         assert!(!sys.contains("约师傅"), "冷却中事项同样移除 (先放下 = 不让它知道)");

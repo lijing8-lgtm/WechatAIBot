@@ -15,9 +15,10 @@ use std::sync::Arc;
 ///   - 客户画像 (profile.rs ai_profile/user_profile) 已注入 system 兜底
 ///   - RAG 历史相似 (history.db search_similar top5) 负责跨轮记忆
 ///   - embedding 语义检索 (v5.5.5-poc3 qwen3.7-text-embedding-flash) 负责跨会话命中
-///   10 轮 = 20 条 messages (10 user + 10 assistant), 真人回忆上 10 条微信能力内,
-///   不会"刚才说的那个"指代错. 与 RAG + embedding 互补: 短期 10 轮够长 + 长期双路检索
-const MAX_TURNS: usize = 10;
+///   12-04 老板令「跨天记忆」(熟人生态一个月断续聊): 10→20 轮 = 40 条 messages,
+///   近期细节更厚; 更早的由 memory.rs 情景记忆承担 (压缩沉淀, 永不丢)。
+///   token 影响: 非寒暄轮每轮输入 +~40%, 寒暄轮有短 prompt 路由不在此列。
+const MAX_TURNS: usize = 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
