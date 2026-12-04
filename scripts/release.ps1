@@ -182,6 +182,23 @@ if ($Deploy) {
   if ($LASTEXITCODE -ne 0) { throw "version.json 上传失败" }
   scp -i $Key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=NUL website\index.html "${ecs}:/var/www/dingdang.asia/microai/index.html" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "index.html 上传失败" }
+  # ── 2026-12-05 根治「公开站落后发版」──
+  #   客户看的页面在 weike.dingdang.asia (/var/www/weike.dingdang.asia/)，而上面这步传的是
+  #   /microai/ —— 该路径除 version.json 与 downloads 外一律 301 跳 weike，客户根本看不到，
+  #   12-05 实锤公开站停在 v5.9.74 落后 8 版（新客下载到旧包）。
+  #   weike 根是「域名改写分支」(canonical/og/JSON-LD 指向 weike 域 + ECS 独有内容)，
+  #   整文件覆盖会丢这些 → 用 sync-public-site.cjs 在 ECS 上原地幂等替换版本号/下载链/SHA。
+  #   同时把安装包拷一份到 weike 根 downloads（公开站下载链指向那里），并回读核验。
+  scp -i $Key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=NUL scripts\sync-public-site.cjs "${ecs}:/tmp/sync-public-site.cjs" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "sync-public-site.cjs 上传失败" }
+  # 更新说明要与页面 <p> 同行, 换行会破坏 HTML → 压成单行再传
+  $changelogOneLine = ($Changelog -replace "`r?`n", " ")
+  ssh -i $Key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o GlobalKnownHostsFile=NUL $ecs ("cp /var/www/dingdang.asia/microai/downloads/" + $zipName + " /var/www/weike.dingdang.asia/downloads/" + $zipName + " && node /tmp/sync-public-site.cjs /var/www/weike.dingdang.asia " + $Ver + " " + $sha + " '" + $changelogOneLine + "'")
+  if ($LASTEXITCODE -ne 0) { throw "公开站 (weike) 同步失败" }
+  $pubHtml = Invoke-WebRequest -Uri ("https://weike.dingdang.asia/?t=" + (Get-Random)) -UseBasicParsing
+  if ($pubHtml.Content -notmatch [regex]::Escape("v" + $Ver + " 安装包")) { throw ("公开站核验失败: weike 首页未出现 v" + $Ver) }
+  if ($pubHtml.Content -notmatch [regex]::Escape("WeikeAI-v" + $Ver + "-setup.zip")) { throw ("公开站核验失败: weike 首页下载链未指向 v" + $Ver) }
+  Write-Host ("[deploy] 公开站已同步 v" + $Ver + " (weike.dingdang.asia 首页 + 下载链)")
   # 部署后联检: 云端 version.json 已指新版 + 下载头 200
   $live2 = Invoke-RestMethod -Uri ("https://dingdang.asia/microai/version.json?t=" + (Get-Random))
   if ($live2.version -ne $Ver) { throw ("部署后核验失败: 云端 version=" + $live2.version + " 期望 " + $Ver) }
