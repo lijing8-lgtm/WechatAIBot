@@ -1,7 +1,7 @@
 {
-    "version": "5.9.79",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.79-setup.zip",
-    "sha256": "2cc2cbc70ea742456b7d81623e198bff903493e127974c8f370b3ae038fc3cba",
-    "sig": "yz46V4GjzkbremRx9WNmUElV3QxHlpZsBBWV5WQot68JJ5o0zTbhHuS0W18w7KGMcCAUcD3YQKy+pMqj+orjDg==",
-    "changelog": "AI 回复更完整不再截断；AI 拿不准时语音+弹窗提醒人工接待，超时自动恢复，恢复时可补写对话小结"
+    "version": "5.9.81",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.81-setup.zip",
+    "sha256": "880e47c1a2b8376f04ffc47bfb2e234e8d1fe0affbd2f27e1f653e3d13f731af",
+    "sig": "APf1rrBMnZCsZLeU4oTPi/jWfsobZEPRJ+nH2L/Ed7IMRFCLIeI/nwrhmZS/3K4xMezBEPMRDmUOjhBWn3DNDw==",
+    "changelog": "v5.9.81 更新：个人微信与企业微信数据彻底分家——名单、规则、联系人档案各管各端，互不串线；发送前双重核对窗口，杜绝发错地方；红点触发更精准，不再空跑；待人工列表只显示真正需要处理的；老板提醒扩展到企微场景。"
 }
