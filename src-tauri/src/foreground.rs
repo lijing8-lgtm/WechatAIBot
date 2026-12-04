@@ -104,45 +104,42 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// 按窗口槽位记录的冷却状态 (纯逻辑, 便于单测)。
-/// 双端并发时个微/企微各有自己的槽位: A 端刚激活完 2 秒后 B 端来消息必须能正常切换,
-/// 旧版全局 AtomicU64 让两端互撞 10s 冷却 → 漏回, 已根治。
-#[derive(Clone, Copy, Default)]
-pub struct CooldownSlot {
-    pub hwnd: usize,
-    pub secs: u64,
-}
-
-/// 槽位冷却判定 (纯函数): 同一个 hwnd 在 window_secs 内再次激活 → 拒绝;
-/// 换 hwnd (另一个端) → 立即放行并推进槽位。被拒时**不推进**时间戳 (否则永远解不开)。
-pub fn cooldown_allows_for_slot(
-    slot: &mut CooldownSlot,
+/// 按窗口记录的冷却表 (纯逻辑, 便于单测)。
+/// 双端并发时个微/企微各有自己的冷却记录: A 端刚激活完 2 秒后 B 端来消息必须能正常切换
+/// (旧版全局单时间戳让两端互撞 10s 冷却 → 漏回); 但 **A→B→A 交替时 A 自己的 10s 冷却
+/// 仍必须生效** (12-04 盘查 P0-3 修复: 旧版单槽只记"最后一个 hwnd", 换 hwnd 即放行 →
+/// 双线交替时任何一条线的激活/Alt-trick 冷却永不触发, 恰是 12-01 企微「设备环境异常」
+/// 风控事故要防的"后台进程定时拽窗口前台"频率特征)。
+pub fn cooldown_allows_for_table(
+    table: &mut std::collections::HashMap<usize, u64>,
     hwnd: usize,
     now: u64,
     window_secs: u64,
 ) -> bool {
-    if slot.hwnd == hwnd && now.saturating_sub(slot.secs) < window_secs {
-        return false;
+    match table.get(&hwnd) {
+        // 同窗冷却窗内 → 拒绝, 且**不推进**时间戳 (否则永远解不开)
+        Some(&last) if now.saturating_sub(last) < window_secs => false,
+        _ => {
+            table.insert(hwnd, now);
+            true
+        }
     }
-    slot.hwnd = hwnd;
-    slot.secs = now;
-    true
 }
 
-/// 激活冷却闸 (调用点用, 按 hwnd 分槽)。
+/// 激活冷却闸 (调用点用, 按 hwnd 分表)。
 fn activation_cooldown_allows_for(hwnd: HWND) -> bool {
-    use std::sync::Mutex;
-    static SLOT: Mutex<CooldownSlot> = Mutex::new(CooldownSlot { hwnd: 0, secs: 0 });
-    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-    cooldown_allows_for_slot(&mut slot, hwnd.0 as usize, now_secs(), ACTIVATION_COOLDOWN_SECS)
+    static TABLE: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashMap<usize, u64>>> =
+        once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+    let mut table = TABLE.lock();
+    cooldown_allows_for_table(&mut table, hwnd.0 as usize, now_secs(), ACTIVATION_COOLDOWN_SECS)
 }
 
-/// Alt trick 冷却闸 (调用点用, 按 hwnd 分槽)。
+/// Alt trick 冷却闸 (调用点用, 按 hwnd 分表)。
 fn alt_trick_cooldown_allows_for(hwnd: HWND) -> bool {
-    use std::sync::Mutex;
-    static SLOT: Mutex<CooldownSlot> = Mutex::new(CooldownSlot { hwnd: 0, secs: 0 });
-    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-    cooldown_allows_for_slot(&mut slot, hwnd.0 as usize, now_secs(), ALT_TRICK_COOLDOWN_SECS)
+    static TABLE: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashMap<usize, u64>>> =
+        once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+    let mut table = TABLE.lock();
+    cooldown_allows_for_table(&mut table, hwnd.0 as usize, now_secs(), ALT_TRICK_COOLDOWN_SECS)
 }
 
 /// 只读状态预检 (阶段一-6 延迟激活): **不激活、不还原、不动焦点**。
@@ -305,25 +302,43 @@ mod tests {
     }
 
 
-    /// 双端并发不互杀: A 端激活后 2 秒切到 B 端必须放行 (旧全局闸会误杀)。
+    /// 双端并发不互杀: A 端激活后 2 秒切到 B 端必须放行 (各窗独立冷却记录)。
+    /// 12-04 P0-3 修复后语义: 表按 hwnd 分记, 换窗放行 ≠ 换窗清账。
     #[test]
     fn different_hwnd_activation_switch_is_allowed() {
-        let mut slot = CooldownSlot::default();
-        assert!(cooldown_allows_for_slot(&mut slot, 0x1111, 1000, ACTIVATION_COOLDOWN_SECS));
-        assert_eq!(slot.hwnd, 0x1111);
-        assert!(cooldown_allows_for_slot(&mut slot, 0x2222, 1002, ACTIVATION_COOLDOWN_SECS));
-        assert_eq!(slot.hwnd, 0x2222);
-        assert_eq!(slot.secs, 1002);
+        let mut table = std::collections::HashMap::new();
+        assert!(cooldown_allows_for_table(&mut table, 0x1111, 1000, ACTIVATION_COOLDOWN_SECS));
+        assert_eq!(table.get(&0x1111), Some(&1000));
+        assert!(cooldown_allows_for_table(&mut table, 0x2222, 1002, ACTIVATION_COOLDOWN_SECS));
+        assert_eq!(table.get(&0x2222), Some(&1002));
+        assert_eq!(table.get(&0x1111), Some(&1000), "B 端激活不得抹掉 A 端冷却记录");
     }
 
     /// 同一个端 10 秒内连续激活必须被拦; 被拒时不能推进时间戳。
     #[test]
     fn same_hwnd_rapid_activation_is_blocked() {
-        let mut slot = CooldownSlot::default();
-        assert!(cooldown_allows_for_slot(&mut slot, 0x1111, 1000, ACTIVATION_COOLDOWN_SECS));
-        assert!(!cooldown_allows_for_slot(&mut slot, 0x1111, 1002, ACTIVATION_COOLDOWN_SECS));
-        assert!(!cooldown_allows_for_slot(&mut slot, 0x1111, 1009, ACTIVATION_COOLDOWN_SECS));
-        assert_eq!(slot.secs, 1000, "被拒时冷却起点不能推进");
-        assert!(cooldown_allows_for_slot(&mut slot, 0x1111, 1010, ACTIVATION_COOLDOWN_SECS));
+        let mut table = std::collections::HashMap::new();
+        assert!(cooldown_allows_for_table(&mut table, 0x1111, 1000, ACTIVATION_COOLDOWN_SECS));
+        assert!(!cooldown_allows_for_table(&mut table, 0x1111, 1002, ACTIVATION_COOLDOWN_SECS));
+        assert!(!cooldown_allows_for_table(&mut table, 0x1111, 1009, ACTIVATION_COOLDOWN_SECS));
+        assert_eq!(table.get(&0x1111), Some(&1000), "被拒时冷却起点不能推进");
+        assert!(cooldown_allows_for_table(&mut table, 0x1111, 1010, ACTIVATION_COOLDOWN_SECS));
+    }
+
+    /// 12-04 盘查 P0-3 回归闸 (老板令): A→B→A 双线交替时, A 自己的 10s 冷却
+    /// 仍必须生效 —— 旧单槽实现换 hwnd 即放行, 交替场景下两条线都永远冷却不了,
+    /// 等于后台进程每轮定时拽窗口前台 (12-01 企微风控事故的频率特征)。
+    #[test]
+    fn alternating_hwnd_each_window_keeps_own_cooldown() {
+        let mut table = std::collections::HashMap::new();
+        assert!(cooldown_allows_for_table(&mut table, 0x1111, 1000, ACTIVATION_COOLDOWN_SECS));
+        assert!(cooldown_allows_for_table(&mut table, 0x2222, 1002, ACTIVATION_COOLDOWN_SECS));
+        // 回到 A: 距 A 上次仅 2s → 必须拒 (旧版在此放行 = bug)
+        assert!(!cooldown_allows_for_table(&mut table, 0x1111, 1004, ACTIVATION_COOLDOWN_SECS));
+        // B 同理: 距 B 上次 4s → 拒
+        assert!(!cooldown_allows_for_table(&mut table, 0x2222, 1006, ACTIVATION_COOLDOWN_SECS));
+        // 各满 10s 后放行
+        assert!(cooldown_allows_for_table(&mut table, 0x1111, 1010, ACTIVATION_COOLDOWN_SECS));
+        assert!(cooldown_allows_for_table(&mut table, 0x2222, 1012, ACTIVATION_COOLDOWN_SECS));
     }
 }

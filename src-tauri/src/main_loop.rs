@@ -34,6 +34,11 @@ pub static PIPELINE: once_cell::sync::Lazy<parking_lot::Mutex<crate::reply_pipel
             // v5.3 老板 8/25 17:45+ 拍板: 启动加载黑名单 (互斥白名单)
             let bl_path = crate::screenshot::data_path("blacklist.json");
             crate::whitelist::bl_load(bl_path.to_string_lossy().as_ref()).ok();
+            // P1-7 (12-04 双线拆档): 企微线独立名单 (文件不存在 = 空档, ok() 静默)
+            let wl_wc = crate::screenshot::data_path("whitelist_wecom.json");
+            crate::whitelist::wl_load_for(crate::target::Target::WeCom, wl_wc.to_string_lossy().as_ref()).ok();
+            let bl_wc = crate::screenshot::data_path("blacklist_wecom.json");
+            crate::whitelist::bl_load_for(crate::target::Target::WeCom, bl_wc.to_string_lossy().as_ref()).ok();
             // v5.3 加载统计 (持久化)
             let stats_path = crate::screenshot::data_path("stats.json");
             crate::stats::load(stats_path.to_string_lossy().as_ref()).ok();
@@ -50,6 +55,13 @@ pub static PIPELINE: once_cell::sync::Lazy<parking_lot::Mutex<crate::reply_pipel
                     r.keyword.entries.len(), r.keyword.enabled,
                     r.strict_whitelist, r.time_window.start, r.time_window.end, r.time_window.enabled
                 ));
+            }
+            // P2-12 (12-04 盘查修复): 企微规则档案接线 —— pipeline 的关键词/时段/strict
+            //   早已按 round_target 读 RULES_WECOM, 但启动从不加载它 (文件改了内存不知道,
+            //   界面也配不到它)。rules_load_for 对"文件不存在"自带出厂默认, 无需特判。
+            let rules_wc = crate::screenshot::data_path("rules_wecom.json");
+            if let Err(e) = crate::rules::rules_load_for(crate::target::Target::WeCom, rules_wc.to_string_lossy().as_ref()) {
+                crate::runtime_log::warn(&format!("[init] rules_wecom.json 加载失败: {}", e));
             }
             // v5.3 加载我的昵称 (群聊@检测用, 从 config.json my_nickname 字段)
             let cfg_path = crate::screenshot::data_path("config.json");
@@ -181,6 +193,33 @@ impl Drop for CrossProcessDesktopGuard {
                 let _ = windows::Win32::Foundation::CloseHandle(self.handle);
             }
         }
+    }
+}
+
+/// 12-04 盘查 P0-1/P0-3 修复 (老板令): 锁外桌面操作统一守卫。
+///   背景: 双线的"同一时刻只有一轮"前提完全押在 PROCESS_LOCK 整轮持锁上
+///   (target.rs:364 明确以此为全局态安全依据)。但 send_image/send_file/
+///   voice_test_send 这类界面命令此前**不拿锁直接动剪贴板+前台+按键** →
+///   与另一条线在跑的轮次并发: EXPECTED_HWND 单槽被互相覆盖 → 给企微客户的
+///   素材打进个微窗口 (错窗事故); 剪贴板被覆盖 → 图片变文字。
+///   本守卫 = PROCESS_LOCK + RoundTargetGuard + 跨进程桌面锁 三合一 (与
+///   process_once_for 同款锁序: 进程锁 → 钉线 → 跨进程锁), RAII 全路径释放。
+pub struct DesktopRoundGuard {
+    // ⚠ 声明序 = Drop 序 (Rust 字段按声明顺序 drop)。必须与 process_once_for 局部
+    //   变量的逆序释放一致: 先放跨进程桌面锁 → 再清线归属钉 → 最后放 PROCESS_LOCK。
+    //   若 _process 声明在前, 会出现"锁已放、钉还在"窗口, 另一线拿到锁后瞬间读到错钉。
+    _cross: CrossProcessDesktopGuard,
+    _target: crate::target::RoundTargetGuard,
+    _process: parking_lot::MutexGuard<'static, ()>,
+}
+
+impl DesktopRoundGuard {
+    /// 拿三合一守卫; 进程锁等待超 timeout_ms 拿不到 → None (调用方决定报错文案)。
+    pub fn acquire(target: crate::target::Target, timeout_ms: u64) -> Option<Self> {
+        let _process = PROCESS_LOCK.try_lock_for(std::time::Duration::from_millis(timeout_ms))?;
+        let _target = crate::target::RoundTargetGuard::enter(target);
+        let _cross = CrossProcessDesktopGuard::acquire(timeout_ms as u32)?;
+        Some(Self { _cross, _target, _process })
     }
 }
 
@@ -636,6 +675,29 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
             std::collections::VecDeque<crate::event_trigger::TriggerEvent>,
         > = std::collections::HashMap::new();
         let mut last_served: Option<crate::target::Target> = None;
+        // 12-04 盘查 P0-2 修复 (老板令): fire 事件 pid → 线归属。
+        //   旧版认不出就 unwrap_or(Weixin) → 企微进程短暂不可读 (刚重启/OpenProcess 被拒)
+        //   时, 企微触发被路由去跑**个微轮** = 企微客户漏回 + 个微凭空回一条 (错窗)。
+        //   新判据: for_pid 认出 → 用它; 认不出但只有一条线开着 → 归那条线 (单线零回归);
+        //   双线都开还认不出 → 丢弃该 fire 并 trace 留痕 (宁漏一条, 不发错窗)。
+        let classify_fire = |pid: i32| -> Option<crate::target::Target> {
+            if let Some(t) = crate::target::Target::for_pid(pid as u32) {
+                return Some(t);
+            }
+            let active = crate::core_trigger::active_lines();
+            if active.len() == 1 {
+                crate::runtime_log::warn(&format!(
+                    "[loop] fire pid={} 进程不可读, 仅一条线开启 → 归 {}",
+                    pid, active[0].key()
+                ));
+                return Some(active[0]);
+            }
+            crate::runtime_log::warn(&format!(
+                "[loop] fire pid={} 无法归属且双线在开 → 丢弃 (12-04 P0-2: 宁漏不串窗)。留痕只进日志: 事件无真实线归属, 写 msg_trace 会污染前端按线分组",
+                pid
+            ));
+            None
+        };
         loop {
             let has_work = pending.values().any(|q| !q.is_empty());
             if !has_work {
@@ -645,8 +707,7 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                             crate::runtime_log::debug(&format!("[loop] 收到非 fire 事件: kind={}", event.kind));
                             continue;
                         }
-                        let t = crate::target::Target::for_pid(event.pid as u32)
-                            .unwrap_or(crate::target::Target::Weixin);
+                        let Some(t) = classify_fire(event.pid) else { continue };
                         pending.entry(t).or_default().push_back(event);
                     }
                     Err(_) => break,
@@ -657,8 +718,7 @@ pub fn start_loop(rx: Receiver<crate::event_trigger::TriggerEvent>) {
                     if event.kind != "fire" {
                         continue;
                     }
-                    let t = crate::target::Target::for_pid(event.pid as u32)
-                        .unwrap_or(crate::target::Target::Weixin);
+                    let Some(t) = classify_fire(event.pid) else { continue };
                     pending.entry(t).or_default().push_back(event);
                 }
             }

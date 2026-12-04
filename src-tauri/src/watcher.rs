@@ -70,7 +70,31 @@ fn title_is_wechat_main(title: &str) -> bool {
 /// 问题: 图片/表情包消息时聊天区无文字 → nav_blocks 为空 → extract_chat_title 返回空
 ///   → 步骤5.5 会因"拿不到 chat title"直接 return Err, 图片消息仍然处理不了。
 /// 依据: 同一个会话的标题不会变, 所以用上一次成功拿到的标题兜底是安全的。
-static LAST_CHAT_TITLE: Mutex<Option<String>> = Mutex::new(None);
+/// P2-13 (12-04 盘查修复): 按线分槽 [0]=个微 [1]=企微 —— 旧版单槽时企微轮刚处理完
+///   '李晶-客服工具', 个微轮来一条图片消息读不到标题, 兜底会拿**企微的会话名**去个微
+///   窗口找会话 (跨线串兜底 = 发错人风险)。
+static LAST_CHAT_TITLE: Mutex<[Option<String>; 2]> = Mutex::new([None, None]);
+
+/// 按线读上次标题 (锁内轮内调用, target 传 round_target())
+pub fn last_chat_title_for(target: crate::target::Target) -> String {
+    LAST_CHAT_TITLE
+        .lock()
+        .ok()
+        .and_then(|g| g[target.idx()].clone())
+        .unwrap_or_default()
+}
+
+/// 按线写上次标题
+fn set_last_chat_title_for(target: crate::target::Target, title: &str) {
+    if let Ok(mut guard) = LAST_CHAT_TITLE.lock() {
+        if guard[target.idx()].as_deref() != Some(title) {
+            crate::runtime_log::debug(&format!(
+                "[watcher] 步骤6: 缓存 {}线 chat title 供图片消息兜底 '{}'", target.key(), title
+            ));
+            guard[target.idx()] = Some(title.to_string());
+        }
+    }
+}
 
 /// v5.9.33 (真机 09:17 msg_trace 三行空 chat 实锤): 本轮已识别出的会话名。
 ///   背景: 轮次失败时 main_loop 调 trace_add("", "", ...) —— chat 拿不到是因为它只在
@@ -637,7 +661,7 @@ fn final_outlet_sanitize(text: &str, chat_title: &str, user_text: &str) -> Strin
     // 1) 台账内部标记 — 绝不穿帮
     let (t, _) = crate::profile::extract_ledger_line(text);
     // 2) 已办结话题 — 与主链路出口闸同一条判据
-    let prof = crate::profile::profile_get(&format!("wechat:{}", chat_title));
+    let prof = crate::profile::profile_get(&crate::target::chat_id_for_round(chat_title));
     let closed: Vec<String> = prof
         .ledger
         .iter()
@@ -1809,6 +1833,21 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
             break;
         }
 
+        // P2-13 (12-04 盘查修复): capture 轮中复验 —— hwnd 是轮首解析的, 第 2+ 轮开跑前
+        //   老板可能已把该线微信**关掉/退出** (Windows 句柄复用: 同值 HWND 落给别的窗口,
+        //   只验 IsWindow 挡不住, v5.9.58 实锤)。补进程+标题双闸复验: 不符 → 中止后续轮次
+        //   (已回的第 1 轮不受影响; 绝不拿僵尸句柄继续点击/截图)。
+        if round > 1 {
+            let alive = unsafe { IsWindow(hwnd) }.as_bool() && cached_hwnd_still_target(hwnd, target);
+            if !alive {
+                crate::runtime_log::warn(&format!(
+                    "[watcher] 循环中止: 第 {} 轮开跑前复验发现{}窗口已失效/易主 (句柄复用防线)",
+                    round, app_word
+                ));
+                break;
+            }
+        }
+
         // 每轮: 激活 → 切未读 → 处理当前 chat
         //   (标记先清零: 只有本轮"真回了且画面还有剩"才会被重新置 true → 决定要不要补下一轮)
         PENDING_AFTER_REPLY.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1824,7 +1863,14 @@ pub fn handle_new_message(max_rounds: usize) -> Result<(String, String), String>
                 crate::runtime_log::warn(&format!("[watcher] 第 {} 轮结束: {}", round, e));
             }
         }
+        // P2-13 (12-04): 仅剩常驻黑名单角标 → 直接终止整个处理 (不再跑第 2 轮重复抢前台;
+        //   错误串保留给 final_result, main_loop 按普通"本轮未回复"落 trace)
+        let all_blacklisted = matches!(&round_result, Err(e) if e.contains("仅剩常驻角标"));
         final_result = round_result;
+        if all_blacklisted {
+            crate::runtime_log::info("[watcher] 循环中止: 企微仅剩常驻黑名单角标 (AllBlacklisted)");
+            break;
+        }
 
         // A11-B(老板 9/2 17:15 拍板): 修双回复 — 第 1 轮已成功回复就不再跑第 2 轮
         //   17:01 日志实锤: fire 触发 max_rounds=2, 第 1 轮回复后客户图被回复气泡顶上去
@@ -2221,6 +2267,12 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         }
         Ok(crate::unread_jumper::SwitchResult::NoBadge) => {
             crate::runtime_log::info("[watcher] 步骤2.5: 角标消失, 已在最新消息, 直接处理当前 chat");
+        }
+        // P2-13 (12-04 盘查修复): 企微只剩常驻黑名单角标 (云告警这类) → 双击大概率把我们
+        //   跳进了那个告警会话, 继续 OCR = 给机器人回话。中止本轮 (下轮视觉轮询有新差分再 fire)。
+        Ok(crate::unread_jumper::SwitchResult::AllBlacklisted) => {
+            crate::runtime_log::warn("[watcher] 步骤2.5: 企微仅剩常驻黑名单角标 → 本轮中止, 不 OCR 当前会话");
+            return Err("仅剩常驻角标(云告警类), 本轮跳过".to_string());
         }
         Err(e) => {
             // 对标 .NET: SwitchToUnreadChat 失败不 fallback (老板 17:10+ 拍板), 但流程继续 (当前 chat 照样处理)
@@ -2898,8 +2950,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         .collect();
     // 逐条回复的账本闸要按**会话**卡 (机器人扫多未读时会切会话): 标题从 nav_blocks 现取
     //   (与步骤6 同一函数同一来源, 纯过滤无二次 OCR), 归一化口径也一致 (canonical_chat_title)。
-    let chat_title_now =
-        crate::whitelist::canonical_chat_title(&extract_chat_title(&nav_blocks, roi.top, w));
+    let chat_title_now = crate::whitelist::canonical_chat_title_for(
+        crate::target::round_target(),
+        &extract_chat_title(&nav_blocks, roi.top, w),
+    );
     let mut target_use: Option<usize> =
         pick_unanswered_target(&peer_msgs, &peer_states, ledger_nonempty(hwnd, &chat_title_now));
     let mut stalled_voice_y: Option<i32> = None; // 本轮定向转写失败过的语音 (防原地打转, 见下)
@@ -3160,11 +3214,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         //   同一个会话标题不变, 用上次成功拿到的标题兜底。
         let raw_title = extract_chat_title(&nav_blocks, roi.top, w);
         let vision_title = if raw_title.is_empty() {
-            let fallback = LAST_CHAT_TITLE
-                .lock()
-                .ok()
-                .and_then(|g| g.clone())
-                .unwrap_or_default();
+            let fallback = last_chat_title_for(crate::target::round_target());
             if !fallback.is_empty() {
                 crate::runtime_log::info(&format!(
                     "[watcher] 步骤5.5: nav 区无标题 (图片消息), 用上次会话标题兜底 '{}'",
@@ -3184,7 +3234,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         //   注: Rust 的 whitelist::is_in_whitelist 查的是"有无配置自动回复", 跟 .NET 的
         //   "准入白名单"语义不同 — 照搬会导致"没配自动回复的人发图片不回、发文字却回"。
         //   故用 Rust 主链路自身的等价准入: 黑名单 + 群聊必须@我 (同步骤6/7 文本链路逻辑)。
-        if crate::whitelist::is_in_blacklist(&vision_title) {
+        if crate::whitelist::is_in_blacklist_for(crate::target::round_target(), &vision_title) {
             crate::runtime_log::warn(&format!(
                 "[watcher] 步骤5.5: chat='{}' 在黑名单, 跳过 (对齐 .NET 白名单防误发)", vision_title
             ));
@@ -3381,22 +3431,17 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   runtime.log 17:01:10 实锤 '张女士目、'; contains 白名单侥幸过, 但 history/profile/
     //   context/save_last_reply 5 个持久化 key 按原始标题分裂 (画像断层+死循环防线减弱)
     //   归一后再进 LAST_CHAT_TITLE 缓存 / 黑名单 / 群聊检测 / pipeline / 前端显示, 全链路统一
-    let chat_title = crate::whitelist::canonical_chat_title(&chat_title);
+    //   P1-7 (12-04): 归一基准 = 本轮归属线的白名单 (名单已按线拆档)
+    let chat_title = crate::whitelist::canonical_chat_title_for(crate::target::round_target(), &chat_title);
 
     // v5.9.33: 记本轮现场 (chat + 对方最新) 供失败路径落 msg_trace —— 见 ROUND_CONTEXT 注释
     remember_round_context(&chat_title, &peer_latest);
 
     // P6: 记住本次成功拿到的标题, 供后续图片消息 (nav 区无文字) 兜底
     // 仅缓存真实标题, 不缓存 '?' 之类的占位符
+    // P2-13 (12-04): 按线写自己的槽, 另一线兜底不再拿到串线标题
     if !chat_title.is_empty() && chat_title != "?" {
-        if let Ok(mut guard) = LAST_CHAT_TITLE.lock() {
-            if guard.as_deref() != Some(chat_title.as_str()) {
-                crate::runtime_log::debug(&format!(
-                    "[watcher] 步骤6: 缓存 chat title 供图片消息兜底 '{}'", chat_title
-                ));
-                *guard = Some(chat_title.clone());
-            }
-        }
+        set_last_chat_title_for(crate::target::round_target(), &chat_title);
     }
 
     crate::runtime_log::info(&format!("[watcher] 步骤6: chat_title='{}' (v5.4.4 整图过滤, nav_blocks={} 个)", chat_title, nav_blocks.len()));
@@ -3486,7 +3531,10 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                             .filter(|b| b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right)
                             .cloned()
                             .collect();
-                        let recap_title = crate::whitelist::canonical_chat_title(&extract_chat_title(&recap_nav, roi.top, w));
+                        let recap_title = crate::whitelist::canonical_chat_title_for(
+                            crate::target::round_target(),
+                            &extract_chat_title(&recap_nav, roi.top, w),
+                        );
                         if recap_title != merge_anchor_title {
                             crate::runtime_log::warn(&format!(
                                 "[watcher] 步骤6.5: 会话切换 (锚 '{}' → 现 '{}'), 新触发来自他人会话, 停止合并, 本轮照常回复锚会话, 他人消息由其独立轮次回复",
@@ -3610,7 +3658,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // 7) pipeline 处理 (名单→dedup→KB→RAG→LLM→300→dead-loop→history)
     // v5.3 老板 8/25 17:45+ 拍板: 黑名单先查 + 群聊 @我检测, 命中直接 skip
     crate::runtime_log::info("[watcher] 步骤7: pipeline.process");
-    if crate::whitelist::is_in_blacklist(&chat_title) {
+    if crate::whitelist::is_in_blacklist_for(crate::target::round_target(), &chat_title) {
         crate::runtime_log::warn(&format!("[watcher] chat='{}' 在黑名单, skip (老板 8/25 17:45+ 拍板 v5.3)", chat_title));
         crate::stats::record_blacklist_skip();
         // 老板 8/28 07:12+ 拍板: 在 Err 前 publish 带 chat 的 Skipped, 让事件流显示联系人
@@ -3626,6 +3674,17 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
         let _ = crate::history_store::HISTORY.save(&chat_title, peer_latest.trim(), "", "manual_hold");
         publish_status(BotStage::Skipped, chat_title.clone(), "待人工接待中, AI 让位".to_string());
         return Err(format!("待人工接待中, AI 让位"));
+    }
+    // 2026-12-04 老板拍板 A: AI 互聊熔断 — 个微线与企微线互加好友时两个 AI 无限互聊
+    //   (烧额度+滚雪球)。指纹 = 对方消息在复读另一条线我方 AI 的回复 (10 分钟窗);
+    //   命中即静默 skip, 连续 3 次 → 该联系人自动进待人工 + 弹窗通知老板人工处置。
+    {
+        let line_key = crate::target::round_target().key();
+        if crate::manual_takeover::self_chat_hit(line_key, &chat_title, peer_latest.trim()) {
+            crate::runtime_log::warn(&format!("[watcher] chat='{}' AI 互聊检测命中 → 本轮静默 (2026-12-04 老板拍板 A)", chat_title));
+            publish_status(BotStage::Skipped, chat_title.clone(), "疑似AI互聊, 本轮静默".to_string());
+            return Err(format!("AI 互聊检测命中, 本轮静默"));
+        }
     }
     // 群聊 @我检测: chat_title 含"群"字 → 群聊模式, 必须 OCR 消息区有 "@我的昵称" 才回
     if is_group_chat(&chat_title) {
@@ -4634,7 +4693,12 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
                 && b.x < x_right
         })
         .collect();
-    crate::whitelist::canonical_chat_title(&extract_chat_title(&nav, band_top, w))
+    // P1-7: 归一基准按本轮归属线 (本函数只在轮内被调用 — 被动链 process_one_round /
+    //   定时链 proactive_send 均已持 PROCESS_LOCK + 钉线; 探针链读到默认个微 = 旧行为)
+    crate::whitelist::canonical_chat_title_for(
+        crate::target::round_target(),
+        &extract_chat_title(&nav, band_top, w),
+    )
 }
 
 /// 发送回复到微信输入框 (对标 alpha9 WechatDemoSender.SendTextAsync L142-217)
@@ -4780,7 +4844,9 @@ fn title_matches_target(title: &str, name: &str) -> bool {
     if t.to_lowercase() == n.to_lowercase() {
         return true;
     }
-    let names = crate::whitelist::get_whitelist();
+    // P1-7 (12-04): 归一基准按本轮归属线 (本函数只在轮内被调用 — 被动链 process_one_round /
+    //   定时链 proactive_send 均已持 PROCESS_LOCK + 钉线; 探针链读到默认个微 = 旧行为)
+    let names: Vec<String> = crate::whitelist::get_whitelist_for(crate::target::round_target());
     let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
     let ct = crate::whitelist::canonical_chat_title_with(t, &refs);
     let cn = crate::whitelist::canonical_chat_title_with(n, &refs);
@@ -4942,8 +5008,10 @@ pub(crate) fn proactive_send(target: &str, text: &str) -> Result<(), String> {
         WechatLoginState::NotFound => return Err("微信未运行".to_string()),
     };
     // 与被动回复轮串行 (两把鼠标抢输入框 = 双开输入框事故源)
-    let _lock = crate::main_loop::PROCESS_LOCK
-        .try_lock_for(std::time::Duration::from_secs(180))
+    // 12-04 盘查 P0-1/F3 修复 (老板令): 旧版只拿 PROCESS_LOCK, 不钉线归属也不拿跨进程
+    //   桌面锁 → 本链多处 round_target() 读到"恰好默认个微"才碰巧正确 (隐式耦合)。
+    //   改用三合一守卫: 显式钉个微 + 补跨进程桌面互斥 (与独立版企微软件同机并发时不互踩)。
+    let _lock = crate::main_loop::DesktopRoundGuard::acquire(crate::target::Target::Weixin, 180_000)
         .ok_or_else(|| "上一条消息处理未结束, 本次稍后重试".to_string())?;
     // 额度闸 (绕过 pipeline 的外发必须自查: 否则白烧商家额度且不撞墙)
     //   12-02: 错误串会原样进「定时任务·运行记录」表格 (scheduled.rs 把它写进 trace reason,

@@ -1608,7 +1608,7 @@ pub fn build_prompt_v2(
     //   小模型一旦形成"每轮反问收尾"的惯性, 对话就露机器味 (真人不会每句都问回来)。
     //   放 user 动态段尾部 (system 必须会话内恒定, 否则毁前缀缓存); chat_title 为空/无历史时零行为变化。
     //   云端对等实现: brain.js buildUser 读 b.history 末条 assistant (同一句, 两端逐字节一致)。
-    if last_reply_asked(&format!("wechat:{}", chat_title)) {
+    if last_reply_asked(&crate::target::chat_id_for_round(chat_title)) {
         user.push_str("\n上轮你刚问过对方，这轮先直接接话给信息，不要再用问句结尾\n");
     }
 

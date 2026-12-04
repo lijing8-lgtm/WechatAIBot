@@ -87,8 +87,10 @@
   let resumeDialog = $state(null); // {line, name, note, holds: []}
   function openResumeDialog(line, name) {
     resumeDialog = { line, name, note: "", holds: [] };
-    invoke("manual_hold_msgs", { name })
-      .then((v) => { if (resumeDialog && resumeDialog.name === name) resumeDialog.holds = v || []; })
+    // 12-04 盘查 P1-8 修复: 传 line 按线过滤让位消息 (旧版双线同名人混显);
+    //   回填守卫同时核 line+name (同名人跨线时只认本线那条)。
+    invoke("manual_hold_msgs", { line, name })
+      .then((v) => { if (resumeDialog && resumeDialog.name === name && resumeDialog.line === line) resumeDialog.holds = v || []; })
       .catch(() => {});
   }
   async function finishResume(note) {
@@ -937,7 +939,13 @@
   let factEditing = $state(null); // {id, topic, attr, value} 行内编辑草稿
   let factNote = $state("");
 
-  let whitelist = $state([]);
+  // P1-7 (12-04 双线拆档): 名单按线各存一份缓存。listLine = 名单页当前查看/编辑的线;
+  //   wlByLine/blByLine 两线全量缓存 (事件流「让它自动回」按事件归属线读写, 与页面当前线无关)。
+  let listLine = $state("weixin");
+  let wlByLine = $state({ weixin: [], wecom: [] });
+  let blByLine = $state({ weixin: [], wecom: [] });
+  const whitelist = $derived(wlByLine[listLine] || []);
+  const blacklist = $derived(blByLine[listLine] || []);
   let whitelistInput = $state("");
   let listNote = $state(""); // 9/21: 名单页内联反馈 — settingNote 只在设置页渲染, 名单页点保存/添加原本毫无可见反馈
 
@@ -947,12 +955,16 @@
   //   所以 ①空名单告警常驻 (不可忽略) ②三步卡片做完即自动消失, 也可手动"不再提示"。
   let onboardHidden = $state(localStorage.getItem("onboard_hidden") === "1");
   function onboardState() {
-    const wlOk = Array.isArray(whitelist) && whitelist.length > 0;
+    // P1-7: 双线拆档 — 任一线有白名单即算"名单已配" (首启引导不分线);
+    //   wlEmptyBoth = 两线都空 (首页静默失效告警用: 严格模式下两线都没人 = 一个都不回)
+    const wlAny = ["weixin", "wecom"].some((l) => Array.isArray(wlByLine[l]) && wlByLine[l].length > 0);
+    const wlOk = wlAny;
+    const wlEmptyBoth = !wlAny;
     const personaOk = !!activePersona || (Array.isArray(kbPacks) && kbPacks.some((p) => p.active));
     const kbOk =
       ((Array.isArray(kbGeneral) ? kbGeneral.length : 0) +
         (Array.isArray(kbAuto) ? kbAuto.length : 0)) > 0;
-    return { wlOk, personaOk, kbOk, done: wlOk && personaOk && kbOk };
+    return { wlOk, wlEmptyBoth, personaOk, kbOk, done: wlOk && personaOk && kbOk };
   }
   function hideOnboard() {
     onboardHidden = true;
@@ -976,8 +988,7 @@
   // A41: KB 命中热力图 (后端返回 [[q, count],...] 按 count 降序, 随 5s stats 轮询自动更新)
   let kbHitPairs = $derived((stats.today.kb_hit_map || []).slice());
   let kbHitMax = $derived(kbHitPairs.length > 0 ? kbHitPairs[0][1] : 1);
-  // v5.3 黑名单 (老板 17:45+ 拍板)
-  let blacklist = $state([]);
+  // v5.3 黑名单 (老板 17:45+ 拍板) — P1-7: 缓存并入 blByLine (见 whitelist 声明处)
   let blacklistInput = $state("");
 
   // v3.1 老板 8/28 拍"完整全部执行并检验": 联系人会话画像
@@ -993,6 +1004,7 @@
   // v5.18 (老板 8/31 18:35+ 拍板): 联系人菜单项 - 手动添加/编辑联系人
   let contactCreating = $state(false);
   let contactNewId = $state("");
+  let contactNewLine = $state("weixin"); // P1-5 (12-04): 新建联系人归属线 (wechat:{line}:{name})
   let contactNewProfile = $state("");
   let contactNote = $state("");
 
@@ -1000,10 +1012,12 @@
     const id = contactNewId.trim();
     if (!id) { contactNote = "请输入联系人名称"; return; }
     try {
-      await invoke("profile_set_user", { chatId: `wechat:${id}`, userProfile: contactNewProfile.trim() });
+      // P1-5: 键必须带线段, 否则引擎按 wechat:{line}:{name} 取画像时命不中 (孤儿档案)
+      await invoke("profile_set_user", { chatId: chatIdForLine(contactNewLine, id), userProfile: contactNewProfile.trim() });
       contactNote = `已添加: ${id}`;
       contactCreating = false;
       contactNewId = "";
+      contactNewLine = "weixin";
       contactNewProfile = "";
       refreshProfiles();
     } catch (e) { contactNote = "保存失败: " + errText(e); }
@@ -1017,7 +1031,7 @@
   }
 
   async function deleteContact(chatId) {
-    if (!confirm(`确认删除联系人 "${chatId.replace(/^wechat:/, '')}" 的画像?`)) return;
+    if (!confirm(`确认删除联系人 "${personName(chatId)}" 的画像?`)) return;
     try {
       await invoke("profile_delete", { chatId });
       contactNote = `已删除: ${chatId}`;
@@ -1143,7 +1157,14 @@
 // v5.14 (老板 8/31 16:56+ 拍板): 修"$state(loadRules())"返回 Promise 的 bug
 //   原代码把 async 函数直接传给 $state(), rules 是 Promise 不是配置 → rules.keyword.enabled 永远 undefined
 //   三个 switch 按钮全部按不动! 改为先 default 初始化, 再 $effect 异步加载覆盖
-  let rules = $state(defaultRules());
+// P2-12 (12-04 盘查修复): 规则按线拆档 —— 后端 rules.rs 早有 RULES_WECOM 双档
+//   (pipeline 按 round_target 读), 但界面之前永远只配 rules.json (个微)。
+//   rulesByLine 两线全量缓存; rulesLine = 规则页当前线; rules = 当前线视图 (规则页绑定)。
+//   名单页 strict 卡 / 画像胶囊 / 首页告警按各自语境线取 rulesByLine[...]。
+  let rulesByLine = $state({ weixin: defaultRules(), wecom: defaultRules() });
+  let rulesLine = $state("weixin");
+  const rules = $derived(rulesByLine[rulesLine] || defaultRules());
+  function rulesFor(line) { return rulesByLine[line] || defaultRules(); }
   let newKw = $state("");
   let newReply = $state("");
   let rulesLoaded = $state(false);
@@ -1157,32 +1178,38 @@
     };
   }
   async function loadRules() {
-    // 优先从后端 rules.json 加载 (后端 reply_pipeline 直接读这个文件)
-    try {
-      const cfg = await invoke("rules_get");
-      return cfg || defaultRules();
-    } catch (e) {
-      // 后端失败回退到 localStorage (向后兼容老用户)
+    // 优先从后端 rules.json / rules_wecom.json 加载 (后端 reply_pipeline 直接读)
+    const out = { weixin: null, wecom: null };
+    for (const line of ["weixin", "wecom"]) {
       try {
-        const saved = JSON.parse(localStorage.getItem("wechat_ai_rules") || "null");
-        if (saved) {
-          // 老格式 strictWhitelist / timeWindow 转新格式 strict_whitelist / time_window
-          return {
-            keyword: saved.keyword || { enabled: false, entries: [] },
-            strict_whitelist: saved.strictWhitelist ?? saved.strict_whitelist ?? true,
-            time_window: saved.timeWindow || { enabled: false, start: "09:00", end: "22:00" },
-          };
+        const cfg = await invoke("rules_get", { target: line });
+        out[line] = cfg || defaultRules();
+      } catch (e) {
+        if (line === "weixin") {
+          // 后端失败回退到 localStorage (向后兼容老用户; 企微档无历史 localStorage)
+          try {
+            const saved = JSON.parse(localStorage.getItem("wechat_ai_rules") || "null");
+            if (saved) {
+              out.weixin = {
+                keyword: saved.keyword || { enabled: false, entries: [] },
+                strict_whitelist: saved.strictWhitelist ?? saved.strict_whitelist ?? true,
+                time_window: saved.timeWindow || { enabled: false, start: "09:00", end: "22:00" },
+              };
+              continue;
+            }
+          } catch (_) {}
         }
-      } catch (_) {}
-      return defaultRules();
+        out[line] = defaultRules();
+      }
     }
+    return out;
   }
 
   // v5.14: 异步加载覆盖默认 rules (只在第一次执行)
   $effect(() => {
     if (rulesLoaded) return;
     loadRules().then(r => {
-      rules = r;
+      rulesByLine = r;
       rulesLoaded = true;
     }).catch(() => { rulesLoaded = true; });
   });
@@ -1262,19 +1289,31 @@
     const t = setInterval(refreshQuota, 60000);
     return () => clearInterval(t);
   });
+  // P2-12: 名单页严格模式开关 — 直接写该线档案再保存 (bind: 到 derived 视图成员在 Svelte5 不可靠)
+  function setStrict(line, val) {
+    const r = rulesByLine[line];
+    if (!r) return;
+    r.strict_whitelist = val;
+    rulesByLine = { ...rulesByLine, [line]: r };
+    saveRules();
+  }
+
   async function saveRules() {
     // A27: 时段输入可能被用户清空 (time input 允许清空), 空串发给后端会触发
     // 混乱的窗口判断, 前端这里直接回填默认值, 与后端 rules.rs 的空串回退双保险
     if (!rules.time_window.start) { rules.time_window.start = "09:00"; }
     if (!rules.time_window.end)   { rules.time_window.end   = "22:00"; }
     try {
-      await invoke("rules_save", { rulesCfg: rules });
+      // P2-12: 按规则页当前线落盘 (rules.json / rules_wecom.json)
+      await invoke("rules_save", { rulesCfg: rules, target: rulesLine });
       rulesNote = ""; // 成功清掉旧告警
     } catch (e) {
-      // 失败回退到 localStorage (防止后端宕机时配置丢失)
-      try { localStorage.setItem("wechat_ai_rules", JSON.stringify(rules)); } catch (_) {}
+      // 失败回退到 localStorage (防止后端宕机时配置丢失; 仅个微档 — 企微无历史 localStorage)
+      if (rulesLine === "weixin") {
+        try { localStorage.setItem("wechat_ai_rules", JSON.stringify(rules)); } catch (_) {}
+      }
       // 终审 9/22: 保存失败必须可见 — 否则"以为存了实际没存", 重启后时段/关键词"自己消失"
-      rulesNote = errText(e) + "（本次改动暂存在本机浏览器，重启软件后需重新保存）";
+      rulesNote = errText(e) + "（本次改动暂存本机，重启软件后需重新保存）";
     }
   }
   function addKeyword() {
@@ -1970,9 +2009,11 @@
     //   2026-12-04 老板令: ai_mark ([NEED_BOSS] 标记/安抚句) = 进入待人工 →
     //   刷新名单 + 语音播报 (个微/企微各一句) + 软件内小弹窗;
     //   license/dead_loop 等告警仍只进流水, 不进待人工名单。
+    //   P2-14 (12-04 盘查修复): self_chat 熔断同样真进了待人工 (add_with_hold 30 分钟)
+    //   却只有流水没语音没弹窗 = 老板不知道 AI 停了。与 ai_mark 同待遇。
     await listenTracked("boss-needed", (e) => {
       const ev = e.payload || {};
-      if (ev.source === "ai_mark" && ev.chat) {
+      if ((ev.source === "ai_mark" || ev.source === "self_chat") && ev.chat) {
         speakManual(ev.line || "");
         showManualToast({ line: ev.line || "", name: ev.chat, preview: ev.preview || "" });
         refreshManualPending();
@@ -3785,32 +3826,42 @@
     await refreshKb();
   }
 
+  // P1-7 (12-04 双线拆档): 两线名单全量加载 (后端按 target 参数分文件读写)
   async function loadWhitelist() {
-    try {
-      whitelist = await invoke("wl_get");
-    } catch (e) { listNote = errText(e); } // 终审 9/22: 读失败不能再裸抛 (boot/保存后都会调)
+    for (const line of ["weixin", "wecom"]) {
+      try {
+        const list = await invoke("wl_get", { target: line });
+        wlByLine = { ...wlByLine, [line]: Array.isArray(list) ? list : [] };
+      } catch (e) { listNote = errText(e); } // 终审 9/22: 读失败不能再裸抛 (boot/保存后都会调)
+    }
   }
 
   async function loadBlacklist() {
-    try { blacklist = await invoke("bl_get"); } catch (e) { console.log("[bl] load fail:", e); }
+    for (const line of ["weixin", "wecom"]) {
+      try {
+        const list = await invoke("bl_get", { target: line });
+        blByLine = { ...blByLine, [line]: Array.isArray(list) ? list : [] };
+      } catch (e) { console.log("[bl] load fail:", e); }
+    }
   }
 
   async function addBlacklist() {
     const name = blacklistInput.trim();
     if (!name) return;
-    if (!blacklist.includes(name)) blacklist = [...blacklist, name];
+    const cur = blByLine[listLine] || [];
+    if (!cur.includes(name)) blByLine = { ...blByLine, [listLine]: [...cur, name] };
     blacklistInput = "";
     await persistBlacklist("已添加并保存, 立即生效");
   }
 
   async function removeBlacklist(name) {
-    blacklist = blacklist.filter((b) => b !== name);
+    blByLine = { ...blByLine, [listLine]: (blByLine[listLine] || []).filter((b) => b !== name) };
     await persistBlacklist("已删除并保存, 立即生效");
   }
 
   async function persistBlacklist(msg) {
     try {
-      await invoke("bl_save", { list: blacklist });
+      await invoke("bl_save", { list: blByLine[listLine] || [], target: listLine });
       listNote = msg;
     } catch (e) { listNote = "保存失败: " + errText(e); }
   }
@@ -3820,7 +3871,8 @@
     //   输入框里的字从不进列表 → 保存的是旧名单。输入框非空时先当作添加再存。
     const name = blacklistInput.trim();
     if (name) {
-      if (!blacklist.includes(name)) blacklist = [...blacklist, name];
+      const cur = blByLine[listLine] || [];
+      if (!cur.includes(name)) blByLine = { ...blByLine, [listLine]: [...cur, name] };
       blacklistInput = "";
     }
     await persistBlacklist("「不回复」名单已保存, 立即生效");
@@ -3829,7 +3881,8 @@
   async function addWhitelist() {
     const name = whitelistInput.trim();
     if (!name) return;
-    if (!whitelist.includes(name)) whitelist = [...whitelist, name];
+    const cur = wlByLine[listLine] || [];
+    if (!cur.includes(name)) wlByLine = { ...wlByLine, [listLine]: [...cur, name] };
     whitelistInput = "";
     // 9/21 事故: 旧版「添加」只改内存, 必须再点底部「保存」才落盘 — 漏点 = 名单页
     //   看着已加、whitelist.json 没有, 重启/重挂载即丢, 拦截提示照旧。改成即时落盘
@@ -3838,13 +3891,13 @@
   }
 
   async function removeWhitelist(name) {
-    whitelist = whitelist.filter((w) => w !== name);
+    wlByLine = { ...wlByLine, [listLine]: (wlByLine[listLine] || []).filter((w) => w !== name) };
     await persistWhitelist("已删除并保存, 立即生效");
   }
 
   async function persistWhitelist(msg) {
     try {
-      await invoke("wl_save", { list: whitelist });
+      await invoke("wl_save", { list: wlByLine[listLine] || [], target: listLine });
       listNote = msg;
     } catch (e) { listNote = "保存失败: " + errText(e); }
   }
@@ -3853,21 +3906,37 @@
   //   每个人三态: 自动回 (在白名单) / 不回复 (在黑名单) / 没设置 (跟随全局开关)。
   //   命中判定与后端 whitelist.rs::is_in_whitelist 严格同向 —— 标题 contains 名单条目 (小写),
   //   绝不另起一套账 (页面上开着 = 引擎里真的会回)。
-  function personName(chatId) { return String(chatId || "").replace(/^wechat:/, ""); }
-  function isAutoReplyPerson(name) {
-    const t = personName(name).toLowerCase();
-    return whitelist.some((w) => { const k = String(w).trim().toLowerCase(); return k !== "" && t.includes(k); });
+  // P1-5 (12-04 双线隔离): chat_id 新格式 `wechat:{line}:{name}`, 旧格式 `wechat:{name}` (归个微)。
+  //   personName 两种都反解出联系人显示名; lineOf 取线 (旧键兜底 weixin)。
+  function personName(chatId) {
+    let r = String(chatId || "").replace(/^wechat:/, "");
+    return r.replace(/^(weixin|wecom):/, "");
   }
-  function isBlockedPerson(name) {
+  function lineOf(chatId) {
+    const r = String(chatId || "").replace(/^wechat:/, "");
+    if (r.startsWith("wecom:")) return "wecom";
+    if (r.startsWith("weixin:")) return "weixin";
+    return "weixin"; // 旧键无段 = 个微
+  }
+  function chatIdForLine(line, name) { return `wechat:${line}:${name}`; }
+  // P1-7: 命中判定按线查 (line 缺省 = 名单页当前线; 事件流按钮传事件归属线)
+  function isAutoReplyPerson(name, line) {
     const t = personName(name).toLowerCase();
-    return blacklist.some((b) => { const k = String(b).trim().toLowerCase(); return k !== "" && t.includes(k); });
+    return (wlByLine[line || listLine] || []).some((w) => { const k = String(w).trim().toLowerCase(); return k !== "" && t.includes(k); });
+  }
+  function isBlockedPerson(name, line) {
+    const t = personName(name).toLowerCase();
+    return (blByLine[line || listLine] || []).some((b) => { const k = String(b).trim().toLowerCase(); return k !== "" && t.includes(k); });
   }
   // 唯一写入口: wantAuto / wantBlock 互斥, 都 false = 回到"没设置"。两份名单一次落盘, 提示一次。
-  async function applyReplyPolicy(chatId, wantAuto, wantBlock) {
+  // P1-7: line = 归属线 (画像 chat_id 取线段; 事件流取事件 target; 都缺省 = 当前页线)。
+  //   只写该线名单 → 个微拉黑不再静默企微同名联系人 (旧版全局单份的事故面)。
+  async function applyReplyPolicy(chatId, wantAuto, wantBlock, line) {
     const name = personName(chatId);
     if (!name) return;
-    let wl = whitelist.slice();
-    let bl = blacklist.slice();
+    const ln = line || lineOf(chatId) || listLine;
+    let wl = (wlByLine[ln] || []).slice();
+    let bl = (blByLine[ln] || []).slice();
     if (wantAuto) {
       if (!wl.includes(name)) wl.push(name);
       bl = bl.filter((x) => x !== name);              // 互斥: 自动回的人不在黑名单
@@ -3879,12 +3948,14 @@
       bl = bl.filter((x) => x !== name);
     }
     try {
-      await invoke("wl_save", { list: wl }); whitelist = wl;
-      await invoke("bl_save", { list: bl }); blacklist = bl;
-      if (wantAuto) listNote = `已让 AI 自动回复「${name}」，下一条消息起生效`;
-      else if (wantBlock) listNote = `已设为不回复「${name}」，AI 将永远不理他的消息`;
-      else listNote = `已取消对「${name}」的特殊设置` + (rules.strict_whitelist ? "（严格模式下将不再自动回复）" : "（仍会自动回复）");
-      fixedChats = { ...fixedChats, [name]: wantAuto ? "auto" : wantBlock ? "block" : "clear" };
+      await invoke("wl_save", { list: wl, target: ln });
+      await invoke("bl_save", { list: bl, target: ln });
+      wlByLine = { ...wlByLine, [ln]: wl };
+      blByLine = { ...blByLine, [ln]: bl };
+      if (wantAuto) listNote = `已让 AI 自动回复「${name}」(${lineLabel(ln)})，下一条消息起生效`;
+      else if (wantBlock) listNote = `已设为不回复「${name}」(${lineLabel(ln)})，AI 将永远不理他的消息`;
+      else listNote = `已取消对「${name}」(${lineLabel(ln)})的特殊设置` + (rulesFor(ln).strict_whitelist ? "（严格模式下将不再自动回复）" : "（仍会自动回复）");
+      fixedChats = { ...fixedChats, [`${ln}|${name}`]: wantAuto ? "auto" : wantBlock ? "block" : "clear" };
     } catch (e) { listNote = "保存失败: " + errText(e); }
   }
 
@@ -4762,8 +4833,10 @@
         </div>
       {/if}
 
-      <!-- v5.8.11: 空名单 + 严格模式 = 一个都不回 (静默失效) —— 这条常驻, 不可忽略 -->
-      {#if rules.strict_whitelist && (!whitelist || whitelist.length === 0)}
+      <!-- v5.8.11: 空名单 + 严格模式 = 一个都不回 (静默失效) —— 这条常驻, 不可忽略
+           P1-7: 双线拆档后按"两线都空"才告警 (个微严格模式但名单在企微档 = 不误报)
+           P2-12: 严格模式也按线判 —— 任一线开着严格且两线名单全空 = 会静默 -->
+      {#if (rulesFor("weixin").strict_whitelist || rulesFor("wecom").strict_whitelist) && onboardState().wlEmptyBoth}
         <div class="onboard-warn">
           <span><b>⚠ 现在不会有任何回复：</b>AI 只回"自动回复"名单里的人，但名单还是空的，所有客户都会被跳过。</span>
             <button class="onboard-link" onclick={() => (page = "whitelist")}>去加人 →</button>
@@ -4931,19 +5004,20 @@
               {:else}
                 {#if e.reason}<div class="feed-reason">{e.reason}</div>{/if}
                 {#if e.chat && feedSkipKind(e)}
-                  {#if fixedChats[e.chat]}
-                    <div class="flow-fix"><span class="flow-fix-ok">✓ {fixedChats[e.chat] === "auto" ? "已设为自动回复，他下一条消息起 AI 就回" : fixedChats[e.chat] === "block" ? "已设为不回复他" : "已恢复默认设置"}</span></div>
+                  {@const fcKey = `${e.target || "weixin"}|${e.chat}`}
+                  {#if fixedChats[fcKey]}
+                    <div class="flow-fix"><span class="flow-fix-ok">✓ {fixedChats[fcKey] === "auto" ? "已设为自动回复，他下一条消息起 AI 就回" : fixedChats[fcKey] === "block" ? "已设为不回复他" : "已恢复默认设置"}</span></div>
                   {:else if feedSkipKind(e) === "white"}
                     <div class="flow-fix">
-                      <span class="flow-fix-hint">想让 AI 以后自动回「{e.chat}」？</span>
-                      <button class="btn btn-sm btn-primary" onclick={() => applyReplyPolicy(e.chat, true, false)}>让它自动回</button>
-                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, false, true)}>不回复它</button>
+                      <span class="flow-fix-hint">想让 AI 以后自动回「{e.chat}」({lineLabel(e.target || "weixin")})？</span>
+                      <button class="btn btn-sm btn-primary" onclick={() => applyReplyPolicy(e.chat, true, false, e.target || "weixin")}>让它自动回</button>
+                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, false, true, e.target || "weixin")}>不回复它</button>
                     </div>
                   {:else}
                     <div class="flow-fix">
-                      <span class="flow-fix-hint">「{e.chat}」被设为不回复</span>
-                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, true, false)}>恢复自动回</button>
-                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, false, false)}>解除设置</button>
+                      <span class="flow-fix-hint">「{e.chat}」被设为不回复 ({lineLabel(e.target || "weixin")})</span>
+                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, true, false, e.target || "weixin")}>恢复自动回</button>
+                      <button class="btn btn-sm" onclick={() => applyReplyPolicy(e.chat, false, false, e.target || "weixin")}>解除设置</button>
                     </div>
                   {/if}
                 {/if}
@@ -4967,7 +5041,7 @@
           {#each profiles.slice(0, 8) as p (p.chat_id)}
             <div class="profile-row" onclick={() => { profileEditing = p.chat_id; profileUserInput = p.user_profile || ""; profileAiInput = p.ai_profile || ""; profileNote = ""; }}>
               <div class="profile-info">
-                <span class="profile-name">{p.display_name || p.chat_id.replace(/^wechat:/, '')}</span>
+                <span class="profile-name">{p.display_name || personName(p.chat_id)}</span>
                 <span class="profile-count-tag">{p.message_count} 轮</span>
               </div>
               <div class="profile-preview">
@@ -4998,16 +5072,26 @@
       <!-- 添加联系人按钮 -->
       <div style="margin-bottom: 12px;">
         {#if !contactCreating}
-          <button class="btn btn-secondary btn-sm" onclick={() => { contactCreating = true; contactNewId = ""; contactNewProfile = ""; }}>
+          <button class="btn btn-secondary btn-sm" onclick={() => { contactCreating = true; contactNewId = ""; contactNewLine = "weixin"; contactNewProfile = ""; }}>
             + 添加联系人
           </button>
         {:else}
           <div class="card" style="padding: 12px;">
             <div class="card-title" style="font-size: 13px; margin-bottom: 8px;">新建联系人</div>
+            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+              <span class="hint" style="white-space: nowrap;">归属线</span>
+              <select
+                bind:value={contactNewLine}
+                style="padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px;"
+              >
+                <option value="weixin">个微</option>
+                <option value="wecom">企微</option>
+              </select>
+            </div>
             <input
               type="text"
               bind:value={contactNewId}
-              placeholder="联系人名称 (例如: 李女士 / 张老板)"
+              placeholder="联系人名称 (需与聊天窗口标题一致, 例如: 李女士 / 张老板)"
               style="width: 100%; padding: 6px 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 4px;"
             />
             <textarea
@@ -5036,9 +5120,10 @@
       {:else}
         <div class="card-grid">
           {#each profiles as p (p.chat_id)}
+            {@const pLine = lineOf(p.chat_id)}
             <div class="card">
               <div class="card-icon"><Icon name="persona" size={20} /></div>
-              <div class="card-title">{p.display_name || p.chat_id.replace(/^wechat:/, '')}</div>
+              <div class="card-title">{p.display_name || personName(p.chat_id)} <span class="profile-count-tag">{lineLabel(pLine)}</span></div>
               <div class="card-desc">
                 {#if p.ai_profile}
                   AI: {p.ai_profile.slice(0, 60)}{p.ai_profile.length > 60 ? '...' : ''}
@@ -5055,21 +5140,21 @@
               <!-- v5.9.30 (老板拍板): 回复策略双胶囊 — 按钮写结果不写机制, 点一下即定, 再点取消 -->
               <div class="reply-strategy">
                 <button
-                  class="rs-pill {isAutoReplyPerson(p.chat_id) ? "rs-on" : ""}"
-                  title={isAutoReplyPerson(p.chat_id)
+                  class="rs-pill {isAutoReplyPerson(p.chat_id, pLine) ? "rs-on" : ""}"
+                  title={isAutoReplyPerson(p.chat_id, pLine)
                     ? "开着 — 他一发消息, AI 就替他回。再点一下取消"
                     : "点一下: 让 AI 以后自动回复他 (下一条消息起生效)"}
-                  onclick={(e) => { e.stopPropagation(); applyReplyPolicy(p.chat_id, !isAutoReplyPerson(p.chat_id), false); }}
+                  onclick={(e) => { e.stopPropagation(); applyReplyPolicy(p.chat_id, !isAutoReplyPerson(p.chat_id, pLine), false, pLine); }}
                 >自动回</button>
                 <button
-                  class="rs-pill {isBlockedPerson(p.chat_id) ? "rs-block" : ""}"
-                  title={isBlockedPerson(p.chat_id)
+                  class="rs-pill {isBlockedPerson(p.chat_id, pLine) ? "rs-block" : ""}"
+                  title={isBlockedPerson(p.chat_id, pLine)
                     ? "屏蔽中 — 他的消息 AI 永远不理。再点一下解除"
                     : "点一下: 从此不回复他 (同行 / 骚扰号)"}
-                  onclick={(e) => { e.stopPropagation(); applyReplyPolicy(p.chat_id, false, !isBlockedPerson(p.chat_id)); }}
+                  onclick={(e) => { e.stopPropagation(); applyReplyPolicy(p.chat_id, false, !isBlockedPerson(p.chat_id, pLine), pLine); }}
                 >不回复</button>
-                {#if !isAutoReplyPerson(p.chat_id) && !isBlockedPerson(p.chat_id)}
-                  <span class="rs-none">{rules.strict_whitelist ? "没设置 · AI 不回" : "没设置 · AI 会回"}</span>
+                {#if !isAutoReplyPerson(p.chat_id, pLine) && !isBlockedPerson(p.chat_id, pLine)}
+                  <span class="rs-none">{rulesFor(pLine).strict_whitelist ? "没设置 · AI 不回" : "没设置 · AI 会回"}</span>
                 {/if}
               </div>
               <div style="display: flex; gap: 4px; margin-top: 6px;">
@@ -5087,6 +5172,12 @@
     <section class="rules-section">
       <div class="section-title">规则</div>
       <p class="hint">自定义触发/回复规则，覆盖默认行为</p>
+      <!-- P2-12 (12-04 双线拆档): 关键词/时段/严格模式按线独立落盘 rules.json / rules_wecom.json -->
+      <div class="row" style="margin-bottom: 8px; gap: 6px; align-items: center;">
+        <span class="hint">这些规则管哪端:</span>
+        <button class="btn btn-sm" class:btn-primary={rulesLine === "weixin"} onclick={() => (rulesLine = "weixin")}>个微</button>
+        <button class="btn btn-sm" class:btn-primary={rulesLine === "wecom"} onclick={() => (rulesLine = "wecom")}>企微</button>
+      </div>
       {#if rulesNote}<div class="note" style="margin: 0 0 8px; color:#c0392b;">⚠ {rulesNote}</div>{/if}
 
       <!-- 规则 1: 关键词触发 -->
@@ -5674,31 +5765,41 @@
         <button class="btn btn-sm" class:btn-primary={listsTab === "black"} onclick={() => (listsTab = "black")}>不回复</button>
         <button class="btn btn-sm" class:btn-primary={listsTab === "group"} onclick={() => (listsTab = "group")}>群内@才回</button>
       </div>
+      <!-- P1-7 (12-04 双线拆档): 名单按线独立 — 个微拉的黑名单不影响企微同名联系人, 反之亦然 -->
+      {#if listsTab === "white" || listsTab === "black"}
+        <div class="row" style="margin-bottom: 8px; gap: 6px; align-items: center;">
+          <span class="hint">这条名单管哪端:</span>
+          <button class="btn btn-sm" class:btn-primary={listLine === "weixin"} onclick={() => (listLine = "weixin")}>个微</button>
+          <button class="btn btn-sm" class:btn-primary={listLine === "wecom"} onclick={() => (listLine = "wecom")}>企微</button>
+        </div>
+      {/if}
       {#if listNote}<div class="note" style="margin: 0 0 8px;">{listNote}</div>{/if}
 
       {#if listsTab === "white"}
         <p class="hint">这里放<b>想让 AI 自动回复</b>的人。把名字加进来, 他一来消息 AI 就替他回; 没加进来的按下方"没设置的人"规则处理。<b>点「加上这个人」立即生效</b>, 不用保存、不用重启。</p>
-        <!-- v5.7.5 (9/11 老板拍板): 该开关真正交闸。开=仅名单; 关=全部回复。默认开 -->
+        <!-- v5.7.5 (9/11 老板拍板): 该开关真正交闸。开=仅名单; 关=全部回复。默认开
+             P2-12 (12-04): 严格模式按线独立 — 读写 rulesFor(listLine), 保存落该线档案 -->
         <div class="rule-card">
           <div class="rule-card-head">
             <span class="rule-card-icon"><Icon name="shield" size={18} /></span>
-            <span class="rule-card-title">{rules.strict_whitelist ? "没设置的人：AI 不回" : "没设置的人：AI 也回"}</span>
+            <span class="rule-card-title">{rulesFor(listLine).strict_whitelist ? "没设置的人：AI 不回" : "没设置的人：AI 也回"} ({lineLabel(listLine)})</span>
             <label class="rule-switch">
-              <input type="checkbox" bind:checked={rules.strict_whitelist} onchange={saveRules} />
+              <input type="checkbox" checked={rulesFor(listLine).strict_whitelist}
+                     onchange={(e) => setStrict(listLine, e.currentTarget.checked)} />
               <span class="rule-switch-slider"></span>
             </label>
           </div>
           <p class="rule-card-desc">
-            {#if rules.strict_whitelist}
+            {#if rulesFor(listLine).strict_whitelist}
               开着 (推荐): AI 只回复你点进上面列表的人, <b>其他人一律不碰</b> — 防止误回私人聊天。
             {:else}
               关着: AI 会回复<b>所有</b>来信的人, 包括没设置过的。省心, 但风险自负。
             {/if}
           </p>
-          {#if rules.strict_whitelist}
-            <div class="rule-warn">名单里 {whitelist.length} 人 · 其余 {rules.strict_whitelist ? "不会自动回复" : ""}</div>
+          {#if rulesFor(listLine).strict_whitelist}
+            <div class="rule-warn">{lineLabel(listLine)}名单里 {whitelist.length} 人 · 其余不会自动回复</div>
           {:else}
-            <div class="rule-warn">全部回复模式: 所有人 (含名单外) 都会自动回复</div>
+            <div class="rule-warn">{lineLabel(listLine)}全部回复模式: 所有人 (含名单外) 都会自动回复</div>
           {/if}
         </div>
         <div class="row">
@@ -6719,7 +6820,7 @@
     {@const profileObj = profiles.find(p => p.chat_id === profileEditing) || {}}
     <div class="close-overlay" onclick={() => profileEditing = null}>
       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="max-width: 520px;">
-        <div class="close-title">联系人画像 — {profileEditing.replace(/^wechat:/, '')}</div>
+        <div class="close-title">联系人画像 — {lineLabel(lineOf(profileEditing))}·{personName(profileEditing)}</div>
         <div class="close-text" style="text-align: left;">
           <!-- 9/20 手动挡: AI 画像可编辑 — 生成只出草稿填进编辑框, 保存才落盘; 不保存=不生效 -->
           <div class="profile-section-label">AI 画像 (可直接编辑, {profileObj.message_count || 0} 轮)</div>

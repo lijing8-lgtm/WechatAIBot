@@ -25,6 +25,14 @@ pub enum Target {
 impl Target {
     pub const ALL: [Target; 2] = [Target::Weixin, Target::WeCom];
 
+    /// 数组下标 (P1-7: 按线拆档的名单/代际号数组用; 与 ALL 顺序一致)
+    pub fn idx(self) -> usize {
+        match self {
+            Target::Weixin => 0,
+            Target::WeCom => 1,
+        }
+    }
+
     /// 稳定字符串键（config 段名 / 日志前缀 / status 流名）
     pub fn key(self) -> &'static str {
         match self {
@@ -386,6 +394,53 @@ pub fn round_target() -> Target {
 /// 清钉 → 恢复默认个微 (防下一轮读到上一轮残留)。
 pub fn clear_round_target() {
     ROUND_TARGET.store(0, std::sync::atomic::Ordering::Release);
+}
+
+// ===== 12-04 盘查 P1-5 (老板令): 会话记忆键加线 =====
+//
+// 画像 / 多轮上下文 / 事项台账 / 语义缓存 / 连续反问冷却共用一个键, 旧格式
+// `wechat:{name}` 无线维度 → 双线同名客户共享同一份记忆: 个微张三的报价、
+// 承诺、语义缓存答案会原样出现在企微张三的 prompt 里 (甚至 0 token 直接命中
+// 把 A 的答案发给 B)。新格式 `wechat:{line}:{name}`; 旧数据加载时一次性迁移
+// 归个微 (存量行绝大多数来自个微线, 与 history.target 表默认值同口径)。
+
+/// 本轮的会话记忆键 (调用点必须锁内轮内, 与 round_target 同款安全前提)。
+pub fn chat_id_for_round(chat_title: &str) -> String {
+    format!("wechat:{}:{}", round_target().key(), chat_title)
+}
+
+/// 显式线归属的会话记忆键 (锁外调用方用, 如 run_now 线程尾的 profile_touch)。
+pub fn chat_id_for(target: Target, chat_title: &str) -> String {
+    format!("wechat:{}:{}", target.key(), chat_title)
+}
+
+/// 旧键 (无线段) → 新键 (归个微)。已是新格式 / 非 wechat 前缀 → None (不动)。
+pub fn migrate_legacy_chat_id(id: &str) -> Option<String> {
+    let rest = id.strip_prefix("wechat:")?;
+    if rest.starts_with("weixin:") || rest.starts_with("wecom:") {
+        return None;
+    }
+    Some(format!("wechat:weixin:{}", rest))
+}
+
+/// 从会话记忆键提取联系人显示名 (UI 候选列表用): 剥 `wechat:` 前缀与线段。
+pub fn chat_name_of(chat_id: &str) -> &str {
+    let r = chat_id.strip_prefix("wechat:").unwrap_or(chat_id);
+    r.strip_prefix("weixin:")
+        .or_else(|| r.strip_prefix("wecom:"))
+        .unwrap_or(r)
+}
+
+/// 从会话记忆键提取归属线 (锁外反查用, 如 scheduled 候选列表)。
+///   新键 `wechat:{line}:{name}` → 认线段; 旧键 `wechat:{name}` 或无法识别 → 归个微
+///   (与 migrate_legacy_chat_id 同口径: 存量一律先算个微)。
+pub fn chat_line_of(chat_id: &str) -> Target {
+    let r = chat_id.strip_prefix("wechat:").unwrap_or(chat_id);
+    if r.starts_with("wecom:") {
+        Target::WeCom
+    } else {
+        Target::Weixin
+    }
 }
 
 /// RAII: 本轮归属守卫 —— process_once **拿到 PROCESS_LOCK 后**进入 (两线 fire 背靠背时
@@ -852,5 +907,45 @@ mod tests {
         let (x2, _y) = Target::WeCom.input_focus_point(5000, 836, Some(100));
         // chat_w=4900, x=100+1633=1733, lo=140, hi=4940 → x=1733 (仍在范围内)
         assert_eq!(x2, 1733);
+    }
+
+    // ===== 12-04 盘查 P1-5: 会话记忆键加线 =====
+
+    #[test]
+    fn chat_id_key_carries_line() {
+        // 同名人双线键必须不同 (画像/上下文/台账/语义缓存不再互串)
+        assert_eq!(chat_id_for(Target::Weixin, "张三"), "wechat:weixin:张三");
+        assert_eq!(chat_id_for(Target::WeCom, "张三"), "wechat:wecom:张三");
+        // 轮内键跟钉线走
+        clear_round_target();
+        assert_eq!(chat_id_for_round("张三"), "wechat:weixin:张三");
+        set_round_target(Target::WeCom);
+        assert_eq!(chat_id_for_round("张三"), "wechat:wecom:张三");
+        clear_round_target();
+    }
+
+    #[test]
+    fn legacy_chat_id_migrates_to_weixin() {
+        // 旧键 (无线段) → 归个微; 已是新键/非 wechat 前缀 → 不动
+        assert_eq!(
+            migrate_legacy_chat_id("wechat:张三").as_deref(),
+            Some("wechat:weixin:张三")
+        );
+        assert_eq!(migrate_legacy_chat_id("wechat:weixin:张三"), None);
+        assert_eq!(migrate_legacy_chat_id("wechat:wecom:张三"), None);
+        assert_eq!(migrate_legacy_chat_id("张三"), None);
+        // 联系人名字里带冒号也不误判 (线段只认 weixin:/wecom: 两个精确值)
+        assert_eq!(
+            migrate_legacy_chat_id("wechat:weixin:老饭:仕").as_deref(),
+            None
+        );
+        assert_eq!(
+            migrate_legacy_chat_id("wechat:张:三").as_deref(),
+            Some("wechat:weixin:张:三")
+        );
+        // 反解显示名
+        assert_eq!(chat_name_of("wechat:weixin:张三"), "张三");
+        assert_eq!(chat_name_of("wechat:wecom:crocodiletears@微信"), "crocodiletears@微信");
+        assert_eq!(chat_name_of("wechat:张三"), "张三"); // 旧键兜底
     }
 }

@@ -628,6 +628,14 @@ async fn voice_test_send(text: String) -> Result<serde_json::Value, String> {
             "语音回复是专业版 / 畅享版功能，当前套餐还没开放 — 所以自动回复一直在用文字回。升级后这里就能发出语音。".into(),
         );
     }
+    // 12-04 盘查 P0-1/F2 修复 (老板令): 语音测试链同样动剪贴板/前台/键鼠, 必须与回复轮
+    //   串行并钉死归属个微 — 旧版锁外裸跑, 企微轮在跑时 round_target()=WeCom,
+    //   voice_out 内部按企微动态中心公式对**个微窗口**算点击点 → 点空/点进列表。
+    //   本命令是 async (tokio worker 上跑), 等锁收敛到 30s: 测试按钮不值得陪卡死轮
+    //   等 180s, 拿不到直接回"稍后再试"。守卫同时钉归属个微, 链内几何/文案全读对。
+    let _desk =
+        crate::main_loop::DesktopRoundGuard::acquire(crate::target::Target::Weixin, 30_000)
+            .ok_or("上一条消息处理未结束, 请稍后再试")?;
     let hwnd = crate::watcher::find_wechat_main_window().ok_or("未找到微信窗口，请先打开微信")?;
     if !crate::foreground::ensure_in_foreground(hwnd) {
         return Err("微信无法激活到前台".into());
@@ -1218,6 +1226,12 @@ fn send_image(path: String, target: Option<String>) -> Result<String, String> {
     let target = parse_optional_target(target)?;
     ensure_wecom_allowed(target)?;
     let abs = gate_sendable_path(&path)?;
+    // 12-04 盘查 P0-1 修复 (老板令): 素材发送必须与回复轮串行 — 旧版不拿 PROCESS_LOCK
+    //   直接抢剪贴板+前台, 与另一条线在跑的轮次并发时 EXPECTED_HWND 单槽被互相覆盖 →
+    //   给企微客户的图打进个微窗口 (错窗事故); 剪贴板被覆盖 → 图片变文字。
+    //   守卫同时钉线归属, 链内 round_target() 全链读对。
+    let _desk = crate::main_loop::DesktopRoundGuard::acquire(target, 180_000)
+        .ok_or("上一条消息处理未结束, 请稍后再发")?;
     let hwnd = crate::watcher::find_target_main_window(target)
         .ok_or_else(|| format!("找不到{}主窗口", target.display_name()))?;
     crate::input::send_image(&abs.to_string_lossy(), hwnd)?;
@@ -1235,6 +1249,9 @@ fn send_file(paths: Vec<String>, target: Option<String>) -> Result<String, Strin
         abs_all.push(abs.to_string_lossy().to_string());
     }
     let p: Vec<&str> = abs_all.iter().map(|s| s.as_str()).collect();
+    // 12-04 盘查 P0-1 修复: 同 send_image — 文件发送与回复轮串行 + 钉线归属。
+    let _desk = crate::main_loop::DesktopRoundGuard::acquire(target, 180_000)
+        .ok_or("上一条消息处理未结束, 请稍后再发")?;
     let hwnd = crate::watcher::find_target_main_window(target)
         .ok_or_else(|| format!("找不到{}主窗口", target.display_name()))?;
     crate::input::send_file(&p, hwnd)?;
@@ -1551,40 +1568,66 @@ fn open_vbcable_download(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 // v5.8.4: 改 async — 走线程池, 不再占界面线程 (这条含读盘兜底)
+// P1-7 (12-04 双线拆档): target 可选 ("weixin" 默认 / "wecom") — 旧调用点零改动,
+//   前端名单页加线切换后按线读写各自文件 (whitelist.json / whitelist_wecom.json)。
 #[tauri::command(async)]
-fn wl_get() -> Vec<String> {
-    // v5.2.1 兜底: 拿到空时自动从 data/whitelist.json 加载 (防 setup 线程时序竞争)
-    let cur = whitelist::get_whitelist();
+fn wl_get(target: Option<String>) -> Vec<String> {
+    let t = target
+        .as_deref()
+        .and_then(|s| s.parse::<crate::target::Target>().ok())
+        .unwrap_or(crate::target::Target::Weixin);
+    // v5.2.1 兜底: 拿到空时自动从对应线文件加载 (防 setup 线程时序竞争)
+    let cur = whitelist::get_whitelist_for(t);
     if cur.is_empty() {
-        let p = screenshot::data_path("whitelist.json");
-        if let Err(e) = whitelist::wl_load(p.to_string_lossy().as_ref()) {
+        let p = wl_path_for(t);
+        if let Err(e) = whitelist::wl_load_for(t, p.to_string_lossy().as_ref()) {
             eprintln!("[wl_get] 兜底加载失败: {}", e);
         }
-        return whitelist::get_whitelist();
+        return whitelist::get_whitelist_for(t);
     }
     cur
+}
+
+/// P1-7: 按线名单文件路径 (个微沿用既有文件名, 零迁移)
+fn wl_path_for(t: crate::target::Target) -> std::path::PathBuf {
+    match t {
+        crate::target::Target::Weixin => screenshot::data_path("whitelist.json"),
+        crate::target::Target::WeCom => screenshot::data_path("whitelist_wecom.json"),
+    }
+}
+
+fn bl_path_for(t: crate::target::Target) -> std::path::PathBuf {
+    match t {
+        crate::target::Target::Weixin => screenshot::data_path("blacklist.json"),
+        crate::target::Target::WeCom => screenshot::data_path("blacklist_wecom.json"),
+    }
 }
 
 // v5.8.4 (老板 9/12 报"改人设/白名单时软件卡死"): 这条命令改 async。
 //   根因: 默认 #[tauri::command] 走 Tauri 的 body_blocking, 在 IPC 回调里**同线程直接调用**
 //   → 占住界面线程 (窗口停止泵消息 = 白屏卡死)。这条命令要写盘, 必须挪出界面线程。
 #[tauri::command(async)]
-fn wl_save(list: Vec<String>) -> Result<String, String> {
-    let path = screenshot::data_path("whitelist.json");
+fn wl_save(list: Vec<String>, target: Option<String>) -> Result<String, String> {
+    let t = target
+        .as_deref()
+        .and_then(|s| s.parse::<crate::target::Target>().ok())
+        .unwrap_or(crate::target::Target::Weixin);
+    let path = wl_path_for(t);
     let p = path.to_string_lossy().to_string();
-    whitelist::wl_save(p.clone(), list)?;
+    whitelist::wl_save_for(t, p.clone(), list)?;
     // P10 (老板 8/30 15:56 拍板 B): 保存后立刻热重载内存中的白名单
     //   根因: 启动时只 wl_load 一次, 文件改了内存不生效 → 保存后必须重启 bot, 太蠢
     //   v5.8.4 (老板 9/12 "锁的问题一并解决") 改成单一真源 + 代际号:
     //     保存方只做"写盘 + 刷新模块级 WHITELIST"(代际号 +1), **不再碰 PIPELINE 锁**。
     //     回复轮在步骤7 自己检查代际号, 变了才重读 (reply_pipeline::sync_whitelist_if_stale)
     //     → 名单改动下一轮生效, 而"保存设置"与"回复轮次"之间再没有任何锁交叉。
-    if let Err(e) = whitelist::wl_load(&p) {
+    if let Err(e) = whitelist::wl_load_for(t, &p) {
         crate::runtime_log::warn(&format!("[wl_save] 热重载失败: {}", e));
     } else {
         crate::runtime_log::warn(&format!(
-            "[wl_save] 白名单已保存并热重载 (代际 {}), 回复轮下一轮自动读到",
-            whitelist::generation()
+            "[wl_save] {}线白名单已保存并热重载 (代际 {}), 回复轮下一轮自动读到",
+            t.key(),
+            whitelist::generation_for(t)
         ));
     }
     Ok(p)
@@ -1594,18 +1637,37 @@ fn wl_save(list: Vec<String>) -> Result<String, String> {
 //   数据结构对齐前端 App.svelte 里 localStorage 的 rules (keyword + strict_whitelist + time_window)
 //   修复: 后端 reply_pipeline 步骤 0.6 直接读 RULES 内存, 命中关键词跳过 LLM 节省 token
 // v5.8.4: 改 async — 走线程池 (读盘 + 热重载内存)
+// P2-12 (12-04 盘查修复): rules 按线拆档接线 —— rules.rs 早有 RULES_WECOM 双档
+//   (pipeline 消费端已按 round_target 读), 但命令层/启动加载从不碰企微档,
+//   用户界面配的永远是 rules.json (个微)。target 可选, 缺省个微 = 旧调用零改动。
 #[tauri::command(async)]
-fn rules_get() -> rules::RulesConfig {
-    rules::rules_get()
+fn rules_get(target: Option<String>) -> rules::RulesConfig {
+    match parse_line_opt(target) {
+        Some(crate::target::Target::WeCom) => rules::rules_get_for(crate::target::Target::WeCom),
+        _ => rules::rules_get(),
+    }
+}
+
+/// 命令层可选线参数 ("wecom" 才认, 其余一律个微 — 与旧行为兼容)
+fn parse_line_opt(target: Option<String>) -> Option<crate::target::Target> {
+    target.as_deref().and_then(|s| s.parse::<crate::target::Target>().ok())
+}
+
+fn rules_path_for(t: crate::target::Target) -> std::path::PathBuf {
+    match t {
+        crate::target::Target::Weixin => screenshot::data_path("rules.json"),
+        crate::target::Target::WeCom => screenshot::data_path("rules_wecom.json"),
+    }
 }
 
 // v5.8.4: 改 async — 走线程池 (写盘 + 热重载内存)
 #[tauri::command(async)]
-fn rules_save(rules_cfg: rules::RulesConfig) -> Result<String, String> {
-    let path = screenshot::data_path("rules.json");
+fn rules_save(rules_cfg: rules::RulesConfig, target: Option<String>) -> Result<String, String> {
+    let t = parse_line_opt(target).unwrap_or(crate::target::Target::Weixin);
+    let path = rules_path_for(t);
     let p = path.to_string_lossy().to_string();
-    rules::rules_save(&p, rules_cfg)?;
-    crate::runtime_log::info(&format!("[rules_save] 已保存到 {} 并热重载到内存", p));
+    rules::rules_save_for(t, &p, rules_cfg)?;
+    crate::runtime_log::info(&format!("[rules_save] {}线规则已保存到 {} 并热重载到内存", t.key(), p));
     Ok(p)
 }
 
@@ -1668,24 +1730,33 @@ fn bl_load(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn bl_get() -> Vec<String> {
+fn bl_get(target: Option<String>) -> Vec<String> {
+    // P1-7: 按线读 (企微落 blacklist_wecom.json)
+    let t = target
+        .as_deref()
+        .and_then(|s| s.parse::<crate::target::Target>().ok())
+        .unwrap_or(crate::target::Target::Weixin);
     // v5.2.1 同 wl_get 兜底逻辑: 拿到空时自动加载
-    let cur = whitelist::bl_get();
+    let cur = whitelist::bl_get_for(t);
     if cur.is_empty() {
-        let p = screenshot::data_path("blacklist.json");
-        if let Err(e) = whitelist::bl_load(p.to_string_lossy().as_ref()) {
+        let p = bl_path_for(t);
+        if let Err(e) = whitelist::bl_load_for(t, p.to_string_lossy().as_ref()) {
             eprintln!("[bl_get] 兜底加载失败: {}", e);
         }
-        return whitelist::bl_get();
+        return whitelist::bl_get_for(t);
     }
     cur
 }
 
 #[tauri::command]
-fn bl_save(list: Vec<String>) -> Result<String, String> {
-    let path = screenshot::data_path("blacklist.json");
+fn bl_save(list: Vec<String>, target: Option<String>) -> Result<String, String> {
+    let t = target
+        .as_deref()
+        .and_then(|s| s.parse::<crate::target::Target>().ok())
+        .unwrap_or(crate::target::Target::Weixin);
+    let path = bl_path_for(t);
     let p = path.to_string_lossy().to_string();
-    whitelist::bl_save(p.clone(), list)?;
+    whitelist::bl_save_for(t, p.clone(), list)?;
     Ok(p)
 }
 
@@ -1704,12 +1775,16 @@ fn manual_pending_list() -> Vec<crate::manual_takeover::PendingEntry> {
 /// 「AI 继续接待」: 移除该联系人待人工状态, 恢复自动回复。
 ///   2026-12-04 老板令: 可带人工总结 (note) — 写入对话上下文 (bot_reply 通道,
 ///   recent_bot_replies 会喂进 prompt), AI 接着聊不留空档; 忽略则 note=None。
+///   12-04 盘查 P1-8 修复 (老板令): 写库改用**显式 line** (save_for_target) ——
+///   旧版调 save() 读全局 round_target(), 而本命令跑在 UI 线程不持 PROCESS_LOCK,
+///   无轮次在钉线时恒返回 Weixin → 企微联系人的老板总结被记成 weixin (id=2277 实锤)。
 #[tauri::command]
 fn manual_pending_resume(line: String, name: String, note: Option<String>) -> bool {
     if let Some(n) = note.as_deref() {
         let t = n.trim();
         if !t.is_empty() {
-            let _ = crate::history_store::HISTORY.save(
+            let _ = crate::history_store::HISTORY.save_for_target(
+                &line,
                 &name,
                 "（人工接待中，老板亲自回复过）",
                 t,
@@ -1731,10 +1806,12 @@ fn manual_pending_resume(line: String, name: String, note: Option<String>) -> bo
 }
 
 /// 恢复对话框参考区: AI 让位期间记录的客户消息 (从新到旧, 最多 8 条, 老板可复制)
+///   12-04 盘查 P1-8 修复: 加 line 参数按线过滤 —— 旧版只按 name, 双线同名人的让位
+///   消息混进同一个对话框 (老板照着复制 = 直接串线)。
 #[tauri::command]
-fn manual_hold_msgs(name: String, limit: Option<usize>) -> Vec<String> {
+fn manual_hold_msgs(line: String, name: String, limit: Option<usize>) -> Vec<String> {
     crate::history_store::HISTORY
-        .load_hold_msgs(&name, limit.unwrap_or(8))
+        .load_hold_msgs(&name, &line, limit.unwrap_or(8))
         .unwrap_or_default()
 }
 
@@ -2598,7 +2675,7 @@ fn run_now(target: Option<String>) -> Result<String, String> {
             Ok((chat, reply)) => {
                 crate::runtime_log::info(&format!("[run_now] 立即回复完成: {} → {}", chat, reply));
                 // 写最近记录 (Phase E 画像 touch + 记录)
-                crate::profile::profile_touch(&format!("wechat:{}", chat));
+                crate::profile::profile_touch(&crate::target::chat_id_for(target, &chat));
             }
             Err(e) => crate::runtime_log::warn(&format!("[run_now] 立即回复结束: {}", e)),
         }
@@ -3811,6 +3888,22 @@ pub fn run() {
                     Err(e) => {
                         eprintln!("[init] 白名单 FAIL: {}", e);
                         crate::runtime_log::err(&format!("[init] 白名单 FAIL: {}", e));
+                    }
+                }
+                // P1-7 (12-04 双线拆档): 企微线独立名单 (文件不存在 = 正常空档, 只记 info)
+                {
+                    let t = crate::target::Target::WeCom;
+                    let wlp = crate::screenshot::data_path("whitelist_wecom.json");
+                    match crate::whitelist::wl_load_for(t, wlp.to_string_lossy().as_ref()) {
+                        Ok(()) => crate::runtime_log::info(&format!("[init] 白名单·企微 loaded: {}", wlp.display())),
+                        Err(e) if wlp.exists() => crate::runtime_log::warn(&format!("[init] 白名单·企微 FAIL: {}", e)),
+                        Err(_) => crate::runtime_log::info("[init] 白名单·企微 无档案 (首启空档)"),
+                    }
+                    let blp = crate::screenshot::data_path("blacklist_wecom.json");
+                    match crate::whitelist::bl_load_for(t, blp.to_string_lossy().as_ref()) {
+                        Ok(()) => crate::runtime_log::info(&format!("[init] 黑名单·企微 loaded: {}", blp.display())),
+                        Err(e) if blp.exists() => crate::runtime_log::warn(&format!("[init] 黑名单·企微 FAIL: {}", e)),
+                        Err(_) => crate::runtime_log::info("[init] 黑名单·企微 无档案 (首启空档)"),
                     }
                 }
 

@@ -73,6 +73,12 @@ impl ContextStore {
             Err(err) => { eprintln!("[context] read_dir fail: {}", err); return; }
         };
         let mut s = self.state.lock();
+        // P1-5 (12-04 双线隔离): 旧键 `wechat:{name}` 上下文归个微迁移为
+        //   `wechat:weixin:{name}`。两遍法: 新格式先入 map, 旧格式仅在新键空缺时接管,
+        //   接管后立即按新键重写文件并删旧文件 (文件名是 SHA1(chat_id), 必须重算)。
+        #[derive(Deserialize)]
+        struct Persist { chat_id: String, messages: Vec<ChatMessage> }
+        let mut legacy: Vec<(String, PathBuf, VecDeque<ChatMessage>)> = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
@@ -80,19 +86,34 @@ impl ContextStore {
                 Ok(b) => b,
                 Err(err) => { eprintln!("[context] read {:?} fail: {}", path.file_name(), err); continue; }
             };
-            #[derive(Deserialize)]
-            struct Persist { chat_id: String, messages: Vec<ChatMessage> }
             match serde_json::from_slice::<Persist>(&bytes) {
                 Ok(p) if !p.chat_id.is_empty() => {
                     let mut q = VecDeque::new();
                     for m in p.messages.into_iter().take(MAX_TURNS * 2) {
                         q.push_back(m);
                     }
-                    s.chats.insert(p.chat_id, q);
+                    match crate::target::migrate_legacy_chat_id(&p.chat_id) {
+                        None => { s.chats.insert(p.chat_id, q); }
+                        Some(new_id) => {
+                            if !s.chats.contains_key(&new_id) {
+                                legacy.push((new_id, path, q));
+                            } else {
+                                let _ = std::fs::remove_file(&path); // 新键已有主, 旧文件是残留
+                            }
+                        }
+                    }
                 }
                 Ok(_) => { eprintln!("[context] {:?} empty chat_id skip", path.file_name()); }
                 Err(err) => { eprintln!("[context] parse {:?} fail: {}", path.file_name(), err); }
             }
+        }
+        for (new_id, old_path, q) in legacy {
+            // 新格式文件可能后扫到且已入 map → 新键数据优先, 旧文件只清理不接管
+            if !s.chats.contains_key(&new_id) {
+                s.chats.insert(new_id.clone(), q.clone());
+                self.persist(&new_id, &q);
+            }
+            let _ = std::fs::remove_file(&old_path);
         }
         eprintln!("[context] loaded {} chats from {:?}", s.chats.len(), self.data_dir);
     }

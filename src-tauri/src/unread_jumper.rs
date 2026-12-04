@@ -72,8 +72,14 @@ const BADGE_MATCH_THRESHOLD: f32 = 0.9;
 pub enum SwitchResult {
     /// 切到了未读会话 (caller 继续 OCR + 回复)
     Switched,
-    /// 绿圆角标消失 = 已在最新消息 (caller 结束多轮循环, 老板 8/21 16:55+ 拍板)
+    /// 绿圆角标消失 = 已在最新消息 (caller 结束多轮循环, 老板 8/21 16:55+ 拍板);
+    /// 企微选靶扫不到任何行红点也归此值 —— 官方双击「消息」图标已替我们跳进真未读会话,
+    /// 当前会话就是该处理的 (P2-13 12-04: 语义收窄为"无角标残留", caller 继续 OCR)
     NoBadge,
+    /// P2-13 (12-04 盘查修复): 企微扫到角标但**全部在黑名单** (只剩云告警这类常驻角标)。
+    ///   此时双击「消息」图标大概率刚把我们跳进那个常驻会话 —— 继续 OCR = 给告警机器人
+    ///   回话。旧版混在 NoBadge 里"继续处理当前 chat"是双语义事故面; 拆出后 caller 中止本轮。
+    AllBlacklisted,
 }
 
 /// 模板路径 (data/templates/) — 老板 8/27 17:24 build 报错恢复
@@ -242,13 +248,24 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
                 ));
                 (row1_dx, row_dy, format!("未读行 y={}·{} ({})", badge_y, why, target.display_name()))
             }
-            None => {
-                crate::runtime_log::warn(&format!(
-                    "[jumper] 企微无可点未读行 (扫到 {:?}, 黑名单 {:?}) → 不点任何行 (双击已跳进未读/仅剩常驻角标), 本轮按已在目标会话处理",
-                    centers, black
-                ));
+            None if centers.is_empty() => {
+                // P2-13 (12-04) 语义①: 扫不到任何行红点 = 双击已跳进真未读会话 (官方设计)
+                //   → NoBadge, caller 继续 OCR 当前会话 (与旧行为一致)
+                crate::runtime_log::warn(
+                    "[jumper] 企微扫不到行红点 → 双击已跳进未读, 本轮按已在目标会话处理 (NoBadge)",
+                );
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 return Ok(SwitchResult::NoBadge);
+            }
+            None => {
+                // P2-13 (12-04) 语义②: 扫到角标但全在黑名单 (只剩云告警这类常驻角标)
+                //   → 双击大概率把我们跳进了那个常驻会话, 继续 OCR = 给告警机器人回话
+                //   → AllBlacklisted, caller 中止本轮 (下轮视觉轮询有新差分再 fire)
+                crate::runtime_log::warn(&format!(
+                    "[jumper] 企微仅剩黑名单常驻角标 {:?} (扫到 {:?}) → 中止本轮, 不 OCR 当前会话",
+                    black, centers
+                ));
+                return Ok(SwitchResult::AllBlacklisted);
             }
         }
     } else {

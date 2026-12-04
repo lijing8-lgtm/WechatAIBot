@@ -118,19 +118,45 @@ pub fn profiles_load() -> Result<usize, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("create profiles dir: {}", e))?;
         return Ok(0);
     }
-    let mut map = HashMap::new();
-    let mut count = 0;
+    // P1-5 (12-04 双线隔离): 旧键 `wechat:{name}` 一律归个微迁移为
+    //   `wechat:weixin:{name}`。两遍法: 先收全部解析成功的画像, 新格式条目优先入 map,
+    //   旧格式条目仅在新键不存在时迁移 (迁移成功的重写新文件并删旧文件)。
+    let mut parsed: Vec<Profile> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().map(|e| e == "json").unwrap_or(false) {
                 if let Ok(s) = std::fs::read_to_string(&path) {
                     if let Ok(p) = serde_json::from_str::<Profile>(&s) {
-                        map.insert(p.chat_id.clone(), p);
-                        count += 1;
+                        parsed.push(p);
                     }
                 }
             }
+        }
+    }
+    let mut map = HashMap::new();
+    for p in parsed.iter() {
+        if crate::target::migrate_legacy_chat_id(&p.chat_id).is_none() {
+            map.insert(p.chat_id.clone(), p.clone());
+        }
+    }
+    let mut count = 0usize;
+    for mut p in parsed {
+        if let Some(new_id) = crate::target::migrate_legacy_chat_id(&p.chat_id) {
+            if map.contains_key(&new_id) {
+                // 新键已有主 (同联系人已有线化档案) → 旧文件是残留, 直接删不迁移
+                let _ = std::fs::remove_file(profile_path(&p.chat_id));
+                continue;
+            }
+            let old_path = profile_path(&p.chat_id);
+            p.chat_id = new_id;
+            map.insert(p.chat_id.clone(), p.clone());
+            profile_save(&p);
+            let _ = std::fs::remove_file(&old_path);
+            crate::runtime_log::info(&format!("[profile] P1-5 旧键迁移: {}", p.chat_id));
+            count += 1;
+        } else {
+            count += 1;
         }
     }
     *PROFILES.write() = map;

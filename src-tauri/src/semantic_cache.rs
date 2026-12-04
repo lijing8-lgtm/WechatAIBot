@@ -80,11 +80,48 @@ pub fn load() {
                 let before = f.entries.len();
                 f.entries.retain(|_, e| now - e.created_at < TTL_SECS);
                 let alive = f.entries.len();
+                // P1-5 (12-04 双线隔离): 键格式 `chat_id\u{1}归一化问题` —
+                //   旧键 `wechat:{name}\u{1}...` 归个微迁移为 `wechat:weixin:{name}\u{1}...`,
+                //   新键已存在时旧条目直接丢弃 (新键是线化后的权威数据)。
+                let legacy: Vec<String> = f
+                    .entries
+                    .keys()
+                    .filter(|k| {
+                        let cid = k.split('\u{1}').next().unwrap_or("");
+                        crate::target::migrate_legacy_chat_id(cid).is_some()
+                    })
+                    .cloned()
+                    .collect();
+                let mut migrated = 0usize;
+                for old_key in legacy {
+                    let (cid, nq) = match old_key.split_once('\u{1}') {
+                        Some(x) => x,
+                        None => continue,
+                    };
+                    let new_key = match crate::target::migrate_legacy_chat_id(cid) {
+                        Some(nc) => format!("{}\u{1}{}", nc, nq),
+                        None => continue,
+                    };
+                    if let Some(e) = f.entries.remove(&old_key) {
+                        if !f.entries.contains_key(&new_key) {
+                            f.entries.insert(new_key, e);
+                            migrated += 1;
+                        }
+                    }
+                }
                 crate::runtime_log::info(&format!(
-                    "[semantic_cache] 加载 OK: {} 条 (过期清 {})",
-                    alive, before - alive
+                    "[semantic_cache] 加载 OK: {} 条 (过期清 {}){}",
+                    alive,
+                    before - alive,
+                    if migrated > 0 { format!(" (旧键迁移归个微 {})", migrated) } else { String::new() }
                 ));
                 *CACHE.write() = f;
+                // 迁移过键就立刻回写磁盘, 避免每次启动重复扫描
+                if migrated > 0 {
+                    if let Ok(json) = serde_json::to_string_pretty(&*CACHE.read()) {
+                        let _ = crate::atomic_write::write_atomic(&path, json.as_bytes());
+                    }
+                }
             }
             Err(e) => crate::runtime_log::warn(&format!("[semantic_cache] 解析失败(忽略): {}", e)),
         },

@@ -950,6 +950,15 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
     // 12-03 点错行根治: 上一拍的角标中心集合 (不只数量)。fire 前把「新出现的 y」
     // 经 note_new_badges 递给 jumper 选靶 —— 常驻角标 (云告警) 被差掉, 新未读被点名。
     let mut last_centers: Vec<i32> = Vec::new();
+    // 12-04 盘查 P0-4 修复 (老板令): 基线清零后的**首拍只建基线不 fire**。
+    //   旧行为: 关线/找不到窗/最小化/重启把 last_centers 清零 → 下一拍把**几天前的
+    //   存量旧未读** (含云告警常驻角标) 全当"新增" → fire → jumper 点旧会话 →
+    //   answered_inbound(180s)/last_replied_frame(600s) 早已过期 → **重复回复旧消息**。
+    //   新行为: 清零即置 rebasing, 首拍扫描结果原样写入基线 (且不调 note_new_badges,
+    //   免得把存量角标灌进选靶提示表), 跳过 fire 判定; 此后正常差分。
+    //   代价 = 恢复瞬间恰好来的新消息晚一拍 (~8s) 才走视觉兜底, 且音频边沿触发链
+    //   不受影响 —— 晚一拍远好于回放旧消息。
+    let mut rebasing = true;
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -970,20 +979,24 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
         if !wecom_active {
             last_unread = 0;
             last_centers.clear();
+            rebasing = true;
             continue;
         }
         let Some(hwnd) = crate::watcher::find_wecom_main_window() else {
             last_unread = 0;
             last_centers.clear();
+            rebasing = true;
             continue;
         };
         // 12-02 第三轮 (老板报「遮挡/最小化刷屏」实锤): 窗口最小化时 PrintWindow 抓不到图,
         //   capture_window 会每拍 WARN「窗口最小化, 跳过截图」刷屏 (15:16 起几十条)。视觉轮询
         //   是后台静默兜底, 最小化态不该反复撞墙。此处 IsIconic 短路: 基线清零后静默跳过本拍
-        //   (窗口恢复到前台时若仍有未读 → 下一拍 0→N 正常 fire, 不漏触发), 绝不进 capture。
+        //   (P0-4 修复后: 恢复到前台的首拍只重建基线不 fire, 新未读下一拍差分触发),
+        //   绝不进 capture。
         if unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) }.as_bool() {
             last_unread = 0;
             last_centers.clear();
+            rebasing = true;
             continue;
         }
         // 本轮进行中 → 跳过, 不更新基线 (忙轮的多轮排干会处理; 处理不掉的下一拍补 fire)
@@ -995,6 +1008,17 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
             Ok(cap) => {
                 let centers = crate::unread_jumper::find_unread_badge_centers(&cap, Target::WeCom);
                 let n = centers.len();
+                if rebasing {
+                    // P0-4: 首拍只建基线; 存量角标 (旧未读/常驻角标) 不进提示表不算新增。
+                    crate::runtime_log::debug(&format!(
+                        "[core] 视觉轮询重建基线 (首拍不 fire): 现存角标 {} 个",
+                        n
+                    ));
+                    rebasing = false;
+                    last_unread = n;
+                    last_centers = centers;
+                    continue;
+                }
                 // 12-03: 每拍角标差分入库 + 直接充当 fire 判据 —— 「红点集合出现新位置」
                 // 比「数量增加」更准: 常驻角标在场时新未读补位 (数量不变位置变) 也触发;
                 // 音频触发链不经过本分支, 但 jumper 选靶同样吃提示表 (提示只在当前扫描

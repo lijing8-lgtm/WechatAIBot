@@ -216,11 +216,13 @@ pub struct ReplyPipeline {
     kb_ctx_builder: KbContextBuilder,
     dedup: DedupFilter,
     history: HistoryStore,
-    /// 自动回复名单 (name + persona)
-    auto_reply_list: Vec<AutoReplyEntry>,
-    /// v5.8.4 (老板 9/12 "锁的问题一并解决"): 这份名单副本对应的模块代际号。
+    /// 自动回复名单 (name + persona) — P1-7 (12-04 双线隔离): 按线各存一份
+    ///   [0]=个微 [1]=企微。旧版单份全局名单: 企微轮 sync 会把个微名单整包换掉,
+    ///   两线名单在内存里互相覆盖 (落盘文件虽分, 读闸用的是被串的那份)。
+    auto_reply_lists: [Vec<AutoReplyEntry>; 2],
+    /// v5.8.4 (老板 9/12 "锁的问题一并解决"): 这份名单副本对应的模块代际号 (按线)。
     ///   只有代际号变了才重读 (见 sync_whitelist_if_stale), 保存方因此不必抢 PIPELINE 锁。
-    auto_reply_gen: u64,
+    auto_reply_gens: [u64; 2],
     /// dead-loop 检测: 最近 N 条回复
     recent_replies: Vec<String>,
 }
@@ -285,13 +287,22 @@ pub(crate) fn is_wechat_system_notice(text: &str) -> bool {
 
 impl ReplyPipeline {
     pub fn new(history: HistoryStore, auto_reply_list: Vec<AutoReplyEntry>) -> Self {
+        // P1-7: 入参 = 个微名单 (存量调用点语义不变); 企微档由 sync 按线惰性拉取,
+        //   初值直接读模块级 (启动 setup 已 wl_load_for 过), 代际号对齐避免首轮误报"已更新"。
+        let wc: Vec<AutoReplyEntry> = crate::whitelist::get_auto_reply_list_for(crate::target::Target::WeCom)
+            .into_iter()
+            .map(|e| AutoReplyEntry { name: e.name, persona: e.persona })
+            .collect();
         Self {
             kb_matcher: KbMatcher::new(),
             kb_ctx_builder: KbContextBuilder::new(),
             dedup: DedupFilter::new(),
             history,
-            auto_reply_list,
-            auto_reply_gen: crate::whitelist::generation(),
+            auto_reply_lists: [auto_reply_list, wc],
+            auto_reply_gens: [
+                crate::whitelist::generation_for(crate::target::Target::Weixin),
+                crate::whitelist::generation_for(crate::target::Target::WeCom),
+            ],
             recent_replies: Vec::new(),
         }
     }
@@ -301,8 +312,8 @@ impl ReplyPipeline {
     #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
     pub fn set_whitelist(&mut self, list: Vec<AutoReplyEntry>) {
         crate::runtime_log::info(&format!("[reply_pipeline] 热重载白名单: {} 条", list.len()));
-        self.auto_reply_list = list;
-        self.auto_reply_gen = crate::whitelist::generation();
+        self.auto_reply_lists[crate::target::Target::Weixin.idx()] = list;
+        self.auto_reply_gens[crate::target::Target::Weixin.idx()] = crate::whitelist::generation_for(crate::target::Target::Weixin);
     }
 
     /// v5.8.4 (老板 9/12 "锁的问题一并解决"): 惰性同步白名单。
@@ -312,23 +323,27 @@ impl ReplyPipeline {
     ///   回复轮在自己持锁的那一瞬间 (步骤7) 检查代际号, 变了才重读一次。
     ///   结果是: 名单改动下一轮生效 (不再需要重启), 而保存方完全不碰这把锁。
     ///   代际号相等时不做事 → 单测里手工注入的名单不会被全局状态覆盖。
+    ///   P1-7 (12-04): 按线同步 —— 只刷本轮归属线那格, 另一线的缓存副本不再被覆盖。
     pub fn sync_whitelist_if_stale(&mut self) {
-        let gen = crate::whitelist::generation();
-        if gen == self.auto_reply_gen {
+        let t = crate::target::round_target();
+        let i = t.idx();
+        let gen = crate::whitelist::generation_for(t);
+        if gen == self.auto_reply_gens[i] {
             return;
         }
-        let list: Vec<AutoReplyEntry> = crate::whitelist::get_auto_reply_list()
+        let list: Vec<AutoReplyEntry> = crate::whitelist::get_auto_reply_list_for(t)
             .into_iter()
             .map(|e| AutoReplyEntry { name: e.name, persona: e.persona })
             .collect();
         crate::runtime_log::warn(&format!(
-            "[reply_pipeline] 白名单已更新 (代际 {} → {}), 本轮读到 {} 条",
-            self.auto_reply_gen,
+            "[reply_pipeline] 白名单已更新 ({}线 代际 {} → {}), 本轮读到 {} 条",
+            t.key(),
+            self.auto_reply_gens[i],
             gen,
             list.len()
         ));
-        self.auto_reply_list = list;
-        self.auto_reply_gen = gen;
+        self.auto_reply_lists[i] = list;
+        self.auto_reply_gens[i] = gen;
     }
 
     /// 兼容旧 List<String> 白名单 → AutoReplyList (Persona 空)
@@ -427,10 +442,10 @@ impl ReplyPipeline {
         let (in_list, persona) = self.lookup_auto_reply(chat_title);
         let strict = crate::rules::is_strict_whitelist_mode_for(round_t);
         if whitelist_blocks(strict, in_list) {
-            let mode = if self.auto_reply_list.is_empty() {
+            let mode = if self.auto_reply_lists[round_t.idx()].is_empty() {
                 "empty (most strict, v2.2.2 boss)"
             } else {
-                &format!("in {} chats", self.auto_reply_list.len())
+                &format!("in {} chats", self.auto_reply_lists[round_t.idx()].len())
             };
             result.action = "skip".to_string();
             result.reason = format!(
@@ -562,13 +577,13 @@ impl ReplyPipeline {
             None
         } else {
             // v5.8.8 (9/13 P1-9): 传会话身份 — 缓存不再跨联系人取答案
-            crate::semantic_cache::get(&format!("wechat:{}", chat_title), user_text)
+            crate::semantic_cache::get(&crate::target::chat_id_for_round(chat_title), user_text)
         };
         if let Some(cached) = cached_hit {
             // 2026-12-03: 老缓存里可能存着分号/客服套词, 直返前同样过一道去 AI 腔
             let cached = strip_trailing_periods(&strip_ai_flavor(&cached));
             // 出口闸同样罩住缓存路径 (9/13): 缓存的是老回复, 可能含已办结话题
-            let cached_profile = crate::profile::profile_get(&format!("wechat:{}", chat_title));
+            let cached_profile = crate::profile::profile_get(&crate::target::chat_id_for_round(chat_title));
             let cached_closed: Vec<String> = cached_profile
                 .ledger
                 .iter()
@@ -585,7 +600,7 @@ impl ReplyPipeline {
             let _ = self.history.save_last_reply(chat_title, &cached);
             // 同步上下文窗口 (正常路径由 ai.rs 写入, 缓存路径跳过 LLM 需手动补,
             //   否则后续轮次看不到这次问答)
-            let cid = format!("wechat:{}", chat_title);
+            let cid = crate::target::chat_id_for_round(chat_title);
             crate::context::CONTEXT.push(&cid, crate::context::ChatMessage { role: "user".into(), content: user_text.to_string() });
             crate::context::CONTEXT.push(&cid, crate::context::ChatMessage { role: "assistant".into(), content: cached.clone() });
             self.dedup.mark_replied("wechat_user", Some(user_text));
@@ -725,7 +740,7 @@ impl ReplyPipeline {
         //   P11 (老板 8/30 16:14 拍板 B): 原 fallback "你是微信 AI 助手, 模仿真人语气, 简短回复"
         //     只有 17 字符, LLM 拿不到任何指令约束 → 答非所问 (例: "你在哪里?" → "我在为您服务")
         //   修: 加载 persona.json 的 `active` 预设作 fallback, 给 LLM 完整约束
-        let chat_id_key = format!("wechat:{}", chat_title);
+        let chat_id_key = crate::target::chat_id_for_round(chat_title);
         let mut profile = crate::profile::profile_get(&chat_id_key);
         // 3.0 客户重新接话 → 冷却立即解除 (拟人: 对方都主动提了, 没有捂着不跟的道理)。
         //   零调用: topic_matches_text 对用户文本命中冷却条目即清冷却。
@@ -937,7 +952,7 @@ impl ReplyPipeline {
                 None
             };
             // 9/20: 第 3 参 final_user_text = 原始客户消息 → 只有它进 CONTEXT 历史
-            self.call_llm(&system_prompt, &user_prompt, &final_user_text, &format!("wechat:{}", chat_title), bubble_png, brain_req)
+            self.call_llm(&system_prompt, &user_prompt, &final_user_text, &crate::target::chat_id_for_round(chat_title), bubble_png, brain_req)
         };
         stage_mark(43); // v5.5.3 埋点: LLM 调用已返回 (含超时/mock 路径)
         crate::runtime_log::warn(&format!(
@@ -1105,7 +1120,7 @@ impl ReplyPipeline {
             crate::runtime_log::warn(&format!("[pipeline] 步骤7: history.save_last_reply 失败: {}", e));
         }
         self.dedup.mark_replied("wechat_user", Some(user_text));
-        let chat_id_key = format!("wechat:{}", chat_title);
+        let chat_id_key = crate::target::chat_id_for_round(chat_title);
         // 7.1 记账落库 (9/13 拟人记账): 步骤 5.0 剥出的台账变更持久化 — 下一轮起
         //   build_prompt_v2 把台账注进 system, 已办结事项永不再主动提
         if let Some(entry) = ledger_entry {
@@ -1137,7 +1152,7 @@ impl ReplyPipeline {
             if let Some(top) = &kb_ctx.top_match {
                 if top.entry.stamped && top.score >= crate::semantic_cache::WRITE_MIN_SCORE {
                     crate::semantic_cache::put(
-                        &format!("wechat:{}", chat_title),
+                        &crate::target::chat_id_for_round(chat_title),
                         user_text,
                         &reply_text,
                         &top.entry.question,
@@ -1158,12 +1173,13 @@ impl ReplyPipeline {
     }
 
     /// 查 AutoReply 名单 (对标 alpha9 LookupAutoReply L284-294)
+    ///   P1-7 (12-04): 按本轮归属线取名单格 (与 load_kb_entries 同口径)。
     fn lookup_auto_reply(&self, chat_key: &str) -> (bool, String) {
         if chat_key.is_empty() {
             return (false, String::new());
         }
         let chat_lower = chat_key.to_lowercase();
-        for entry in &self.auto_reply_list {
+        for entry in &self.auto_reply_lists[crate::target::round_target().idx()] {
             if entry.name.trim().is_empty() {
                 continue;
             }

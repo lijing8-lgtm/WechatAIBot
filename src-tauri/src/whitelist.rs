@@ -3,9 +3,16 @@
 // 8/25 老板拍 A: 数据结构改 v2.5.18 真跑通格式 autoReplyList: [{name, persona}]
 // 模糊匹配 Contains+OrdinalIgnoreCase
 // 批 D3: 加 wl_save 写回 data/whitelist.json
+// P1-7 (12-04 盘查修复): 黑白名单**按线拆档** —— 旧版全局单份名单, 同一真人跨线
+//   (实锤: '李晶@微信插件' vs '李晶-客服工具@微信' 是老板自己) 在一线被拉黑,
+//   另一线同名联系人也永久静默; 反之"让它自动回"一线点一下, 另一线同名陌生人直接进闸。
+//   个微沿用 whitelist.json/blacklist.json (存量零迁移), 企微独立
+//   whitelist_wecom.json/blacklist_wecom.json (首启空档; 企微 strict 默认关不误伤)。
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+use crate::target::Target;
 
 /// 自动回复条目 (v2.5.18 老板真跑通的数据结构: name + persona 一一对应)
 /// 老板 v2.5.18 config.json 样例:
@@ -36,22 +43,59 @@ impl Default for WhitelistConfig {
 
 static WHITELIST: once_cell::sync::Lazy<Arc<RwLock<WhitelistConfig>>> =
     once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(WhitelistConfig { auto_reply: Vec::new() })));
+// P1-7: 企微线独立名单 (首启空档; 企微 strict 默认关, 空档不会误挡回复)
+static WHITELIST_WECOM: once_cell::sync::Lazy<Arc<RwLock<WhitelistConfig>>> =
+    once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(WhitelistConfig { auto_reply: Vec::new() })));
+
+/// 按线取白名单锁 (个微=既有语义零迁移, 企微=新档)
+fn wl_store(target: Target) -> &'static RwLock<WhitelistConfig> {
+    match target {
+        Target::Weixin => &WHITELIST,
+        Target::WeCom => &WHITELIST_WECOM,
+    }
+}
 
 /// v5.8.4 (老板 9/12 "锁的问题一并解决"): 白名单代际号
 ///   每次名单被写入 (wl_load / wl_save / wl_save_entries) 自增。
 ///   消费方 (ReplyPipeline) 记着自己上次同步的代际号, 只在变过时重读一次 ——
 ///   这样"保存名单"不必再去抢回复轮次那把锁 (旧写法正是 wl_save 卡死界面的根因)。
-static WHITELIST_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// P1-7 (12-04): 代际号按线独立 ([0]=个微 [1]=企微) —— 企微名单保存不该触发
+///   个微线的重读, 反之亦然; 消费方按 round_target 取自己那条线的号。
+static WHITELIST_GENS: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 
-pub fn generation() -> u64 {
-    WHITELIST_GEN.load(std::sync::atomic::Ordering::Relaxed)
+fn gen_idx(target: Target) -> usize {
+    match target {
+        Target::Weixin => 0,
+        Target::WeCom => 1,
+    }
 }
 
-fn bump_generation() {
-    WHITELIST_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+/// 个微线代际号 (既有消费方语义不变)
+pub fn generation() -> u64 {
+    generation_for(Target::Weixin)
+}
+
+pub fn generation_for(target: Target) -> u64 {
+    WHITELIST_GENS[gen_idx(target)].load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn bump_generation(target: Target) {
+    WHITELIST_GENS[gen_idx(target)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn wl_load(path: &str) -> Result<(), String> {
+    wl_load_into(Target::Weixin, path)
+}
+
+/// P1-7: 按线加载 (企微走 data/whitelist_wecom.json)
+pub fn wl_load_for(target: Target, path: &str) -> Result<(), String> {
+    wl_load_into(target, path)
+}
+
+fn wl_load_into(target: Target, path: &str) -> Result<(), String> {
     let data = std::fs::read_to_string(path).map_err(|e| format!("read: {}", e))?;
     // 兼容旧格式: Vec<String> → 转换为 [{name, persona: ""}]
     let parsed: WhitelistConfig = match serde_json::from_str(&data) {
@@ -91,16 +135,21 @@ pub fn wl_load(path: &str) -> Result<(), String> {
         kept.push(e);
     }
     let parsed = WhitelistConfig { auto_reply: kept };
-    let mut w = WHITELIST.write();
+    let mut w = wl_store(target).write();
     *w = parsed;
     drop(w);
-    bump_generation();
+    bump_generation(target);
     Ok(())
 }
 
-/// 检查 chat_title 是否在白名单 (模糊 Contains+OrdinalIgnoreCase)
+/// 检查 chat_title 是否在白名单 (模糊 Contains+OrdinalIgnoreCase) — 个微线包装
 pub fn is_in_whitelist(chat_title: &str) -> bool {
-    let w = WHITELIST.read();
+    is_in_whitelist_for(Target::Weixin, chat_title)
+}
+
+/// P1-7: 按线查白名单 (轮内调用点用 round_target())
+pub fn is_in_whitelist_for(target: Target, chat_title: &str) -> bool {
+    let w = wl_store(target).read();
     let ct = chat_title.to_lowercase();
     for entry in &w.auto_reply {
         if entry.name.is_empty() { continue; }
@@ -115,7 +164,11 @@ pub fn is_in_whitelist(chat_title: &str) -> bool {
 /// 查 AutoReply 名单, 返回 (是否在名单, 对应 persona) — 对标 alpha9 LookupAutoReply
 #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn lookup_auto_reply(chat_title: &str) -> (bool, String) {
-    let w = WHITELIST.read();
+    lookup_auto_reply_for(Target::Weixin, chat_title)
+}
+
+pub fn lookup_auto_reply_for(target: Target, chat_title: &str) -> (bool, String) {
+    let w = wl_store(target).read();
     if chat_title.is_empty() {
         return (false, String::new());
     }
@@ -133,19 +186,28 @@ pub fn lookup_auto_reply(chat_title: &str) -> (bool, String) {
 /// 取第一个匹配的 persona (兼容旧 API)
 #[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
 pub fn get_persona() -> String {
-    let w = WHITELIST.read();
-    w.auto_reply.first().map(|e| e.persona.clone()).unwrap_or_default()
+    WHITELIST.read().auto_reply.first().map(|e| e.persona.clone()).unwrap_or_default()
 }
 
-/// 取所有 name 列表 (兼容旧 API)
+/// 取所有 name 列表 (兼容旧 API) — 个微线包装
 pub fn get_whitelist() -> Vec<String> {
-    let w = WHITELIST.read();
+    get_whitelist_for(Target::Weixin)
+}
+
+/// P1-7: 按线取 name 列表
+pub fn get_whitelist_for(target: Target) -> Vec<String> {
+    let w = wl_store(target).read();
     w.auto_reply.iter().map(|e| e.name.clone()).collect()
 }
 
-/// 取 AutoReplyEntry 列表 (新 API, 给 reply_pipeline 用)
+/// 取 AutoReplyEntry 列表 (新 API, 给 reply_pipeline 用) — 个微线包装
 pub fn get_auto_reply_list() -> Vec<AutoReplyEntry> {
     WHITELIST.read().auto_reply.clone()
+}
+
+/// P1-7: 按线取 AutoReplyEntry 列表
+pub fn get_auto_reply_list_for(target: Target) -> Vec<AutoReplyEntry> {
+    wl_store(target).read().auto_reply.clone()
 }
 
 /// A12-2A(老板 9/2 18:13 拍板): OCR 标题杂质归一化
@@ -162,10 +224,15 @@ pub fn get_auto_reply_list() -> Vec<AutoReplyEntry> {
 ///   → 同一个人裂成两个身份 (白名单/profile/history/last_reply 全分裂)。
 ///   旧的"多出字符"规则挡不住这种**等长替换**, 所以要在这里(身份归一单点收口)一并归掉。
 pub fn canonical_chat_title(chat_title: &str) -> String {
+    canonical_chat_title_for(Target::Weixin, chat_title)
+}
+
+/// P1-7: 按线归一 (轮内调用点传 round_target(); 名单按线拆档后, 归一基准也必须同线)
+pub fn canonical_chat_title_for(target: Target, chat_title: &str) -> String {
     if chat_title.is_empty() {
         return chat_title.to_string();
     }
-    let w = WHITELIST.read();
+    let w = wl_store(target).read();
     let names: Vec<&str> = w.auto_reply.iter().map(|e| e.name.as_str()).collect();
     canonical_chat_title_with(chat_title, &names)
 }
@@ -342,7 +409,16 @@ pub fn near_duplicate_entry(name: &str, existing: &[String]) -> Option<String> {
 ///   基准 = 本次保存**之前**已落盘的名单 (`before`)。
 ///   守卫只在"旧名单里已有近形条目"时生效; 全新联系人 (旧名单为空/无近形) 行为与旧版完全一致。
 pub fn wl_save(path: String, list: Vec<String>) -> Result<(), String> {
-    let before: Vec<String> = WHITELIST.read().auto_reply.iter().map(|e| e.name.clone()).collect();
+    wl_save_into(Target::Weixin, path, list)
+}
+
+/// P1-7: 按线保存 (企微落 data/whitelist_wecom.json)
+pub fn wl_save_for(target: Target, path: String, list: Vec<String>) -> Result<(), String> {
+    wl_save_into(target, path, list)
+}
+
+fn wl_save_into(target: Target, path: String, list: Vec<String>) -> Result<(), String> {
+    let before: Vec<String> = wl_store(target).read().auto_reply.iter().map(|e| e.name.clone()).collect();
     let mut out: Vec<AutoReplyEntry> = Vec::with_capacity(list.len());
     for name in list {
         // ① 对**旧名单**归一: 原本就在名单里的名字永远胜出 (真名保住, 误读被丢)
@@ -373,10 +449,10 @@ pub fn wl_save(path: String, list: Vec<String>) -> Result<(), String> {
     let s = serde_json::to_string_pretty(&cfg).map_err(|e| format!("serialize: {}", e))?;
     crate::atomic_write::write_atomic(std::path::Path::new(&path), s.as_bytes())
         .map_err(|e| format!("write {}: {}", path, e))?;
-    let mut w = WHITELIST.write();
+    let mut w = wl_store(target).write();
     *w = cfg;
     drop(w);
-    bump_generation();
+    bump_generation(target);
     Ok(())
 }
 
@@ -390,7 +466,7 @@ pub fn wl_save_entries(path: String, entries: Vec<AutoReplyEntry>) -> Result<(),
     let mut w = WHITELIST.write();
     *w = cfg;
     drop(w);
-    bump_generation();
+    bump_generation(Target::Weixin);
     Ok(())
 }
 
@@ -412,8 +488,26 @@ impl Default for BlacklistConfig {
 
 static BLACKLIST: once_cell::sync::Lazy<Arc<RwLock<BlacklistConfig>>> =
     once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(BlacklistConfig { blocked: Vec::new() })));
+// P1-7: 企微线独立黑名单 (一线拉黑不该让另一线同名联系人永久静默)
+static BLACKLIST_WECOM: once_cell::sync::Lazy<Arc<RwLock<BlacklistConfig>>> =
+    once_cell::sync::Lazy::new(|| Arc::new(RwLock::new(BlacklistConfig { blocked: Vec::new() })));
+
+fn bl_store(target: Target) -> &'static RwLock<BlacklistConfig> {
+    match target {
+        Target::Weixin => &BLACKLIST,
+        Target::WeCom => &BLACKLIST_WECOM,
+    }
+}
 
 pub fn bl_load(path: &str) -> Result<(), String> {
+    bl_load_into(Target::Weixin, path)
+}
+
+pub fn bl_load_for(target: Target, path: &str) -> Result<(), String> {
+    bl_load_into(target, path)
+}
+
+fn bl_load_into(target: Target, path: &str) -> Result<(), String> {
     let data = std::fs::read_to_string(path).map_err(|e| format!("read: {}", e))?;
     // 兼容两种格式: {blocked: [{name}]} 或 {blocked: ["name1"]}
     let parsed: BlacklistConfig = match serde_json::from_str(&data) {
@@ -433,13 +527,18 @@ pub fn bl_load(path: &str) -> Result<(), String> {
             }
         }
     };
-    let mut b = BLACKLIST.write();
+    let mut b = bl_store(target).write();
     *b = parsed;
     Ok(())
 }
 
 pub fn is_in_blacklist(chat_title: &str) -> bool {
-    let b = BLACKLIST.read();
+    is_in_blacklist_for(Target::Weixin, chat_title)
+}
+
+/// P1-7: 按线查黑名单 (轮内调用点传 round_target())
+pub fn is_in_blacklist_for(target: Target, chat_title: &str) -> bool {
+    let b = bl_store(target).read();
     let ct = chat_title.to_lowercase();
     for entry in &b.blocked {
         if entry.name.is_empty() { continue; }
@@ -452,11 +551,23 @@ pub fn is_in_blacklist(chat_title: &str) -> bool {
 }
 
 pub fn bl_get() -> Vec<String> {
-    let b = BLACKLIST.read();
+    bl_get_for(Target::Weixin)
+}
+
+pub fn bl_get_for(target: Target) -> Vec<String> {
+    let b = bl_store(target).read();
     b.blocked.iter().map(|e| e.name.clone()).collect()
 }
 
 pub fn bl_save(path: String, list: Vec<String>) -> Result<(), String> {
+    bl_save_into(Target::Weixin, path, list)
+}
+
+pub fn bl_save_for(target: Target, path: String, list: Vec<String>) -> Result<(), String> {
+    bl_save_into(target, path, list)
+}
+
+fn bl_save_into(target: Target, path: String, list: Vec<String>) -> Result<(), String> {
     let cfg = BlacklistConfig {
         blocked: list.into_iter().map(|n| AutoReplyEntry {
             name: n,
@@ -466,7 +577,7 @@ pub fn bl_save(path: String, list: Vec<String>) -> Result<(), String> {
     let s = serde_json::to_string_pretty(&cfg).map_err(|e| format!("serialize: {}", e))?;
     crate::atomic_write::write_atomic(std::path::Path::new(&path), s.as_bytes())
         .map_err(|e| format!("write {}: {}", path, e))?;
-    let mut b = BLACKLIST.write();
+    let mut b = bl_store(target).write();
     *b = cfg;
     Ok(())
 }

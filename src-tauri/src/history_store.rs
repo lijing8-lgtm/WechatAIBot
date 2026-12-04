@@ -412,12 +412,23 @@ impl HistoryStore {
     /// 保存历史 (对标 alpha9 SaveAsync L44-62)
     /// F1: 补 chat_title 列 (会话导出 CSV 的"联系人"字段)
     /// 失败不抛错, 只记日志 (caller 自己打印 eprintln)
+    /// 注意: target 列取 round_target() —— **只能在 PROCESS_LOCK 轮内调用**;
+    ///   锁外的 UI 命令 (manual_pending_resume 等) 必须改用 save_for_target。
     pub fn save(&self, chat_title: &str, user_msg: &str, bot_reply: &str, source: &str) -> Result<(), String> {
+        self.save_for_target(crate::target::round_target().key(), chat_title, user_msg, bot_reply, source)
+    }
+
+    /// 12-04 盘查 P1-8 修复 (老板令): 显式传线归属的 save —— 供**锁外 UI 命令**用。
+    ///   旧版 manual_pending_resume 直接调 save(), 而 save 内部读全局 round_target();
+    ///   UI 命令跑在 Tauri 命令线程 (不持 PROCESS_LOCK), 此刻没有轮次在钉线 →
+    ///   round_target() 恒返回默认 Weixin → 老板给企微联系人写的总结被记成 weixin
+    ///   (本机 history.db id=2277 实锤: 该会话实际由企微线处理)。
+    pub fn save_for_target(&self, target: &str, chat_title: &str, user_msg: &str, bot_reply: &str, source: &str) -> Result<(), String> {
         let conn = self.connect()?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, target) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![user_msg, bot_reply, source, now, chat_title, crate::target::round_target().key()],
+            params![user_msg, bot_reply, source, now, chat_title, target],
         )
         .map_err(|e| format!("保存 history 失败: {}", e))?;
         Ok(())
@@ -628,6 +639,10 @@ impl HistoryStore {
     ///   防"一周前的价格被当新事实" (点评采纳: 记忆必须带时效)。
     ///   空 chat_title 直接回空 (F1 迁移前旧行 chat_title='' 会串会话, 不能给);
     ///   失败报错给调用方静默跳过 — 防重复是增益, 绝不影响回复主链。
+    /// 12-04 盘查 P1-6 修复 (老板令): ① 加 `target = 本线` —— 旧版只按 chat_title,
+    ///   双线同名人互相污染 prompt (个微张三说过的话喂进企微张三); ② 排除哨兵行
+    ///   (`source NOT LIKE '%::%'`) —— 旧版把 last_reply::/sent_bubble:: 行一起捞,
+    ///   同一条回复重复 3 次占满 3 个名额 (调用点 reply_pipeline.rs:922 在轮内, 钉线可靠)。
     pub fn recent_bot_replies(&self, chat_title: &str, n: usize) -> Result<Vec<(String, String)>, String> {
         if chat_title.is_empty() {
             return Ok(Vec::new());
@@ -636,12 +651,13 @@ impl HistoryStore {
         let mut stmt = conn
             .prepare(
                 "SELECT bot_reply, created_at FROM history \
-                 WHERE chat_title = ?1 AND bot_reply != '' \
-                 ORDER BY id DESC LIMIT ?2",
+                 WHERE chat_title = ?1 AND bot_reply != '' AND target = ?2 \
+                 AND source NOT LIKE '%::%' \
+                 ORDER BY id DESC LIMIT ?3",
             )
             .map_err(|e| format!("查询 recent_bot_replies 失败: {}", e))?;
         let rows = stmt
-            .query_map(params![chat_title, n as i64], |row| {
+            .query_map(params![chat_title, crate::target::round_target().key(), n as i64], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|e| format!("读取 recent_bot_replies 失败: {}", e))?;
@@ -654,26 +670,56 @@ impl HistoryStore {
 
     /// 2026-12-04 老板令: 人工让位期间记录的客户消息 (source='manual_hold'), 供
     ///   恢复对话框「填写总结」参考/复制。从新到旧, 最多 limit 条。
-    pub fn load_hold_msgs(&self, chat_title: &str, limit: usize) -> Result<Vec<String>, String> {
-        if chat_title.is_empty() {
+    /// 12-04 盘查 P1-6/P1-8 修复: 加 target 参数 —— 旧版只按 chat_title, 双线同名人
+    ///   的让位消息混进同一个恢复对话框 (老板照着复制 = 直接串线)。
+    pub fn load_hold_msgs(&self, chat_title: &str, target: &str, limit: usize) -> Result<Vec<String>, String> {        if chat_title.is_empty() {
             return Ok(Vec::new());
         }
         let conn = self.connect()?;
         let mut stmt = conn
             .prepare(
                 "SELECT user_msg FROM history \
-                 WHERE chat_title = ?1 AND source = 'manual_hold' AND user_msg != '' \
-                 ORDER BY id DESC LIMIT ?2",
+                 WHERE chat_title = ?1 AND source = 'manual_hold' AND user_msg != '' AND target = ?2 \
+                 ORDER BY id DESC LIMIT ?3",
             )
             .map_err(|e| format!("查询 hold_msgs 失败: {}", e))?;
         let rows = stmt
-            .query_map(params![chat_title, limit as i64], |row| {
+            .query_map(params![chat_title, target, limit as i64], |row| {
                 row.get::<_, String>(0)
             })
             .map_err(|e| format!("读取 hold_msgs 失败: {}", e))?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r.map_err(|e| format!("读取 hold_msgs 行失败: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 2026-12-04 老板拍板 A: AI 互聊熔断 — 取**另一条线**最近 limit 条我方 AI 回复
+    ///   (bot_reply + RFC3339 created_at, 时间过滤在 Rust 侧做)。互聊指纹检测用:
+    ///   对方消息在复读另一线的 AI 回复 = 两个 AI 在互聊。
+    /// 12-04 盘查 P1-6 修复: 排除哨兵行 (`source NOT LIKE '%::%'`) —— 旧版把
+    ///   last_reply::/sent_bubble:: 行 (全部默认 target='weixin') 捞进池子, 企微轮
+    ///   查"另一线回复"时捞到**本线自己刚发的气泡** → 客户复读 AI 整句话 3 次
+    ///   即企微线自熔断。只认真正由 AI 生成的 auto/manual_resume 类回复行。
+    pub fn recent_bot_replies_other_line(&self, exclude_target: &str, limit: usize) -> Result<Vec<(String, String)>, String> {
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT bot_reply, created_at FROM history \
+                 WHERE target IS NOT NULL AND target != ?1 AND bot_reply != '' \
+                 AND source NOT LIKE '%::%' \
+                 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(|e| format!("查询 other_line replies 失败: {}", e))?;
+        let rows = stmt
+            .query_map(params![exclude_target, limit as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| format!("读取 other_line replies 失败: {}", e))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("读取 other_line replies 行失败: {}", e))?);
         }
         Ok(out)
     }
@@ -784,22 +830,44 @@ impl HistoryStore {
         Ok(removed)
     }
 
+    /// 12-04 盘查 P1-6 修复 (老板令): 哨兵 source 键 = `{前缀}::{线}::{会话名}`。
+    ///   旧键 `{前缀}::{会话名}` 无维度 → 双线同名人共用一行互相覆盖 (个微张三的
+    ///   last_reply 被企微张三挤掉 → 死循环防线/TextDiffer 失效), 且 INSERT 不写
+    ///   target 列靠表默认值落 'weixin' → 企微线自己发的气泡被互聊指纹当成
+    ///   "另一线的回复" (自熔断隐患)。写侧全在 PROCESS_LOCK 轮内, round_target() 可靠。
+    fn sentinel_key(prefix: &str, chat_title: &str) -> String {
+        format!("{}::{}::{}", prefix, crate::target::round_target().key(), chat_title)
+    }
+
+    /// 12-04 P1-6: 读侧候选键 (新键优先)。个微线兼容迁移前旧键一次 (历史数据全标
+    ///   weixin, 归个微读是对的); 企微线**绝不回退旧键** —— 旧行实际都来自个微线,
+    ///   回退等于把刚修掉的跨线串扰重新引进来。
+    fn sentinel_key_candidates(prefix: &str, chat_title: &str) -> Vec<String> {
+        let line = crate::target::round_target().key();
+        let mut v = vec![format!("{}::{}::{}", prefix, line, chat_title)];
+        if line == "weixin" {
+            v.push(format!("{}::{}", prefix, chat_title));
+        }
+        v
+    }
+
     /// P11-B (老板 8/30 16:43 拍板 B): 存 OCR 文本快照 (供下次 TextDiffer 找新增行)
     /// 复用 history 表, 但 source 字段用 "ocr_snapshot_<chat>" 区分
     /// 一个 chat 只保留最新一条 (UPSERT 语义)
     /// v5.31 P0 F-3 修复: DELETE+INSERT 用事务包起来, 保证原子性 (中间 INSERT 失败不会丢历史)
     pub fn save_last_ocr(&self, chat_title: &str, ocr_text: &str) -> Result<(), String> {
         let mut conn = self.connect()?;
-        let key = format!("ocr_snapshot::{}", chat_title);
+        let key = Self::sentinel_key("ocr_snapshot", chat_title);
+        let line = crate::target::round_target().key();
         let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
         tx.execute(
-            "DELETE FROM history WHERE source = ?1",
-            params![key],
+            "DELETE FROM history WHERE source = ?1 OR source = ?2",
+            params![key, format!("ocr_snapshot::{}", chat_title)],
         ).map_err(|e| format!("清理旧 OCR 快照失败: {}", e))?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![ocr_text, "", key, now, chat_title],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, target) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![ocr_text, "", key, now, chat_title, line],
         ).map_err(|e| format!("保存 OCR 快照失败: {}", e))?;
         tx.commit().map_err(|e| format!("提交 OCR 快照事务失败: {}", e))?;
         Ok(())
@@ -808,14 +876,19 @@ impl HistoryStore {
     /// P11-B: 取上次 OCR 文本快照
     pub fn load_last_ocr(&self, chat_title: &str) -> Result<Option<String>, String> {
         let conn = self.connect()?;
-        let key = format!("ocr_snapshot::{}", chat_title);
-        conn.query_row(
-            "SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 1",
-            params![key],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| format!("读 OCR 快照失败: {}", e))
+        for key in Self::sentinel_key_candidates("ocr_snapshot", chat_title) {
+            let r = conn.query_row(
+                "SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| format!("读 OCR 快照失败: {}", e))?;
+            if r.is_some() {
+                return Ok(r);
+            }
+        }
+        Ok(None)
     }
 
     /// v5.17 (老板 8/31 18:10+ 拍板 B): 存 LLM 最近一次回复 (供 watcher OCR 比对剔除死循环)
@@ -823,21 +896,23 @@ impl HistoryStore {
     ///   即便 sample_bubble_color 修了也可能漏判, 这里再做最后一道防线
     ///   复用 history 表 + source = 'last_reply::<chat>' 区分
     /// v5.31 P0 F-3 修复: 事务化 DELETE+INSERT (save_last_ocr 同款)
+    /// 12-04 P1-6 修复: 键加线 + 显式写 target (见 sentinel_key 注释)。
     pub fn save_last_reply(&self, chat_title: &str, reply: &str) -> Result<(), String> {
         if reply.trim().is_empty() {
             return Ok(()); // 空回复不存, 避免后续比对误命中
         }
         let mut conn = self.connect()?;
-        let key = format!("last_reply::{}", chat_title);
+        let key = Self::sentinel_key("last_reply", chat_title);
+        let line = crate::target::round_target().key();
         let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
         tx.execute(
-            "DELETE FROM history WHERE source = ?1",
-            params![key],
+            "DELETE FROM history WHERE source = ?1 OR source = ?2",
+            params![key, format!("last_reply::{}", chat_title)],
         ).map_err(|e| format!("清理旧 LLM reply 快照失败: {}", e))?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![reply, reply, key, now, chat_title],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, target) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![reply, reply, key, now, chat_title, line],
         ).map_err(|e| format!("保存 LLM reply 快照失败: {}", e))?;
         tx.commit().map_err(|e| format!("提交 LLM reply 快照事务失败: {}", e))?;
         Ok(())
@@ -846,14 +921,19 @@ impl HistoryStore {
     /// v5.17: 取上次 LLM 回复 (watcher OCR 比对用)
     pub fn load_last_reply(&self, chat_title: &str) -> Result<Option<String>, String> {
         let conn = self.connect()?;
-        let key = format!("last_reply::{}", chat_title);
-        conn.query_row(
-            "SELECT bot_reply FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 1",
-            params![key],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| format!("读 LLM reply 快照失败: {}", e))
+        for key in Self::sentinel_key_candidates("last_reply", chat_title) {
+            let r = conn.query_row(
+                "SELECT bot_reply FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| format!("读 LLM reply 快照失败: {}", e))?;
+            if r.is_some() {
+                return Ok(r);
+            }
+        }
+        Ok(None)
     }
 
     /// v5.9.33 (真机 09:17 实锤, 排障地基补洞): **撤销**一条"写了但其实没发出去"的记录。
@@ -873,25 +953,32 @@ impl HistoryStore {
         }
         let conn = self.connect()?;
         let mut removed = 0usize;
-        // ① last_reply::<chat> 快照 (仅当内容确实是这条未发出的回复时才删 —— 防误删真发过的)
-        let key = format!("last_reply::{}", chat_title);
+        // ① last_reply 快照 (仅当内容确实是这条未发出的回复时才删 —— 防误删真发过的)
+        //   12-04 P1-6: 键与 save_last_reply 同步加线 (本函数在轮内调用, round_target 可靠);
+        //   旧无维键一并清 (迁移窗口内旧键行可能还躺着本轮刚写的, 双键都试删)。
+        let key_new = Self::sentinel_key("last_reply", chat_title);
+        let key_old = format!("last_reply::{}", chat_title);
         let n1 = conn
             .execute(
                 "DELETE FROM history WHERE id = (
-                     SELECT id FROM history WHERE source = ?1 AND bot_reply = ?2 ORDER BY id DESC LIMIT 1
+                     SELECT id FROM history
+                     WHERE (source = ?1 OR (source = ?2 AND target = 'weixin')) AND bot_reply = ?3
+                     ORDER BY id DESC LIMIT 1
                  )",
-                params![key, reply],
+                params![key_new, key_old, reply],
             )
             .map_err(|e| format!("撤销 last_reply 快照失败: {}", e))?;
         removed += n1;
         // ② auto 行 (本轮消息 ↔ 这条回复): 同样的精确匹配才算数
+        //   12-04 P1-6: 补 target 过滤 —— 旧版连 chat_title 都不带, 双线同内容时
+        //   可能删掉另一条线的真实记录。
         let n2 = conn
             .execute(
                 "DELETE FROM history WHERE id = (
                      SELECT id FROM history WHERE source = 'auto' AND bot_reply = ?1 AND user_msg = ?2 \
-                     ORDER BY id DESC LIMIT 1
+                     AND target = ?3 ORDER BY id DESC LIMIT 1
                  )",
-                params![reply, user_msg],
+                params![reply, user_msg, crate::target::round_target().key()],
             )
             .map_err(|e| format!("撤销 auto 记录失败: {}", e))?;
         removed += n2;
@@ -902,20 +989,24 @@ impl HistoryStore {
     ///   v5.17 单值 last_reply 只能防"整条一致", 拆条后 OCR 可能只读到第 2/3 条气泡,
     ///   跟整条 reply 比对不上 → 每条气泡单独登记, watcher 逐条比对
     ///   复用 history 表 + source = 'sent_bubble::<chat>' 区分, 每 chat 只保留最近 8 条
+    /// 12-04 P1-6 修复: 键加线 + 显式写 target (见 sentinel_key 注释)。
     pub fn save_sent_bubble(&self, chat_title: &str, bubble: &str) -> Result<(), String> {
         if bubble.trim().is_empty() {
             return Ok(()); // 空气泡不存, 避免比对误命中
         }
         let mut conn = self.connect()?;
-        let key = format!("sent_bubble::{}", chat_title);
+        let key = Self::sentinel_key("sent_bubble", chat_title);
+        let line = crate::target::round_target().key();
         let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![bubble, bubble, key, now, chat_title],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, target) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![bubble, bubble, key, now, chat_title, line],
         )
         .map_err(|e| format!("保存 sent bubble 失败: {}", e))?;
         // 只保留最近 8 条/会话 (拆条最多 3 条 + 余量, 8 条足够覆盖上一轮拆条的全部气泡)
+        //   12-04 P1-6: 裁剪**只按新键** —— 旧无维键行归 weixin 侧候选继续读, 企微轮不得
+        //   顺手删掉个微线的历史气泡登记 (8 条窗口跨线互挤正是原 bug 的一部分)。
         tx.execute(
             "DELETE FROM history WHERE source = ?1 AND id NOT IN (
                 SELECT id FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 8
@@ -930,16 +1021,20 @@ impl HistoryStore {
     /// A27: 取该 chat 最近已发送气泡 (新→旧, 最多 8 条), watcher OCR 比对用
     pub fn load_recent_sent_bubbles(&self, chat_title: &str) -> Result<Vec<String>, String> {
         let conn = self.connect()?;
-        let key = format!("sent_bubble::{}", chat_title);
-        let mut stmt = conn
-            .prepare("SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 8")
-            .map_err(|e| format!("prepare 失败: {}", e))?;
-        let rows = stmt
-            .query_map(params![key], |row| row.get::<_, String>(0))
-            .map_err(|e| format!("读 sent bubble 失败: {}", e))?;
         let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
+        for key in Self::sentinel_key_candidates("sent_bubble", chat_title) {
+            let mut stmt = conn
+                .prepare("SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 8")
+                .map_err(|e| format!("prepare 失败: {}", e))?;
+            let rows = stmt
+                .query_map(params![key], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("读 sent bubble 失败: {}", e))?;
+            for r in rows {
+                out.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
+            }
+            if !out.is_empty() {
+                break; // 新键有数据就不看旧键
+            }
         }
         Ok(out)
     }
@@ -948,24 +1043,28 @@ impl HistoryStore {
     ///   created_at 是 chrono rfc3339 (UTC 带毫秒+T), SQLite 字符串时区比较不可靠 → Rust 侧解析过滤。
     pub fn load_recent_sent_bubbles_since(&self, chat_title: &str, max_age_secs: i64) -> Result<Vec<String>, String> {
         let conn = self.connect()?;
-        let key = format!("sent_bubble::{}", chat_title);
-        let mut stmt = conn
-            .prepare("SELECT user_msg, created_at FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 8")
-            .map_err(|e| format!("prepare 失败: {}", e))?;
-        let rows = stmt
-            .query_map(params![key], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| format!("读 sent bubble 失败: {}", e))?;
-        let cutoff = chrono::Utc::now() - chrono::Duration::seconds(max_age_secs);
         let mut out = Vec::new();
-        for r in rows {
-            let (msg, at) = r.map_err(|e| format!("row 解析失败: {}", e))?;
-            let fresh = chrono::DateTime::parse_from_rfc3339(&at)
-                .map(|t| t.with_timezone(&chrono::Utc) >= cutoff)
-                .unwrap_or(false);
-            if fresh {
-                out.push(msg);
+        for key in Self::sentinel_key_candidates("sent_bubble", chat_title) {
+            let mut stmt = conn
+                .prepare("SELECT user_msg, created_at FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 8")
+                .map_err(|e| format!("prepare 失败: {}", e))?;
+            let rows = stmt
+                .query_map(params![key], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| format!("读 sent bubble 失败: {}", e))?;
+            let cutoff = chrono::Utc::now() - chrono::Duration::seconds(max_age_secs);
+            for r in rows {
+                let (msg, at) = r.map_err(|e| format!("row 解析失败: {}", e))?;
+                let fresh = chrono::DateTime::parse_from_rfc3339(&at)
+                    .map(|t| t.with_timezone(&chrono::Utc) >= cutoff)
+                    .unwrap_or(false);
+                if fresh {
+                    out.push(msg);
+                }
+            }
+            if !out.is_empty() {
+                break;
             }
         }
         Ok(out)
@@ -982,18 +1081,20 @@ impl HistoryStore {
     ///   写卡片会挤掉真实气泡, 削弱 A27 原有防线)
     ///   每 chat 只保留最近 4 条 (只做"本会话发过卡片"的持久标记 + 文本比对余量)
     /// 9/11 发送功能移除后当前无调用方; 保留 API (历史数据兼容 + 防线 3 的写入对偶)
+    /// 12-04 P1-6 修复: 键加线 + 显式写 target (与 sent_bubble 同款)。
     #[allow(dead_code)]
     pub fn save_sent_card(&self, chat_title: &str, text: &str) -> Result<(), String> {
         if text.trim().is_empty() {
             return Ok(()); // 空文本不存, 避免比对误命中
         }
         let mut conn = self.connect()?;
-        let key = format!("sent_card::{}", chat_title);
+        let key = Self::sentinel_key("sent_card", chat_title);
+        let line = crate::target::round_target().key();
         let tx = conn.transaction().map_err(|e| format!("开事务失败: {}", e))?;
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![text, text, key, now, chat_title],
+            "INSERT INTO history (user_msg, bot_reply, source, created_at, chat_title, target) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![text, text, key, now, chat_title, line],
         )
         .map_err(|e| format!("保存 sent card 失败: {}", e))?;
         tx.execute(
@@ -1010,16 +1111,20 @@ impl HistoryStore {
     /// 老板 9/8: 取该 chat 最近已发出的定位卡片文本 (新→旧, 最多 4 条)
     pub fn load_recent_sent_cards(&self, chat_title: &str) -> Result<Vec<String>, String> {
         let conn = self.connect()?;
-        let key = format!("sent_card::{}", chat_title);
-        let mut stmt = conn
-            .prepare("SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 4")
-            .map_err(|e| format!("prepare 失败: {}", e))?;
-        let rows = stmt
-            .query_map(params![key], |row| row.get::<_, String>(0))
-            .map_err(|e| format!("读 sent card 失败: {}", e))?;
         let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
+        for key in Self::sentinel_key_candidates("sent_card", chat_title) {
+            let mut stmt = conn
+                .prepare("SELECT user_msg FROM history WHERE source = ?1 ORDER BY id DESC LIMIT 4")
+                .map_err(|e| format!("prepare 失败: {}", e))?;
+            let rows = stmt
+                .query_map(params![key], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("读 sent card 失败: {}", e))?;
+            for r in rows {
+                out.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
+            }
+            if !out.is_empty() {
+                break;
+            }
         }
         Ok(out)
     }
@@ -1144,14 +1249,18 @@ impl HistoryStore {
         // 12-03 C8 人工确认闸: 只有商家改答确认过 (edited=1, 见 update_reply) 的问答
         // 才能当范文。auto 行未经人工过目一律不进 RAG —— 错答自愈通道就此关闭。
         const HUMAN_GATE: &str = "edited = 1";
+        // 12-04 P1-6 修复: RAG 范文加本线 target 过滤 —— 旧版只按 chat_title, 双线同名
+        //   人的老板改答范文互相串 (个微张三改过的答案成企微张三的范文)。target 值是
+        //   'weixin'/'wecom' 硬枚举 (非用户输入), 字符串内嵌避免打乱动态占位符编号。
+        let line_sql = format!("target = '{}'", crate::target::round_target().key());
 
         if keywords.is_empty() {
             // 无关键词 → 本会话最近 top_k 条人工确认过的 (仍排除哨兵)
             let mut stmt = conn
                 .prepare(&format!(
                     "SELECT id, user_msg, bot_reply, source, created_at FROM history \
-                     WHERE chat_title = ?1 AND {} AND {} ORDER BY id DESC LIMIT ?2",
-                    SENTINEL_EXCL, HUMAN_GATE
+                     WHERE chat_title = ?1 AND {} AND {} AND {} ORDER BY id DESC LIMIT ?2",
+                    SENTINEL_EXCL, HUMAN_GATE, line_sql
                 ))
                 .map_err(|e| format!("prepare 失败: {}", e))?;
             let rows = stmt
@@ -1177,11 +1286,12 @@ impl HistoryStore {
             let limit_ph = keywords.len() + 2;
             let sql = format!(
                 "SELECT id, user_msg, bot_reply, source, created_at FROM history \
-                 WHERE ({}) AND chat_title = ?{} AND {} AND {} ORDER BY id DESC LIMIT ?{}",
+                 WHERE ({}) AND chat_title = ?{} AND {} AND {} AND {} ORDER BY id DESC LIMIT ?{}",
                 cond.join(" OR "),
                 chat_ph,
                 SENTINEL_EXCL,
                 HUMAN_GATE,
+                line_sql,
                 limit_ph
             );
             let like_patterns: Vec<String> =

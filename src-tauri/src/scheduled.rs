@@ -392,7 +392,13 @@ pub fn names_save(names: Vec<String>) -> Result<(), String> {
 /// 新建/保存。id 为空 = 新建。校验失败返回人话错误 (前端直接展示)。
 pub fn save(mut task: SchedTask) -> Result<SchedTask, String> {
     let now = now_secs();
-    let whitelist = crate::whitelist::get_whitelist();
+    // P1-7 (12-04 双线拆档): 收件人校验池 = 两线白名单合并 (定时任务可发给任一线联系人)
+    let mut whitelist = crate::whitelist::get_whitelist_for(crate::target::Target::Weixin);
+    for n in crate::whitelist::get_whitelist_for(crate::target::Target::WeCom) {
+        if !whitelist.iter().any(|w| *w == n) {
+            whitelist.push(n);
+        }
+    }
     let names = NAMES.read().clone();
     let resolved = validate_task(&mut task, &whitelist, &names, now)?;
     task.targets = resolved;
@@ -482,23 +488,30 @@ pub fn toggle(id: &str, enabled: bool) -> Result<SchedTask, String> {
 
 /// 候选目标 = 白名单 ∪ 定时发送名单 ∪ 联系人画像 (去重排序, 画像名过 OCR 归一)
 pub fn contacts_candidates() -> Vec<String> {
-    let mut out: Vec<String> = crate::whitelist::get_whitelist();
+    // P1-7: 候选列表 = 两线白名单合并 (企微线名单也要出现在定时任务收件人里)
+    let mut out: Vec<String> = crate::whitelist::get_whitelist_for(crate::target::Target::Weixin);
+    for n in crate::whitelist::get_whitelist_for(crate::target::Target::WeCom) {
+        if !out.iter().any(|u| *u == n) {
+            out.push(n);
+        }
+    }
     for n in NAMES.read().iter() {
         if !out.iter().any(|u| u == n) {
             out.push(n.clone());
         }
     }
     for p in crate::profile::profiles_list() {
-        let name = p
-            .chat_id
-            .strip_prefix("wechat:")
-            .unwrap_or(&p.chat_id)
+        // P1-5 (12-04): chat_id 新格式 `wechat:{line}:{name}`, 旧格式 `wechat:{name}` —
+        //   chat_name_of 两种都反解, 候选列表只取联系人显示名
+        let name = crate::target::chat_name_of(&p.chat_id)
             .trim()
             .to_string();
         if name.is_empty() {
             continue;
         }
-        let name = crate::whitelist::canonical_chat_title(&name);
+        // P1-7: 归一基准 = 该画像归属线的名单 (锁外显式取线, 不靠 round_target)
+        let line = crate::target::chat_line_of(&p.chat_id);
+        let name = crate::whitelist::canonical_chat_title_for(line, &name);
         if !name.is_empty() && !out.iter().any(|u| *u == name) {
             out.push(name);
         }
