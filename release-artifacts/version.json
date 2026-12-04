@@ -1,7 +1,7 @@
 {
-    "version": "5.9.72",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.72-setup.zip",
-    "sha256": "b23e830d0c8ffcbfa70e3a7665aa66009446267bcb260eac6b7c4efdb2d95abc",
-    "sig": "yKG21Czu87yoNGyCGf6E1BWs+R7mbLju9S50FdErfLay+P9Ix/UsHrwtvAAnEs8WOr2aTF5zudzyq1q0J+tlDQ==",
-    "changelog": "v5.9.72 更新：额度口径调整（月卡额度一次性全额释放、取消周额度；额度用完即停止自动回复，买加油包或升级后立即恢复），首页三合一布局与总开关，修复若干稳定性问题。其余功能不变。"
+    "version": "5.9.78",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.78-setup.zip",
+    "sha256": "76dc71f8f8df45c64a723653551b6047627913f02afd99621d09d28a541db1f8",
+    "sig": "iOV08Uk+eOC6RRqKsvMWHfxqDUgkjzKOSv9xL5Zn6FBRJvacXN+Ux0vht8gEN41WYIHRPkacmGllKS5zNlvlAA==",
+    "changelog": "AI 回复质量优化：口径执行更稳、回复更自然，修复偶发异常格式回复"
 }
