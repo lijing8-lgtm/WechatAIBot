@@ -1,7 +1,7 @@
 {
-    "version": "5.9.81",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.81-setup.zip",
-    "sha256": "880e47c1a2b8376f04ffc47bfb2e234e8d1fe0affbd2f27e1f653e3d13f731af",
-    "sig": "APf1rrBMnZCsZLeU4oTPi/jWfsobZEPRJ+nH2L/Ed7IMRFCLIeI/nwrhmZS/3K4xMezBEPMRDmUOjhBWn3DNDw==",
-    "changelog": "v5.9.81 更新：个人微信与企业微信数据彻底分家——名单、规则、联系人档案各管各端，互不串线；发送前双重核对窗口，杜绝发错地方；红点触发更精准，不再空跑；待人工列表只显示真正需要处理的；老板提醒扩展到企微场景。"
+    "version": "5.9.82",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.82-setup.zip",
+    "sha256": "3209fed1f7e40796a635280535104e658a32fea35f6ee1567e5900ab0b7cc92a",
+    "sig": "i/x8XxF3TE4a6to1RD9w6ao+6n1d/2NK4E6Y4M74x7S8zGa5kNv6illUQZj2aSrt8PKqw+6nc+mvyonpJ8ONDQ==",
+    "changelog": "v5.9.82 更新：回复速度大幅提升——去除内部人为等待，消息回得更快；会记着老客户，隔几天再聊能自然接上之前的话头；长回复拆条改为可选拟人开关，计费不变，回答 1 个问题只扣 1 条。"
 }
