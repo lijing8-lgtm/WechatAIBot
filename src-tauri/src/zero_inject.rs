@@ -69,6 +69,22 @@ fn post_button_pair(
     Ok(())
 }
 
+/// 零注入纯移动 (只投 WM_MOUSEMOVE, 不带按键): 清除控件 hover 态用。
+/// 12-03 企微 hover 假阳性修复 (B): post_double_click_at 会把虚拟悬停留在导航图标上
+///   (Qt 记住最后一条 MOUSEMOVE), 企微侧栏图标 hover 底色变化把绿圆模板匹配分从 ~1.0
+///   拖到 0.8972 (阈值 0.900, 差 0.0028) → 连续误判「有角标」→ 触发已废除的 row1 兜底
+///   撞置顶云告警 (13:41:20/13:41:32/13:42:03/13:43:57 四次实锤)。把 hover 移到聊天区
+///   空白即可恢复干净底色。只投移动不投按键 = 零副作用 (聊天区无 hover 敏感控件)。
+pub fn post_mouse_move_at(hwnd: HWND, screen_x: i32, screen_y: i32) -> Result<(), String> {
+    let (cx, cy) = to_client(hwnd, screen_x, screen_y)?;
+    unsafe {
+        if PostMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), mk_lparam(cx, cy)).is_err() {
+            return Err("zero_inject: PostMessage MOUSEMOVE 失败".into());
+        }
+    }
+    Ok(())
+}
+
 /// 零注入左键单击 (替代 input::click_at): 先 MOUSEMOVE (hover 状态) 再 DOWN/UP。
 /// 接收屏幕坐标, 内部转客户区。窗口藏在别的软件后面照样生效。
 pub fn post_click_at(hwnd: HWND, screen_x: i32, screen_y: i32) -> Result<(), String> {

@@ -1086,6 +1086,13 @@ impl HistoryStore {
     ///    命中 #1816/#1817 (last_reply/sent_bubble)。全库此类哨兵共 43 条。
     ///    导出 CSV 早就排除这几类了(见 export_csv), RAG 这一路当时漏了。
     ///
+    /// ③ **人工确认闸** (老板 12-03 C6/C7/C8「学习库必须人工确认才能加进去」「纯人工闸,
+    ///    先空池起步」): 只喂 `edited = 1` 的问答 —— 即商家在「消息处理记录」页**人工改答
+    ///    确认过**的 (update_reply 置位)。12-03 真机事故: AI 把 500 条额度错答成"500 元
+    ///    直接到账", 该错答若留在教材池, 下个客户问分销还会照错样学 —— auto 行未经人工
+    ///    过目一律不进范文。代价 (老板已接受): 改闸即刻起范文池清空, 只靠 KB + 人设 +
+    ///    STYLE_RULES 兜质量, 商家每改答一条才攒一条真范文。
+    ///
     /// 隔离口径: `chat_title` 精确相等。空 chat_title (F1 迁移前的脏行) 一律不给 ——
     ///   与 `recent_bot_replies` 同一守卫, 空标题串会话是已修过的老坑。
     ///
@@ -1108,14 +1115,17 @@ impl HistoryStore {
              AND source NOT LIKE 'last_reply::%' \
              AND source NOT LIKE 'sent_bubble::%' \
              AND source NOT LIKE 'sent_card::%'";
+        // 12-03 C8 人工确认闸: 只有商家改答确认过 (edited=1, 见 update_reply) 的问答
+        // 才能当范文。auto 行未经人工过目一律不进 RAG —— 错答自愈通道就此关闭。
+        const HUMAN_GATE: &str = "edited = 1";
 
         if keywords.is_empty() {
-            // 无关键词 → 本会话最近 top_k 条 (仍排除哨兵)
+            // 无关键词 → 本会话最近 top_k 条人工确认过的 (仍排除哨兵)
             let mut stmt = conn
                 .prepare(&format!(
                     "SELECT id, user_msg, bot_reply, source, created_at FROM history \
-                     WHERE chat_title = ?1 AND {} ORDER BY id DESC LIMIT ?2",
-                    SENTINEL_EXCL
+                     WHERE chat_title = ?1 AND {} AND {} ORDER BY id DESC LIMIT ?2",
+                    SENTINEL_EXCL, HUMAN_GATE
                 ))
                 .map_err(|e| format!("prepare 失败: {}", e))?;
             let rows = stmt
@@ -1133,7 +1143,7 @@ impl HistoryStore {
                 items.push(r.map_err(|e| format!("row 解析失败: {}", e))?);
             }
         } else {
-            // (kw1 LIKE ?1 OR kw2 LIKE ?2 ...) AND chat_title = ?N AND 非哨兵
+            // (kw1 LIKE ?1 OR kw2 LIKE ?2 ...) AND chat_title = ?N AND 非哨兵 AND 人工确认
             let cond: Vec<String> = (0..keywords.len())
                 .map(|i| format!("user_msg LIKE ?{}", i + 1))
                 .collect();
@@ -1141,10 +1151,11 @@ impl HistoryStore {
             let limit_ph = keywords.len() + 2;
             let sql = format!(
                 "SELECT id, user_msg, bot_reply, source, created_at FROM history \
-                 WHERE ({}) AND chat_title = ?{} AND {} ORDER BY id DESC LIMIT ?{}",
+                 WHERE ({}) AND chat_title = ?{} AND {} AND {} ORDER BY id DESC LIMIT ?{}",
                 cond.join(" OR "),
                 chat_ph,
                 SENTINEL_EXCL,
+                HUMAN_GATE,
                 limit_ph
             );
             let like_patterns: Vec<String> =
@@ -1416,6 +1427,13 @@ mod tests {
         p
     }
 
+    /// 12-03 C8: 测试用 —— 把整库标记为"人工确认过" (模拟商家逐条改答后的理想态),
+    /// 让只验隔离/哨兵的旧测试不受人工闸影响。真实链路里 edited=1 只能来自 update_reply。
+    fn mark_all_edited(path: &PathBuf) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute("UPDATE history SET edited = 1", []).unwrap();
+    }
+
     #[test]
     fn test_create_and_save() {
         let path = temp_db();
@@ -1646,6 +1664,8 @@ mod tests {
         }
         // 文件传输助手: 完全没提过报价单
         s.save("文件传输助手", "小程序", "您是想看新上的课还是查进度", "auto").unwrap();
+        // 12-03 C8 人工闸: 本测试验会话隔离, 范文必须先过人工确认 (edited=1) 才可见
+        mark_all_edited(&path);
 
         // 旧接口(全库): 会捞到别的会话 —— 这就是污染, 保留旧行为但主链不再用
         let cross = s.search_similar("报价单", 5).unwrap();
@@ -1701,6 +1721,8 @@ mod tests {
         // 哨兵行: 我方发出的原话被记账 (user_msg 里也是我方的话)
         s.save_last_reply("老婆", "行 那我订票").unwrap();
         s.save_sent_bubble("老婆", "行 那我订票").unwrap();
+        // 12-03 C8 人工闸: 本测试验哨兵排除, 全部行过人工确认, 隔离出哨兵这一变量
+        mark_all_edited(&path);
 
         // 哨兵行确实进了库 (否则这条测试没意义)
         let all = s.search_similar("行 那我订票", 10).unwrap();
@@ -1740,6 +1762,49 @@ mod tests {
         assert!(
             got2.iter().all(|r| !r.source.starts_with("sent_bubble::") && !r.source.starts_with("last_reply::")),
             "无关键词分支同样不许带哨兵行"
+        );
+
+        std::fs::remove_file(path).ok();
+    }
+
+    // 12-03 (老板 C6/C7/C8「学习库必须人工确认才能加进去」「纯人工闸, 先空池起步」):
+    //   RAG 范文只认 edited=1 (商家在消息处理记录页人工改答确认过)。
+    //   真机事故: AI 把"500 条额度"错答成"500 元直接到账", auto 行无闸直通教材 →
+    //   错答被下个客户问分销时照抄, 形成错误自愈闭环。本测试锁死这道闸。
+    #[test]
+    fn test_search_similar_in_chat_human_gate() {
+        let path = temp_db();
+        let s = HistoryStore::new(path.clone()).unwrap();
+        // 两条同话题问答: 一条纯 auto (未经人工), 一条商家改答过 (edited=1)
+        s.save("李晶", "你们这个能做分销吗", "AI 错答: 返 500 元直接到账", "auto")
+            .unwrap();
+        s.save("李晶", "分销怎么弄", "推荐好友双方各得 500 条额度", "auto")
+            .unwrap();
+        s.update_reply(2, "推荐好友双方各得 500 条额度, 有效期 1 个月").unwrap();
+
+        // 有关键词分支: 只回人工确认那条, auto 错答一条不许进教材
+        let got = s.search_similar_in_chat("李晶", "分销", 10).unwrap();
+        assert_eq!(
+            got.len(), 1,
+            "只有 edited=1 的行可当范文; 实际 {:?}",
+            got.iter().map(|r| (&r.user_msg, &r.bot_reply)).collect::<Vec<_>>()
+        );
+        assert_eq!(got[0].id, 2, "必须是人工改答确认过的那条");
+        assert!(
+            !got.iter().any(|r| r.bot_reply.contains("直接到账")),
+            "未经人工确认的错答绝不能再出现在教材里"
+        );
+
+        // 无关键词分支同样过闸: 库里 2 行只认 1 行
+        let recent = s.search_similar_in_chat("李晶", "", 10).unwrap();
+        assert_eq!(recent.len(), 1, "无关键词分支也必须只回人工确认行");
+        assert_eq!(recent[0].id, 2);
+
+        // 全部未确认 → 教材池为空 (老板接受的"空池起步"态), 绝不回退全库
+        s.save("赵六", "价格多少", "68 一个月", "auto").unwrap();
+        assert!(
+            s.search_similar_in_chat("赵六", "价格", 10).unwrap().is_empty(),
+            "纯 auto 会话必须回空池 (宁缺毋滥)"
         );
 
         std::fs::remove_file(path).ok();

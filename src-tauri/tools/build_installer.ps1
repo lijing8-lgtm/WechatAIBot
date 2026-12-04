@@ -220,14 +220,10 @@ if (Test-Path $StagePacksDir) {
   [System.IO.Directory]::Delete($StagePacksDir, $true)
   Write-Host '[stage/brain] 剔除 data\packs (出厂语料改云端下发, 见 cloud-brain/brain.js)'
 }
-# C21 破例: industry_weikeai.json 是唯一直接随 NSIS 安装包分发的语料 (装机位覆盖).
-#   其余商业语料继续走云端下发且不得明文落盘; 白名单之外一律不准进 staging.
-$WeikePackSrc = Join-Path $DataDir 'packs\industry_weikeai.json'
-$WeikePackDst = Join-Path $StagePacksDir 'industry_weikeai.json'
-if (-not (Test-Path $WeikePackSrc)) { throw '随包语料缺失: data\packs\industry_weikeai.json — 拒绝打包.' }
-New-Item -ItemType Directory -Force -Path $StagePacksDir | Out-Null
-Copy-Item $WeikePackSrc $WeikePackDst -Force
-Write-Host '[stage/brain] 白名单例外: industry_weikeai.json 随包分发 (其余语料仍云端下发)'
+# 2026-12-03 (老板令「微客AI·销售方案不要了」): industry_weikeai.json 已下线,
+#   C21 破例作废 —— 出厂语料全部走云端下发, 安装包不再携带任何 packs 明文。
+#   老客户机上的旧包由 NSIS 升级清理段删除 (见 installer.nsi)。
+
 $StagePersona = Join-Path $StagingDir 'data\persona.json'
 if (Test-Path $StagePersona) {
   # 用 Node 做精确 JSON 剥离 (PS5.1 ConvertTo-Json 会把空数组写成 null, 害 serde 解析)
@@ -236,7 +232,7 @@ if (Test-Path $StagePersona) {
 }
 # 硬闸: staging 语料残留 = 拒绝打包 (仓库 data/ 是语料打包源, 混进 staging 就是事故)
 if (Test-Path $StagePacksDir) {
-  $allowed = @('industry_weikeai.json')
+  $allowed = @()
   $extras = @(Get-ChildItem $StagePacksDir -Recurse -File | Where-Object { $allowed -notcontains $_.Name })
   if ($extras.Count -gt 0) { throw ('大脑上云闸: staging 语料白名单外文件: ' + $extras[0].FullName) }
 }
@@ -253,7 +249,7 @@ if (Test-Path $StagePersona) {
   $builtinLeft = @($chk.presets | Where-Object { $_.is_builtin })
   if ($builtinLeft.Count -gt 0) { throw ('大脑上云闸: staging persona.json 仍含 ' + $builtinLeft.Count + ' 个内置预设 — 拒绝打包.') }
 }
-Write-Host '[gate/brain] 出厂语料与内置人设已确认不随包 (唯一例外: industry_weikeai.json)'
+Write-Host '[gate/brain] 出厂语料与内置人设已确认不随包 (2026-12-03 起无例外)'
 
 # v5.8.10: staging 落地后再验一次模板 (防 Copy-Item 静默漏拷)
 $StageTpl = Join-Path (Join-Path $StagingDir 'data') 'templates'

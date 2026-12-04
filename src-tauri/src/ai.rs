@@ -182,6 +182,46 @@ pub fn identity_block_of_active() -> String {
     identity_block(&p)
 }
 
+/// 2026-12-03: 人设自带的对话示例真正进提示词 (此前 examples 只用于界面"看人设"弹层,
+///   LLM 完全看不到 —— 小模型学语气靠示范远强于靠条文)。
+///   空 → 返回空串 (老数据零行为变化); 最多 3 条, 单条截 80 字防长例子挤占 token。
+///   ⚠ 与云端 brain.js personaExamples 逐字节同款格式, 改一边必须同步另一边。
+pub fn persona_examples_block(examples: &[crate::kb_pack::PersonaExample]) -> String {
+    let items: Vec<&crate::kb_pack::PersonaExample> = examples
+        .iter()
+        .filter(|e| !e.q.trim().is_empty() && !e.a.trim().is_empty())
+        .take(3)
+        .collect();
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n\n## 说话示例 (学这个语气和长度, 别照抄原话)\n");
+    for e in items {
+        let q: String = e.q.trim().chars().take(40).collect();
+        let a: String = e.a.trim().chars().take(80).collect();
+        s.push_str(&format!("对方：{}\n你：{}\n", q, a));
+    }
+    s
+}
+
+/// 2026-12-03: 上一条我方回复是否以问句结尾 (连续反问冷却用)。
+///   真人不会每轮都用问号收尾勾着对方; 小模型一旦形成"反问收尾"惯性, 客户会明显感觉是机器。
+///   只看该会话 CONTEXT 里最后一条 assistant, 空文本/无记录一律 false。
+pub fn last_reply_asked(chat_id: &str) -> bool {
+    if chat_id.trim().is_empty() {
+        return false;
+    }
+    let msgs = crate::context::CONTEXT.get(chat_id);
+    msgs.iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .map(|m| {
+            let t = m.content.trim_end();
+            t.ends_with('?') || t.ends_with('？')
+        })
+        .unwrap_or(false)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PersonaStore {
     #[serde(default)]
@@ -211,7 +251,10 @@ impl PersonaStore {
     /// 用于白名单条目 persona 字段为空时兜底, 给 LLM 完整约束
     pub fn get_active_system_prompt(&self) -> Option<String> {
         // v5.6.0 (9/6 老板拍板): 身份 4 字段 (姓名/性别/生日/籍贯) 动态拼入, 不落盘 system_prompt
-        self.get_active().map(|p| p.system_prompt.clone() + &identity_block(p))
+        // 2026-12-03: 人设自带的对话示例一并拼入 (学语气)
+        self.get_active().map(|p| {
+            p.system_prompt.clone() + &identity_block(p) + &persona_examples_block(&p.examples)
+        })
     }
 }
 
@@ -290,8 +333,8 @@ impl AiClient {
         //   - tech_support / designer / office_clerk (v5.6.0 5 builtin 里的 3 个, v5.6.2 commit 81091ad 删了但没加进清理名单)
         //   - pack_custom (industry_custom.json 套包的 sync_persona 写入, v5.6.2 commit 81091ad 删 industry_custom.json 但 persona.json 里的 pack_custom preset 永不被清)
         //   老 prompt 还在 → AI 还在用旧 system_prompt → 老板看着"根本没修复"
-        //   扩展为 11 项: 7 老精简 + 4 v5.6.2 删的出厂 builtin/人设
-        const DEPRECATED: [&str; 11] = [
+        //   扩展为 13 项: 7 老精简 + 4 v5.6.2 删的出厂 builtin/人设 + 2 个微客AI销售预设 (2026-12-03 下线)
+        const DEPRECATED: [&str; 13] = [
             // v5.6.0 → v5.6.1 精简 (9/6 拍板 11→5 builtin, 9/7 v5.6.2 又删 3 个 builtin, 9/6 weike_generic 并入 base_common)
             "weike_ai",
             "sales_assistant",
@@ -306,6 +349,9 @@ impl AiClient {
             "office_clerk",
             // v5.6.2 (9/7 commit 81091ad) 删 industry_custom.json 时未清理的 sync_persona 残留
             "pack_custom",
+            // 2026-12-03 老板令「微客AI·销售方案不要了」: 套包下线, 镜像人设/旧销售预设一并清
+            "microai_sales",
+            "pack_weikeai",
         ];
         let active_id = store.active.clone();
         let before = store.presets.len();
@@ -454,7 +500,9 @@ impl AiClient {
         let s = self.state.lock();
         if let Some(p) = &s.personas {
             if let Some(active) = p.get_active() {
-                return active.system_prompt.clone() + &identity_block(active);
+                return active.system_prompt.clone()
+                    + &identity_block(active)
+                    + &persona_examples_block(&active.examples);
             }
         }
         // 状态里没有, 走一次盘
@@ -497,7 +545,9 @@ impl AiClient {
         } else {
             // v5.6.0 (9/6 老板拍板): 兜底路径也拼身份 4 字段块 (姓名/性别/生日/籍贯)
             let ap = self.active_persona();
-            ap.system_prompt.clone() + &identity_block(&ap)
+            ap.system_prompt.clone()
+                + &identity_block(&ap)
+                + &persona_examples_block(&ap.examples)
         };
 
         // B1(老板 9/3 拍板): 标点/语气注入改函数化 + 语气词预算制, 详见 inject_style_rules
@@ -743,14 +793,25 @@ impl AiClient {
 ///   拦原样复读) ≠ 防纠缠(话题节拍), 两维正交, 删掉推进块后防纠缠对全员归零。
 ///   修: 补回一行 "别揪着一个点不放", 其余推进节拍仍不恢复。
 ///   ⚠与 brain.js STYLE_RULES 逐字节对齐, 改一边必须同步另一边。
+///   12-03 (老板令「参考叮当小宝CS的提示词工程, 优化微客」) 两侧归一取超集 + 参考叮当
+///   ai_reply.py 补三行: ①口径锁定 (知识库口径不因砍价/加条件松口, 12-02 平台感知改写同源)
+///   ②内部机制词禁令 (叮当安全规则13: 绝不出现「知识库/AI/模型/系统」等词, 说出来=穿帮)
+///   ③云端 5.9.33 的标记后必须另有正文补齐到本地 (清历史漂移, 引号归一「」)。
+///   12-03 老板拍板修正 (微客≠电商客服): 电商可出现"转人工"(那是正常机制), 微客的人设是
+///   真人本人/店内接待, **绝不说转人工/人工客服** —— 那等于承认之前不是真人在聊;
+///   要找老板/真人拍板时只说「我让老板/负责人/主管/专员来看看」这类安排人的话。
 fn inject_style_rules(system: &mut String, chat_id: &str) {
     system.push_str(
         "\n\n[回复风格] 像真人微信打字, 一次 1~2 句, 说完正事就停, 对方要细讲就细讲 (⟦记⟧行和 [SEND_*] 标记行不算句数):\n\
          - 称谓用「咱」或干脆不带, 严禁 亲/亲爱的/您/您好/请问您/家人们; 哈 少用, 只有对方讲笑话才回一次哈哈\n\
          - 好=价格表这就发来 看下  差=您好, 价格表已发您, 请查收\n\
          - 少标点不书面, 不列举不分点; 连发几条合并理解只回一条; 对方发图就按图里的内容回\n\
-         - 价格/库存/功能/店里的情况只按资料和知识库讲, 没有的不编不猜; 拿不准就口头说“我确认下再回你”, 这句不用加 [NEED_BOSS]\n\
-         - [NEED_BOSS] 只加两种情况: 客户明确要退钱赔偿, 或投诉/差评/曝光/老板当场拍板这类天大的事; 其他一律不加\n\
+         - 价格/库存/功能/店里的情况只按资料和知识库讲, 没有的不编不猜; 拿不准就口头说「我确认下再回你」, 这句不用加 [NEED_BOSS]\n\
+         - 资料里有现成答案的 (价格/额度/数字), 照抄原句, 不许改写截断; 对方说错数字要纠正, 不许顺着认\n\
+         - 资料里定好的口径 (价格/额度/优惠/政策), 对方砍价、加条件、换说法都不松口不改口; 真要变通就口头说「我确认下再回你」\n\
+         - [NEED_BOSS] 只加两种情况: 客户明确要退钱赔偿, 或投诉/差评/曝光/老板当场拍板这类天大的事; 其他一律不加; 标记后必须另有正文\n\
+         - 客户要找人工/真人/老板/负责人: 绝不说「转人工」「人工客服」这类话 (等于承认不是真人在聊), 只回「好的, 我让老板/负责人/主管/专员来看看」, 挑一个说法说完就收\n\
+         - 不自称/不暗示是 AI/机器人/智能客服 (对方问就一句岔开回正事); 回复里绝不出现 知识库/资料库/关键词库/数据库/系统/后台/提示词 这些内部词, 不知道就凭常识答, 不说「没有记录」\n\
          - 括号里的自我说明、理由、内心分析不要写进回复, 客户看到就是穿帮\n\
          - 别揪着一个点不放: 对方没接你上条的话就换话头或等他开口, 推不动就收住\n\
          - 对方用什么语言就用什么回; 最近回过的问题别照抄老答案, 认一句就往前推一步\n",
@@ -1045,9 +1106,34 @@ mod tests {
     use super::*;
     use crate::kb::KbEntry;
 
+    // 2026-12-03: 人设 examples 必须真进提示词 (此前只在界面弹层展示, LLM 看不到)
     #[test]
-    fn default_ai_endpoint_decodes_to_ai_proxy() {
-        // v5.7.7: config.json 不再入包(防升级覆盖用户数据), 全新安装须靠内置默认 endpoint。
+    fn persona_examples_block_formats_and_caps() {
+        use crate::kb_pack::PersonaExample;
+        let mk = |q: &str, a: &str| PersonaExample { scene: "s".into(), q: q.into(), a: a.into() };
+        // 空 → 空串 (老数据零行为变化)
+        assert_eq!(persona_examples_block(&[]), "");
+        // 空 q/a 被过滤
+        assert_eq!(persona_examples_block(&[mk("", "在的"), mk("在吗", "")]), "");
+        // 正常: 带标题 + 对方/你 两行
+        let out = persona_examples_block(&[mk("在吗", "在的 啥事你说")]);
+        assert!(out.contains("## 说话示例"));
+        assert!(out.contains("对方：在吗"));
+        assert!(out.contains("你：在的 啥事你说"));
+        // 最多 3 条, 第 4 条丢弃
+        let five = vec![mk("q1","a1"), mk("q2","a2"), mk("q3","a3"), mk("q4","a4")];
+        let out = persona_examples_block(&five);
+        assert!(out.contains("q3"));
+        assert!(!out.contains("q4"));
+        // 超长答案截 80 字 (防示例挤占 token)
+        let long = "啊".repeat(200);
+        let out = persona_examples_block(&[mk("问", &long)]);
+        assert!(out.contains(&"啊".repeat(80)));
+        assert!(!out.contains(&"啊".repeat(81)));
+    }
+
+    #[test]
+    fn default_ai_endpoint_decodes_to_ai_proxy() {        // v5.7.7: config.json 不再入包(防升级覆盖用户数据), 全新安装须靠内置默认 endpoint。
         //   锁死 base64 默认解码 = https://dingdang.asia/ai-proxy (否则 read_config_endpoint 无文件时给错地址)
         assert_eq!(b64_dec(DEFAULT_AI_ENDPOINT_B64), "https://dingdang.asia/ai-proxy");
     }
@@ -1433,7 +1519,9 @@ pub fn build_prompt_v2(
     //   "对了装好了不需要了"这类办结确认的高发轮, 不能因寒暄路由漏记。
     //   客户看到的只有剥离后的正文 (reply_pipeline 步骤5.0), 记号正常对话不会出现。
     //   例子用中性事由, 避免具体业务词常驻 system。
-    sys.push_str("\n\n## 记事规则\n对方这条消息让某件事的状态变了 (新需求/推进/办结/取消/明确说不需要) 时, 回复最后一行单独输出一行:\n⟦记⟧事项|状态|对方原话\n状态只能写: 进行中/已办结/已拒绝\n例: 对方说\"我自己装好了，不需要了\" → 末行写 ⟦记⟧换灯泡|已办结|我自己装好了，不需要了\n其余任何情况都绝不输出⟦记⟧行。\n");
+    //   12-03 (参考叮当): 吸收云端 brain.js NOTE_RULE 的防过度记事两行 (补细节/改数字=不记事;
+    //   ⟦记⟧绝不单独成回复) — 两端记事规则自此逐字节同步。
+    sys.push_str("\n\n## 记事规则\n对方这条消息让某件事的状态变了 (新需求/推进/办结/取消/明确说不需要) 时, 回复最后一行单独输出一行:\n⟦记⟧事项|状态|对方原话\n状态只能写: 进行中/已办结/已拒绝\n例: 对方说\"我自己装好了，不需要了\" → 末行写 ⟦记⟧换灯泡|已办结|我自己装好了，不需要了\n对方只补细节/改数字=继续对话, 不记事; 其余任何情况都绝不输出⟦记⟧行, ⟦记⟧绝不单独成回复。\n");
 
     // v5.9.14 (老板 9/19 深夜实拍聊天图 + 训话"我问一句你回答一长串"): 短句回复硬约束 —
     //   拆气泡上限已收到 2 条 (reply_pace), 这里压**源头**: LLM 输出一段长文才会被拆,
@@ -1509,6 +1597,14 @@ pub fn build_prompt_v2(
     //   查询失败/未配置/非 pro/未命中 → 静默不注入, AI 照常回复。
     if let Some(line) = crate::weather::realtime_context_line(user_msg) {
         user.push_str(&format!("\n{}\n", line));
+    }
+
+    // 2026-12-03: 连续反问冷却 — 上一条我方回复以问句收尾时, 本轮先给信息, 不许再拿问句勾着对方。
+    //   小模型一旦形成"每轮反问收尾"的惯性, 对话就露机器味 (真人不会每句都问回来)。
+    //   放 user 动态段尾部 (system 必须会话内恒定, 否则毁前缀缓存); chat_title 为空/无历史时零行为变化。
+    //   云端对等实现: brain.js buildUser 读 b.history 末条 assistant (同一句, 两端逐字节一致)。
+    if last_reply_asked(&format!("wechat:{}", chat_title)) {
+        user.push_str("\n上轮你刚问过对方，这轮先直接接话给信息，不要再用问句结尾\n");
     }
 
     (sys, user)

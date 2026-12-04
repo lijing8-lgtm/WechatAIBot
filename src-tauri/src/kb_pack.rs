@@ -202,6 +202,16 @@ pub(crate) fn is_industry_pack_file_name(name: &str) -> bool {
     name.starts_with("industry_") && name.ends_with(".json")
 }
 
+/// 2026-12-03 (老板令「微客AI·销售方案不要了」): 已下线套包代号。
+///   老客户机上的 industry_weikeai.json(.dpapi) **不删文件**，只在三层拒绝：
+///   ① 列表扫描(metas_from_dir)不再出现；② 激活(apply)直接拒；③ 云端语料(ingest)落不了盘。
+///   boot 若发现 pack_state.active 指向它 → 回落通用基础方案。文件留着可随时恢复。
+const DEPRECATED_INDUSTRIES: [&str; 1] = ["weikeai"];
+
+pub(crate) fn is_deprecated_industry(ind: &str) -> bool {
+    DEPRECATED_INDUSTRIES.contains(&ind)
+}
+
 /// 纯解析: JSON 文本 → IndustryPackFile
 pub(crate) fn parse_pack(text: &str) -> Result<IndustryPackFile, String> {
     serde_json::from_str(text).map_err(|e| format!("parse pack json: {}", e))
@@ -249,7 +259,7 @@ fn metas_from_dir(dir: &std::path::Path, active: Option<&str>) -> Vec<PackMeta> 
             None
         };
         let Some(ind) = ind else { continue };
-        if !industry_valid(ind) || !seen.insert(ind.to_string()) {
+        if !industry_valid(ind) || is_deprecated_industry(ind) || !seen.insert(ind.to_string()) {
             continue;
         }
         let text = match read_pack_text(&entry.path()) {
@@ -343,6 +353,11 @@ pub fn preload_pack_personas() {
                 continue;
             }
         };
+        // 2026-12-03: 已下线方案不再预置人设 (文件可能还在老客户机上, 只跳过不删)
+        if is_deprecated_industry(&pack.industry) {
+            failed += 1;
+            continue;
+        }
         if let Some(pp) = &pack.persona {
             match upsert_persona_no_activate(pp) {
                 Ok(()) => synced += 1,
@@ -371,6 +386,9 @@ fn apply_inner(industry: String, persona_sync: bool) -> Result<usize, String> {
             "非法 industry 代号: {} (只允许 2-20 位小写字母/数字/下划线)",
             industry
         ));
+    }
+    if is_deprecated_industry(&industry) {
+        return Err(format!("该方案已下线: {} (请改用通用基础方案)", industry));
     }
     let path = packs_dir().join(format!("industry_{}.json", industry));
     if !pack_file_exists(&path) {
@@ -617,7 +635,19 @@ pub fn boot() {
     // v5.7.1 (老板 9/7 拍板根治): 预置全部行业包内嵌人设, 未 apply 的方案「编辑此人设」不再为空
     preload_pack_personas();
     let mut active_name = "none".to_string();
-    if let Some(ind) = read_state().active.filter(|a| industry_valid(a)) {
+    let mut st = read_state();
+    // 2026-12-03: 已下线方案(weikeai)曾被激活过 → 清掉 active 回落通用基础方案 (只改状态, 不删包文件)
+    if let Some(a) = st.active.clone().filter(|a| industry_valid(a)) {
+        if is_deprecated_industry(&a) {
+            crate::runtime_log::warn(&format!(
+                "[pack] boot: 激活方案 {} 已下线, 回落通用基础方案",
+                a
+            ));
+            st.active = None;
+            let _ = write_state_obj(&st);
+        }
+    }
+    if let Some(ind) = st.active.clone().filter(|a| industry_valid(a)) {
         match apply_inner(ind.clone(), false) {
             Ok(n) => {
                 crate::runtime_log::info(&format!("[pack] boot apply {}: {} 条", ind, n));
@@ -657,7 +687,9 @@ pub fn list_available() -> Vec<PackMeta> {
 /// 云端语料包落盘 (key = "base_common" | "industry_<代号>")。内容没变返回 Ok(false) 不写。
 pub fn ingest_cloud_pack_file(key: &str, pack: &IndustryPackFile) -> Result<bool, String> {
     let legal = key == "base_common"
-        || (key.starts_with("industry_") && industry_valid(&key["industry_".len()..]));
+        || (key.starts_with("industry_")
+            && industry_valid(&key["industry_".len()..])
+            && !is_deprecated_industry(&key["industry_".len()..]));
     if !legal {
         return Err(format!("非法语料包 key: {}", key));
     }
@@ -900,8 +932,9 @@ mod tests {
         assert!(!is_industry_pack_file_name("industry_notes.txt"));
     }
 
-    // v5.7.1: 出厂定稿一致性闸 — 5 个行业包必须带内嵌人设 (id/名称/280~320 字/3 examples),
+    // v5.7.1: 出厂定稿一致性闸 — 5 个行业包必须带内嵌人设 (id/名称/200~330 字/3 examples),
     //   任何一次"精简定稿"改了 repo 包文件忘了配套 → 启动预置会把空/短人设上客户机脸, 该测试在 CI 挡下
+    // 2026-12-03: 微客AI·销售方案(industry_weikeai)下线, 从出厂闸移除
     #[test]
     fn factory_packs_have_finalized_embedded_persona() {
         let cases = [
@@ -910,7 +943,6 @@ mod tests {
             ("industry_onsite.json", "pack_onsite", "上门调度师傅"),
             ("industry_local_store.json", "pack_local_store", "门店店长"),
             ("industry_hr.json", "pack_hr", "HR经理"),
-            ("industry_weikeai.json", "pack_weikeai", "微客AI·销售顾问"),
         ];
         for (file, want_id, want_name) in cases {
             let text = match file {
@@ -918,7 +950,6 @@ mod tests {
                 "industry_ecommerce.json" => include_str!("../../data/packs/industry_ecommerce.json"),
                 "industry_onsite.json" => include_str!("../../data/packs/industry_onsite.json"),
                 "industry_local_store.json" => include_str!("../../data/packs/industry_local_store.json"),
-                "industry_weikeai.json" => include_str!("../../data/packs/industry_weikeai.json"),
                 _ => include_str!("../../data/packs/industry_hr.json"),
             };
             let pack = parse_pack(text).unwrap_or_else(|e| panic!("{} 解析失败: {}", file, e));
@@ -955,57 +986,29 @@ mod tests {
         for must_not in ["多少钱 / 价格表", "有免费试用吗", "能退款吗", "付款后多久生效 / 怎么激活"] {
             assert!(!qs.contains(&must_not), "微客AI产品条目 \"{}\" 残留在 base_common (拆包回退)", must_not);
         }
-
-        // 微客AI销售包: 产品知识 + 价格锁 (原价目保护平移到这里)
-        let wk = parse_pack(include_str!("../../data/packs/industry_weikeai.json"))
-            .expect("industry_weikeai.json 解析失败");
-        let wp = wk.persona.expect("industry_weikeai 必须带销售顾问人设");
-        assert_eq!(wp.id, "pack_weikeai", "销售包人设 id 漂移");
-        assert!(wp.system_prompt.contains("销售顾问"), "销售包人设必须是销售顾问");
-        assert!(wp.system_prompt.contains("别承认也别解释"), "销售包人设必须对齐 9/22 岔开裁决");
-        assert!(wp.system_prompt.contains("我帮你申请一下"), "销售包人设不得教「我给您申请一下」");
-        let wqs: Vec<&str> = wk.entries.iter().map(|e| e.q.as_str()).collect();
-        for need in [
-            "多少钱 / 价格表",
-            "有免费试用吗",
-            "能退款吗",
-            "付款后多久生效 / 怎么激活",
-            "会不会封号",
-        ] {
-            assert!(wqs.contains(&need), "微客AI销售包缺产品知识条目: {}", need);
-        }
-        let price = wk.entries.iter().find(|e| e.q == "多少钱 / 价格表").unwrap();
-        // 12-01 定价终令 C21 封版价: 68/178/488 月卡 · 680/1780/4880 年卡 · 首月48 · 加油包 19.9/500
-        for want in ["¥68/月", "¥178/月", "¥488/月", "¥680", "¥1,780", "¥4,880", "首月特惠 ¥48", "¥19.9"] {
-            assert!(price.a.contains(want), "价目缺 {} → 可能报旧价", want);
-        }
-        for bad in ["¥28/月", "¥88/月", "¥168/月", "¥9.9", "¥19.8", "¥238", "不限量", "季付"] {
-            assert!(!price.a.contains(bad), "价目出现已作废旧价 {}", bad);
-        }
+        // 2026-12-03 老板令「微客AI·销售方案不要了」: 该套包已下线, repo 内不得再出现包文件;
+        //   老客户机上的残留文件由 is_deprecated_industry 三层拒绝 (列表/激活/云端落盘)。
+        assert!(is_deprecated_industry("weikeai"));
+        assert!(!is_deprecated_industry("ecommerce"));
     }
 
-    // v5.8.10: 出厂人设 data/persona.json 是所有客户机的迁移源 (persona_migrate_v561 会整批覆盖)。
-    //   销售人设里写错价 = 直接把错价报给潜在客户, 所以价格在这里锁死。
-    //   (已修历史事故: microai_sales 的示例曾写着 ¥28/¥98/¥298 的旧价。)
+    // 2026-12-03: 销售人设(microai_sales)随套包一起下线 —— 出厂 persona.json 不得再带它;
+    //   保留的出厂人设必须内容完整 (有 prompt、有示例), 防"空壳人设上客户机脸"。
     #[test]
-    fn factory_sales_persona_quotes_finalized_prices() {
+    fn factory_persona_json_has_no_deprecated_sales_preset() {
         let store: crate::ai::PersonaStore =
             serde_json::from_str(include_str!("../../data/persona.json")).expect("persona.json 解析失败");
-        let ms = store
-            .presets
-            .iter()
-            .find(|p| p.id == "microai_sales")
-            .expect("缺 microai_sales 出厂人设");
-        let mut text = ms.system_prompt.clone();
-        for e in &ms.examples {
-            text.push_str(&format!(" {} {} {}", e.scene, e.q, e.a));
+        for gone in ["microai_sales", "pack_weikeai"] {
+            assert!(
+                !store.presets.iter().any(|p| p.id == gone),
+                "已下线人设 {} 仍在出厂 persona.json",
+                gone
+            );
         }
-        // 12-01 定价终令 C21 封版价 (销售人设报错价 = 直接把错价报给潜在客户)
-        for want in ["¥68/月", "¥178/月", "¥488/月", "¥19.9"] {
-            assert!(text.contains(want), "销售人设未提到封版价 {}", want);
-        }
-        for bad in ["¥28/月", "¥88/月", "¥168/月", "¥9.9", "¥19.8", "¥238", "不限量", "季付"] {
-            assert!(!text.contains(bad), "销售人设出现已作废旧价 {} (会直接报给客户)", bad);
+        for p in store.presets.iter().filter(|p| p.is_builtin) {
+            let chars = p.system_prompt.chars().filter(|c| !c.is_whitespace()).count();
+            assert!(chars >= 100, "出厂人设 {} system_prompt 只有 {} 字 (空壳)", p.id, chars);
+            assert!(!p.examples.is_empty(), "出厂人设 {} 缺对话示例 (examples 进提示词, 空=没示范)", p.id);
         }
     }
 
@@ -1111,6 +1114,12 @@ mod tests {
         std::fs::write(dir.join("industry_testind.json.kwbak"), GOOD).unwrap();
         // base_common → 应被前缀过滤
         std::fs::write(dir.join("base_common.json"), GOOD).unwrap();
+        // 2026-12-03: 已下线套包 → 列表不出现 (文件留着, 但绝不再上卡片)
+        std::fs::write(
+            dir.join("industry_weikeai.json"),
+            GOOD.replace("\"testind\"", "\"weikeai\""),
+        )
+        .unwrap();
 
         let metas = metas_from_dir(&dir, Some("testind"));
         assert_eq!(metas.len(), 1, "只应剩 1 个合法套包: {:?}", metas);

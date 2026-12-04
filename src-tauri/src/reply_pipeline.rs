@@ -547,7 +547,8 @@ impl ReplyPipeline {
             crate::semantic_cache::get(&format!("wechat:{}", chat_title), user_text)
         };
         if let Some(cached) = cached_hit {
-            let cached = strip_trailing_periods(&cached);
+            // 2026-12-03: 老缓存里可能存着分号/客服套词, 直返前同样过一道去 AI 腔
+            let cached = strip_trailing_periods(&strip_ai_flavor(&cached));
             // 出口闸同样罩住缓存路径 (9/13): 缓存的是老回复, 可能含已办结话题
             let cached_profile = crate::profile::profile_get(&format!("wechat:{}", chat_title));
             let cached_closed: Vec<String> = cached_profile
@@ -1002,6 +1003,10 @@ impl ReplyPipeline {
         // 5. 300 字符截断 (对标 alpha9 L229-232)
         stage_mark(5); // A45 看门狗埋点: 回复后处理/落盘段
         let reply_text = truncate_chars(&llm_resp, MAX_REPLY_CHARS);
+        // 2026-12-03 形状闸: 整行丢弃规划段/复述提示词泄漏行 (参考叮当 shape_guard, ≈5% 概率事故)
+        let reply_text = strip_scaffold_lines(&reply_text);
+        // 2026-12-03: 出口去 AI 腔 (中文分号/行首客服套词) — 确定性, 不依赖模型自觉
+        let reply_text = strip_ai_flavor(&reply_text);
         // A9-4(老板 9/2 14:05 铁令 "句尾不写句号"): 代码级兜底剥尾, 不依赖 LLM 自觉
         let reply_text = strip_trailing_periods(&reply_text);
         // A42: 剥 [NEED_BOSS] 标记 (客户看不到) + 触发真人老板 Toast (在缓存/落盘前剥, 存库无标记)
@@ -1523,6 +1528,70 @@ fn ago_label(created_at_rfc3339: &str) -> String {
     }
 }
 
+/// 2026-12-03 形状闸 (参考叮当 ai_reply.py shape_guard 10/11 事故, 微客版收敛):
+///   小模型偶发把"规划段/复述提示词"整行写进正文 (叮当实锤形态: "字数限制2-30字，直接答：" —
+///   模板里不存在, 是模型自己复述出来的, journalctl 统计 ≈5% 概率)。发给客户=穿帮。
+///   处置: 整行丢弃含泄漏标记的行; "回复：X" 行首标签由 strip_ai_flavor 剥标签保留 X;
+///   全部剥空由调用方已有 rot_pick 空回复兜底接住。
+///   标记只收"客户窗口绝不合法"的词 (带冒号的收带冒号, 防"直接答应他"这类正常话误伤):
+///   知识库参考/字数限制/直接答：/作为客服/仿写：/回复如下。
+///   ⚠ 与云端 brain.js dropScaffoldLines 同判据, 改一边必须同步另一边。
+pub(crate) fn strip_scaffold_lines(text: &str) -> String {
+    const MARKERS: [&str; 7] = ["知识库参考", "字数限制", "直接答：", "直接答:", "作为客服", "仿写：", "回复如下"];
+    let lines: Vec<&str> = text
+        .split('\n')
+        .filter(|ln| !MARKERS.iter().any(|m| ln.contains(m)))
+        .collect();
+    lines.join("\n").trim().to_string()
+}
+
+/// 2026-12-03: 出口确定性去 AI 腔 (纯函数, 可单测)。
+///   ① 中文分号 → 空格: 真人微信基本不打分号, 留着就是汇报体; 空格断句后随 reply_pace 自然拆条。
+///   ② 行首客服套词剥离: "关于您咨询的问题，"/"好的呢，"/"没问题的，"/"这边为您"… 只剥行首,
+///      句中正常用词一个字不动 (防误伤 "这样没问题" 这类客户真会说的话)。
+///      "回复：" 标签同理 (形状闸配套: "回复：好嘞 这就发你" → "好嘞 这就发你")。
+///   ③ 连续空格收口。剥空不在这里兜底 (调用方已有 rot_pick 空回复兜底)。
+///   ⚠ 与云端 brain.js stripAiFlavor 同判据, 改一边必须同步另一边。
+pub(crate) fn strip_ai_flavor(text: &str) -> String {
+    const LEADING: [&str; 12] = [
+        "关于您咨询的问题，",
+        "关于您咨询的问题,",
+        "关于这个问题，",
+        "关于这个问题,",
+        "好的呢，",
+        "好的呢 ",
+        "没问题的，",
+        "没问题的 ",
+        "这边为您",
+        "为您",
+        "回复：",
+        "回复:",
+    ];
+    let mut lines: Vec<String> = Vec::with_capacity(text.lines().count());
+    for raw in text.split('\n') {
+        let mut line = raw.replace('；', " ");
+        let mut t = line.trim_start();
+        for p in LEADING {
+            if let Some(rest) = t.strip_prefix(p) {
+                line = rest.to_string();
+                break;
+            }
+        }
+        t = line.trim_start();
+        // "这边帮您/这边给您/这边看下" 这类行首客服口吻: 只剥"这边", 保留后半句动作
+        if let Some(rest) = t.strip_prefix("这边") {
+            if rest.starts_with('帮') || rest.starts_with('给') || rest.starts_with('看') {
+                line = rest.to_string();
+            }
+        }
+        while line.contains("  ") {
+            line = line.replace("  ", " ");
+        }
+        lines.push(line.trim_end().to_string());
+    }
+    lines.join("\n").trim().to_string()
+}
+
 /// 截断到 max_chars 字符 (对标 alpha9 L229-232: llmResp[..300])
 /// A9-4(老板 9/2 14:05 铁令 "句尾不写句号"): 剥掉回复末尾的句号 (。．和英文 .)
 ///   只处理尾部 — 正文中的小数 ("5.3")、问号/叹号/~ 等真人会用的结尾全部保留
@@ -1735,6 +1804,52 @@ mod tests {
         assert!(!decide_reply_usable("   \n "));
         assert!(decide_reply_usable("在的"));
         assert!(decide_reply_usable("好嘞 这就发您\n[SEND_FILE:uploads/产品报价单.txt]"));
+    }
+
+    // 2026-12-03: 出口去 AI 腔 — 分号/行首客服套词剥除, 正常话一个字不动
+    #[test]
+    fn strip_ai_flavor_removes_report_style() {
+        // 中文分号 → 空格 (真人微信不打分号)
+        assert_eq!(strip_ai_flavor("早九晚六双休；加班有加班费"), "早九晚六双休 加班有加班费");
+        // 行首客服套词剥除
+        assert_eq!(strip_ai_flavor("好的呢，我这就给你看"), "我这就给你看");
+        assert_eq!(strip_ai_flavor("关于您咨询的问题，价格是68"), "价格是68");
+        assert_eq!(strip_ai_flavor("这边帮您查一下"), "帮您查一下");
+        assert_eq!(strip_ai_flavor("这边看下仓库"), "看下仓库");
+        // 句中正常用词不许误伤
+        assert_eq!(strip_ai_flavor("这样没问题 你放心"), "这样没问题 你放心");
+        assert_eq!(strip_ai_flavor("我这边忙完就回你"), "我这边忙完就回你");
+        // 连续空格收口 + 空行保留
+        assert_eq!(strip_ai_flavor("行   那就这样\n\n明早发你"), "行 那就这样\n\n明早发你");
+        // 价格/标记不受影响
+        assert_eq!(strip_ai_flavor("¥68/月 2,000条"), "¥68/月 2,000条");
+        assert_eq!(strip_ai_flavor("好嘞 这就发你\n[SEND_FILE:a/b.txt]"), "好嘞 这就发你\n[SEND_FILE:a/b.txt]");
+        // 12-03 形状闸配套: "回复：" 行首标签剥除留正文
+        assert_eq!(strip_ai_flavor("回复：好嘞 这就发你"), "好嘞 这就发你");
+        assert_eq!(strip_ai_flavor("回复:在的"), "在的");
+        // 句中"回复"不动 (只剥行首标签)
+        assert_eq!(strip_ai_flavor("回头回复你"), "回头回复你");
+    }
+
+    // 2026-12-03 形状闸 (参考叮当 shape_guard): 规划段/复述提示词整行丢弃, 正常回复一字不动
+    #[test]
+    fn strip_scaffold_lines_drops_leak_keeps_content() {
+        // 叮当 10/11 实锤形态: 规划段+复述+答案混发 → 标记行删、答案留
+        assert_eq!(
+            strip_scaffold_lines("这是充气压力问题\n字数限制2-30字，直接答：\n打气筒就能解决"),
+            "这是充气压力问题\n打气筒就能解决"
+        );
+        // "回复如下" 整行含标记 → 整行删 (内容由空回复兜底接住, 绝不把标签发给客户)
+        assert_eq!(strip_scaffold_lines("回复如下：价格68"), "");
+        assert_eq!(strip_scaffold_lines("回复如下：\n价格68"), "价格68");
+        // 知识库参考头回显 (12-03 污染事故同源) 整行丢
+        assert_eq!(strip_scaffold_lines("知识库参考:\n1. Q: 价格"), "1. Q: 价格");
+        // 作为客服 自述行丢
+        assert_eq!(strip_scaffold_lines("作为客服我建议尽快下单"), "");
+        // 正常回复一字不动; "直接答应"不带冒号不误伤 (钉死防误伤判据)
+        assert_eq!(strip_scaffold_lines("好嘞 这就发你\n[SEND_FILE:a/b.txt]"), "好嘞 这就发你\n[SEND_FILE:a/b.txt]");
+        assert_eq!(strip_scaffold_lines("稍等 我确认下再回你"), "稍等 我确认下再回你");
+        assert_eq!(strip_scaffold_lines("你直接答应他不就行了"), "你直接答应他不就行了");
     }
 
     // v5.9.28 (老板 9/24 P0): 微信系统提示不许当客户消息回复。

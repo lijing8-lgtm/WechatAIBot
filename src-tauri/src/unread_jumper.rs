@@ -21,6 +21,7 @@ use image::{GrayImage, RgbImage};
 // MERGE-20261130 阶段1c: 几何常量改由 target.rs per-target 提供 (个微/企微两套),
 //   本文件的运行时函数拆出 *_for(target) 变体, 旧签名保留为 Target::Weixin 包装 (零回归)。
 use crate::target::Target;
+use parking_lot::Mutex;
 // P2 老板 8/29 23:47+ 拍板 A: 灰度 match_template 路径已废弃, 改走 taskbar_actuator::color_ccoeff_normed (彩色)
 
 /// 绿圆在窗口内的固定坐标 (老板 8/26 15:14 实测截图: 相对微信窗口左上角 0,0 锚点)
@@ -164,9 +165,23 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
     //   不进输入管线 (无注入标志)、不动真实光标、后台窗口照样生效。
     crate::zero_inject::post_double_click_at(hwnd, tab_x, tab_y)?;
 
-    // 2.5) 光标移开步骤**整体删除** (v0.3.5): PostMessage 不动真实光标 —— 光标永远不会
-    //   出现在绿圆截图里, 当年"cursor 污染 no_badge 模板匹配"的问题不复存在。
-    //   旧鼠标坐标接口 抢老板鼠标本身也是要消灭的机器行为 (老板鼠标全程不被软件打扰)。
+    // 2.5) 12-03 hover 消噪 (B, 仅企微): PostMessage 双击会把虚拟悬停留在导航图标上
+    //   (Qt 记住最后一条 MOUSEMOVE), 企微侧栏图标 hover 底色变化把绿圆模板匹配分从
+    //   ~1.0 拖到 0.8939/0.8972 (阈值 0.900, 差 0.0028) → 连续误判「有角标」
+    //   (13:41:20/13:41:32/13:42:03/13:43:57 四次实锤, 分数逐位相同 = 稳定态污染, 非瞬态)。
+    //   修法: 把 hover 移到聊天区空白 (窗口 60% 宽 × 50% 高, 列表只占 ~35% 宽, 恒在
+    //   聊天面板内; 避开底部输入框), 让导航图标恢复干净底色后再截图判定。
+    //   个微不投: 个微链路日志 (13:50:06 0.5760→点row1→0.9991 干净) 证明无此污染,
+    //   保持零改动铁律。
+    if target == Target::WeCom {
+        let cw = rect.right - rect.left;
+        let ch = rect.bottom - rect.top;
+        let blank_x = win_left + (cw as f32 * 0.6) as i32;
+        let blank_y = win_top + (ch as f32 * 0.5) as i32;
+        if crate::zero_inject::post_mouse_move_at(hwnd, blank_x, blank_y).is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
 
     std::thread::sleep(std::time::Duration::from_millis(100));
 
@@ -191,14 +206,52 @@ pub fn switch_to_unread_for(hwnd: HWND, target: Target) -> Result<SwitchResult, 
         std::thread::sleep(std::time::Duration::from_millis(500));
         return Ok(SwitchResult::NoBadge);
     }
-    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读) → 点 row1 (双端同机制: 有未读时新消息必排 row1)");
+    crate::runtime_log::warn("[jumper] 两次判定均有角标 (确有未读) → 选靶 (企微新增角标差分+黑名单 / 个微 row1)");
 
-    // 4) 点 row1 (12-02 第三轮老板机制纠错)
-    //    老板实发定性：「双击信息图标-如果有角标-最新信息确实会自动排列到row1，和个微是一样的机制」
-    //    → 双端统一恒点 row1。之前第二轮做的「逐行红角标选靶」反而点错置顶会话（云告警），
-    //    因为红角标扫描会命中置顶会话的红点，而不是刚来的新消息。
-    //    红角标扫描函数 find_unread_badge_centers 保留给 core_trigger 视觉轮询用（只看不点）。
-    let (click_dx, click_dy_phys, target_desc) = {
+    // 4) 选靶 (12-03 老板回归「企微在前台来消息 → 点错行」根治, 三案对比后定版):
+    //    失败模式 A (1022215 恒点 row1): 置顶会话 (云告警) 占 row1 → 连点数次全撞云告警,
+    //      真客户被跳过, 角标消不掉 → 每 8s 重复触发重复点错 (12-03 11:36-11:37 日志实锤)。
+    //    失败模式 B (88eb497 盲点最上角标): 云告警自带常驻红角标且在置顶区最上 → 还是它。
+    //    失败模式 C (本文件 12-03 草稿 = B 的复刻): 同上, 挡不住常驻角标。
+    //    → 根治 = 三层选靶 (只动企微, 个微恒点 row1 零改动):
+    //      ① 新增角标提示: core_trigger 视觉轮询维护上一拍角标集合, 只把「新冒出来的 y」
+    //        经 note_new_badges 递进来 → 常驻角标 (云告警) 天然被差掉, 新未读天然被点名。
+    //      ② 常驻角标黑名单: 点过的角标若下一拍还在 (±8px), 120s 内不再选它
+    //        (冷启动无提示 / 提示未命中时的兜底, 也挡住「点了没消」风暴)。
+    //      ③ 无可点目标 (扫不到行红点 / 只剩黑名单角标) → 一律返回 NoBadge, **绝不点 row1**。
+    //        12-03 官方文档+exe 资源实锤 (A 案定版): 双击导航「消息」图标本身就会
+    //        「跳到下一个未读会话」并清掉行红点 (WXWork.exe: JumpToNextUnreadConversation /
+    //        GetNextUnreadConversationIndex; 无未读时打 no unread conversations 只切页签)。
+    //        所以「双击后扫不到行红点」的正常解释 = 企微已替我们跳进真未读会话 ——
+    //        此时正确动作是**什么都不点, 直接 OCR 当前会话** (那正是该处理的会话)。
+    //        旧「扫不到→row1 兜底」把刚跳对的会话切走撞置顶云告警 (13:41:20/13:41:32/
+    //        13:42:03/13:43:57 四次实锤; row1 在企微 = 置顶会话代名词, 官方: 置顶恒钉最上)。
+    //        扫描漏检时最坏 = 不回 (下轮视觉轮询补 fire), 严格优于点错串聊。
+    let (click_dx, click_dy_phys, target_desc) = if target == Target::WeCom {
+        let centers = find_unread_badge_centers(&cap2, target);
+        let hints = live_new_badge_hints();
+        let black = live_badge_blacklist(&centers);
+        match pick_wecom_badge(&centers, &hints, &black) {
+            Some((badge_y, why)) => {
+                note_badge_click(badge_y);
+                consume_new_badge_hint(badge_y);
+                let row_dy = badge_y + crate::roi_detector::scaled_cur(BADGE_TO_ROW_DY);
+                crate::runtime_log::warn(&format!(
+                    "[jumper] 企微选靶: 角标 {:?} 提示 {:?} 黑名单 {:?} → 点 {} 角标 y={} (行 y={})",
+                    centers, hints, black, why, badge_y, row_dy
+                ));
+                (row1_dx, row_dy, format!("未读行 y={}·{} ({})", badge_y, why, target.display_name()))
+            }
+            None => {
+                crate::runtime_log::warn(&format!(
+                    "[jumper] 企微无可点未读行 (扫到 {:?}, 黑名单 {:?}) → 不点任何行 (双击已跳进未读/仅剩常驻角标), 本轮按已在目标会话处理",
+                    centers, black
+                ));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                return Ok(SwitchResult::NoBadge);
+            }
+        }
+    } else {
         (row1_dx, row1_dy, format!("row1 ({})", target.display_name()))
     };
     let row_x = win_left + click_dx + (crate::input::jitter_ms(0, 8) as i32 - 4);
@@ -579,6 +632,133 @@ pub fn find_unread_badge_centers(cap: &crate::capture::WindowCapture, target: Ta
     .collect()
 }
 
+// ============================================================
+// 12-03 企微选靶·跨线程状态 (视觉轮询 ↔ jumper)
+//   core_trigger 视觉轮询每拍扫角标集合, 把「相对上一拍新出现的 y」经 note_new_badges
+//   递进来; switch_to_unread_for 选靶时优先点提示里的 y (新增未读 = 真客户消息),
+//   常驻角标 (云告警这类长期挂未读/免打扰红点) 天然被差掉。
+//   另维护「已点未消」黑名单: note_badge_click 记下点过的角标 y, 下一拍若该角标还在
+//   (±8px) 由 live_badge_blacklist 刷新过期时间, 120s 内不再选它 —— 挡住「点错→角标
+//   不消→每 8s 重复触发」风暴, 也兜住冷启动 (无提示) 场景。
+//   全部窗口相对物理 y, 与 find_unread_badge_centers 同坐标系; 只服务企微线。
+// ============================================================
+
+/// 新角标提示保留时长 (ms): 视觉轮询每拍入库, 周期 8s±3s → 取 15s 覆盖一个完整轮询周期
+/// + fire→步骤2.5 的消费延迟。过期坐标只在「当前扫描仍有该 y 角标」时被采用 (pick 与
+/// centers 求交), 失配自动落回非黑名单路径 → 延长无害, 缩短才会漏 (音频触发链等不到提示)。
+const NEW_BADGE_HINT_TTL_MS: u64 = 15_000;
+/// 已点角标「未消」拉黑时长 (ms): 比视觉轮询周期 (8s±3s) 大一个量级, 让云告警这类
+/// 常驻红点在本轮挂机里持续被跳过; 到期自动放行 (真新未读落在同 y 也能被处理)。
+const BADGE_CLICK_COOLDOWN_MS: u64 = 120_000;
+/// 提示/黑名单与扫描中心的匹配容差 (px): 角标 y 逐拍抖动 (选中态/滚动半像素)。
+const BADGE_MATCH_TOL: i32 = 8;
+
+static NEW_BADGE_HINTS: std::sync::OnceLock<
+    Mutex<Vec<(i32, std::time::Instant)>>,
+> = std::sync::OnceLock::new();
+static BADGE_CLICKS: std::sync::OnceLock<
+    Mutex<Vec<(i32, std::time::Instant)>>,
+> = std::sync::OnceLock::new();
+
+fn hint_table() -> &'static Mutex<Vec<(i32, std::time::Instant)>> {
+    NEW_BADGE_HINTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+fn click_table() -> &'static Mutex<Vec<(i32, std::time::Instant)>> {
+    BADGE_CLICKS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 视觉轮询调用: 传入本拍与上一拍的角标中心集合, 差出「新出现的 y」记入提示表,
+/// 并把 fresh 返回给调用方 —— 12-03 起 fire 判据直接用 fresh 非空 (红点集合出现新位置):
+/// 数量增减会漏「常驻角标在场时新未读补位」(12-03 11:36-11:37 实锤: 云告警常驻角标在场,
+/// 真客户红点挂在下面数量不再增加 → 客户被晾), fresh 语义 = 「有以前没见过的角标位置」。
+/// 纯逻辑在 diff_new_badges (可单测); 这里只做落表。
+pub fn note_new_badges(prev: &[i32], cur: &[i32]) -> Vec<i32> {
+    let fresh = diff_new_badges(prev, cur, BADGE_MATCH_TOL);
+    if !fresh.is_empty() {
+        let mut t = hint_table().lock();
+        let now = std::time::Instant::now();
+        for y in &fresh {
+            t.push((*y, now));
+        }
+        crate::runtime_log::info(&format!("[jumper] 新角标提示入库: {:?} (prev={:?})", fresh, prev));
+    }
+    fresh
+}
+
+/// 纯函数 (可单测): cur 中相对 prev 没有近邻 (±tol) 的 y = 新出现。
+pub fn diff_new_badges(prev: &[i32], cur: &[i32], tol: i32) -> Vec<i32> {
+    cur.iter()
+        .filter(|&y| !prev.iter().any(|&p| (p - y).abs() <= tol))
+        .copied()
+        .collect()
+}
+
+/// 读当前有效提示 (未过期), 顺带清掉过期项。
+pub fn live_new_badge_hints() -> Vec<i32> {
+    let now = std::time::Instant::now();
+    let mut t = hint_table().lock();
+    t.retain(|(_, at)| now.duration_since(*at).as_millis() < NEW_BADGE_HINT_TTL_MS as u128);
+    t.iter().map(|p| p.0).collect()
+}
+
+/// 读当前黑名单 (过期项剔除, 且只保留本轮扫描仍可见的角标 —— 角标消失=已处理, 自动出黑)。
+pub fn live_badge_blacklist(centers: &[i32]) -> Vec<i32> {
+    let now = std::time::Instant::now();
+    let mut t = click_table().lock();
+    // retain 闭包拿的是 & 引用改不了时间戳 → 重建: 保留项一律刷新为 now (持续拉黑),
+    // 剔除 = 已过期 (真新未读可能落在同 y) 或角标已消失 (处理完了, 出黑)。
+    let mut kept: Vec<(i32, std::time::Instant)> = Vec::with_capacity(t.len());
+    for &(y, at) in t.iter() {
+        let fresh = now.duration_since(at).as_millis() < BADGE_CLICK_COOLDOWN_MS as u128;
+        let still = centers.iter().any(|&c| (c - y).abs() <= BADGE_MATCH_TOL);
+        if fresh && still {
+            kept.push((y, now));
+        }
+    }
+    *t = kept;
+    t.iter().map(|p| p.0).collect()
+}
+
+/// jumper 调用: 记下即将点击的角标 y (若下一拍它还在, 进黑名单)。
+pub fn note_badge_click(badge_y: i32) {
+    click_table().lock().push((badge_y, std::time::Instant::now()));
+}
+
+/// 点掉某个提示后把它消费掉 (避免同一条新未读重复点名)。
+fn consume_new_badge_hint(badge_y: i32) {
+    let mut t = hint_table().lock();
+    t.retain(|(y, _)| (*y - badge_y).abs() > BADGE_MATCH_TOL);
+}
+
+/// 企微选靶 (12-03 定版): 扫描中心 × 新增提示 × 黑名单 → 要点的**角标 y** 与选靶理由。
+///   优先级: 提示命中 (升序取最上) > 非黑名单最上角标; 其余一律 None。
+///   None = 调用方**不点任何行** (A 案: 双击已跳进未读 → 直接 OCR; 绝不再点 row1)。
+///   纯函数, 可单测。
+pub fn pick_wecom_badge(
+    centers: &[i32],
+    hints: &[i32],
+    blacklist: &[i32],
+) -> Option<(i32, &'static str)> {
+    let near = |a: i32, b: i32| (a - b).abs() <= BADGE_MATCH_TOL;
+    // ① 新增角标优先 (视觉轮询点名 = 真新消息)
+    if let Some(&y) = centers
+        .iter()
+        .filter(|&&c| hints.iter().any(|&h| near(c, h)))
+        .min()
+    {
+        return Some((y, "新增"));
+    }
+    // ② 退而求其次: 最上面的非黑名单角标
+    if let Some(&y) = centers
+        .iter()
+        .filter(|&&c| !blacklist.iter().any(|&b| near(c, b)))
+        .min()
+    {
+        return Some((y, "最上非黑名单"));
+    }
+    None
+}
+
 /// row1_hash 的 ROI 几何 (提取成纯函数供测试钉判据):
 /// 中心必须与点击链同几何 (switch_to_unread: x=clamp_row1_dx(...), y=scaled(ROW1_DY)) —
 /// R3 (9/29): 旧裸 (135,82,60,60) 在 125%/150% 高 DPI 与动态边界 (5.9.41 只改了点击没改 hash,
@@ -853,6 +1033,37 @@ mod tests {
     fn badge_to_row_dy_matches_boss_machine_measure() {
         // 老板 C19 纪律: 角标中心→行中心偏移 16 是实测定数 (badge y=139, row2 带 132..178 中心 155)
         assert_eq!(BADGE_TO_ROW_DY, 16);
+    }
+
+    #[test]
+    fn diff_new_badges_filters_persistent() {
+        // 12-03 点错行根治核心: 常驻角标 (云告警 y=139) 在上一拍就有 → 不算新增;
+        // 新未读 (y=215) 本拍才出现 → 点名。±8px 容差吸收逐拍抖动。
+        assert_eq!(diff_new_badges(&[139], &[139, 215], 8), vec![215]);
+        // 抖动 6px 视为同一角标 (不是新增)
+        assert_eq!(diff_new_badges(&[139], &[145, 215], 8), vec![215]);
+        // 冷启动 prev 空 → 全部算新增 (调用方此时靠黑名单兜底)
+        assert_eq!(diff_new_badges(&[], &[139, 215], 8), vec![139, 215]);
+        // 全常驻 → 无新增
+        assert!(diff_new_badges(&[139, 215], &[139, 215], 8).is_empty());
+    }
+
+    #[test]
+    fn pick_wecom_badge_prefers_hint_then_skips_blacklist() {
+        // 云告警场景 (12-03 11:36 实锤): 列表里 139=常驻云告警角标, 215=真客户新未读
+        // ① 有新增提示 215 → 必须点 215, 哪怕 139 更靠上
+        assert_eq!(pick_wecom_badge(&[139, 215], &[215], &[]), Some((215, "新增")));
+        // ② 冷启动无提示, 139 已被拉黑 → 点 215 (最上非黑名单)
+        assert_eq!(pick_wecom_badge(&[139, 215], &[], &[139]), Some((215, "最上非黑名单")));
+        // ③ 无提示且全部被拉黑 → None (调用方不点 row1, 本轮按无未读处理)
+        assert_eq!(pick_wecom_badge(&[139], &[], &[139]), None);
+        // ④ 多个新增取最上面那个 (逐轮从上往下排干)
+        assert_eq!(pick_wecom_badge(&[215, 291], &[215, 291], &[]), Some((215, "新增")));
+        // ⑤ 提示与中心 ±8px 内视为命中同一角标
+        assert_eq!(pick_wecom_badge(&[215], &[220], &[]), Some((215, "新增")));
+        // ⑥ 空扫描 → None (A 案 12-03: 双击已跳进未读, 调用方不点任何行直接 OCR;
+        //    旧 row1 兜底已废除 —— row1 在企微 = 置顶云告警代名词)
+        assert_eq!(pick_wecom_badge(&[], &[215], &[]), None);
     }
 
     // ==== 角标判据 · 真机像素回归 (老板 9/11 钉死: 只判"干净绿圆能否匹配") ====

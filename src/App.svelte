@@ -440,6 +440,16 @@
   // A19(老板 9/3 拍板 方案卡模型): 人设是方案的属性
   let kbPackOverrides = $state({});          // {industry -> preset_id} 用户覆盖
   let kbGenericPersona = $state(null);       // 通用基础方案人设 id (null=pack_common, base_common 内置通用接待)
+  // 2026-12-03 首屏精简 (老板要求 8 套包太杂): 最常用的 3 个置顶, 其余收进"更多行业"折叠区;
+  // 若用户正在用的包落在折叠区, 自动展开并置顶 (老用户不会找不到在用方案)。
+  const KB_PACK_CORE = ["ecommerce", "b2b", "onsite"];
+  let kbPacksMoreOpen = $state(false);
+  let kbPacksCore = $derived([
+    ...KB_PACK_CORE.map((x) => kbPacks.find((p) => p.industry === x)).filter(Boolean),
+    ...kbPacks.filter((p) => p.active && !KB_PACK_CORE.includes(p.industry)),
+  ]);
+  let kbPacksMore = $derived(kbPacks.filter((p) => !KB_PACK_CORE.includes(p.industry) && !p.active));
+  let kbMoreActive = $derived(kbPacks.some((p) => p.active && !KB_PACK_CORE.includes(p.industry)));
   let packPersonaDlg = $state(null);         // null | {kind:"industry"|"generic", industry?, picking}
   // A13-2: AI 建议 (kb_suggest): 客户问过但知识库未命中的问答对, 采纳后永久进 auto 库
   let kbSuggestions = $state([]);            // Suggestion[] {id,q,a,count,last_seen,status}, 后端按 count 降序
@@ -4409,11 +4419,8 @@
            侧栏折叠 (窗口 520) 时 .top-status-text/.quota-chip 自动隐藏, 只剩点+开关。 -->
       <span class="status-dot kind-{bannerKind}"></span>
       <span class="top-status-text" title={bannerText}>{bannerText}</span>
-      {#if quota}
-        <button class="quota-chip" onclick={openQuotaDetail} title="点开查看额度详情">
-          {quota.tier} · 剩 {quota.month_cap ? quota.month_left : "∞"} 条
-        </button>
-      {/if}
+      <!-- 12-03 (老板令「太挤了, 能合并的全合并」): 原独立 quota-chip 与账号徽章语义重叠
+           (畅享版·剩X条 vs 账号·已激活 都在讲套餐状态), 合并进右侧账号胶囊, 顶栏少一格。 -->
       <!-- 12-02 总开关 (老板令「顶部加一个总开关, 可以同时控制两个」): 一键起停双端监控。
            任一线在跑 → "全部暂停"; 两条都停 → "全部开始" (企微未解锁则只起个微并提示)。 -->
       <button class="master-toggle" class:on={running || wcOn} onclick={toggleAll} disabled={allBusy || wcBusy}
@@ -4433,24 +4440,110 @@
       </button>
     </div>
     <!-- 老板 8/28 16:25+ 拍板: 主页永远不显示未激活横幅, 状态只在账号按钮显示 -->
+    <!-- 12-03 (老板令「太挤了, 能合并的全合并」): 账号胶囊吸收原 quota-chip —— 一格同时显示
+         套餐档位 + 剩余条数 + 激活状态, 点开额度详情弹窗 (含重置时间/加油包); 账号管理页仍在
+         左侧栏「账号」入口。未激活时转琥珀提示续费。 -->
     {#if authed}
       <div class="account-badge">
         <button
           class="badge-account-btn"
           class:badge-active={licenseActive}
           class:badge-inactive={!licenseActive}
-          onclick={() => { page = "account"; loadReferral(); }}
-          title={licenseActive ? (trialSoon ? `套餐${trialSoonText}, 点击续费` : "账号 (已激活)") : "账号 (未激活)"}
+          onclick={openQuotaDetail}
+          title={licenseActive ? (trialSoon ? `套餐${trialSoonText}, 点击查看额度/续费` : "点击查看额度详情") : "账号未激活, 点击查看"}
           class:badge-soon={trialSoon}
         >
-          账号
           <span class="badge-status-dot"></span>
-          <span class="badge-status-text">{licenseActive ? (trialSoon ? `已激活 · ${trialSoonText}` : "已激活") : "未激活"}</span>
+          <span class="badge-status-text">
+            {#if trialSoon}已激活 · {trialSoonText}
+            {:else if quota}{quota.tier} · 剩 {quota.month_cap ? quota.month_left : "∞"} 条
+            {:else}{licenseActive ? "已激活" : "未激活"}{/if}
+          </span>
         </button>
         <button class="badge-logout" onclick={doLogout} title="退出登录">×</button>
       </div>
     {/if}
   </header>
+
+  <!-- 12-03 顶栏合并 (老板令「能合并的全合并」): 额度详情弹窗从首页分支整体上移到顶层 ——
+       顶栏账号胶囊现在在任意页面点开都是它, 遮罩也才能盖住整窗。 -->
+  {#if quotaDetailOpen}
+    <div class="quota-panel-mask" onclick={() => (quotaDetailOpen = false)}>
+      <div class="quota-panel" onclick={(e) => e.stopPropagation()}>
+        <div class="quota-panel-head">
+          <span>额度详情</span>
+          <button class="quota-panel-close" onclick={() => (quotaDetailOpen = false)}>×</button>
+        </div>
+
+        <div class="quota-cloud">
+          <!-- v5.8.16: 这句话原来写"按激活日 7 天循环" —— 云端账本根本没有周期循环概念
+               (服务端只有"月池 + 日池", 见 quota.js peek)。12-02 周额度取消后,
+               本机门禁也只剩"按月一个池", 两边口径彻底一致。 -->
+          <div class="quota-cloud-tag">云端账本 · 实时权威 · 按月统计</div>
+          {#if quotaDetailLoading && !quotaDetail}
+            <div class="quota-panel-hint">云端查询中…</div>
+          {:else if quotaDetailErr}
+            <div class="quota-panel-hint quota-panel-err" title={quotaDetailErr}>
+              {quotaErrText(quotaDetailErr)}
+              <button class="quota-retry" onclick={openQuotaDetail}>重试</button>
+            </div>
+          {:else if quotaDetail?.success}
+            <div class="quota-cloud-tier">{quotaDetail.tier}{String(quotaDetail.plan || "").includes("yearly") ? " · 年付" : ""}{quotaDetail.active ? "" : " · 未激活"}</div>
+            <!-- v5.8.18 (老板 9/14 "到期需要强制停止AI回复"): 到期不是"额度少一点", 是**已经停了**。
+                 只显示 0/500 会让店主以为还能用 —— 必须把结论直接写出来, 并给续费入口。 -->
+            {#if quotaDetail.license_state === "inactive"}
+              <div class="quota-panel-hint quota-panel-err">
+                套餐已到期，自动回复已停止；续费后立即自动恢复（无需重装或重启软件）
+              </div>
+            {/if}
+            <!-- 云端账本是"月池 + 日池", 没有周池字段; 旧码读 week_used/weekly 恒空 → 每周都显示 "0 / 不限" -->
+            <div class="quota-row"><span>本月 AI 回复</span><b>{quotaDetail.month_used || 0} / {quotaDetail.monthly == null ? "不限" : quotaDetail.monthly} 条</b></div>
+            <!-- v5.8.18 (老板 9/14 "加油包改为用完为止"): 加油包现在是**跨月累计、用到完为止**
+                 的余额, 客户必须看得见还剩多少 —— 否则"付了钱看不见"就是投诉源头。 -->
+            {#if quotaDetail.bonus_left > 0}
+              <div class="quota-row">
+                <span>加油包剩余</span>
+                <b>{quotaDetail.bonus_left} 条<small class="quota-cap-hint">不随月度刷新, 用完为止</small></b>
+              </div>
+            {/if}
+            {#if quotaDetail.monthly != null}
+              <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.month_used || 0, quotaDetail.monthly) + '%'}></i></div>
+            {/if}
+            {#if quotaDetail.daily != null}
+              <div class="quota-row"><span>今日</span><b>{quotaDetail.day_used} / {quotaDetail.daily} 条</b></div>
+            {/if}
+            <!-- v5.8.17: 刷新时刻由服务端算 (month_reset_ts) —— 账期以**购买日**为锚
+                 (8/26 买 → 每月 26 号刷新), 客户端不再假设计算。month_anchored 为真时
+                 明确标出"按购买日", 免得客户以为还是每月 1 号。 -->
+            {#if quotaDetail.month_reset_ts}
+              <div class="quota-row">
+                <span>月额度刷新{quotaDetail.month_anchored ? "（按购买日）" : ""}</span>
+                <b>{fmtResetAt(quotaDetail.month_reset_ts)}<small class="quota-cap-hint">{fmtResetIn(quotaDetail.month_reset_ts)}</small></b>
+              </div>
+            {/if}
+          {/if}
+        </div>
+
+        {#if quota}
+          <div class="quota-local">
+            <!-- 12-02 (老板令「周额度取消」): 原"本机门禁 · 周额度每 7 天滚动刷新"整块
+                 作废 —— 月卡额度一次性全额可用, 本机与云端同为"按月一个池"。
+                 这里只保留与额度联动的功能说明 (学习消耗), 数字以上方云端账本为准。 -->
+            <div class="quota-cloud-tag">本机说明</div>
+            <!-- v5.9.2 (老板 9/17 拍板): 学习额度并入消息额度后, 不再有独立的学习字数/图片上限。
+                 这里只说明"学一份资料消耗几条", 客户自己能从上面的"剩余条数"算出还能学几份。 -->
+            <div class="quota-row"><span>资料学习消耗</span><b>每份 {quota.learn_cost ?? 5} 条消息</b></div>
+          </div>
+        {/if}
+
+        <div class="quota-panel-foot">额度用完即停止自动回复，买加油包或升级后立即恢复
+          <a href="#plans" onclick={(e) => { e.preventDefault(); page = "plans"; quotaDetailOpen = false; }}>升级套餐</a>
+          <!-- 12-03 顶栏合并: 账号胶囊改开本弹窗后, 原「点账号进账号页」的路径在这里补回 -->
+          <a href="#account" onclick={(e) => { e.preventDefault(); page = "account"; loadReferral(); quotaDetailOpen = false; }}>账号管理</a>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <!-- 终审 9/22: 启动数据加载失败 → 一行可点重试 (旧版失败静默, 列表空白一整天) -->
   {#if bootLoadFail && authed}
@@ -4552,82 +4645,6 @@
         </div>
       {/if}
 
-      {#if quotaDetailOpen}
-        <div class="quota-panel-mask" onclick={() => (quotaDetailOpen = false)}>
-          <div class="quota-panel" onclick={(e) => e.stopPropagation()}>
-            <div class="quota-panel-head">
-              <span>额度详情</span>
-              <button class="quota-panel-close" onclick={() => (quotaDetailOpen = false)}>×</button>
-            </div>
-
-            <div class="quota-cloud">
-              <!-- v5.8.16: 这句话原来写"按激活日 7 天循环" —— 云端账本根本没有周期循环概念
-                   (服务端只有"月池 + 日池", 见 quota.js peek)。12-02 周额度取消后,
-                   本机门禁也只剩"按月一个池", 两边口径彻底一致。 -->
-              <div class="quota-cloud-tag">云端账本 · 实时权威 · 按月统计</div>
-              {#if quotaDetailLoading && !quotaDetail}
-                <div class="quota-panel-hint">云端查询中…</div>
-              {:else if quotaDetailErr}
-                <div class="quota-panel-hint quota-panel-err" title={quotaDetailErr}>
-                  {quotaErrText(quotaDetailErr)}
-                  <button class="quota-retry" onclick={openQuotaDetail}>重试</button>
-                </div>
-              {:else if quotaDetail?.success}
-                <div class="quota-cloud-tier">{quotaDetail.tier}{String(quotaDetail.plan || "").includes("yearly") ? " · 年付" : ""}{quotaDetail.active ? "" : " · 未激活"}</div>
-                <!-- v5.8.18 (老板 9/14 "到期需要强制停止AI回复"): 到期不是"额度少一点", 是**已经停了**。
-                     只显示 0/500 会让店主以为还能用 —— 必须把结论直接写出来, 并给续费入口。 -->
-                {#if quotaDetail.license_state === "inactive"}
-                  <div class="quota-panel-hint quota-panel-err">
-                    套餐已到期，自动回复已停止；续费后立即自动恢复（无需重装或重启软件）
-                  </div>
-                {/if}
-                <!-- 云端账本是"月池 + 日池", 没有周池字段; 旧码读 week_used/weekly 恒空 → 每周都显示 "0 / 不限" -->
-                <div class="quota-row"><span>本月 AI 回复</span><b>{quotaDetail.month_used || 0} / {quotaDetail.monthly == null ? "不限" : quotaDetail.monthly} 条</b></div>
-                <!-- v5.8.18 (老板 9/14 "加油包改为用完为止"): 加油包现在是**跨月累计、用到完为止**
-                     的余额, 客户必须看得见还剩多少 —— 否则"付了钱看不见"就是投诉源头。 -->
-                {#if quotaDetail.bonus_left > 0}
-                  <div class="quota-row">
-                    <span>加油包剩余</span>
-                    <b>{quotaDetail.bonus_left} 条<small class="quota-cap-hint">不随月度刷新, 用完为止</small></b>
-                  </div>
-                {/if}
-                {#if quotaDetail.monthly != null}
-                  <div class="quota-bar"><i style={'width:' + quotaPct(quotaDetail.month_used || 0, quotaDetail.monthly) + '%'}></i></div>
-                {/if}
-                {#if quotaDetail.daily != null}
-                  <div class="quota-row"><span>今日</span><b>{quotaDetail.day_used} / {quotaDetail.daily} 条</b></div>
-                {/if}
-                <!-- v5.8.17: 刷新时刻由服务端算 (month_reset_ts) —— 账期以**购买日**为锚
-                     (8/26 买 → 每月 26 号刷新), 客户端不再假设计算。month_anchored 为真时
-                     明确标出"按购买日", 免得客户以为还是每月 1 号。 -->
-                {#if quotaDetail.month_reset_ts}
-                  <div class="quota-row">
-                    <span>月额度刷新{quotaDetail.month_anchored ? "（按购买日）" : ""}</span>
-                    <b>{fmtResetAt(quotaDetail.month_reset_ts)}<small class="quota-cap-hint">{fmtResetIn(quotaDetail.month_reset_ts)}</small></b>
-                  </div>
-                {/if}
-              {/if}
-            </div>
-
-            {#if quota}
-              <div class="quota-local">
-                <!-- 12-02 (老板令「周额度取消」): 原"本机门禁 · 周额度每 7 天滚动刷新"整块
-                     作废 —— 月卡额度一次性全额可用, 本机与云端同为"按月一个池"。
-                     这里只保留与额度联动的功能说明 (学习消耗), 数字以上方云端账本为准。 -->
-                <div class="quota-cloud-tag">本机说明</div>
-                <!-- v5.9.2 (老板 9/17 拍板): 学习额度并入消息额度后, 不再有独立的学习字数/图片上限。
-                     这里只说明"学一份资料消耗几条", 客户自己能从上面的"剩余条数"算出还能学几份。 -->
-                <div class="quota-row"><span>资料学习消耗</span><b>每份 {quota.learn_cost ?? 5} 条消息</b></div>
-              </div>
-            {/if}
-
-            <div class="quota-panel-foot">额度用完即停止自动回复，买加油包或升级后立即恢复
-              <a href="#plans" onclick={(e) => { e.preventDefault(); page = "plans"; quotaDetailOpen = false; }}>升级套餐</a>
-            </div>
-          </div>
-        </div>
-      {/if}
-
       <!-- v5.8.11: 空名单 + 严格模式 = 一个都不回 (静默失效) —— 这条常驻, 不可忽略 -->
       {#if rules.strict_whitelist && (!whitelist || whitelist.length === 0)}
         <div class="onboard-warn">
@@ -4666,47 +4683,43 @@
       {/if}
 
       <!-- 主操作 — v5.9.30 小白化定稿 + MERGE-20261130 阶段3 (老板 11-30 形态令):
-           双端独立监控开关, 无切换下拉; 两线并发监控, 回复串行执行 -->
-      <div class="actions">
-        <div class="line-card" class:line-card-on={running}>
-          <div class="line-card-row">
-            <span class="line-card-name">个人微信</span>
-            <span class="line-card-badge" class:ok={running && wxAttached} class:pend={running && !wxAttached}>
-              <span class="line-card-dot"></span>
-              {running ? (wxAttached ? "监控中" : "等窗口打开") : "未监控"}
-            </span>
-          </div>
-          <div class="line-card-btns">
-            {#if running}
-              <button class="btn btn-cta-danger btn-sm" onclick={stopBot} title="点一下, 立刻停止读微信消息和回复, 随时可以再开始">先歇会儿</button>
-            {:else}
-              <button class="btn btn-cta-primary btn-sm" onclick={startBot} title="点一下, 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
-            {/if}
-            <button class="btn btn-secondary btn-sm" onclick={() => runNow("weixin")} disabled={runNowCooldown.weixin > 0} title="强制触发一次个人微信回复">
-              {runNowCooldown.weixin > 0 ? `冷却 ${runNowCooldown.weixin}s` : '立即回复'}
-            </button>
-          </div>
+           双端独立监控开关, 无切换下拉; 两线并发监控, 回复串行执行。
+           12-03 (老板令「太挤了, 能合并的全合并」): 原两张大卡压成一张双行卡 ——
+           每行 = 名称 + 状态 + 启停 + 立即回复, 信息一条不减, 首屏少一整块高度。 -->
+      <div class="lines-card">
+        <div class="line-row" class:line-row-on={running}>
+          <span class="line-name">个人微信</span>
+          <span class="line-card-badge" class:ok={running && wxAttached} class:pend={running && !wxAttached}>
+            <span class="line-card-dot"></span>
+            {running ? (wxAttached ? "监控中" : "等窗口打开") : "未监控"}
+          </span>
+          <span class="line-row-spacer"></span>
+          {#if running}
+            <button class="btn btn-cta-danger btn-sm" onclick={stopBot} title="点一下, 立刻停止读微信消息和回复, 随时可以再开始">先歇会儿</button>
+          {:else}
+            <button class="btn btn-cta-primary btn-sm" onclick={startBot} title="点一下, 开始盯着微信, 名单里的人来消息就自动回">开始接消息</button>
+          {/if}
+          <button class="btn btn-secondary btn-sm" onclick={() => runNow("weixin")} disabled={runNowCooldown.weixin > 0} title="强制触发一次个人微信回复">
+            {runNowCooldown.weixin > 0 ? `冷却 ${runNowCooldown.weixin}s` : '立即回复'}
+          </button>
         </div>
-        <div class="line-card" class:line-card-on={wcOn} class:line-card-locked={wecomLocked && !wcOn}>
-          <div class="line-card-row">
-            <span class="line-card-name">企业微信</span>
-            <span class="line-card-badge" class:ok={wcOn && wcAttached} class:pend={wcOn && !wcAttached}>
-              <span class="line-card-dot"></span>
-              {wcOn ? (wcAttached ? "监控中" : "等窗口打开") : (wecomLocked ? "专业版可用" : "未监控")}
-            </span>
-          </div>
-          <div class="line-card-btns">
-            {#if wcOn}
-              <button class="btn btn-cta-danger btn-sm" onclick={stopWecom} disabled={wcBusy} title="点一下, 立刻停止读企业微信消息和回复, 随时可以再开始">先歇会儿</button>
-            {:else}
-              <button class="btn btn-cta-primary btn-sm" onclick={startWecom} disabled={wcBusy} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "点一下, 开始盯着企业微信, 名单里的人来消息就自动回"}>
-                {wecomLocked ? "升级解锁" : "开始接消息"}
-              </button>
-            {/if}
-            <button class="btn btn-secondary btn-sm" onclick={() => runNow("wecom")} disabled={runNowCooldown.wecom > 0 || wecomLocked} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "强制触发一次企业微信回复"}>
-              {runNowCooldown.wecom > 0 ? `冷却 ${runNowCooldown.wecom}s` : '立即回复'}
+        <div class="line-row" class:line-row-on={wcOn} class:line-row-locked={wecomLocked && !wcOn}>
+          <span class="line-name">企业微信</span>
+          <span class="line-card-badge" class:ok={wcOn && wcAttached} class:pend={wcOn && !wcAttached}>
+            <span class="line-card-dot"></span>
+            {wcOn ? (wcAttached ? "监控中" : "等窗口打开") : (wecomLocked ? "专业版可用" : "未监控")}
+          </span>
+          <span class="line-row-spacer"></span>
+          {#if wcOn}
+            <button class="btn btn-cta-danger btn-sm" onclick={stopWecom} disabled={wcBusy} title="点一下, 立刻停止读企业微信消息和回复, 随时可以再开始">先歇会儿</button>
+          {:else}
+            <button class="btn btn-cta-primary btn-sm" onclick={startWecom} disabled={wcBusy} title={wecomLocked ? "企业微信自动回复需升级专业版 / 畅享版" : "点一下, 开始盯着企业微信, 名单里的人来消息就自动回"}>
+              {wecomLocked ? "升级解锁" : "开始接消息"}
             </button>
-          </div>
+          {/if}
+          <button class="btn btn-secondary btn-sm" onclick={() => runNow("wecom")} disabled={runNowCooldown.wecom > 0 || wecomLocked} title={wecomLocked ? "企业微信自动回复需专业版 / 畅享版" : "强制触发一次企业微信回复"}>
+            {runNowCooldown.wecom > 0 ? `冷却 ${runNowCooldown.wecom}s` : '立即回复'}
+          </button>
         </div>
       </div>
 
@@ -5250,6 +5263,24 @@
           <span class="kb-group-title">行业套包</span>
           <span class="kb-group-hint">选择行业方案：话术 + 人设一键换；下方知识库始终作为 AI 的参考</span>
         </div>
+        {#snippet packCard(p)}
+            <div class="card card-select {p.active ? 'active' : ''}" style="cursor: default;">
+              <div class="card-title">{p.name}</div>
+              <div class="card-desc">{p.description}</div>
+              <div class="card-meta">{p.entry_count} 条 · 人设: {personaName(kbPackOverrides[p.industry] || p.persona_id) || p.persona_name || "包内置"}</div>
+              <div class="card-actions">
+                {#if p.active}
+                  <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>
+                {:else}
+                  <button class="btn btn-primary btn-sm" onclick={() => applyKbPack(p)} disabled={kbPackBusy}>
+                    {kbPackBusy ? "切换中…" : "启用"}
+                  </button>
+                {/if}
+                <button class="btn btn-secondary btn-sm" onclick={() => openPackEditor(p)}>条目管理</button>
+                <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "industry", industry: p.industry, picking: false }}>人设</button>
+              </div>
+            </div>
+        {/snippet}
         <div class="card-grid">
           <!-- A19 方案卡: 通用基础 = 第 8 张卡, "卸载行业包"被它取代 -->
           <div class="card card-select {!kbPacks.some(x => x.active) ? 'active' : ''}" style="cursor: default;">
@@ -5267,25 +5298,25 @@
               <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "generic", picking: false }}>人设</button>
             </div>
           </div>
-          {#each kbPacks as p (p.industry)}
-            <div class="card card-select {p.active ? 'active' : ''}" style="cursor: default;">
-              <div class="card-title">{p.name}</div>
-              <div class="card-desc">{p.description}</div>
-              <div class="card-meta">{p.entry_count} 条 · 人设: {personaName(kbPackOverrides[p.industry] || p.persona_id) || p.persona_name || "包内置"}</div>
-              <div class="card-actions">
-                {#if p.active}
-                  <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>
-                {:else}
-                  <button class="btn btn-primary btn-sm" onclick={() => applyKbPack(p)} disabled={kbPackBusy}>
-                    {kbPackBusy ? "切换中…" : "启用"}
-                  </button>
-                {/if}
-                <button class="btn btn-secondary btn-sm" onclick={() => openPackEditor(p)}>条目管理</button>
-                <button class="btn btn-secondary btn-sm" onclick={() => packPersonaDlg = { kind: "industry", industry: p.industry, picking: false }}>人设</button>
-              </div>
-            </div>
+          {#each kbPacksCore as p (p.industry)}
+            {@render packCard(p)}
           {/each}
         </div>
+        {#if kbPacksMore.length > 0}
+          <div class="row" style="margin-top: 10px; margin-bottom: 0;">
+            <button class="btn btn-secondary btn-sm" onclick={() => (kbPacksMoreOpen = !kbPacksMoreOpen)}>
+              {kbPacksMoreOpen ? "收起更多行业" : `更多行业（${kbPacksMore.length}）`}
+            </button>
+            {#if kbMoreActive}<span class="hint" style="margin: 0 0 0 8px;">当前在用的方案已置顶</span>{/if}
+          </div>
+          {#if kbPacksMoreOpen}
+            <div class="card-grid" style="margin-top: 10px;">
+              {#each kbPacksMore as p (p.industry)}
+                {@render packCard(p)}
+              {/each}
+            </div>
+          {/if}
+        {/if}
         {#if kbPacks.length === 0}
           <div class="empty-sm">暂无可用行业套包</div>
         {/if}
@@ -5640,7 +5671,7 @@
             <tr><th>套餐</th><th>月付</th><th>年付 · 充10送2</th></tr>
           </thead>
           <tbody>
-            {#each [["trial", "免费版", "永久免费 · 每天 30 条"], ["std", "标准版", "2,000 条/月"], ["pro", "专业版", "6,000 条/月"], ["unl", "畅享版", "2 万条/月"]] as [tierKey, tierName, tierQuota]}
+            {#each [["trial", "免费版", "永久免费 · 每天 20 条"], ["std", "标准版", "2,000 条/月"], ["pro", "专业版", "6,000 条/月"], ["unl", "畅享版", "2 万条/月"]] as [tierKey, tierName, tierQuota]}
               <tr class:hot={tierKey === "pro"}>
                 <td class="pt-name">
                   {tierName}
@@ -7018,7 +7049,7 @@
           <p><strong>套餐价格</strong>和时长以"购买套餐"页面显示为准。</p>
           <p><strong>重要提示</strong>:</p>
           <ul>
-            <li>四档套餐:<strong>免费版</strong>(注册即用 · 永久免费 · 每天 30 条)、<strong>标准版</strong>(2,000 条/月)、<strong>专业版</strong>(6,000 条/月,含语音回复/快递查询/天气/企业微信)、<strong>畅享版</strong>(2 万条/月;含专业版全部功能)</li>
+            <li>四档套餐:<strong>免费版</strong>(注册即用 · 永久免费 · 每天 20 条)、<strong>标准版</strong>(2,000 条/月)、<strong>专业版</strong>(6,000 条/月,含语音回复/快递查询/天气/企业微信)、<strong>畅享版</strong>(2 万条/月;含专业版全部功能)</li>
             <li>每档都可以按月 / 按年购买,<strong>年付更优惠</strong>(一律 = 月价×10, 充 10 送 2)</li>
             <li>套餐含每月回复条数,<strong>额度用完即停止自动回复</strong>;买"加油包"(¥19.9/500 条,永久有效)或升级套餐立即恢复,次月额度刷新后也会自动继续</li>
             <li>按每条 AI 成功生成的回复计 1 条, 手动回复与关键词固定回复不计</li>
@@ -7088,7 +7119,7 @@
           <h3 class="help-h2">七、套餐说明</h3>
           <p><strong>四档套餐</strong>:</p>
           <ul>
-            <li><strong>免费版</strong>:注册即用 · 永久免费 · 每天 30 条</li>
+            <li><strong>免费版</strong>:注册即用 · 永久免费 · 每天 20 条</li>
             <li><strong>标准版</strong>:2,000 条/月</li>
             <li><strong>专业版</strong>:6,000 条/月,含语音回复、快递查询、天气查询、<strong>企业微信自动回复</strong></li>
             <li><strong>畅享版</strong>:2 万条/月,含专业版全部功能</li>
@@ -7801,8 +7832,8 @@
   .status-dot.kind-error { background: var(--status-err); }
   .status-dot.kind-idle { background: var(--status-idle); }
   .top-status-text { font-size: 12.5px; font-weight: 600; letter-spacing: .2px; color: var(--text-2); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
-  /* 侧栏折叠 (窗口 520px): 顶栏放不下长文案/额度 chip/开关标签, 自动隐藏, 只剩 点 + 启停键 + 顶置 */
-  .topbar.collapsed .top-status-text, .topbar.collapsed .quota-chip, .topbar.collapsed .master-label { display: none; }
+  /* 侧栏折叠 (窗口 520px): 顶栏放不下长文案/开关标签/额度胶囊文字, 自动隐藏, 只剩 点 + 启停键 + 顶置 + 账号点 */
+  .topbar.collapsed .top-status-text, .topbar.collapsed .master-label, .topbar.collapsed .badge-status-text { display: none; }
 
   /* 主操作 */
   /* 12-02 总开关 (老板令): 并入顶栏的紧凑胶囊 (原通栏版随三合一并入此排) */
@@ -7821,20 +7852,21 @@
   .master-label { white-space: nowrap; }
   .master-action { font-size: 11.5px; font-weight: 700; color: var(--text); background: var(--card); padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
   .master-toggle.on .master-action { color: var(--danger); background: rgba(255, 69, 58, 0.12); }
-  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; flex-shrink: 0; }
-  /* MERGE-20261130 阶段3: 双端监控开关卡片 (个微/企微各一张, 状态一眼可辨) */
-  .line-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border: none; border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--neu-out); transition: box-shadow var(--motion-fast); }
-  .line-card-on { box-shadow: 0 4px 12px rgba(16, 185, 129, 0.15); }
-  /* 12-01 定价终令 C21: 标准版企微卡片灰显 (专业版/畅享版解锁) */
-  .line-card-locked { opacity: .55; }
-  .line-card-locked .line-card-name { color: var(--fg-mute, #9ca3af); }
-  .line-card-row { display: flex; align-items: center; gap: 8px; }
-  .line-card-name { font-weight: 600; color: var(--fg); }
-  .line-card-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-3); background: var(--bg-button-secondary); padding: 2px 8px; border-radius: 10px; margin-left: auto; }
+  /* MERGE-20261130 阶段3 → 12-03 顶栏合并令: 双端监控压成一张两行卡 (原 .actions 双大卡 +
+     line-card 内两行结构废止)。每行: 名称 + 状态徽章 + (撑开) + 启停 + 立即回复。 */
+  .lines-card { display: flex; flex-direction: column; border: none; border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--neu-out); margin-bottom: 10px; flex-shrink: 0; overflow: hidden; }
+  .line-row { display: flex; align-items: center; gap: 8px; padding: 9px 14px; }
+  .line-row + .line-row { border-top: 1px solid var(--border, #eef0f2); }
+  .line-row-on { background: rgba(16, 185, 129, 0.045); }
+  /* 12-01 定价终令 C21: 标准版企微行灰显 (专业版/畅享版解锁) */
+  .line-row-locked { opacity: .55; }
+  .line-name { font-weight: 600; color: var(--fg); white-space: nowrap; }
+  .line-row-locked .line-name { color: var(--fg-mute, #9ca3af); }
+  .line-card-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-3); background: var(--bg-button-secondary); padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
   .line-card-badge.ok { color: var(--success); background: rgba(16, 185, 129, 0.1); }
   .line-card-badge.pend { color: var(--warn); background: rgba(245, 166, 35, 0.1); }
   .line-card-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .line-card-btns { display: flex; gap: 8px; }
+  .line-row-spacer { flex: 1; }
   /* v5.4.4 (老板 8/29 13:56+ 拍板): 首页重排版 — 锁定一屏高, 事件流弹性伸缩,
      画像卡固定上限内部滚动, 状态条钉底; 修复画像卡被挤出只剩标题条 */
   .home { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; }

@@ -947,6 +947,9 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
         VISUAL_POLL_JITTER_MS / 1000
     ));
     let mut last_unread: usize = 0;
+    // 12-03 点错行根治: 上一拍的角标中心集合 (不只数量)。fire 前把「新出现的 y」
+    // 经 note_new_badges 递给 jumper 选靶 —— 常驻角标 (云告警) 被差掉, 新未读被点名。
+    let mut last_centers: Vec<i32> = Vec::new();
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -966,10 +969,12 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
             .contains(&Target::WeCom);
         if !wecom_active {
             last_unread = 0;
+            last_centers.clear();
             continue;
         }
         let Some(hwnd) = crate::watcher::find_wecom_main_window() else {
             last_unread = 0;
+            last_centers.clear();
             continue;
         };
         // 12-02 第三轮 (老板报「遮挡/最小化刷屏」实锤): 窗口最小化时 PrintWindow 抓不到图,
@@ -978,6 +983,7 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
         //   (窗口恢复到前台时若仍有未读 → 下一拍 0→N 正常 fire, 不漏触发), 绝不进 capture。
         if unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) }.as_bool() {
             last_unread = 0;
+            last_centers.clear();
             continue;
         }
         // 本轮进行中 → 跳过, 不更新基线 (忙轮的多轮排干会处理; 处理不掉的下一拍补 fire)
@@ -989,12 +995,17 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
             Ok(cap) => {
                 let centers = crate::unread_jumper::find_unread_badge_centers(&cap, Target::WeCom);
                 let n = centers.len();
-                if n > last_unread {
+                // 12-03: 每拍角标差分入库 + 直接充当 fire 判据 —— 「红点集合出现新位置」
+                // 比「数量增加」更准: 常驻角标在场时新未读补位 (数量不变位置变) 也触发;
+                // 音频触发链不经过本分支, 但 jumper 选靶同样吃提示表 (提示只在当前扫描
+                // 仍有该 y 角标时被采用, 过期坐标自然失配 → 延长 TTL 无害)。
+                let fresh = crate::unread_jumper::note_new_badges(&last_centers, &centers);
+                if !fresh.is_empty() {
                     if let Some(pid) = hwnd_pid(hwnd) {
                         let nn = VISUAL_FIRES.fetch_add(1, Ordering::Relaxed) + 1;
                         crate::runtime_log::warn(&format!(
-                            "[core] ★ 视觉轮询触发 #{}: 企微未读 {}→{} (前台无通知音兜底)",
-                            nn, last_unread, n
+                            "[core] ★ 视觉轮询触发 #{}: 企微新角标 {:?} (未读 {}→{}, 前台无通知音兜底)",
+                            nn, fresh, last_unread, n
                         ));
                         let _ = tx.send(TriggerEvent {
                             kind: "fire".to_string(),
@@ -1006,6 +1017,7 @@ fn visual_poll_thread_main(stop: Arc<AtomicBool>, tx: Sender<TriggerEvent>) {
                     }
                 }
                 last_unread = n;
+                last_centers = centers;
             }
             Err(e) => {
                 crate::runtime_log::debug(&format!("[core] 视觉轮询截图失败 (跳过本拍): {}", e));

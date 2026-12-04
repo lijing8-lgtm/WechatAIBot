@@ -12,7 +12,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.9.72"
+!define APP_VERSION "5.9.78"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -294,14 +294,12 @@ Section "${APP_NAME} (必须)" SecMain
   Delete "$INSTDIR\data\packs\industry_custom.json.kwbak"
 
   SetOutPath "$INSTDIR\data"
-  ; C21 破例语料: 覆盖装机位 (升级时客户改过的同名字段不保留, 以出厂版本为准)
-  SetOverwrite on
-  ; 12-02 复核审计: 旧版 DPAPI 密文 (.json.dpapi) 的 pack_version 可能高于随包明文,
-  ;   读包"版本取高"会继续用旧密文 → 新明文被挡住。升级时先删密文, 让随包 v2 明文生效。
+  ; 2026-12-03: industry_weikeai 已下线 —— 不再随包分发, 升级时把老机器上的明文/密文/备份一并清掉
+  Delete "$INSTDIR\data\packs\industry_weikeai.json"
   Delete "$INSTDIR\data\packs\industry_weikeai.json.dpapi"
+  Delete "$INSTDIR\data\packs\industry_weikeai.json.bak_a26"
+  Delete "$INSTDIR\data\packs\industry_weikeai.json.kwbak"
   File /r "${STAGING_DIR}\data\*.*"
-  ; 显式再落一份到 data\packs (oname 指到 packs 子目录; 不写 oname 会落到 data\ 根目录成为垃圾文件)
-  File "/oname=packs\industry_weikeai.json" "${STAGING_DIR}\data\packs\industry_weikeai.json"
   ; 还原客户文件 (注意: Rename 目标存在会静默失败, 必须先 Delete 模板)
   IfFileExists "$INSTDIR\data\config.json.bak_upgrade" 0 +3
     Delete "$INSTDIR\data\config.json"
