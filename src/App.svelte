@@ -1327,21 +1327,32 @@
     rules.keyword.entries = rules.keyword.entries.filter((_, i) => i !== idx);
     saveRules();
   }
-  // v5.9.25 (老板 9/22 深夜 "自动发送的开关补上"): 真开关 — 状态以后端 settings::auto_send 为权威,
-  //   拨动走 set_auto_send 落盘 config.json。关掉 = AI 把回复打进微信输入框后**不按回车**,
-  //   桌面通知你过目后亲手按 Enter 发出 (带资料/语音的轮次仍自动发, 文件与语音不走输入框)。
-  //   5.9.21 撤掉的旧开关是纯前端内存 state (拨了不起作用=假开关, 终审实锤) — 本次三件套补齐:
-  //   后端进程态 + config.json 持久化 + 每次进设置页重读后端 (防页面切换丢状态, replyPace 同款教训)。
-  let autoSend = $state(true); // 默认开 = 与历史行为一致, 老客户升级零感知
+  // v5.9.84 (老板拍板 3 档接待模式选择器, 替换原隐晦"自动发送 开/关"):
+  //   "full_auto" = 全托管 (自动发, 遇退赔/拿不准不停答让位/弹窗);
+  //   "collab"    = 人机协作 (默认: 自动发, 遇退赔/拿不准停答 3 分钟并弹窗通知老板);
+  //   "draft"     = 人工草稿 (打进微信输入框不按回车, 等过目按回车; 资料/语音仍自动发)。
+  //   状态以后端 settings::reply_mode 为权威, 进主页/设置页重读, 落盘失败立即拨回 (5.9.21 假开关教训)。
+  const REPLY_MODES = [
+    { id: "full_auto", label: "全托管" },
+    { id: "collab", label: "人机协作" },
+    { id: "draft", label: "人工草稿" },
+  ];
+  let replyMode = $state("collab");
+  function refreshReplyMode() {
+    invoke("get_reply_mode").then(v => {
+      if (v === "full_auto" || v === "collab" || v === "draft") replyMode = v;
+    }).catch(() => {});
+  }
   $effect(() => {
-    if (page !== "settings") return;
-    invoke("get_auto_send").then(v => { autoSend = !!v; }).catch(() => {});
+    if (page !== "settings" && page !== "home") return;
+    refreshReplyMode();
   });
-  function setAutoSend(on) {
-    const prev = autoSend;
-    autoSend = on; // 乐观更新
-    invoke("set_auto_send", { on }).catch(() => {
-      autoSend = prev; // 后端落盘失败 → 拨回, 界面绝不骗人 (开关说谎 = 5.9.21 老病根)
+  function setReplyMode(mode) {
+    if (mode !== "full_auto" && mode !== "collab" && mode !== "draft") return;
+    const prev = replyMode;
+    replyMode = mode; // 乐观更新
+    invoke("set_reply_mode", { mode }).catch(() => {
+      replyMode = prev; // 后端落盘失败 → 拨回, 界面绝不骗人 (开关说谎 = 5.9.21 老病根)
     });
   }
 
@@ -2000,6 +2011,7 @@
     // 2026-12-04 老板令: 启动回填待人工名单 (manual_pending.json 重启不丢) + 语音偏好
     loadVoicePref();
     refreshManualPending();
+    refreshReplyMode();
     // 3 分钟超时自动接回发生在后端停答闸 (懒清除), 前端 30s 轮询同步名单
     setInterval(() => { refreshManualPending(); }, 30000);
     // v5.8.16: 下载进度事件 (老板 9/14 客户反馈"一直下载中" —— 让进度实时可见)
@@ -4805,6 +4817,14 @@
           </div>
         </div>
       {/if}
+      {#if replyMode === "draft"}
+        <div class="todo-list">
+          <div class="todo-banner">
+            <span>✍ <b>当前为「人工草稿」模式：</b>AI 回复会打进当前微信输入框，等你过目后按回车才会发出（资料/语音仍自动发）。</span>
+            <button class="btn btn-sm" onclick={() => { page = "settings"; }}>切换模式</button>
+          </div>
+        </div>
+      {/if}
       {#if todoList.length > 0}
         <div class="todo-list">
           {#each todoList as t}
@@ -5244,7 +5264,7 @@
             <span>拟人拆条</span><br/>
             <span class="hint">
               {#if splitBubbles}
-                开启中 · 25~90 字的回复拆成 2 条气泡连发，更像真人打字
+                开启中 · 25~200 字的回复拆成 2~3 条气泡连发，更像真人打字
               {:else}
                 关闭中 · 一句回复一条气泡直达（最快）
               {/if}
@@ -5255,7 +5275,7 @@
           </button>
         </div>
         <p class="rule-card-desc" style="margin-top:8px; color:#27ae60;">
-          计费不受影响：拆条只是把同一条回复分两条发出，回答 1 个问题，只扣 1 条。
+          计费不受影响：拆条只是把同一条回复分多条发出，回答 1 个问题，只扣 1 条。
         </p>
       </div>
 
@@ -6048,23 +6068,32 @@
 
       <!-- v5.6.0 (老板 9/6 拍板): 我的昵称已迁到"名单 → 群聊@"tab, 设置页不再重复 -->
 
-      <!-- v5.9.25 (老板 9/22 深夜拍板): 开关补真 — 终审撤假开关时留的说明卡升级为可拨动开关。
-           关闭语义 (与后端 watcher 人工审核分支一字不差): 回复打进输入框, 人按回车才发出。 -->
+      <!-- v5.9.84 (老板拍板 3 档模式选择器): 替换原隐晦"自动发送 开/关", 与后端 ReplyMode 一一对应。 -->
       <div class="card">
-        <div class="setting-row">
-          <div>
-            <span>自动发送</span><br/>
-            <span class="hint">
-              {#if autoSend}
-                开启中 · AI 写好回复自动按回车发出
-              {:else}
-                关闭中 · AI 把回复打进微信输入框, 由你过目后按回车发出 (要发资料/语音的消息仍自动发)
-              {/if}
-            </span>
+        <div class="setting-row mode-card-row">
+          <div class="mode-card-head">
+            <span>接待模式</span>
+            <div class="mode-seg" role="radiogroup" aria-label="接待模式">
+              {#each REPLY_MODES as m}
+                <button
+                  type="button"
+                  class="mode-seg-btn"
+                  class:active={replyMode === m.id}
+                  aria-pressed={replyMode === m.id}
+                  onclick={() => setReplyMode(m.id)}
+                >{m.label}{#if m.id === "collab"}<span class="mode-seg-tag">默认</span>{/if}</button>
+              {/each}
+            </div>
           </div>
-          <button class="toggle {autoSend ? 'on' : ''}" onclick={() => setAutoSend(!autoSend)}>
-            {autoSend ? "开" : "关"}
-          </button>
+          <span class="hint">
+            {#if replyMode === "full_auto"}
+              全托管 · AI 自动发送回复；遇到退赔、投诉或拿不准的话题也不停答让位或弹窗提醒（仍保留双线 AI 互聊熔断防烧额度）
+            {:else if replyMode === "draft"}
+              人工草稿 · AI 把回复打进当前微信/企微输入框、不按回车，由你过目后按回车发出（带资料/语音的消息仍自动发；多段拆条自动合并成多行一次过目）
+            {:else}
+              人机协作 · AI 自动发送回复；遇到退赔、投诉或拿不准的话题自动停答 3 分钟并弹窗通知你人工接手
+            {/if}
+          </span>
         </div>
       </div>
 
@@ -7292,10 +7321,11 @@
             <li><strong>跟随</strong>:跟随系统设置自动切换</li>
           </ul>
           <p>提示:群聊昵称的设置不在本页,在<strong>"名单"页的「群内@才回」标签</strong>里(见上文第 4 节)。</p>
-          <p><strong>自动发送</strong>:</p>
+          <p><strong>接待模式</strong>:</p>
           <ul>
-            <li><strong>开</strong>:人工智能回复后<strong>自动发送</strong>(默认)</li>
-            <li><strong>关</strong>:人工智能回复后<strong>不发送</strong>,需要你手动确认</li>
+            <li><strong>全托管</strong>:AI 自动发送回复,遇退赔/投诉/拿不准也不停答让位或弹窗</li>
+            <li><strong>人机协作</strong>(默认):AI 自动发送回复,遇退赔/投诉/拿不准自动停答 3 分钟并弹窗通知你接手</li>
+            <li><strong>人工草稿</strong>:AI 把回复打进当前微信输入框、不按回车,由你过目后按回车发出(资料/语音仍自动发)</li>
           </ul>
           <p><strong>语音回复</strong>(专业版/畅享版专属):</p>
           <ul>
@@ -8810,6 +8840,29 @@
     background: var(--status-idle); color: #fff;
   }
   .toggle.on { background: var(--wx-green); }
+  .mode-card-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .mode-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .mode-seg {
+    display: inline-flex; gap: 4px; padding: 3px;
+    background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  }
+  .mode-seg-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 12px; border: none; border-radius: 6px; cursor: pointer;
+    font-size: 12.5px; font-family: var(--font); font-weight: 500;
+    background: transparent; color: var(--text-2); transition: all .15s ease;
+    white-space: nowrap;
+  }
+  .mode-seg-btn:hover { color: var(--text); }
+  .mode-seg-btn.active {
+    background: var(--wx-green); color: #fff; font-weight: 600;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+  .mode-seg-tag {
+    font-size: 10px; padding: 1px 5px; border-radius: 999px;
+    background: rgba(0, 0, 0, 0.08); color: inherit; font-weight: 500;
+  }
+  .mode-seg-btn.active .mode-seg-tag { background: rgba(255, 255, 255, 0.22); }
 
   /* 底部导航 */
   .bottom-nav {

@@ -1,7 +1,7 @@
 {
-    "version": "5.9.83",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.83-setup.zip",
-    "sha256": "ef0bc54cfc70d6727fc7dbdc714eb8dc06ada1e864f3af818e75a7d60ca2d1ae",
-    "sig": "b01WTAeiCog5excJDEfz51hGNoOpkUdDAeXk2bFvVwLol26c6h7v5UUwDK0daDVKy8xM8VH3NWsMim4u/dxSCA==",
-    "changelog": "v5.9.83 更新：修正一处提示误报——客户消息里提到额度时，系统偶尔会把重复内容已自动去重错显示成本月额度已用完，实际额度并未消耗，现已修正。"
+    "version": "5.9.84",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.84-setup.zip",
+    "sha256": "81206049f00ede5a702ab6b6b09518909309f7dcc6bea045ab7d02f0b3e318b1",
+    "sig": "EepczgtfGHcNQ9Er5fsm2KfKpSnLbzseyqZzE2sUqkrcYb3URy9RzQc1Vp8/KN3S37TJD1jMBilxFe+PMxlLAA==",
+    "changelog": "v5.9.84 更新：设置页新增三档接待模式（全托管 / 人机协作 / 人工草稿），并优化拟人拆条对较长回复的分段表现，长句也能自然分多条发送且更贴近换行断句。"
 }

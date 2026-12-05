@@ -3835,7 +3835,7 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     //   扣下来只会造成"文字说发而文件躺着"的穿帮 → 照旧自动发。
     //   ⚠ 假开关教训入档: 5.9.21 撤掉的旧"自动发送"开关是纯前端 state, 不连后端不落盘
     //   —— 本分支读的是 settings 进程权威态 (config.json 恢复), 拨了真的会停下。
-    if crate::settings::manual_stage(crate::settings::auto_send(), !media_refs.is_empty(), in_voice) {
+    if crate::settings::manual_stage_for(crate::settings::reply_mode(), !media_refs.is_empty(), in_voice) {
         // 会话核对 (与首气泡 P0-1 同口径): LLM 那几秒老板可能切了聊天窗, 草稿不能打进别人会话。
         //   人工模式拦到切会话 → 直接放弃本轮草稿 (不降级自动发! 降级 = 把话打进老板正看的会话)
         let now_title = reidentify_chat_title_band(hwnd, roi.left, roi.right);

@@ -1056,14 +1056,21 @@ impl ReplyPipeline {
         //   看看) 是更常见的拿不准信号, 漏了标记也得有人接 → 正则兜底一并检测。
         let need_boss = need_boss || crate::manual_takeover::is_soothe_boss_reply(&reply_text);
         if need_boss {
-            let line_key = round_t.key();
-            let preview = user_text.chars().take(40).collect::<String>();
-            // 登记待人工 (per-联系人, 双线各自独立): AI 停答让位, 老板人工回复后点「AI 继续接待」
-            let fresh = crate::manual_takeover::add(line_key, chat_title, &preview);
-            if fresh {
-                crate::runtime_log::warn(&format!("[pipeline] 步骤5.A42: chat='{}' 进入待人工 ({}), AI 停答让位", chat_title, line_key));
+            if crate::settings::allow_manual_takeover() {
+                let line_key = round_t.key();
+                let preview = user_text.chars().take(40).collect::<String>();
+                // 登记待人工 (per-联系人, 双线各自独立): AI 停答让位, 老板人工回复后点「AI 继续接待」
+                let fresh = crate::manual_takeover::add(line_key, chat_title, &preview);
+                if fresh {
+                    crate::runtime_log::warn(&format!("[pipeline] 步骤5.A42: chat='{}' 进入待人工 ({}), AI 停答让位", chat_title, line_key));
+                }
+                notify_boss_needed_line(line_key, chat_title, &preview, "ai_mark");
+            } else {
+                crate::runtime_log::info(&format!(
+                    "[pipeline] 步骤5.A42: chat='{}' 命中需人工信号, 当前「全托管」模式 → 已剥除标记并保持自动接待",
+                    chat_title
+                ));
             }
-            notify_boss_needed_line(line_key, chat_title, &preview, "ai_mark");
         }
         // 5.5 表情包: 老板 9/10 拍板 **删除该功能** — 标记只剥不发。
         //   三条理由: ① 老板上传的"表情包"真身是 1x1 占位 png (70 字节), 发出去就是坏图;

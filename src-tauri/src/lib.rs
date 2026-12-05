@@ -1864,8 +1864,31 @@ fn get_reply_pace() -> String {
     crate::reply_pace::get_pace().to_string()
 }
 
-// v5.9.25 (老板 9/22 深夜 "自动发送的开关补上"): 真开关三件套之二 (命令+落盘)。
-//   前端拨动 → set_auto_send 写进程态 + config.json; 发送路径 (watcher) 直读 settings::auto_send()。
+// v5.9.84 (老板拍板 3 档模式选择器): 全托管 / 人机协作 / 人工草稿。
+//   前端切换 → set_reply_mode 写 config.json (先读改写成功再更新内存态, 防内存与落盘分叉)
+//   并同步写入兼容字段 auto_send (Draft=false, 其余=true), 降级回旧版也不丢设置。
+#[tauri::command]
+fn get_reply_mode() -> String {
+    crate::settings::reply_mode().as_str().to_string()
+}
+
+#[tauri::command]
+fn set_reply_mode(mode: String) -> Result<String, String> {
+    let parsed = crate::settings::ReplyMode::from_str(&mode)
+        .ok_or_else(|| format!("无效接待模式: {}", mode))?;
+    let path = screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).map_err(|e| format!("read config.json: {} (拒绝写入防止丢配置)", e))?;
+    let mut v: serde_json::Value = serde_json::from_str(&s)
+        .map_err(|e| format!("parse config.json: {} (拒绝写入防止丢配置)", e))?;
+    v["reply_mode"] = serde_json::Value::String(parsed.as_str().to_string());
+    v["auto_send"] = serde_json::Value::Bool(parsed != crate::settings::ReplyMode::Draft);
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
+        .map_err(|e| format!("write config.json: {}", e))?;
+    crate::settings::set_reply_mode(parsed);
+    Ok(parsed.as_str().to_string())
+}
+
+// v5.9.25 兼容命令: 保留给内部/脚本调用, 同款先读改写再置内存态
 #[tauri::command]
 fn get_auto_send() -> bool {
     crate::settings::auto_send()
@@ -1873,15 +1896,20 @@ fn get_auto_send() -> bool {
 
 #[tauri::command]
 fn set_auto_send(on: bool) -> Result<bool, String> {
-    crate::settings::set_auto_send(on);
-    // 持久化到 data/config.json auto_send 字段 (读失败/解析失败一律中止写入 — 同 set_my_nickname 防清配置)
+    let target = if on {
+        crate::settings::ReplyMode::Collab
+    } else {
+        crate::settings::ReplyMode::Draft
+    };
     let path = screenshot::data_path("config.json");
     let s = std::fs::read_to_string(&path).map_err(|e| format!("read config.json: {} (拒绝写入防止丢配置)", e))?;
     let mut v: serde_json::Value = serde_json::from_str(&s)
         .map_err(|e| format!("parse config.json: {} (拒绝写入防止丢配置)", e))?;
     v["auto_send"] = serde_json::Value::Bool(on);
+    v["reply_mode"] = serde_json::Value::String(target.as_str().to_string());
     std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
         .map_err(|e| format!("write config.json: {}", e))?;
+    crate::settings::set_auto_send(on);
     Ok(on)
 }
 
@@ -3479,6 +3507,8 @@ pub fn run() {
             // A27 (老板拍板 D8): 回复节奏挡位
             set_reply_pace,
             get_reply_pace,
+            set_reply_mode,
+            get_reply_mode,
             set_auto_send,
             get_auto_send,
             // 12-04 (老板拍板「拆条做成开关」): 拟人拆条, 默认关

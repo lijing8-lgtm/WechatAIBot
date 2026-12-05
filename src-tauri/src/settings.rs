@@ -2,33 +2,107 @@
 //
 // 教训入档: 5.9.21 撤掉的"自动发送"开关是纯前端装饰 (state 不连后端不落盘, AI 一直自动发),
 //   假开关比没开关更坏 (老板以为关了能逐条过目, 实际照发) → 本模块只做"真的":
-//   每个开关都有 ①进程内权威状态 (AtomicBool, watcher 发送路径直读) ②config.json 持久化
+//   每个开关都有 ①进程内权威状态 (AtomicU8/AtomicBool, watcher/pipeline 直读) ②config.json 持久化
 //   ③启动 Lazy 恢复。三样缺一个就是假开关。
 use once_cell::sync::Lazy;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-/// 自动发送 (默认 true = 老客户零感知)。false = 人工审核模式:
-///   AI 把回复打进微信输入框但**不按回车**, 配桌面通知提醒店主过目后亲手发送。
-///   边界 (拍板时上报, 老板认可): 素材轮/语音轮仍自动发 (文件通道/语音链不经过输入框回车,
-///   无法"等人看一眼"); 新回复到来时旧草稿被覆盖 (只清我们登记过的框, 见 watcher 侧)。
-static AUTO_SEND: Lazy<AtomicBool> = Lazy::new(|| {
-    // 启动从 config.json 恢复 (reply_pace PACE 同款模式; 缺字段 = 默认 true)
-    let path = crate::screenshot::data_path("config.json");
-    let s = std::fs::read_to_string(&path).unwrap_or_default();
-    let on = serde_json::from_str::<serde_json::Value>(&s)
-        .ok()
-        .and_then(|v| v.get("auto_send").and_then(|x| x.as_bool()))
-        .unwrap_or(true);
-    AtomicBool::new(on)
-});
-
-pub fn auto_send() -> bool {
-    AUTO_SEND.load(Ordering::Relaxed)
+/// 接待模式 (v5.9.84 老板拍板 3 档模式选择器, 替换原隐晦的"自动发送 开/关"):
+///   - FullAuto ("full_auto"): 全托管 — AI 自动发送; 即使遇到 [NEED_BOSS]/安抚句也不停答让位/弹窗
+///                             (仍剥离标记防穿帮, 仍保留双线 AI 互聊熔断防烧额度)
+///   - Collab   ("collab", 默认): 人机协作 — AI 自动发送; 遇退赔/投诉/拿不准停答 3 分钟并弹窗通知老板
+///   - Draft    ("draft"):    人工草稿 — 回复打进微信输入框**不按回车**, 通知店主过目后亲手发送
+///                             (边界不变: 素材轮/语音轮仍自动发; 多气泡拆条合并成多行一次过目)
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ReplyMode {
+    FullAuto = 0,
+    Collab = 1,
+    Draft = 2,
 }
 
-/// 仅内存置位; 落盘由 lib.rs set_auto_send 命令负责 (读-改-写失败即中止, 同 set_reply_pace)
+impl ReplyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReplyMode::FullAuto => "full_auto",
+            ReplyMode::Collab => "collab",
+            ReplyMode::Draft => "draft",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim() {
+            "full_auto" => Some(ReplyMode::FullAuto),
+            "collab" => Some(ReplyMode::Collab),
+            "draft" => Some(ReplyMode::Draft),
+            _ => None,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => ReplyMode::FullAuto,
+            2 => ReplyMode::Draft,
+            _ => ReplyMode::Collab,
+        }
+    }
+}
+
+/// 从 config.json 恢复接待模式 (纯函数, 方便单测钉死老版本兼容迁移):
+///   1. 优先认新字段 `reply_mode` ("full_auto" / "collab" / "draft")
+///   2. 无有效 `reply_mode` 时回退旧字段 `auto_send`: false → Draft, true/缺失 → Collab (老客户零感知)
+pub fn parse_reply_mode_from_json(v: &serde_json::Value) -> ReplyMode {
+    if let Some(m) = v
+        .get("reply_mode")
+        .and_then(|x| x.as_str())
+        .and_then(ReplyMode::from_str)
+    {
+        return m;
+    }
+    match v.get("auto_send").and_then(|x| x.as_bool()) {
+        Some(false) => ReplyMode::Draft,
+        _ => ReplyMode::Collab,
+    }
+}
+
+static REPLY_MODE: Lazy<AtomicU8> = Lazy::new(|| {
+    let path = crate::screenshot::data_path("config.json");
+    let s = std::fs::read_to_string(&path).unwrap_or_default();
+    let mode = serde_json::from_str::<serde_json::Value>(&s)
+        .ok()
+        .map(|v| parse_reply_mode_from_json(&v))
+        .unwrap_or(ReplyMode::Collab);
+    AtomicU8::new(mode as u8)
+});
+
+pub fn reply_mode() -> ReplyMode {
+    ReplyMode::from_u8(REPLY_MODE.load(Ordering::Relaxed))
+}
+
+/// 仅内存置位; 落盘由 lib.rs set_reply_mode 命令负责 (读-改-写失败即中止, 防清配置)
+pub fn set_reply_mode(mode: ReplyMode) {
+    REPLY_MODE.store(mode as u8, Ordering::Relaxed);
+}
+
+/// 兼容接口: 是否自动按回车发送 (FullAuto/Collab = true, Draft = false)
+pub fn auto_send() -> bool {
+    reply_mode() != ReplyMode::Draft
+}
+
+/// 兼容接口: 仅内存置位; true → Collab, false → Draft
 pub fn set_auto_send(on: bool) {
-    AUTO_SEND.store(on, Ordering::Relaxed);
+    set_reply_mode(if on { ReplyMode::Collab } else { ReplyMode::Draft });
+}
+
+/// 是否允许因 [NEED_BOSS]/安抚句 进入 3 分钟人工停答让位 + 弹窗提醒。
+///   FullAuto (全托管) 关闭此人工接管停答; Collab/Draft 开启。
+pub fn allow_manual_takeover() -> bool {
+    reply_mode() != ReplyMode::FullAuto
+}
+
+/// 人工草稿判定纯函数 (单测钉死边界): 仅 Draft 模式且无素材/非语音才进输入框草稿
+pub fn manual_stage_for(mode: ReplyMode, has_media: bool, is_voice: bool) -> bool {
+    mode == ReplyMode::Draft && !has_media && !is_voice
 }
 
 /// 拟人拆条 (12-04 老板拍板「拆条做成开关, 默认关」): false = 一问一答单条直发 (最快);
@@ -79,11 +153,71 @@ mod tests {
     #[test]
     fn auto_send_flag_roundtrip() {
         // 默认必须 true (老客户升级零感知); 测完必须还原, 避免污染并行用例的全局状态
-        let before = auto_send();
+        let before = reply_mode();
         set_auto_send(false);
         assert!(!auto_send());
+        assert_eq!(reply_mode(), ReplyMode::Draft);
         set_auto_send(true);
         assert!(auto_send());
-        set_auto_send(before);
+        assert_eq!(reply_mode(), ReplyMode::Collab);
+        set_reply_mode(before);
+    }
+
+    #[test]
+    fn reply_mode_migration_from_config_json() {
+        // 新字段优先
+        assert_eq!(
+            parse_reply_mode_from_json(&serde_json::json!({"reply_mode": "full_auto", "auto_send": false})),
+            ReplyMode::FullAuto
+        );
+        assert_eq!(
+            parse_reply_mode_from_json(&serde_json::json!({"reply_mode": "draft", "auto_send": true})),
+            ReplyMode::Draft
+        );
+        assert_eq!(
+            parse_reply_mode_from_json(&serde_json::json!({"reply_mode": "collab"})),
+            ReplyMode::Collab
+        );
+        // 老配置无 reply_mode: auto_send=false → Draft, auto_send=true/空 → Collab
+        assert_eq!(
+            parse_reply_mode_from_json(&serde_json::json!({"auto_send": false})),
+            ReplyMode::Draft
+        );
+        assert_eq!(
+            parse_reply_mode_from_json(&serde_json::json!({"auto_send": true})),
+            ReplyMode::Collab
+        );
+        assert_eq!(
+            parse_reply_mode_from_json(&serde_json::json!({})),
+            ReplyMode::Collab
+        );
+        // 脏值回退旧 auto_send
+        assert_eq!(
+            parse_reply_mode_from_json(&serde_json::json!({"reply_mode": "unknown", "auto_send": false})),
+            ReplyMode::Draft
+        );
+    }
+
+    #[test]
+    fn reply_mode_behaviors_and_roundtrip() {
+        let before = reply_mode();
+        set_reply_mode(ReplyMode::FullAuto);
+        assert!(auto_send());
+        assert!(!allow_manual_takeover());
+        assert!(!manual_stage_for(ReplyMode::FullAuto, false, false));
+
+        set_reply_mode(ReplyMode::Collab);
+        assert!(auto_send());
+        assert!(allow_manual_takeover());
+        assert!(!manual_stage_for(ReplyMode::Collab, false, false));
+
+        set_reply_mode(ReplyMode::Draft);
+        assert!(!auto_send());
+        assert!(allow_manual_takeover());
+        assert!(manual_stage_for(ReplyMode::Draft, false, false));
+        assert!(!manual_stage_for(ReplyMode::Draft, true, false));
+        assert!(!manual_stage_for(ReplyMode::Draft, false, true));
+
+        set_reply_mode(before);
     }
 }

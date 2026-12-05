@@ -120,7 +120,7 @@ pub fn type_punct_pause_ms(ch: char) -> u64 {
 
 // ============ D6 拆条 (纯函数) ============
 
-/// A27: 25~90 字的回复拆成 2~3 条气泡; 其余原样返回 (单元素 Vec)。
+/// A27: 25~90 字的回复拆成 2 条气泡; 91~200 字拆成 3 条; 其余原样返回 (单元素 Vec)。
 /// 12-04 老板拍板「拆条做成设置开关, 默认关」: 关 = 一问一答单条直发 (最快);
 ///   开 = 拟人拆条。计费不变 — 拆条只是显示层多发气泡, 一次 LLM 调用仍记 1 条
 ///   (reply_pipeline 步骤4 M2 口径; 老板令 UI 注明"回答 1 个问题只扣 1 条")。
@@ -136,14 +136,22 @@ pub fn split_bubbles(text: &str) -> Vec<String> {
 pub fn split_bubbles_enabled(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
-    if n < 25 || n > 90 {
+    // 12-05 (老板拍板 B 方案): 原 `n > 90` 一律原样直发 —— 长回复恰恰最该拆却唯一不拆,
+    //   12-05 老板实拍「选了拆分回复, 为什么还回大段话」根因就在这 (138 字原样发出)。
+    //   上限放到 200 字, 超过 200 的是 LLM 结构化长文 (清单/报价表), 拆开会断章取义, 仍原样。
+    if n < 25 || n > 200 {
         return vec![text.trim().to_string()];
     }
 
     // 候选切点: 边界标点之后的 char index
-    let is_boundary =
-        |c: char| matches!(c, ' ' | '，' | ',' | '、' | '。' | '！' | '？' | '!' | '?' | '~' | '；' | ';' | '…');
-    let mut cuts: Vec<usize> = Vec::new();
+    // 12-05: 换行也算切点, 且**优先** —— LLM 常按 \n 分点输出, 换行是作者自己划的语义边界,
+    //   比句中标点更该切开。不加权会让一段跨两个语义点 (实测 138 字事故原文第 2 段跨了
+    //   「不过谁也没法保证绝对不封\n聊天就在软件里进行…」两句话, 读起来断裂)。
+    //   做法: 换行切点的"距离代价"打 3 折 (语义边界天然更该切), 句中标点代价不变。
+    let is_boundary = |c: char| {
+        matches!(c, ' ' | '，' | ',' | '、' | '。' | '！' | '？' | '!' | '?' | '~' | '；' | ';' | '…' | '\n' | '\r')
+    };
+    let mut cuts: Vec<(usize, bool)> = Vec::new(); // (切点 index, 是否换行)
     for i in 0..n {
         if is_boundary(chars[i]) {
             let prev = if i > 0 { chars[i - 1] } else { '\0' };
@@ -151,7 +159,7 @@ pub fn split_bubbles_enabled(text: &str) -> Vec<String> {
             if breaks_number_or_price(prev, chars[i], next) {
                 continue; // 绝不打断数字/价格
             }
-            cuts.push(i + 1);
+            cuts.push((i + 1, chars[i] == '\n' || chars[i] == '\r'));
         }
     }
     if cuts.is_empty() {
@@ -159,11 +167,14 @@ pub fn split_bubbles_enabled(text: &str) -> Vec<String> {
     }
 
     let min_seg = 6usize; // 首段 ≥6 字才值得拆; 所有段都 ≥6
-    // v5.9.14 (老板 9/19 深夜实拍聊天图 + 当面训对面 AI"我问一句你回答一长串"):
-    //   ≥55 字试 3 段的老策略让一问炸出 3-4 条连珠炮 (复读那条再叠一条 = 4 条)。
-    //   上限收到 2 段: 拟人感保留, 连发最多两条。治"话痨"靠两条腿: 这里砍段数,
-    //   build_prompt_v2 的短句指令压 LLM 输出长度 (双保险)。
-    let seg_counts: &[usize] = &[2];
+    // 段数按长度分档:
+    //   · 25~90 字 → 最多 2 段。v5.9.14 (老板 9/19 深夜实拍聊天图 + 当面训对面 AI
+    //     "我问一句你回答一长串"): ≥55 字试 3 段的老策略让一问炸出 3-4 条连珠炮,
+    //     客户烦。这条**不改** —— 中短回复仍只发两条。
+    //   · 91~200 字 → 3 段。12-05 老板拍板 B 方案: 长回复拆 3 段最接近真人聊长话题
+    //     (三两句分开发), 且 138 字拆 3 段约 46 字/段, 远好过原样一大段。
+    //     3 段失败 (切点不足/某段 <6 字) 自动退回 2 段, 再不行才原样。
+    let seg_counts: &[usize] = if n > 90 { &[3, 2] } else { &[2] };
     for &k in seg_counts {
         let segs = if k == 3 {
             let c1 = pick_cut(&cuts, n / 3, min_seg, n - 2 * min_seg);
@@ -189,24 +200,36 @@ pub fn split_bubbles_enabled(text: &str) -> Vec<String> {
 }
 
 /// 在候选切点里挑离 target 最近、且落在 [min, max] 区间的切点
-fn pick_cut(cuts: &[usize], target: usize, min: usize, max: usize) -> Option<usize> {
+/// `cuts` 带 (index, 是否换行): 换行是作者划的语义边界, 距离代价打 3 折优先切。
+fn pick_cut(cuts: &[(usize, bool)], target: usize, min: usize, max: usize) -> Option<usize> {
     cuts.iter()
-        .copied()
-        .filter(|&c| c >= min && c <= max)
-        .min_by_key(|&c| (c as isize - target as isize).abs())
+        .filter(|&&(c, _)| c >= min && c <= max)
+        .min_by_key(|&&(c, is_nl)| {
+            let d = (c as isize - target as isize).abs();
+            if is_nl { d / 3 } else { d }
+        })
+        .map(|&(c, _)| c)
 }
 
 /// 按 cut 索引切段 (切点=边界标点之后, 标点归前段), 各段 trim
+/// 12-05: 段内残留换行压成空格 —— 气泡是单条消息, 中间断行在聊天窗口里显得突兀。
+///   (切点选中换行时它已归前段尾部被 trim 掉; 这里管的是**没被选中**的段内换行。)
+///   只压分隔符不改字序: "不封\n聊天" → "不封 聊天", 语义与原文一致。
 fn build_segments(chars: &[char], cuts: &[usize]) -> Vec<String> {
     let mut segs: Vec<String> = Vec::new();
     let mut start = 0usize;
     for &c in cuts {
-        segs.push(chars[start..c].iter().collect::<String>().trim().to_string());
+        segs.push(flatten_newlines(&chars[start..c].iter().collect::<String>()));
         start = c;
     }
-    segs.push(chars[start..].iter().collect::<String>().trim().to_string());
+    segs.push(flatten_newlines(&chars[start..].iter().collect::<String>()));
     segs.retain(|s| !s.is_empty());
     segs
+}
+
+/// 段内换行 (\n / \r) 压成单个空格, 首尾 trim
+fn flatten_newlines(s: &str) -> String {
+    s.replace("\r\n", " ").replace('\n', " ").replace('\r', " ").trim().to_string()
 }
 
 /// 切点是否会打断数字/价格:
@@ -266,9 +289,40 @@ mod tests {
 
     #[test]
     fn test_split_too_long_no_split() {
-        // >90 字不拆 (LLM 结构化长文)
-        let long_text = "这是一段很长的回复。".repeat(20); // 200 字
+        // >200 字不拆 (LLM 结构化长文: 清单/报价表, 拆开会断章取义)
+        // 12-05 (老板拍板 B): 上限从 90 放到 200, 原 200 字样本已落在可拆区间, 改用 240 字。
+        let long_text = "这是一段很长的回复。".repeat(24); // 240 字
+        assert!(long_text.chars().count() > 200);
         assert_eq!(split_bubbles_enabled(&long_text).len(), 1);
+    }
+
+    /// 12-05 (老板拍板 B 方案): 91~200 字必须拆成 3 段 —— 治「选了拆分还回大段话」。
+    ///   事故现场: 12-05 老板实拍 138 字回复原样发出 (旧上限 n>90 一律不拆)。
+    #[test]
+    fn test_split_long_text_three_bubbles() {
+        // 真实事故原文 (12-05 08:15 企微 wbin@微信, 138 字)
+        let text = "封号这块儿，微客AI不碰微信内部数据，只做你本人也能做的事，看屏幕打字点窗口，正常经营别骚扰就没事，不过谁也没法保证绝对不封\n聊天就在软件里进行，额度用完AI就停，不会偷偷换别的回复应付你，想接着用就买加油包19.9元500条永久有效，或者升级档位\n挂几个号这个我确认下再回你";
+        let n = text.chars().count();
+        assert!(n > 90 && n <= 200, "样本须落在 91~200 区间: len={}", n);
+        let segs = split_bubbles_enabled(text);
+        assert_eq!(segs.len(), 3, "长回复须拆 3 段: segs={:?}", segs);
+        assert!(segs.iter().all(|s| s.chars().count() >= 6), "每段≥6字: {:?}", segs);
+        // 只切不改字序: 每段都是原文子串 (12-05 起段内换行会压成空格, 故比对去换行后的原文)
+        let flat = text.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+        for s in &segs {
+            assert!(flat.contains(s.as_str()), "段不是原文子串: '{}'", s);
+        }
+    }
+
+    /// 12-05: 中短回复 (25~90 字) 仍最多 2 段 —— v5.9.14 治话痨决策不许被长文改动推翻。
+    #[test]
+    fn test_split_mid_text_stays_two_bubbles() {
+        let text = "好的这个型号我们有现货的哈 今天下单明天就能给您发出去 另外快递我们默认发顺丰 下雨天可能会晚一天到 有其他问题随时问我";
+        let n = text.chars().count();
+        assert!(n >= 25 && n <= 90, "len={}", n);
+        let segs = split_bubbles_enabled(text);
+        assert!(segs.len() <= 2, "中短回复最多两条: segs={:?}", segs);
+        assert!(segs.iter().all(|s| s.chars().count() >= 6));
     }
 
     #[test]
@@ -289,13 +343,14 @@ mod tests {
 
     #[test]
     fn test_split_longer_three_bubbles() {
-        // v5.9.14 (老板 9/19 深夜令"我问一句你回答一长串"): ≥55 字也**最多拆 2 段** —
+        // 55~90 字仍**最多拆 2 段** —— v5.9.14 (老板 9/19 深夜令"我问一句你回答一长串"):
         //   老 3 段策略实测一问炸出 3 条连发, 加复读那条 4 条, 客户烦。
+        //   12-05 B 方案只放开 91~200 字走 3 段, 中短档这条边界**不许动**。
         let text = "好的这个型号我们有现货的哈 今天下单明天就能给您发出去 另外快递我们默认发顺丰 下雨天可能会晚一天到 有其他问题随时问我";
         let n = text.chars().count();
-        assert!(n >= 55, "len={}", n);
+        assert!(n >= 55 && n <= 90, "len={}", n);
         let segs = split_bubbles_enabled(text);
-        assert!(segs.len() >= 1 && segs.len() <= 2, "最多两条: segs={:?}", segs);
+        assert!(segs.len() >= 1 && segs.len() <= 2, "中短档最多两条: segs={:?}", segs);
         assert!(segs.iter().all(|s| s.chars().count() >= 6));
     }
 
