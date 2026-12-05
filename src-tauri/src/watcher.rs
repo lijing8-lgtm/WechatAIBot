@@ -3600,7 +3600,12 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     "[watcher] v5.17 死循环剔除: chat='{}' peer_latest='{}' == 上次 LLM reply '{}' → 跳过本轮",
                     chat_title, trimmed_peer, trimmed_reply
                 ));
-                return Err(format!("peer_latest matches last LLM reply (死循环剔除): {}", trimmed_reply));
+                // 12-05 (老板令修「额度误判」P0): 错误串**绝不拼正文** ——
+                //   正文 (客户消息/AI 上次回复) 一旦进 Err 串, 下游 humanize_skip_err 的
+                //   关键词判定会被正文里的词劫持: 12-05 08:15 实锤, AI 回复正文含
+                //   「额度用完…买加油包」→ 「死循环剔除」被误报成「本月额度已用完」。
+                //   正文已在上一行 runtime_log 完整留档, 取证不受影响。
+                return Err("peer_latest matches last LLM reply (死循环剔除)".to_string());
             }
         }
         // 防线 2 (A27): 逐气泡 — 最近 8 条已发送气泡任一命中即剔除
@@ -3610,7 +3615,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     "[watcher] A27 逐气泡死循环剔除: chat='{}' peer_latest='{}' 命中最近已发送气泡 → 跳过本轮",
                     chat_title, trimmed_peer
                 ));
-                return Err(format!("peer_latest matches own sent bubble (逐气泡死循环剔除): {}", trimmed_peer));
+                // 12-05 同上: 错误串不带正文 (正文已在上一行 runtime_log 留档)
+                return Err("peer_latest matches own sent bubble (逐气泡死循环剔除)".to_string());
             }
         }
         // 防线 3 (老板 9/8 拍板): 收藏定位卡片地址文本回环剔除
@@ -3629,7 +3635,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
                     "[watcher] 9/8 定位卡片回环剔除: chat='{}' peer_latest='{}' 命中已发定位卡片/地址特征 → 跳过本轮",
                     chat_title, trimmed_peer
                 ));
-                return Err(format!("peer_latest matches sent location card (回环剔除): {}", trimmed_peer));
+                // 12-05 同上: 错误串不带正文 (正文已在上一行 runtime_log 留档)
+                return Err("peer_latest matches sent location card (回环剔除)".to_string());
             }
         }
     }

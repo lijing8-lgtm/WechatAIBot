@@ -503,27 +503,43 @@ fn humanize_skip_err(e: &str) -> String {
     //   ①周额度已取消 (月卡一次性全额释放), 没有"本周/下周"概念;
     //   ②额度用完不再降级、也不会自动恢复, 须充值/升级 (或等次月额度刷新)。
     //   日防刷 (quota_daily) 先判: 它才是"明天自动恢复"。
-    if e.contains("quota_daily") || e.contains("今日") && e.contains("上限") {
+    // 12-05 (老板令修「额度误判」P0): 判定顺序重排 + 关键词收窄。
+    //   事故: 12-05 08:15 死循环剔除串里拼了 AI 回复正文, 正文含「额度用完…买加油包」,
+    //   被宽泛中文词判定误报成「本月额度已用完」写进 msg_trace, 而云端账本当时
+    //   20000/163 完全充足。根因两条: ①错误串带正文 (已在 watcher.rs 三处拔除, 第一道防线);
+    //   ②关键词型分支排在判定代号之前 (本处修, 第二道防线)。
+    //   原则: **判定代号** (软件自己写的结构化标志, 正文冒充不了) 必须排在
+    //   额度/限流/网络这三个"关键词型"分支之前 —— "额度/429/timeout"客户消息里随时出现。
+    if e.contains("死循环剔除") || e.contains("回环剔除") || e.contains("回声闸") || e.contains("单飞闸")
+        || e.contains("刚回复过") || e.contains("重复发送") {
+        return "相同内容刚回复过, 已自动去重".to_string();
+    }
+    // 额度: 只认结构化代号 (删掉 contains("额度")&&("用完"/"耗尽"…) 这类会命中正文的宽泛词)。
+    //   真实来源已核实: 云端 quota.js:425/433 拒单 reason → server.js:1371/1878 →
+    //   ai.rs:679 note_cloud_reject → Err("quota_exhausted: {code}")。
+    //   日防刷 (quota_daily) 先判: 它才是"明天自动恢复"。
+    if e.contains("quota_daily") {
         return "今日回复已达上限, 明天自动恢复".to_string();
     }
-    if e.contains("quota_exhausted") || e.contains("quota_monthly")
-        || e.contains("额度") && (e.contains("耗尽") || e.contains("用尽") || e.contains("上限") || e.contains("用完")) {
+    if e.contains("quota_exhausted") || e.contains("quota_monthly") {
         return "本月额度已用完, 已停止自动回复 — 买加油包或升级套餐后立即恢复, 否则次月额度刷新后自动继续".to_string();
     }
-    if e.contains("429") || e.contains("限流") || e.contains("throttle") || e.contains("rate limit") {
+    // 限流: 必须排在网络分支**之前** —— 真实限流串 "ai send: 429 Too Many Requests"
+    //   同时含 "ai send" 与 "429", 顺序反了会被网络分支吃掉 (旧代码即靠此顺序)。
+    //   裸 "429" 保留 (真实限流串靠它), 但已排到判定代号之后, 正文劫持路径已关闭。
+    if e.contains("429") || e.contains("rate limit") || e.contains("throttle") {
         return "云端暂时有点忙 (限流保护), 等几秒会自己恢复".to_string();
     }
-    if e.contains("ai send") || e.contains("ai read") || e.contains("connect") || e.contains("timeout") {
+    // 网络: 只认 ai.rs:643/645 的固定前缀 (删掉裸 "connect"/"timeout", 正文常含这俩词)。
+    if e.contains("ai send") || e.contains("ai read") {
         return "网络有点问题 (可能断网/慢), 这条没回出去, 网络恢复后下一条会自动重试".to_string();
     }
     // ── v5.9.8 (老板 9/18 令: 事件流提示禁英文/禁内部话术) 收口 ──
     // 内部防线的**代号**先翻成人话 (它们的错误串是中文+英文代号混排, 必须在英文兜底之前判)
+    // 12-05: 「死循环剔除/回环剔除/回声闸/单飞闸/刚回复过/重复发送」已上移到额度/限流/网络
+    //   分支之前 (判定代号优先, 防正文劫持), 此处不再重复判。
     if e.contains("已停止运行") {
         return "已停止运行, 本条未发送".to_string();
-    }
-    if e.contains("死循环剔除") || e.contains("回环剔除") || e.contains("回声闸") || e.contains("单飞闸")
-        || e.contains("刚回复过") || e.contains("重复发送") {
-        return "相同内容刚回复过, 已自动去重".to_string();
     }
     if e.contains("回复内容为空") {
         return "这次没能生成合适的回复, 已跳过".to_string();
@@ -858,11 +874,14 @@ mod humanize_tests {
         // 额度耗尽 路径 (云端 quota_exhausted 错误码)
         // 12-02 (老板两令): 周额度已取消 + 用完即停 → 文案不得再写"下周自动恢复",
         // 必须给出可行动出路 (加油包/升级/次月刷新)。
+        // 12-05 收窄: 只认结构化代号 (云端真实来源 quota.js:425/433 + ai.rs:679)。
+        //   旧用例里的 "本月额度已用尽" / "额度已用完, 无法生成回复" 已全仓 grep 确认
+        //   **生产代码零产生** (仅单测虚构), 且正是它们的宽泛中文词引爆了 12-05 的额度误判,
+        //   故移出本用例、改由 test_reason_body_never_hijacks_classification 钉死"不得误判"。
         for raw in [
             "quota_exhausted",
             "quota_monthly",
-            "本月额度已用尽",
-            "额度已用完, 无法生成回复",
+            "quota_exhausted: quota_monthly",
         ] {
             let out = humanize_skip_err(raw);
             assert!(out.contains("已用完"), "应说明额度已用完: {} -> {}", raw, out);
@@ -879,6 +898,45 @@ mod humanize_tests {
         // 日防刷是另一码事: 明天自动恢复 (仍成立)
         let d = humanize_skip_err("quota_daily");
         assert!(d.contains("今日") && d.contains("明天"), "日上限应说明明天恢复: {}", d);
+    }
+
+    /// 12-05 (老板令修「额度误判」P0) 防复发: 错误串里带的**正文**绝不能劫持归类。
+    ///   事故现场: 死循环剔除串拼了 AI 上次回复正文, 正文含「额度用完…买加油包」,
+    ///   宽泛中文词判定把它误报成「本月额度已用完」(云端当时 20000/163 完全充足)。
+    ///   污染源已在 watcher.rs 三处拔除, 这里钉死第二道防线 —— 未来任何把正文带进
+    ///   错误串的新代码, 都不会再改变归类。
+    #[test]
+    fn test_reason_body_never_hijacks_classification() {
+        // 真实事故串 (12-05 08:15:57 runtime.log 原文)
+        let real = "peer_latest matches last LLM reply (死循环剔除): 封号这块儿，微客AI不碰微信内部数据\
+聊天就在软件里进行，额度用完AI就停，不会偷偷换别的回复应付你，想接着用就买加油包19.9元500条永久有效，或者升级档位";
+        let out = humanize_skip_err(real);
+        assert!(out.contains("已自动去重"), "必须归类为去重跳过, 实际: {}", out);
+        assert!(!out.contains("额度"), "绝不得误报成额度问题, 实际: {}", out);
+
+        // 正文含限流/网络关键词也不得劫持
+        for (body, must_not) in [
+            ("peer_latest matches own sent bubble (逐气泡死循环剔除): 这边 429 限流了", "云端暂时有点忙"),
+            ("peer_latest matches sent location card (回环剔除): 连接 timeout 超时", "网络有点问题"),
+            ("peer_latest matches last LLM reply (死循环剔除): 今日已达上限", "今日回复已达上限"),
+        ] {
+            let o = humanize_skip_err(body);
+            assert!(o.contains("已自动去重"), "必须归类为去重跳过: {} -> {}", body, o);
+            assert!(!o.contains(must_not), "正文不得劫持归类: {} -> {}", body, o);
+        }
+    }
+
+    /// 12-05: 收窄后真拒额路径必须仍然通 (不能只顾防误判把"用完即停"弄坏)。
+    ///   各串形态均取自生产代码: ai.rs:679/683、quota.js:425/433、server.js:1371/1878。
+    #[test]
+    fn test_real_cloud_rejects_still_classified() {
+        assert!(humanize_skip_err("quota_exhausted: quota_monthly").contains("已用完"));
+        assert!(humanize_skip_err("quota_exhausted: quota_daily").contains("今日"));
+        // ai.rs:683 的真实限流串形态 (带 "ai HTTP" 前缀)
+        assert!(humanize_skip_err("ai HTTP 429: rate limit exceeded").contains("云端"));
+        // ai.rs:643/645 的真实网络串形态
+        assert!(humanize_skip_err("ai send: error sending request").contains("网络"));
+        assert!(humanize_skip_err("ai read: 连接已重置").contains("网络"));
     }
 
     #[test]

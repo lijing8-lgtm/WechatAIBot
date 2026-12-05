@@ -1,7 +1,7 @@
 {
-    "version": "5.9.82",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.82-setup.zip",
-    "sha256": "3209fed1f7e40796a635280535104e658a32fea35f6ee1567e5900ab0b7cc92a",
-    "sig": "i/x8XxF3TE4a6to1RD9w6ao+6n1d/2NK4E6Y4M74x7S8zGa5kNv6illUQZj2aSrt8PKqw+6nc+mvyonpJ8ONDQ==",
-    "changelog": "v5.9.82 更新：回复速度大幅提升——去除内部人为等待，消息回得更快；会记着老客户，隔几天再聊能自然接上之前的话头；长回复拆条改为可选拟人开关，计费不变，回答 1 个问题只扣 1 条。"
+    "version": "5.9.83",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.83-setup.zip",
+    "sha256": "ef0bc54cfc70d6727fc7dbdc714eb8dc06ada1e864f3af818e75a7d60ca2d1ae",
+    "sig": "b01WTAeiCog5excJDEfz51hGNoOpkUdDAeXk2bFvVwLol26c6h7v5UUwDK0daDVKy8xM8VH3NWsMim4u/dxSCA==",
+    "changelog": "v5.9.83 更新：修正一处提示误报——客户消息里提到额度时，系统偶尔会把重复内容已自动去重错显示成本月额度已用完，实际额度并未消耗，现已修正。"
 }
