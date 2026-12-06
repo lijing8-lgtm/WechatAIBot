@@ -67,6 +67,55 @@
   let wxAttached = $state(false);
   let wcBusy = $state(false);
 
+  // ── v5.9.88-pre (老板 12-07 令「个微/企微两个卡片, 不需要用哪个可以折叠隐藏」) ──
+  //   两档: 折叠=该行压成窄条 (状态徽标仍在, 点「展开」回全行); 隐藏=整行不渲染,
+  //   卡片底部留细条一键「显示」。语义 (老板拍板「隐藏线不参与启动」): 总开关全部开始
+  //   跳过隐藏线; 隐藏时该行若正监控 → confirm 后先停监控再藏; 隐藏线的状态栏文案/红条
+  //   一并静默。两线不可同时隐藏 (至少留一行可见)。纯 UI 偏好走 localStorage
+  //   (同 onboard_hidden/theme 先例), 后端与监控状态机零感知。
+  function loadLineUi() {
+    try {
+      const j = JSON.parse(localStorage.getItem("weike_line_ui") || "{}");
+      return { wxC: !!j.wxC, wcC: !!j.wcC, wxH: !!j.wxH, wcH: !!j.wcH };
+    } catch (_) {
+      return { wxC: false, wcC: false, wxH: false, wcH: false };
+    }
+  }
+  let lineUi = $state(loadLineUi());
+  function saveLineUi() {
+    try { localStorage.setItem("weike_line_ui", JSON.stringify(lineUi)); } catch (_) {}
+  }
+  function foldLine(k) { lineUi[k] = !lineUi[k]; saveLineUi(); }
+  // 应用内确认弹窗 (老板 12-07 实测: 原生 confirm() 在本机构建 WebView2/wry 不弹框、
+  //   直接返回 true — 等于没有确认环节。hideLine 的「隐藏监控中行先停再藏」必须有真确认,
+  //   故自建 DOM 弹窗, 复用现成 close-overlay/close-dialog 样式。resolve 不进 $state。)
+  let confirmBox = $state(null); // { title, message, okLabel }
+  let confirmResolve = null;
+  function askConfirm(title, message, okLabel = "确定") {
+    return new Promise((resolve) => { confirmResolve = resolve; confirmBox = { title, message, okLabel }; });
+  }
+  function answerConfirm(v) {
+    const r = confirmResolve; confirmResolve = null; confirmBox = null; if (r) r(v);
+  }
+  async function hideLine(which) {
+    const other = which === "wx" ? "wc" : "wx";
+    if (lineUi[other + "H"]) { notify("至少要保留一行可见 — 请先点卡片下方的「显示」恢复另一行", "err"); return; }
+    if (which === "wx" ? running : wcOn) {
+      const name = which === "wx" ? "个人微信" : "企业微信";
+      if (!(await askConfirm("隐藏" + name, name + "正在监控中。隐藏前需要先停止监控, 是否停止并隐藏?", "停止并隐藏"))) return;
+      if (which === "wx") await stopBot(); else await stopWecom();
+      // 停不下来 (IPC 失败/连点闸) → 不藏, 免得留下「看不见的线在跑」的僵尸态
+      if (which === "wx" ? running : wcOn) return;
+    }
+    lineUi[which + "H"] = true;
+    lineUi[which + "C"] = true; // 将来恢复显示时先以折叠窄条出现, 不突兀跳回全行
+    saveLineUi();
+  }
+  function showLine(which) {
+    lineUi[which + "H"] = false;
+    saveLineUi();
+  }
+
   // ── v5.3 CURRENT FLOW 时间线 (老板 8/25 17:45+ 拍板) ──
   // 滚动画: 最近 8 条 bot-status 事件
   let flow = $state([]);  // [{time, kind, text, _id}]
@@ -377,12 +426,12 @@
     : !running && !wcOn ? "已停止 — 点「开始接消息」让 AI 上岗"
     : running && !wechatOk ? "运行中 · 微信离线 — 请打开微信并登录"
     : running && !wxAttached ? "运行中 · 微信窗口没找到 — 请点开微信窗口"
-    : wcOn && !wcAttached ? "运行中 · 企业微信窗口没找到 — 请打开企业微信并登录"
+    : wcOn && !wcAttached && !lineUi.wcH ? "运行中 · 企业微信窗口没找到 — 请打开企业微信并登录"
     : bossNeededCount > 0 ? `运行中 · ${bossNeededCount} 位联系人待人工接待 — AI 已让位`
     : "运行中 · 等待新消息"
   );
   const bannerKind = $derived(licenseExpired ? "warn" : (!running && !wcOn) ? "idle"
-    : ((running && (!wechatOk || !wxAttached)) || (wcOn && !wcAttached) || bossNeededCount > 0) ? "warn" : "success");
+    : ((running && (!wechatOk || !wxAttached)) || (wcOn && !wcAttached && !lineUi.wcH) || bossNeededCount > 0) ? "warn" : "success");
   // 待办: 群聊昵称没配 → 群消息被跳过 (可操作: 直达群聊@设置)
   // 老板 9/10: 点"跳过" = 本次运行不再提示 (重启复位; 只是不想现在配, 不代表永远不配)
   let groupNicknameSkipped = $state(false);
@@ -437,7 +486,7 @@
     });
     if (running && !wechatOk) list.push({ level: "red", text: "微信离线 — AI 无法工作, 请打开微信", btns: [] });
     // MERGE 阶段3: 企微开关开着但窗口没挂上 = 该线完全不工作, 说到脸上 (同 9/18 微信托盘待遇)
-    if (wcOn && !wcAttached) list.push({ level: "red", text: "企业微信窗口没找到 — 请打开企业微信并登录, 之后会自动继续回复", btns: [] });
+    if (wcOn && !wcAttached && !lineUi.wcH) list.push({ level: "red", text: "企业微信窗口没找到 — 请打开企业微信并登录, 之后会自动继续回复", btns: [] });
     // v5.9.11 (老板 9/18 拍板 A+B): 语音已开启但虚拟声卡缺失 = 开了个寂寞 (客户实报灰开关场景)。
     //   只在"开着语音"时挂待办 —— 从没用过语音的人不骚扰; 「马上装」直调一键安装, 零跳转。
     if (planAllowsProFeature() && !voiceCable && voiceProfile?.enabled) list.push({
@@ -3147,10 +3196,18 @@
         statusKind = "idle";
         statusText = "已停止运行";
       } else {
+        // v5.9.88-pre (老板拍板「隐藏线不参与启动」): 个微已隐藏 → 跳过个微直起企微;
+        //   企微已隐藏 → 全部开始就只起个微。两线皆藏 (常规被 hideLine 拦, 防御) 不动作。
+        if (lineUi.wxH) {
+          if (lineUi.wcH) return;
+          await startWecom();
+          return;
+        }
         // 两条都停 → 先起个微 (可能弹 IME 授权窗, 弹了即止等老板拍板), 再起企微
         await startBot();
         await syncLines();
         if (!running) return; // 个微没真起来 (闸未过/没找到窗口) → 不动企微
+        if (lineUi.wcH) return; // 企微已隐藏: 个微已起, 本次"全部开始"到此为止
         if (wecomLocked) {
           notify("企业微信自动回复需升级专业版 / 畅享版 — 已先开始个人微信监控", "ok");
           return;
@@ -4731,10 +4788,10 @@
            (畅享版·剩X条 vs 账号·已激活 都在讲套餐状态), 合并进右侧账号胶囊, 顶栏少一格。 -->
       <!-- 12-02 总开关 (老板令「顶部加一个总开关, 可以同时控制两个」): 一键起停双端监控。
            任一线在跑 → "全部暂停"; 两条都停 → "全部开始" (企微未解锁则只起个微并提示)。 -->
-      <button class="master-toggle" class:on={running || wcOn} onclick={toggleAll} disabled={allBusy || wcBusy}
-              title={running || wcOn ? "点一下, 同时暂停个人微信与企业微信两条线的监控" : "点一下, 同时开始个人微信与企业微信监控"}>
-        <span class="master-label">{running && wcOn ? "双端监控" : running ? "个微监控" : wcOn ? "企微监控" : "双端监控"}</span>
-        <span class="master-action">{running || wcOn ? "全部暂停" : "全部开始"}</span>
+      <button class="master-toggle" class:on={(running && !lineUi.wxH) || (wcOn && !lineUi.wcH)} onclick={toggleAll} disabled={allBusy || wcBusy}
+              title={(running && !lineUi.wxH) || (wcOn && !lineUi.wcH) ? "点一下, 同时暂停个人微信与企业微信两条线的监控" : "点一下, 同时开始个人微信与企业微信监控"}>
+        <span class="master-label">{lineUi.wxH ? "企微监控" : lineUi.wcH ? "个微监控" : running && wcOn ? "双端监控" : running ? "个微监控" : wcOn ? "企微监控" : "双端监控"}</span>
+        <span class="master-action">{(running && !lineUi.wxH) || (wcOn && !lineUi.wcH) ? "全部暂停" : "全部开始"}</span>
       </button>
       <!-- v5.6 (老板 8/31 拍板 A): 运行时窗口顶置 (always_on_top), 防止被微信遮住 -->
       <button
@@ -5005,6 +5062,19 @@
            12-03 (老板令「太挤了, 能合并的全合并」): 原两张大卡压成一张双行卡 ——
            每行 = 名称 + 状态 + 启停 + 立即回复, 信息一条不减, 首屏少一整块高度。 -->
       <div class="lines-card">
+        {#if !lineUi.wxH}
+        {#if lineUi.wxC}
+        <!-- 折叠窄条 (老板 12-07 令): 只留名称+状态, 一键展开回全行 -->
+        <div class="line-row line-row-fold" class:line-row-on={running}>
+          <span class="line-name">个人微信</span>
+          <span class="line-card-badge" class:ok={running && wxAttached} class:pend={running && !wxAttached}>
+            <span class="line-card-dot"></span>
+            {running ? (wxAttached ? "监控中" : "等窗口打开") : "未监控"}
+          </span>
+          <span class="line-row-spacer"></span>
+          <button class="btn btn-ghost btn-sm line-ui-btn" onclick={() => foldLine("wxC")} title="展开这一行">展开</button>
+        </div>
+        {:else}
         <div class="line-row" class:line-row-on={running}>
           <span class="line-name">个人微信</span>
           <span class="line-card-badge" class:ok={running && wxAttached} class:pend={running && !wxAttached}>
@@ -5020,7 +5090,24 @@
           <button class="btn btn-secondary btn-sm" onclick={() => runNow("weixin")} disabled={runNowCooldown.weixin > 0} title="强制触发一次个人微信回复">
             {runNowCooldown.weixin > 0 ? `冷却 ${runNowCooldown.weixin}s` : '立即回复'}
           </button>
+          <button class="btn btn-ghost btn-sm line-ui-btn" onclick={() => foldLine("wxC")} title="把这一行折成窄条, 省出屏幕">收起</button>
+          <button class="btn btn-ghost btn-sm line-ui-btn" onclick={() => hideLine("wx")} title="隐藏这一行 (卡片下方可随时「显示」恢复; 隐藏后总开关不再启动它)">隐藏</button>
         </div>
+        {/if}
+        {/if}
+        {#if !lineUi.wcH}
+        {#if lineUi.wcC}
+        <!-- 折叠窄条: 企微行含升级闸态徽标 (68 版"专业版可用"不因折叠丢失) -->
+        <div class="line-row line-row-fold" class:line-row-on={wcOn} class:line-row-locked={wecomLocked && !wcOn}>
+          <span class="line-name">企业微信</span>
+          <span class="line-card-badge" class:ok={wcOn && wcAttached} class:pend={wcOn && !wcAttached}>
+            <span class="line-card-dot"></span>
+            {wcOn ? (wcAttached ? "监控中" : "等窗口打开") : (wecomLocked ? "专业版可用" : "未监控")}
+          </span>
+          <span class="line-row-spacer"></span>
+          <button class="btn btn-ghost btn-sm line-ui-btn" onclick={() => foldLine("wcC")} title="展开这一行">展开</button>
+        </div>
+        {:else}
         <div class="line-row" class:line-row-on={wcOn} class:line-row-locked={wecomLocked && !wcOn}>
           <span class="line-name">企业微信</span>
           <span class="line-card-badge" class:ok={wcOn && wcAttached} class:pend={wcOn && !wcAttached}>
@@ -5038,7 +5125,18 @@
           <button class="btn btn-secondary btn-sm" onclick={() => runNow("wecom")} disabled={runNowCooldown.wecom > 0 || wecomLocked} title={wecomLocked ? "企业微信自动回复需专业版 / 畅享版" : "强制触发一次企业微信回复"}>
             {runNowCooldown.wecom > 0 ? `冷却 ${runNowCooldown.wecom}s` : '立即回复'}
           </button>
+          <button class="btn btn-ghost btn-sm line-ui-btn" onclick={() => foldLine("wcC")} title="把这一行折成窄条, 省出屏幕">收起</button>
+          <button class="btn btn-ghost btn-sm line-ui-btn" onclick={() => hideLine("wc")} title="隐藏这一行 (卡片下方可随时「显示」恢复; 隐藏后总开关不再启动它)">隐藏</button>
         </div>
+        {/if}
+        {/if}
+        {#if lineUi.wxH}
+        <!-- 隐藏恢复条 (老板 12-07 拍板「隐藏线不参与启动」): 恢复后默认以折叠窄条出现 -->
+        <div class="lines-restore"><span>个人微信 已隐藏</span><button class="btn btn-ghost btn-sm line-ui-btn" onclick={() => showLine("wx")}>显示</button></div>
+        {/if}
+        {#if lineUi.wcH}
+        <div class="lines-restore"><span>企业微信 已隐藏</span><button class="btn btn-ghost btn-sm line-ui-btn" onclick={() => showLine("wc")}>显示</button></div>
+        {/if}
       </div>
 
       <!-- 老板 9/10 定稿: 3 卡商家语言; 12-02 老板令: 中间卡撤下"秒答占比"(黑盒不暴露
@@ -7225,6 +7323,20 @@
     </div>
   {/if}
 
+  <!-- 应用内确认弹窗 (老板 12-07: 原生 confirm 在本机构建不弹, hideLine 改走这里) -->
+  {#if confirmBox}
+    <div class="close-overlay" onclick={() => answerConfirm(false)}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(440px, 92vw);">
+        <div class="close-title">{confirmBox.title}</div>
+        <div class="hint" style="margin: 4px 0 14px; line-height: 1.6;">{confirmBox.message}</div>
+        <div class="row" style="justify-content: flex-end;">
+          <button class="btn btn-secondary btn-sm" onclick={() => answerConfirm(false)}>取消</button>
+          <button class="btn btn-primary btn-sm" onclick={() => answerConfirm(true)}>{confirmBox.okLabel}</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
   <!-- A21 方案话术编辑: 独立大弹窗 (与内容区同宽), 条目三行清晰布局, 不再嵌在页面里 -->
   {#if packEditor}
     <div class="close-overlay" onclick={() => packEditor = null}>
@@ -8311,6 +8423,11 @@
   .line-row-locked { opacity: .55; }
   .line-name { font-weight: 600; color: var(--fg); white-space: nowrap; }
   .line-row-locked .line-name { color: var(--fg-mute, #9ca3af); }
+  /* 12-07 老板令「不需要用哪个可以折叠隐藏」: 折叠窄条 / 隐藏恢复细条 / 行内小按钮 */
+  .line-row-fold { padding: 5px 14px; }
+  .line-ui-btn { height: 26px; padding: 0 8px; font-size: 12px; }
+  .lines-restore { display: flex; align-items: center; gap: 8px; padding: 3px 14px 4px; border-top: 1px solid var(--border, #eef0f2); font-size: 12px; color: var(--fg-mute, #9ca3af); }
+  .lines-restore .line-ui-btn { margin-left: auto; }
   .line-card-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-3); background: var(--bg-button-secondary); padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
   .line-card-badge.ok { color: var(--success); background: rgba(16, 185, 129, 0.1); }
   .line-card-badge.pend { color: var(--warn); background: rgba(245, 166, 35, 0.1); }
