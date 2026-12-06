@@ -946,6 +946,8 @@
   let factBusyId = $state("");   // 正在确认/编辑的卡 id (按钮 busy)
   let factEditing = $state(null); // {id, topic, attr, value} 行内编辑草稿
   let factNote = $state("");
+  let factSourceFilter = $state(""); // 卡顿修复(12-06): 待核对来源筛选 (""=全部来源)
+  let factExpanded = $state({});     // 卡顿修复(12-06): 每组「显示更多」展开态 (ref -> true)
 
   // P1-7 (12-04 双线拆档): 名单按线各存一份缓存。listLine = 名单页当前查看/编辑的线;
   //   wlByLine/blByLine 两线全量缓存 (事件流「让它自动回」按事件归属线读写, 与页面当前线无关)。
@@ -3689,7 +3691,7 @@
     try {
       await invoke("fact_confirm", { id });
       factNote = "已采纳，进入知识库";
-      await refreshPending();
+      pendingCards = pendingCards.filter((c) => c.id !== id); // 卡顿修复(12-06): 本地摘卡, 不再全量重拉
       await refreshKb();
     } catch (e) { factNote = "采纳失败: " + errText(e); }
     factBusyId = "";
@@ -3700,7 +3702,7 @@
     factBusyId = id;
     try {
       await invoke("fact_discard", { id });
-      await refreshPending();
+      pendingCards = pendingCards.filter((c) => c.id !== id); // 卡顿修复(12-06): 本地摘卡
     } catch (e) { factNote = "删除失败: " + errText(e); }
     factBusyId = "";
   }
@@ -3724,21 +3726,36 @@
     try {
       const n = await invoke("fact_discard_doc", { sourceRef: ref });
       factNote = n > 0 ? `已丢弃该资料 ${n} 张未核对卡` : "";
-      await refreshPending();
+      pendingCards = pendingCards.filter((c) => (c.source_ref || "未知来源") !== ref); // 卡顿修复(12-06): 本地整组摘卡
     } catch (e) { factNote = "丢弃失败: " + errText(e); }
   }
 
 
-  // pending 卡按来源文档分组 (source_ref)
+  // pending 卡按来源文档分组 (source_ref); 卡顿修复(12-06): 支持来源筛选
   const pendingGroups = $derived.by(() => {
     const g = new Map();
     for (const c of pendingCards) {
       const k = c.source_ref || "未知来源";
+      if (factSourceFilter && factSourceFilter !== k) continue;
       if (!g.has(k)) g.set(k, []);
       g.get(k).push(c);
     }
     return [...g.entries()];
   });
+
+  // 卡顿修复(12-06): 来源筛选下拉选项 (去重+计数) 与每组渲染上限
+  const factSourceOptions = $derived.by(() => {
+    const m = new Map();
+    for (const c of pendingCards) {
+      const k = c.source_ref || "未知来源";
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+    return [...m.entries()];
+  });
+  const FACT_PAGE = 20;
+  function factVisible(ref, cards) {
+    return factExpanded[ref] ? cards : cards.slice(0, FACT_PAGE);
+  }
 
   // 事实卡来源显示名 (doc:/image:/历史 distill: 引用)
   function factSourceName(ref) {
@@ -5795,6 +5812,17 @@
         <div class="section-title" style="margin-top: 24px;">待核对事实卡 ({pendingCards.length})</div>
         <p class="hint">逐条确认后才能用于自动回复；数字存疑的卡必须先修正才能采纳。</p>
         {#if factNote}<div class="note">{factNote}</div>{/if}
+        {#if factSourceOptions.length > 1}
+          <div class="row" style="margin-bottom: 10px; gap: 6px; align-items: center;">
+            <span class="hint" style="margin: 0;">来源筛选:</span>
+            <select bind:value={factSourceFilter} style="width: 280px; flex: none;" title="按来源会话过滤待核对卡">
+              <option value="">全部来源（{pendingCards.length} 张）</option>
+              {#each factSourceOptions as [opt, n] (opt)}
+                <option value={opt}>{factSourceName(opt)}（{n} 张）</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
         {#each pendingGroups as [ref, cards]}
           <div class="card" style="margin-bottom: 12px; padding: 12px;">
             <div class="row" style="justify-content: space-between; align-items: center;">
@@ -5802,7 +5830,7 @@
               <button class="btn btn-danger btn-sm" onclick={() => discardDoc(ref)}>整份丢弃</button>
             </div>
             <div class="list" style="margin-top: 8px;">
-              {#each cards as c}
+              {#each factVisible(ref, cards) as c}
                 <div class="list-item" style="flex-direction: column; align-items: stretch;">
                   {#if factEditing && factEditing.id === c.id}
                     <div class="row" style="gap: 6px; flex-wrap: wrap;">
@@ -5829,6 +5857,9 @@
                   {/if}
                 </div>
               {/each}
+              {#if cards.length > FACT_PAGE && !factExpanded[ref]}
+                <button class="btn btn-sm" style="margin-top: 8px;" onclick={() => factExpanded[ref] = true}>显示更多（本组还有 {cards.length - FACT_PAGE} 张）</button>
+              {/if}
             </div>
           </div>
         {/each}

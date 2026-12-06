@@ -192,14 +192,19 @@ pub fn detect_title_right_bound(gray: &image::GrayImage, dpi_scale: f64) -> Opti
     if !broke {
         return None; // 到扫描头都没分出间隙 = 标题与图标连成一片, 探测不可信
     }
-    if right_end - left_end + 1 < TITLE_RIGHT_MIN_CLUSTER {
+    // usize 回绕修复 (12-06, 与千牛线同步修同源): 扫描自右向左 (index 0 = 最右列),
+    //   right_end=右端首字形列 (索引小), left_end=簇左端 (索引大), 簇宽 = left_end - right_end + 1;
+    //   原式方向算反, 多列簇必 usize 回绕 — release 下 MIN/MAX 两道闸全哑 (回绕巨数 as i32 为负,
+    //   两比较恒 false), debug 构建减法溢出直接 panic。
+    let cluster_w = left_end - right_end + 1;
+    if cluster_w < TITLE_RIGHT_MIN_CLUSTER {
         return None; // 簇太小 = 噪点, 不可信
     }
     // 12-06 探针 (title_right_none 连片画像): 亮色 UI 下标题+图标熔连时, 簇会吃进整段
     //   标题文字 → 若按"簇左端-12"当边界, 会把整条标题切掉 (chat_title 空 → 白名单不回)。
     //   首个字形可以在扫描区内部的任意位置开始, 但熔连巨簇必须拦住: 簇宽超上界 = 接缝
     //   找不到 = 探测不可信 → None, 消费口落兜底常数。
-    if (right_end - left_end + 1) as i32 > TITLE_RIGHT_MAX_CLUSTER {
+    if cluster_w as i32 > TITLE_RIGHT_MAX_CLUSTER {
         return None;
     }
     let cluster_left_x = (w - 3) - left_end as i32;
@@ -652,6 +657,27 @@ mod tests {
         if let Some(bx) = r {
             panic!("连片应返回 None, got boundary={bx}");
         }
+    }
+
+    /// usize 回绕修复 (12-06) 回归钉: 修复前簇宽方向算反 → 多列簇 usize 回绕巨数,
+    ///   release 下 MIN/MAX 两道闸全哑 (巨数 <8 恒 false / 巨数 as i32 为负 >260 恒 false),
+    ///   debug 构建减法溢出直接 panic。修复后两道闸真正生效。
+    #[test]
+    fn title_right_rejects_noise_and_melted_clusters() {
+        // 噪点: 图标簇仅 5 列 (<MIN_CLUSTER=8) → None (修复前回绕漏过 → 误探 788)
+        let g = title_band_gray(900, (200, 420), &[(800, 805)]);
+        assert!(detect_title_right_bound(&g, 1.0).is_none(), "噪点簇应返回 None");
+        // 熔连带缝: 字形条纹 530..858 连到扫描右缘 (簇内间隙全 ≤26), 500..530 有 30px 缝
+        //   → broke=true 但簇宽 ~326 (>MAX_CLUSTER=260) → None (修复前回绕漏过 → 误切 519)
+        let mut img = title_band_gray(900, (530, 858), &[]);
+        for y in (CHAT_TITLE_Y_TOP + 2)..(CHAT_TITLE_Y_BOTTOM - 2) {
+            for x in 200..500 {
+                if x % 3 != 2 {
+                    img.put_pixel(x as u32, y as u32, image::Luma([60]));
+                }
+            }
+        }
+        assert!(detect_title_right_bound(&img, 1.0).is_none(), "熔连宽簇应返回 None");
     }
 
     #[test]
