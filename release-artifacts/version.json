@@ -1,7 +1,7 @@
 {
-    "version": "5.9.86",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.86-setup.zip",
-    "sha256": "787916db2fd2755fa1ccbb9b99592e88fcd5760ab5e0bbddcc5d45121f22f70d",
-    "sig": "C5m7akfyP0CvG+xP8kenYmyPX1dDmqj1QkJPpAm1/ua5twE8OOM3hNh/dH22qwAGd55Xaho40LKifr+TFqx3CA==",
-    "changelog": "v5.9.86 更新：修复企业微信会话标题误拼消息文字导致部分联系人不回复；微信与企业微信同时来消息时回复严格排队，不再互相打断；套餐价格调整为标准版¥68/月、专业版¥178/月、畅享版¥488/月（专业版/畅享版支持微信+企业微信双端），加油包统一¥19.9/500条，已购套餐到期前不受影响。"
+    "version": "5.9.87",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.87-setup.zip",
+    "sha256": "c3c80722bff29271c580dba7eedbcddcefa51aca022521337caa8950a2a70db9",
+    "sig": "kk8wNfm2b9LV9ZdKvpp0JebTq4AoY56Pn8WshLJX1aifWnnS2vF8dPX9RBIfbXVh1gFEaRYxlZzbbuoTRbayBQ==",
+    "changelog": "v5.9.87 更新：新增「导入聊天记录」功能，把导出的历史聊天记录一键蒸馏成知识库问答对，客户常问的问题答案直接进知识库（学习页内使用，按条计费）；待核对知识卡列表新增来源筛选与分页加载，大量卡片核对不再卡顿；修复企业微信窗口标题识别的一处稳定性问题。"
 }
