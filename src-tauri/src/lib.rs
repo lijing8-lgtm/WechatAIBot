@@ -33,6 +33,8 @@ mod kb_pack;        // A13(老板 9/2 拍板 A): 行业 KB 套包加载器
 mod kb_suggest;     // A13-2(老板 9/3 拍板): 未命中→AI候选→一键采纳 成长闭环
 mod feed_summary;     // 11/29 (老板令): 消息处理记录一键汇总 — 低置信度回答 → 可入库知识条目建议 (只建议不写库)
 mod fact_card;      // A29(老板 9/3 拍板 D4/D11/D12): 上传→原子事实卡→数字回比→核对向导→kb_auto
+mod chat_csv;       // 老板 12-05 拍板两段式蒸馏②入口: 聊天导出 CSV 纯解析 (会话分组+问答配对)
+mod qa_distill;     // 老板 12-05 拍板两段式蒸馏: CSV 问答对 → LLM 提炼 → 核对向导 (500字=1条)
 mod kb_context_builder; // v5.2 Phase 2
 pub mod kb_matcher;  // v5.2 Phase 2 (A43: pub 化供 example 集成验证)
 mod kb_embedding;     // A40(老板 9/4 拍板): 词库坐标检索 — 远程 DashScope text-embedding-v3 双路并行
@@ -1371,6 +1373,93 @@ fn fact_discard(id: String) -> Result<(), String> { fact_card::discard_card(&id)
 
 #[tauri::command]
 fn fact_discard_doc(source_ref: String) -> Result<usize, String> { fact_card::discard_doc(&source_ref) }
+
+// ══ 聊天 CSV 导入蒸馏 (老板 12-05 拍板两段式: 独立导出 exe 只出原始 CSV,
+//    本客户端蒸馏成问答对 → 现成核对向导入库; 计费 500 字=1 条, 全失败退还) ══
+
+/// csv 路径守卫: 扩展名白名单只有 csv + 拒 `..` + 拒符号链接 (仿 guard_media_upload_path)
+fn guard_chat_csv_path(src_path: &str, from_dialog: bool) -> Result<std::path::PathBuf, String> {
+    if !from_dialog {
+        let abs = guard_local_path(src_path).map_err(|_| {
+            "出于安全考虑, 只能导入软件安装目录内 (data 文件夹) 的 CSV, 请先把文件放进来再导入".to_string()
+        })?;
+        return guard_chat_csv_ext_and_link(&abs);
+    }
+    // 对话框来源: 用户在系统选择框亲手挑的文件。仍拒 `..` 与符号链接。
+    if src_path.contains("..") {
+        return Err("路径不允许包含 '..'".into());
+    }
+    let abs = std::path::PathBuf::from(src_path);
+    guard_chat_csv_ext_and_link(&abs)
+}
+
+fn guard_chat_csv_ext_and_link(abs: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let ext = abs
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if ext != "csv" {
+        let shown = if ext.is_empty() { "(无扩展名)".to_string() } else { format!(".{ext}") };
+        return Err(format!("只支持导入 CSV 聊天导出文件, 当前是 {}", shown));
+    }
+    if let Ok(md) = std::fs::symlink_metadata(abs) {
+        if md.file_type().is_symlink() {
+            return Err("这个文件是快捷方式/链接, 请直接选择原文件".into());
+        }
+    }
+    Ok(abs.to_path_buf())
+}
+
+fn read_chat_csv_text(abs: &std::path::Path) -> Result<String, String> {
+    std::fs::read_to_string(abs)
+        .map_err(|e| format!("读 CSV 失败: {} (请确认文件存在且为 UTF-8 编码的导出文件)", e))
+}
+
+/// 前端契约: chat_csv_scan(srcPath, selfNames, fromDialog) → SessionStat[]
+///   只解析统计 (会话名/条数/字数/问答对上限), 不落库不蒸馏不扣费。
+#[tauri::command]
+fn chat_csv_scan(
+    src_path: String,
+    self_names: Vec<String>,
+    from_dialog: Option<bool>,
+) -> Result<Vec<chat_csv::SessionStat>, String> {
+    let abs = guard_chat_csv_path(&src_path, from_dialog.unwrap_or(false))?;
+    let text = read_chat_csv_text(&abs)?;
+    let outcome = chat_csv::parse_chat_csv(&text, &self_names)?;
+    if !outcome.bad_rows.is_empty() {
+        crate::runtime_log::warn(&format!(
+            "[chat_csv] {} 行格式异常已跳过 (只记行数, 不落内容)",
+            outcome.bad_rows.len()
+        ));
+    }
+    let stats: Vec<chat_csv::SessionStat> =
+        outcome.sessions.iter().map(chat_csv::session_stat).collect();
+    crate::runtime_log::info(&format!(
+        "[chat_csv] 扫描 OK: {} 个会话, 异常行 {}",
+        stats.len(),
+        outcome.bad_rows.len()
+    ));
+    Ok(stats)
+}
+
+/// 前端契约: chat_csv_distill(srcPath, selfNames, selectedSessions, fromDialog) → DistillOutcome
+///   选中会话 → LLM 蒸馏问答对 → 待核对卡进向导 (kb_pending.json); 重新导入同文件 = 替换旧候选。
+#[tauri::command]
+fn chat_csv_distill(
+    src_path: String,
+    self_names: Vec<String>,
+    selected_sessions: Vec<String>,
+    from_dialog: Option<bool>,
+) -> Result<qa_distill::DistillOutcome, String> {
+    let abs = guard_chat_csv_path(&src_path, from_dialog.unwrap_or(false))?;
+    let text = read_chat_csv_text(&abs)?;
+    let outcome = chat_csv::parse_chat_csv(&text, &self_names)?;
+    let stem = abs
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "chat".into());
+    qa_distill::run_distill(&outcome.sessions, &selected_sessions, &stem)
+}
 
 // A30-D12(老板 9/3 拍板): 语义缓存 UI 命令 — 概况/清空 (商家改价保底)
 #[tauri::command]
@@ -3463,6 +3552,8 @@ pub fn run() {
             fact_edit,
             fact_discard,
             fact_discard_doc,
+            chat_csv_scan,
+            chat_csv_distill,
             cache_stats,
             cache_clear,
             trace_recent,
@@ -4237,6 +4328,38 @@ mod path_guard_audit_tests {
         assert!(r.is_err(), "对话框来源 .exe 必须拒: {:?}", r);
         let e = r.unwrap_err();
         assert!(e.contains("不支持的文件类型"), "错误应指明类型: {}", e);
+    }
+
+    // ---------- 聊天 CSV 导入守卫 (老板 12-05 两段式蒸馏; 白名单只有 csv) ----------
+    #[test]
+    fn chat_csv_guard_allows_csv_from_dialog_and_data_dir() {
+        assert!(
+            guard_chat_csv_path(r"C:\Users\someone\Desktop\wecom-20261205.csv", true).is_ok(),
+            "对话框来源的桌面 csv 必须放行"
+        );
+        assert!(
+            guard_chat_csv_path("data/chats/export.csv", false).is_ok(),
+            "data/ 相对路径 csv 必须放行"
+        );
+    }
+
+    #[test]
+    fn chat_csv_guard_rejects_non_csv_and_traversal() {
+        // 白名单只有 csv: exe/json/txt 一律拒 (与 media 闸各自独立)
+        for bad in ["evil.exe", "notes.txt", "data/e.json", "no_ext"] {
+            let dialog_path = format!(r"C:\Users\someone\Desktop\{}", bad);
+            let r = guard_chat_csv_path(&dialog_path, true);
+            assert!(r.is_err(), "{} 必须拒: {:?}", bad, r);
+            assert!(r.unwrap_err().contains("CSV"), "错误应指明只收 CSV");
+        }
+        // 对话框来源也拒 .. 穿越
+        let r = guard_chat_csv_path(r"C:\data\..\..\Windows\win.ini", true);
+        assert!(r.is_err(), ".. 穿越必须拒: {:?}", r);
+        // 非对话框来源程序目录外一律拒 (同 media 闸 9/22 口径)
+        assert!(guard_chat_csv_path(r"C:\Users\someone\Desktop\chat.csv", false).is_err());
+        // 错误文案是友好版
+        let e = guard_chat_csv_path(r"C:\Windows\win.ini", false).unwrap_err();
+        assert!(e.contains("出于安全考虑"), "错误应为友好提示: {}", e);
     }
 
     #[test]

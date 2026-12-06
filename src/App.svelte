@@ -552,6 +552,14 @@
   let learnTick = $state(0);
   // v5.6.1 (老板 9/7 ②): 发送素材上传后 AI 总结场景说明 → 弹窗核实修改
   let sendConfirmItems = $state(null); // null | [{source_ref, filename, desc, suggesting}]
+  // ── 聊天 CSV 导入蒸馏 (老板 12-05 拍板两段式②: 导出 exe 只出 CSV, 这里蒸馏成问答对进核对向导) ──
+  let csvBusy = $state(false);
+  let csvNote = $state("");
+  let csvDialog = $state(false);
+  let csvSrcPath = $state("");
+  let csvSelfNames = $state(""); // 逗号/、分隔, 可填多个 (个人微信名+企微名)
+  let csvSessions = $state([]); // SessionStat[] (只含统计, 不含消息原文)
+  let csvSelected = $state([]); // 已勾选的会话名
   // v5.6.0 (老板 9/6 拍板): 资料页三 tab (知识库/学习资料/发送素材); 旧 mediaTab 保留兼容
   let kbTab = $state("library");
   // v5.6.0 (老板 9/6 拍板): 名单页三 tab (白名单/黑名单/群聊@), tab 顺序老板定
@@ -3796,6 +3804,70 @@
   }
 
   // v5.6.1 (老板 9/7 ②): 发送素材场景说明 — AI 总结 + 用户弹窗核实修改
+  // ── 聊天 CSV 导入蒸馏 (老板 12-05 拍板两段式②): 填本人名字 → 选文件扫描 → 勾会话 → 蒸馏 → 待核对 ──
+  function splitSelfNames() {
+    return csvSelfNames.split(/[,，、;；\s]+/).map((s) => s.trim()).filter(Boolean);
+  }
+  const csvCostEstimate = $derived.by(() => {
+    const chars = csvSessions
+      .filter((s) => csvSelected.includes(s.name))
+      .reduce((a, s) => a + Number(s.chars || 0), 0);
+    return chars === 0 ? 0 : Math.ceil(chars / 500); // 500 字 = 1 条, 与后端 limits::distill_cost_msgs 同口径
+  });
+
+  async function scanChatCsv() {
+    const names = splitSelfNames();
+    if (names.length === 0) {
+      csvNote = "请先填你在微信里的名字 (多个用逗号隔开), 用于区分「客户问」和「你答」";
+      return;
+    }
+    try {
+      const sel = await open({ multiple: false, filters: [{ name: "聊天导出 CSV", extensions: ["csv"] }] });
+      if (!sel) return;
+      csvSrcPath = sel;
+      csvBusy = true;
+      csvNote = "正在扫描聊天导出文件...";
+      csvSessions = await invoke("chat_csv_scan", { srcPath: sel, selfNames: names, fromDialog: true });
+      csvSelected = csvSessions.filter((s) => s.has_self && s.qa_pairs > 0).map((s) => s.name);
+      csvBusy = false;
+      csvNote = csvSessions.length ? "" : "这个 CSV 里没有可蒸馏的文字会话";
+    } catch (e) {
+      csvBusy = false;
+      csvNote = "扫描失败: " + errText(e);
+    }
+  }
+
+  function toggleCsvSession(name) {
+    csvSelected = csvSelected.includes(name) ? csvSelected.filter((n) => n !== name) : [...csvSelected, name];
+  }
+
+  async function startCsvDistill() {
+    if (csvSelected.length === 0) {
+      csvNote = "请至少勾选一个含你发言的会话";
+      return;
+    }
+    csvBusy = true;
+    csvNote = `正在蒸馏 ${csvSelected.length} 个会话 (预计 ${csvCostEstimate} 条额度, 逐块提炼中, 期间可正常使用软件)...`;
+    try {
+      const out = await invoke("chat_csv_distill", {
+        srcPath: csvSrcPath,
+        selfNames: splitSelfNames(),
+        selectedSessions: csvSelected,
+        fromDialog: true,
+      });
+      csvNote =
+        `蒸馏完成: 提取 ${out.staged} 组问答对 (消耗 ${out.cost} 条额度` +
+        (out.chunks_failed ? `, ${out.chunks_failed} 块失败已跳过` : "") +
+        ")，请在下方\"待核对\"逐条确认";
+      csvDialog = false;
+      await refreshPending();
+      await refreshKb();
+    } catch (e) {
+      csvNote = "蒸馏失败: " + errText(e);
+    }
+    csvBusy = false;
+  }
+
   function openSendConfirm(items) {
     sendConfirmItems = items.map((it) => ({ source_ref: it.source_ref, filename: it.filename, desc: "", suggesting: true }));
     (async () => {
@@ -5673,9 +5745,13 @@
       {/if}
       {:else if kbTab === "learn"}
       {#if uploadNote}<div class="note">{uploadNote}</div>{/if}
+      {#if csvNote && !csvDialog}<div class="note">{csvNote}</div>{/if}
       <div class="row">
-        <button class="btn btn-primary" onclick={() => uploadMedia("learn")} disabled={uploadBusy}>
+        <button class="btn btn-primary" onclick={() => uploadMedia("learn")} disabled={uploadBusy || csvBusy}>
           {uploadBusy ? "学习中..." : "上传学习素材"}
+        </button>
+        <button class="btn btn-secondary" onclick={() => (csvDialog = true)} disabled={csvBusy || uploadBusy}>
+          导入聊天 CSV
         </button>
       </div>
       <!-- 分类筛选 (9/10 去掉"表情包"分类; v5.7.6 老板拍板去掉"视频" — 视频不进学习库) -->
@@ -7028,6 +7104,64 @@
   <!-- v5.6.1 (老板 9/7 ③): "看人设"独立弹层已删, 示例并入"方案人设"弹层 (packPersonaDlg) -->
 
   <!-- v5.6.1 (老板 9/7 ②): 发送素材场景说明 — AI 按资料内容总结, 用户弹窗核实修改确认 -->
+  <!-- 聊天 CSV 导入蒸馏 (两段式②): 填本人名字 → 选文件扫描 → 勾会话 → 蒸馏进核对向导 -->
+  {#if csvDialog}
+    <div class="close-overlay" onclick={() => { if (!csvBusy) csvDialog = false; }}>
+      <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(640px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
+        <div class="close-title">导入聊天记录 CSV (蒸馏成问答对)</div>
+        <div class="hint" style="margin-bottom: 10px;">
+          适用于导出工具生成的 CSV 聊天记录。AI 把「客户问 + 你答」提炼成问答对, 你逐条确认后进知识库。额度: 500 字 = 1 条。
+        </div>
+        <div class="row" style="align-items: center; gap: 8px;">
+          <span style="white-space: nowrap; font-size: 13px;">我的名字:</span>
+          <input
+            class="rule-input"
+            style="flex: 1;"
+            bind:value={csvSelfNames}
+            placeholder="你在微信里显示的名字, 多个用逗号隔开, 如: 李工,微客AI"
+          />
+        </div>
+        <div class="row" style="margin-top: 8px;">
+          <button class="btn btn-primary btn-sm" onclick={scanChatCsv} disabled={csvBusy}>
+            {csvSessions.length ? "重新选文件扫描" : "选择 CSV 文件并扫描"}
+          </button>
+          {#if csvSrcPath}
+            <span class="hint" style="margin: 0;">{csvSrcPath.split(/[\\/]/).pop()}</span>
+          {/if}
+        </div>
+        {#if csvSessions.length > 0}
+          <div style="overflow-y: auto; flex: 1; margin-top: 10px; padding-right: 6px;">
+            {#each csvSessions as s (s.name)}
+              <label class="card" style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px; cursor: pointer;">
+                <input
+                  type="checkbox"
+                  checked={csvSelected.includes(s.name)}
+                  onchange={() => toggleCsvSession(s.name)}
+                />
+                <div style="flex: 1; min-width: 0;">
+                  <div class="card-title" style="font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{s.name}</div>
+                  <div class="hint" style="margin: 2px 0 0;">
+                    {s.msgs} 条文字 · {s.chars} 字 · 约 {s.qa_pairs} 组问答{!s.has_self ? " · 没有你的发言, 蒸不出问答" : ""}
+                  </div>
+                </div>
+              </label>
+            {/each}
+          </div>
+          <div class="row" style="justify-content: space-between; margin-top: 8px;">
+            <span class="hint" style="margin: 0;">已选 {csvSelected.length} 个会话 · 预计消耗 {csvCostEstimate} 条额度</span>
+            <button class="btn btn-primary btn-sm" onclick={startCsvDistill} disabled={csvBusy || csvSelected.length === 0}>
+              {csvBusy ? "蒸馏中..." : "开始蒸馏"}
+            </button>
+          </div>
+        {/if}
+        {#if csvNote}<div class="note" style="margin-top: 8px;">{csvNote}</div>{/if}
+        <div class="row" style="justify-content: flex-end; margin-top: 8px;">
+          <button class="btn btn-secondary btn-sm" onclick={() => (csvDialog = false)} disabled={csvBusy}>关闭</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
   {#if sendConfirmItems}
     <div class="close-overlay" onclick={() => (sendConfirmItems = null)}>
       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(640px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">

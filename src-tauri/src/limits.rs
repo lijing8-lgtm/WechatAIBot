@@ -683,6 +683,69 @@ fn take_learn_cost() {
     });
 }
 
+// ══ 聊天 CSV 蒸馏扣费 (口径史: 老板 11-26 令 500 字=1 条; 12-05 复活令沿用;
+//    12-02 周闸取消后预检只判月池, 周计数保留记账不参与拦截) ══
+
+/// 纯函数: 蒸馏扣条数 = ⌈chars/500⌉ (单测锚点)
+pub fn distill_cost_msgs(chars: u64) -> u64 {
+    if chars == 0 {
+        0
+    } else {
+        (chars + 499) / 500
+    }
+}
+
+/// 月池余量够不够 cost (不够返回 Some(剩余); 畅享版=None 不预检)
+fn distill_shortfall(cost: u64) -> Option<u64> {
+    if tier() == Tier::Unl {
+        return None; // 畅享版月池无限, 蒸馏不预检 (与学习口径一致)
+    }
+    let (month_cap, _week_cap, _daily) = caps();
+    let s = QUOTA.read();
+    let left = (month_cap as u64 + s.bonus as u64).saturating_sub(s.month_used as u64);
+    if left < cost {
+        Some(left)
+    } else {
+        None
+    }
+}
+
+/// 蒸馏资格门禁 (付费层专属, 老板 11-25 令: 免费层不享受) + 额度预检。
+///   返回 Err = 前端直接弹的文案 (引导加油包/升级)。
+pub fn gate_distill(cost: u64) -> Result<(), String> {
+    if tier() == Tier::Trial {
+        return Err("聊天蒸馏是付费版专属功能。升级任意付费套餐, 即可把历史聊天一键学进知识库。".into());
+    }
+    if let Some(left) = distill_shortfall(cost) {
+        return Err(format!(
+            "额度不够蒸馏这批聊天记录: 预计消耗 {cost} 条 (500 字 = 1 条), 当前还剩 {left} 条。\
+             可购买加油包或升级套餐, 额度每月 1 号自动刷新"
+        ));
+    }
+    Ok(())
+}
+
+/// 蒸馏成功落账 (与 take_learn_cost 同模式: 直接写账本并落盘, 前端"剩余条数"当场反映)
+pub fn record_distill(cost_msgs: u64) {
+    roll_if_needed();
+    let cost = cost_msgs.min(u32::MAX as u64) as u32;
+    load_mut(|s| {
+        s.month_used = s.month_used.saturating_add(cost);
+        s.week_used = s.week_used.saturating_add(cost); // 周计数仅记账, 不参与拦截 (12-02 令)
+        persist(s);
+    });
+}
+
+/// 蒸馏全失败 → 退还已扣额度 (老板口径"失败退还不计")
+pub fn refund_distill(cost_msgs: u64) {
+    let cost = cost_msgs.min(u32::MAX as u64) as u32;
+    load_mut(|s| {
+        s.month_used = s.month_used.saturating_sub(cost);
+        s.week_used = s.week_used.saturating_sub(cost);
+        persist(s);
+    });
+}
+
 /// 加油包到账 (支付轮询确认 PAID 后调): 加到 bonus 池 (12-02 周额度取消, 与月池合并可用)
 /// 该订单号是否**应该**入账 (纯函数, 可单测)。
 ///
@@ -1111,6 +1174,36 @@ mod tests {
         s.week_used = s.week_used.saturating_add(super::LEARN_COST_MSGS);
         assert_eq!(s.month_used, 105, "月池 +5");
         assert_eq!(s.week_used, 25, "周池 +5");
+    }
+
+    /// 聊天 CSV 蒸馏计费锚 (老板 11-26 口径 500 字=1 条, 12-05 复活令沿用)
+    #[test]
+    fn distill_cost_is_ceil_chars_over_500() {
+        let anchors: [(u64, u64); 6] = [(0, 0), (1, 1), (499, 1), (500, 1), (501, 2), (2500, 5)];
+        for (chars, want) in anchors {
+            assert_eq!(super::distill_cost_msgs(chars), want, "chars={chars}");
+        }
+    }
+
+    /// 蒸馏 record/refund 是一组对称加减 (纯函数口径模拟, 不碰全局账本)
+    #[test]
+    fn distill_record_refund_are_symmetric() {
+        let mut s = super::QuotaState::default();
+        s.month_used = 1_000;
+        s.week_used = 100;
+        let cost = super::distill_cost_msgs(1200); // 3 条
+        assert_eq!(cost, 3);
+        // record
+        s.month_used = s.month_used.saturating_add(cost as u32);
+        s.week_used = s.week_used.saturating_add(cost as u32);
+        assert_eq!(s.month_used, 1003);
+        // refund (全失败退还)
+        s.month_used = s.month_used.saturating_sub(cost as u32);
+        s.week_used = s.week_used.saturating_sub(cost as u32);
+        assert_eq!(s.month_used, 1_000, "退还后回到原值");
+        assert_eq!(s.week_used, 100);
+        // saturating 兜底: 退比扣多也不下溢
+        assert_eq!(s.month_used.saturating_sub(9_999), 0);
     }
 
     #[test]

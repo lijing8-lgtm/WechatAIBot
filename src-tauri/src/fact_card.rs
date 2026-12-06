@@ -315,6 +315,26 @@ fn sanitize_label(s: &str) -> String {    s.chars()
         .collect()
 }
 
+/// 外部蒸馏管线 (qa_distill / 聊天 CSV) staging 入口: 同 source_ref 先清再追加 (重跑 = 替换旧候选)。
+/// 返回实际入列张数。卡内容已由调用方构造好 (含数字回比), 这里只管入列+落盘。
+pub fn stage_cards(cards: Vec<FactCard>, source_ref: &str) -> usize {
+    if cards.is_empty() {
+        return 0;
+    }
+    let n = cards.len();
+    {
+        let mut g = PENDING.write();
+        g.cards.retain(|c| c.source_ref != source_ref);
+        g.cards.extend(cards);
+    }
+    if let Err(e) = pending_save() {
+        crate::runtime_log::warn(&format!("[fact_card] staging 蒸馏卡失败: {e}"));
+        return 0;
+    }
+    crate::runtime_log::info(&format!("[fact_card] staging 蒸馏卡 OK: ref={} {n} 张待核对", sanitize_label(source_ref)));
+    n
+}
+
 // ============ 核对向导后端接口 ============
 
 /// 列出全部 pending 卡
