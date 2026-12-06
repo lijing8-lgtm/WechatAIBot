@@ -2440,7 +2440,8 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     // v5.9.41: 标题 X 左锚 = 动态边界 + 5 (旧 CHAT_TITLE_X_LEFT=285 = 280+5 的动态化;
     //   新版微信会话列可拖动, 固定 285 在拖宽后会落进列表区读出杂讯)
     let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
-    let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
+    // 12-06 老板令: 标题右边界每帧实测 (自适应窗口宽/DPI), 探不到落兜底 240
+    let x_right = crate::roi_detector::chat_title_right_cur(w);
     let nav_blocks: Vec<OcrLine> = blocks
         .iter()
         .filter(|b| b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right)
@@ -4290,12 +4291,13 @@ fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
     //   (实测约 w-110 到 w 区间) 进入 OCR 结果, PaddleOCR 把「×」识别为「目」、「、」识别为「、」,
     //   末尾多字 bug (runtime.log L93 铁证: '家电生态圈10群(465)目、' → 真名 '家电生态圈10群(465)').
     //   CHAT_TITLE_X_RIGHT_OFFSET=110 是这个窗口宽度的容差, 跟 roi_detector 的 nav 区一致
+    // 12-06 老板令: 右边界不再用固定偏移, 改每帧实测 (探不到落兜底 240/自适应窗口宽)
     let top = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP);
     let bot = crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_BOTTOM);
     // v5.9.41: 标题 X 左锚 = 动态边界 + 5 (旧 CHAT_TITLE_X_LEFT=285 = 280+5 的动态化;
     //   新版微信会话列可拖动, 固定 285 在拖宽后会落进列表区读出杂讯)
     let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
-    let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
+    let x_right = crate::roi_detector::chat_title_right_cur(w);
     let mut title_blocks: Vec<&OcrLine> = nav_blocks
         .iter()
         .filter(|b| b.y >= top && b.y < bot && b.x >= x_left && b.x < x_right)
@@ -4682,7 +4684,8 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
     // v5.9.41: 标题 X 左锚 = 动态边界 + 5 (旧 CHAT_TITLE_X_LEFT=285 = 280+5 的动态化;
     //   新版微信会话列可拖动, 固定 285 在拖宽后会落进列表区读出杂讯)
     let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
-    let x_right = w - crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET);
+    // 12-06 老板令: 标题右边界每帧实测 (探不到落兜底)
+    let x_right = crate::roi_detector::chat_title_right_cur(w);
     let nav: Vec<OcrLine> = blocks
         .iter()
         .map(|b| {
@@ -7019,15 +7022,25 @@ mod tests {
 
     /// 老板 9/9 实测的右侧图标位置必须落在 X 过滤之外 (常量回归护栏)
     ///   微信 1073x849: 最左的右侧图标是免打扰铃铛 x=906
+    /// 12-06 起这是兜底档的护栏: 兜底值 (w-240) 与实测模式 (探不到才用兜底)
+    ///   都必须罩住 906 这个实测最左图标。
     #[test]
     fn test_chat_title_right_offset_covers_measured_icons() {
         use crate::roi_detector::CHAT_TITLE_X_RIGHT_OFFSET;
         let w = 1073_i32;
         assert!(
             w - CHAT_TITLE_X_RIGHT_OFFSET <= 906,
-            "x_right={} 必须 ≤ 实测最左右侧图标 906, 否则 OCR 会把图标读成「目」「、」拼进标题",
+            "兜底 x_right={} 必须 ≤ 实测最左右侧图标 906, 否则 OCR 会把图标读成「目」「、」拼进标题",
             w - CHAT_TITLE_X_RIGHT_OFFSET
         );
+        // 兜底档消费口同语义: 探不到时也无图标混入
+        crate::roi_detector::clear_title_right_for(crate::target::Target::Weixin);
+        crate::roi_detector::set_current_dpi_scale(1.0);
+        assert!(
+            crate::roi_detector::chat_title_right_cur(w) <= 906,
+            "兜底消费口 x_right 必须 ≤ 906"
+        );
+        crate::roi_detector::clear_title_right_for(crate::target::Target::Weixin);
     }
 
     // ── v5.38.5 (老板 9/9 拍板 P0-2) 意图闸纯函数 ──

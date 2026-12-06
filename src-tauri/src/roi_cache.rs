@@ -87,6 +87,11 @@ impl RoiCache {
                         e.info.method = "v41_dynamic_hit".to_string();
                     }
                 }
+                // 12-06 老板令: 标题右边界每帧实测 (同图同 DPI, 亚毫秒零 OCR) ——
+                // 窗口拖大拖小 / DPI 变化都跟手; 探不到保留上帧值。
+                if let Some(tx) = crate::roi_detector::detect_title_right_bound(gray, dpi_scale) {
+                    crate::roi_detector::set_title_right_cur_for(self.target, tx);
+                }
                 return Ok(guard.as_ref().unwrap().info.clone());
             }
         }
@@ -102,6 +107,11 @@ impl RoiCache {
             self.target,
         )
         .ok_or_else(|| "v11 ChatAreaAutoDetector.Detect 失败".to_string())?;
+
+        // 12-06 老板令: 首检路径同样实测标题右边界 (此后每帧缓存命中路径重测)
+        if let Some(tx) = crate::roi_detector::detect_title_right_bound(gray, dpi_scale) {
+            crate::roi_detector::set_title_right_cur_for(self.target, tx);
+        }
 
         *guard = Some(RoiEntry {
             info: info.clone(),

@@ -615,6 +615,15 @@ async fn ime_enable() -> Result<&'static str, String> {
     crate::ime_register::enable_by_user_consent()
 }
 
+/// 12-06 老板令: 设置页「一键恢复输入法」— 输入法列表里看不到 / TSF 又丢条目时,
+///   用户自助重跑一次机器级注册 (与「启用拟人输入」同一提权链, 同 10 分钟限流)。
+///   与 ime_enable 的差异只在语义: 修复形态允许"已就位时也把三件套全补一遍"
+///   (ensure_registered_elevated 本来就幂等: COM/Assemblies 免提权重写, 档案在则零 UAC)。
+#[tauri::command]
+async fn ime_repair() -> Result<&'static str, String> {
+    crate::ime_register::enable_by_user_consent()
+}
+
 /// 手动触发一条语音回复 (设置页"测试一条"用): 走完整合成+发送链, 失败返回原始原因。
 /// 安全闸: 只允许发进「文件传输助手」(OCR 认会话头) —— 测试按钮绝不碰真实客户会话。
 /// v5.9.16: 改 async —— 合成+发送链可跑几十秒, 同步命令会冻结 UI (9/20 冻死事故同类)。
@@ -3317,6 +3326,18 @@ pub fn run() {
     handle_self_update_cli_flag();
     // v5.7.0: 启动异步自检云端更新 (不阻塞 UI, 写缓存 data/pending_update.json)
     spawn_startup_update_check();
+    // 12-06 老板令: 启动补齐企微内置系统号默认黑名单 (缺失/旧档补缺, 用户条目保留)。
+    //   main_loop 那份在主循环首帧才走; 这里在 Builder 起跑前先把档落好, 双保险不改写语义。
+    {
+        let bl_wc = crate::screenshot::data_path("blacklist_wecom.json");
+        if !bl_wc.exists() {
+            match crate::whitelist::ensure_wecom_default_blacklist(bl_wc.to_string_lossy().as_ref()) {
+                Ok(true) => crate::runtime_log::warn("[whitelist] 启动补齐企微内置系统号默认黑名单 (13 号)"),
+                Ok(false) => {}
+                Err(e) => crate::runtime_log::err(&format!("[whitelist] 企微默认黑名单补齐失败: {e}")),
+            }
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())  // A42: 升级场景 Toast 通知真人老板
@@ -3613,6 +3634,7 @@ pub fn run() {
             voice_profile_set,
             ime_status,
             ime_enable,
+            ime_repair,
             voice_test_send,
             voice_preview_play,
             voice_cable_available,

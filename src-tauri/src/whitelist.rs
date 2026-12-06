@@ -538,6 +538,12 @@ pub fn is_in_blacklist(chat_title: &str) -> bool {
 
 /// P1-7: 按线查黑名单 (轮内调用点传 round_target())
 pub fn is_in_blacklist_for(target: Target, chat_title: &str) -> bool {
+    // 2026-12-06 老板令: 企微内置系统号 (客户联系/企业微信团队/群机器人…) 无条件不回复 —
+    //   即使客户档被删/损坏/没写成, 内存判定也兜住。按**精确名**匹配 (不用 contains),
+    //   避免「VIP客户群」这类真实客户群被「客户群」误伤。
+    if target == Target::WeCom && is_wecom_builtin_blocked(chat_title) {
+        return true;
+    }
     let b = bl_store(target).read();
     let ct = chat_title.to_lowercase();
     for entry in &b.blocked {
@@ -548,6 +554,28 @@ pub fn is_in_blacklist_for(target: Target, chat_title: &str) -> bool {
         }
     }
     false
+}
+
+/// 归一: 去首尾空白 + 小写 (OCR 可能带空格/大小写抖动)。
+fn norm_block_title(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+/// 2026-12-06 老板令: 企微内置系统号精确命中 (逐个全等; 允许标题后紧跟括号补充, 如
+/// 「客户群（3）」, 但绝不按子串匹配, 防误伤真实客户/客户群)。
+pub fn is_wecom_builtin_blocked(chat_title: &str) -> bool {
+    let t = norm_block_title(chat_title);
+    if t.is_empty() { return false; }
+    WECOM_DEFAULT_BLACKLIST.iter().any(|name| {
+        let n = norm_block_title(name);
+        if t == n { return true; }
+        let Some(rest) = t.strip_prefix(&n) else { return false; };
+        let r = rest.trim();
+        if r.is_empty() { return true; }
+        // 变体只认「括号补充」或「未读计数」; 名字后还有真实文字 (企业微信团队小王) 绝不误伤。
+        r.starts_with('(') || r.starts_with('（') || r.starts_with('[') || r.starts_with('【')
+            || r.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || "()（）条新消息".contains(c))
+    })
 }
 
 pub fn bl_get() -> Vec<String> {
@@ -595,9 +623,124 @@ pub fn get_my_nickname() -> String {
     MY_NICKNAME.read().clone()
 }
 
+// ============ 2026-12-06 老板令: 企微内置系统号默认黑名单 ============
+// 这些是 WXWork 自带的会话 (系统号/机器人/团队号), 客服场景绝不该被 AI 回复。
+// 12-06 老板令: 这些必须**默认**在黑名单里, 商业软件不能漏回也不该乱回。
+//   两层保障: ①启动 ensure 把默认档并进 blacklist_wecom.json (缺失/旧档都补齐, 用户其它条目保留);
+//             ②is_in_blacklist_for 内存判定再按精确名兜底 (文件坏了/没写成也拦得住)。
+pub const WECOM_DEFAULT_BLACKLIST: [&str; 13] = [
+    "客户联系",
+    "行业资讯",
+    "企业微信团队",
+    "企业微信服务商助手",
+    "客户群",
+    "workbuddy客服",
+    "管理企业",
+    "群机器人",
+    "企业微信开发者中心",
+    "微盘",
+    "文件传输助手",
+    "智能机器人",
+    "快速会议",
+];
+
+/// 企微内置黑名单补齐 (可测): 文件不存在 → 写默认档; 已存在 → 只把**缺的默认条目**并进去,
+/// 用户自己加的条目原样保留。返回 Ok(true) = 落盘有变化; Ok(false) = 已齐不用动。
+/// 写失败才 Err。旧名 seed_wecom_default_blacklist_if_missing 保留为同义包装。
+pub fn ensure_wecom_default_blacklist(path: &str) -> Result<bool, String> {
+    let mut cfg = match std::fs::read_to_string(path) {
+        Ok(data) => serde_json::from_str::<BlacklistConfig>(&data).unwrap_or_else(|_| {
+            // 兼容旧格式 {blocked: ["名字"]}
+            #[derive(Deserialize)]
+            struct OldFormat { blocked: Vec<String> }
+            serde_json::from_str::<OldFormat>(&data)
+                .map(|old| BlacklistConfig {
+                    blocked: old.blocked.into_iter().map(|n| AutoReplyEntry { name: n, persona: String::new() }).collect(),
+                })
+                .unwrap_or_default()
+        }),
+        Err(_) => BlacklistConfig::default(),
+    };
+    let mut changed = !std::path::Path::new(path).exists();
+    for name in WECOM_DEFAULT_BLACKLIST {
+        if !cfg.blocked.iter().any(|e| e.name == name) {
+            cfg.blocked.push(AutoReplyEntry { name: name.to_string(), persona: String::new() });
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(false);
+    }
+    let s = serde_json::to_string_pretty(&cfg).map_err(|e| format!("serialize: {}", e))?;
+    crate::atomic_write::write_atomic(std::path::Path::new(path), s.as_bytes())
+        .map_err(|e| format!("write {}: {}", path, e))?;
+    Ok(true)
+}
+
+/// 旧名兼容 (原语义=只在文件缺失时落档; 12-06 起升级为并集补齐)。
+pub fn seed_wecom_default_blacklist_if_missing(path: &str) -> Result<bool, String> {
+    ensure_wecom_default_blacklist(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-06 老板令: 企微内置系统号必须默认在黑名单 —— 首启落 12 条; 旧档只补缺,
+    /// 用户自己加的条目保留; 补齐后再跑不重复写。
+    #[test]
+    fn wecom_default_blacklist_merges_and_keeps_user_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "wl_seed_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("blacklist_wecom.json");
+        let ps = path.to_string_lossy().to_string();
+
+        // 1) 首启: 文件不存在 → 落盘 12 条
+        assert!(ensure_wecom_default_blacklist(&ps).unwrap());
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let cfg: BlacklistConfig = serde_json::from_str(&raw).unwrap();
+        assert_eq!(cfg.blocked.len(), WECOM_DEFAULT_BLACKLIST.len());
+        assert!(cfg.blocked.iter().any(|e| e.name == "客户联系"));
+        assert!(cfg.blocked.iter().any(|e| e.name == "企业微信团队"));
+        // 已齐 → 不重复写
+        assert!(!ensure_wecom_default_blacklist(&ps).unwrap());
+
+        // 2) 旧档只有一条用户条目 → 补齐缺失默认, 用户条目原样保留
+        std::fs::write(&path, r#"{"blocked":[{"name":"客户联系","persona":""},{"name":"我家老客户","persona":""}]}"#).unwrap();
+        assert!(ensure_wecom_default_blacklist(&ps).unwrap());
+        let raw2 = std::fs::read_to_string(&path).unwrap();
+        assert!(raw2.contains("企业微信团队"), "缺的默认条目必须补进来");
+        assert!(raw2.contains("我家老客户"), "用户自加条目必须保留");
+        let cfg2: BlacklistConfig = serde_json::from_str(&raw2).unwrap();
+        assert_eq!(cfg2.blocked.iter().filter(|e| e.name == "客户联系").count(), 1, "不得重复");
+
+        // 3) 落盘档能被 bl_load_for 解析 (格式对齐)
+        assert!(bl_load_for(Target::WeCom, &ps).is_ok());
+        assert!(is_in_blacklist_for(Target::WeCom, "客户联系"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 12-06 老板令: 内置系统号按精确名拦; 真实客户群「VIP客户群」绝不能被「客户群」误伤。
+    #[test]
+    fn wecom_builtin_block_is_exact_not_substring() {
+        for n in WECOM_DEFAULT_BLACKLIST {
+            assert!(is_wecom_builtin_blocked(n), "内置系统号必须拦: {n}");
+            assert!(is_wecom_builtin_blocked(&format!(" {n} ")), "OCR 空白抖动也要拦: {n}");
+        }
+        assert!(is_wecom_builtin_blocked("客户群（3）"), "带括号计数变体也要拦");
+        assert!(is_wecom_builtin_blocked("客户联系 3条新消息"), "未读计数尾巴也要拦");
+        assert!(!is_wecom_builtin_blocked("VIP客户群"), "真实客户群不得被误伤");
+        assert!(!is_wecom_builtin_blocked("企业微信团队小王"), "名字相近的真实联系人不得误伤");
+        assert!(!is_wecom_builtin_blocked("张女士"));
+    }
 
     /// v5.9.33 (老板 9/26 实报): 形近字抖动归一 —— 真机那对文本原样钉住, 防回归。
     ///   真机铁证 2026-09-26 09:17: 同一会话被两次 OCR 读成 '张文宇'(锚) / '张文字'(现值)。

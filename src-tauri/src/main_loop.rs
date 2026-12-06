@@ -38,6 +38,15 @@ pub static PIPELINE: once_cell::sync::Lazy<parking_lot::Mutex<crate::reply_pipel
             let wl_wc = crate::screenshot::data_path("whitelist_wecom.json");
             crate::whitelist::wl_load_for(crate::target::Target::WeCom, wl_wc.to_string_lossy().as_ref()).ok();
             let bl_wc = crate::screenshot::data_path("blacklist_wecom.json");
+            // 12-06 老板令: 先把 13 个企微内置系统号并进黑名单档 (缺失/旧档补齐,
+            //   用户条目保留), 再加载 —— 保证内存档从首启就带默认黑名单。
+            if !bl_wc.exists() {
+                match crate::whitelist::ensure_wecom_default_blacklist(bl_wc.to_string_lossy().as_ref()) {
+                    Ok(true) => crate::runtime_log::warn("[whitelist] 已落企微内置系统号默认黑名单 (13 号)"),
+                    Ok(false) => {}
+                    Err(e) => crate::runtime_log::err(&format!("[whitelist] 企微默认黑名单落盘失败: {e}")),
+                }
+            }
             crate::whitelist::bl_load_for(crate::target::Target::WeCom, bl_wc.to_string_lossy().as_ref()).ok();
             // v5.3 加载统计 (持久化)
             let stats_path = crate::screenshot::data_path("stats.json");

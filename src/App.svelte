@@ -1620,6 +1620,24 @@
       imeNote = "未完成授权, 软件继续用逐字键入正常回复。随时可以再点「启用」重试。";
     } finally { imeBusy = false; }
   }
+  // 12-06 老板令: 一键恢复输入法 — 列表里看不到「微客输入法」/ 通道异常时自助重跑注册。
+  // 同「启用」链路 (10 分钟提权限流同样生效), 已就位时也把 COM/列表条目免费补一遍。
+  let imeRepairNote = $state("");
+  let imeRepairOk = $state(false);
+  async function repairIme() {
+    imeBusy = true; imeRepairNote = ""; imeRepairOk = false;
+    try {
+      const r = await invoke("ime_repair");
+      imeRepairOk = true;
+      imeRepairNote = r === "enabled"
+        ? "已修复 ✓ 微客输入法已重新登记进系统 (若列表仍未显示, 注销或重启一次即出现)"
+        : "通道本就正常, 已顺带把输入法组件重新补登记了一遍 ✓";
+      await loadImeStatus();
+    } catch (e) {
+      imeRepairOk = false;
+      imeRepairNote = "未完成授权或系统暂时不允许, 已改用逐字键入方式继续工作, 不影响回复; 稍后可再点一次「一键恢复」。";
+    } finally { imeBusy = false; }
+  }
   async function openVoiceDlg() {
     if (!requirePro("声音复刻")) return;
     voiceNote = "";
@@ -6207,11 +6225,20 @@
             <span class="hint">检测中…</span>
           {:else if imeStatus.profile_ok}
             <span class="hint" style="color:#16a34a;">✓ 已启用 — 回复像真人一样逐字敲出</span>
+            <!-- 12-06 老板令: 一键恢复 — 输入法列表里看不到/系统更新后通道又异常时自助重跑注册 (同 UAC 链) -->
+            <button class="btn btn-secondary" onclick={repairIme} disabled={imeBusy}>
+              {imeBusy ? "修复中…" : "一键恢复"}
+            </button>
           {:else}
             <span class="hint" style="color:#d97706;">未启用 · 现用逐字键入（零剪贴板，仍建议启用拟人输入）</span>
             <button class="btn btn-secondary" onclick={() => { imeNote = ""; imeDlg = true; }}>启用</button>
           {/if}
         </div>
+        {#if imeRepairNote}
+          <div class="setting-row">
+            <span class="hint" style={imeRepairOk ? "color:#16a34a;" : "color:#d97706;"}>{imeRepairNote}</span>
+          </div>
+        {/if}
       </div>
       <!-- v5.9.6 (老板 9/17 拍板): 天气查询 — 所在城市 + pro/unl 专属;
            让 AI 掌握真实世界信息(时间+天气) → 回复更拟人 -->

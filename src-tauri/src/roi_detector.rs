@@ -60,10 +60,155 @@ pub const NAV_BAR_TEXT_BOTTOM: i32 = 70;
 pub const CHAT_TITLE_Y_TOP: i32 = 15;
 pub const CHAT_TITLE_Y_BOTTOM: i32 = 60;
 pub const CHAT_TITLE_X_LEFT: i32 = 285;       // CHAT_LIST_WIDTH (280) + 5 padding, 跟窗口宽度无关
-pub const CHAT_TITLE_X_RIGHT_OFFSET: i32 = 190; // v5.40+ (老板 9/3 17:42+): 旧=2 → 110 避右侧 [×][□][─]; v5.41 (老板 9/9 实测): 110 仍不够 → 190
-                                                // 9/9 截图量像素 (微信 1073x849): 免打扰铃铛 w-167 / 通话气泡图标 w-137 / 最小化 w-125 / 下拉箭头 w-115 全在 110 容差内
+pub const CHAT_TITLE_X_RIGHT_OFFSET: i32 = 240; // v5.40+ (老板 9/3 17:42+): 旧=2 → 110 避右侧 [×][□][─]; v5.41 (9/9 实测): → 190; 12-06 老板令 ("快速会议目" 复发, 客户机 DPI/窗口宽与 9/9 实测不同) → 240
+                                                // ⚠ 12-06 起这只是**兜底值**: 生产链已改每帧实测 (detect_title_right_bound,
+                                                //   与左边界 v5.9.41 同思路, 窗口大小/DPI 随变随测); 实测探不到才落到这个常数。
+                                                // 9/9 截图量像素 (微信 1073x849): 免打扰铃铛 w-167 / 通话气泡图标 w-137 / 最小化 w-125 / 下拉箭头 w-115
                                                 //   → OCR 读成「目」「、」拼在标题尾 (log 实锤 '张女士目、…'), 会话校验据此误判"会话切走"拦截发送
-                                                // 190 覆盖当前全部右侧图标; 与 extract_chat_title 的 60px 块间距合并双保险 (DPI/微信改版仍稳)
+
+// ===== 2026-12-06 老板令: 标题右边界每帧实测 (窗口大小/DPI 随变随测) =====
+// 背景: 客户窗口随时拖大拖小, 且 DPI 缩放/企微头部图标组与 9/9 个微实测不同 —— 固定
+// 偏移必然漏 (12-06 实锤 '快速会议目')。方案: 每帧对标题带从右缘向左扫右侧图标簇,
+// 簇左端 - 余量 = 右边界; 探不到 → 兜底 CHAT_TITLE_X_RIGHT_OFFSET 常数。
+pub const TITLE_RIGHT_SCAN_MAX: i32 = 500;  // 从右缘最多向左扫 500 物理像素
+const TITLE_RIGHT_MIN_CLUSTER: usize = 8;   // 图标簇最少字形列 (防单列噪点误判)
+const TITLE_RIGHT_MAX_CLUSTER: i32 = 260;   // 图标簇最宽字形列 —— 超过 = 标题与图标熔连,
+                                            //   接缝找不到, 边界会把标题整条切掉 → 宁可 None 落兜底。
+                                            //   (个微实测簇 ~60px; 企微图标多放宽到 260 上限)
+const TITLE_RIGHT_MAX_GAP: i32 = 26;        // 簇内列间隙容忍 (图标间小空隙)
+const TITLE_RIGHT_MARGIN: i32 = 12;         // 簇左端再往左留的余量
+const TITLE_RIGHT_GLYPH_FRAC: f32 = 0.08;   // 列内偏离底色像素占比 ≥ 此值算字形列
+const TITLE_RIGHT_DARK_DELTA: i32 = 36;     // 与带内底色差 ≥ 此值算字形像素 (亮暗主题通吃)
+
+/// 当帧实测标题右边界 (物理像素)。0 = 还没探到过。per-target 双槽 (同左边界)。
+static CURRENT_TITLE_RIGHT: [std::sync::atomic::AtomicI32; 2] = [
+    std::sync::atomic::AtomicI32::new(0),
+    std::sync::atomic::AtomicI32::new(0),
+];
+
+/// 只在探测成功时写入 (失败保留上帧值 —— 图标位置不随聊天内容变, 上帧值仍对)。
+pub fn set_title_right_cur_for(t: crate::target::Target, x: i32) {
+    if x > 0 {
+        CURRENT_TITLE_RIGHT[boundary_slot(t)].store(x, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// 测试/失效清零用。
+pub fn clear_title_right_for(t: crate::target::Target) {
+    CURRENT_TITLE_RIGHT[boundary_slot(t)].store(0, std::sync::atomic::Ordering::Release);
+}
+
+/// 标题右边界消费口: 有实测值且不越界 (离右缘 ≥40px, 给标题文字留最小空间) → 用实测;
+/// 否则兜底 `w - scaled_cur(CHAT_TITLE_X_RIGHT_OFFSET)`。窗口缩小后上帧实测值若越界
+/// 会被这里自动否掉 (等下一帧重测), 不可能切进标题文字。
+pub fn title_right_cur_for(t: crate::target::Target, w: i32) -> i32 {
+    let x = CURRENT_TITLE_RIGHT[boundary_slot(t)].load(std::sync::atomic::Ordering::Acquire);
+    if x > 0 && x <= w - scaled_cur(40) {
+        x
+    } else {
+        w - scaled_cur(CHAT_TITLE_X_RIGHT_OFFSET)
+    }
+}
+
+/// 标题右边界消费口 (当轮线, 轮内调用 round_target 已钉)。
+pub fn chat_title_right_cur(w: i32) -> i32 {
+    title_right_cur_for(crate::target::round_target(), w)
+}
+
+/// 每帧实测标题右边界 (与 detect_chat_list_boundary_for 同图同 DPI, 亚毫秒零 OCR):
+/// 1. 行带 = 标题带 (y∈[CHAT_TITLE_Y_TOP+2, CHAT_TITLE_Y_BOTTOM-2), 已按 DPI 缩放)
+/// 2. 带内底色 = 右四分之一众数 (亮暗主题自适应)
+/// 3. 从右缘向左逐列扫"字形列" (|亮度-底色| ≥ DARK_DELTA 的占比 ≥ GLYPH_FRAC)
+/// 4. 右起第一个簇 (列间隙 ≤ MAX_GAP): 簇宽 ≥ MIN_CLUSTER → 簇左端 - MARGIN
+///    扫满 SCAN_MAX 仍没分出大间隙 (标题与图标连成一片) / 簇太小 → None
+///    (宁可不探用兜底, 绝不把真标题字形当图标切掉)。
+pub fn detect_title_right_bound(gray: &image::GrayImage, dpi_scale: f64) -> Option<i32> {
+    let (w, h) = (gray.width() as i32, gray.height() as i32);
+    let y_top = scaled(CHAT_TITLE_Y_TOP + 2, dpi_scale).max(0);
+    let y_bot = scaled(CHAT_TITLE_Y_BOTTOM - 2, dpi_scale).min(h);
+    if y_bot - y_top < 12 || w < 200 {
+        return None;
+    }
+    let raw = gray.as_raw();
+    let w_usz = w as usize;
+    // 2) 带内底色 = **全带宽**中位灰度 (12-06 探针两连教训: 右 1/4 局部众数/中位数都会被
+    //    伸进采样区的长标题或熔连暗区拉走; 真实标题带内容占比 ≤35%, 全带中位数必落真
+    //    底色上, 亮暗主题通吃)
+    let mut samples: Vec<u8> =
+        Vec::with_capacity((((y_bot - y_top) / 2) as usize) * ((w / 2) as usize));
+    for y in (y_top..y_bot).step_by(2) {
+        let row = (y as usize) * w_usz;
+        for x in 0..w {
+            samples.push(raw[row + x as usize]);
+        }
+    }
+    samples.sort_unstable();
+    let bg = match samples.get(samples.len() / 2) {
+        Some(&v) => v as i32,
+        None => return None, // 带采样为空 (异常帧), 兜底
+    };
+    // 3) 右起逐列字形标记 (index 0 = x=w-3, 向左)
+    let x_min = (w - scaled(TITLE_RIGHT_SCAN_MAX, dpi_scale)).max(0);
+    let nrows = (((y_bot - y_top) / 2).max(1)) as f32;
+    let mut cols: Vec<bool> = Vec::with_capacity(((w - 3 - x_min).max(0)) as usize);
+    for x in (x_min..w - 2).rev() {
+        let mut dark = 0u32;
+        let col = x as usize;
+        for y in (y_top..y_bot).step_by(2) {
+            let v = raw[(y as usize) * w_usz + col] as i32;
+            if (v - bg).abs() >= TITLE_RIGHT_DARK_DELTA {
+                dark += 1;
+            }
+        }
+        cols.push(dark as f32 / nrows >= TITLE_RIGHT_GLYPH_FRAC);
+    }
+    // 4) 右起第一个簇
+    let n = cols.len();
+    let mut i = 0;
+    while i < n && !cols[i] {
+        i += 1;
+    }
+    if i >= n {
+        return None; // 扫描区无任何字形 → 无图标 (异常帧), 兜底
+    }
+    let right_end = i;
+    let mut left_end = i;
+    let mut gap = 0i32;
+    let mut broke = false;
+    i += 1;
+    while i < n {
+        if cols[i] {
+            left_end = i;
+            gap = 0;
+        } else {
+            gap += 1;
+            if gap > TITLE_RIGHT_MAX_GAP {
+                broke = true;
+                break;
+            }
+        }
+        i += 1;
+    }
+    if !broke {
+        return None; // 到扫描头都没分出间隙 = 标题与图标连成一片, 探测不可信
+    }
+    if right_end - left_end + 1 < TITLE_RIGHT_MIN_CLUSTER {
+        return None; // 簇太小 = 噪点, 不可信
+    }
+    // 12-06 探针 (title_right_none 连片画像): 亮色 UI 下标题+图标熔连时, 簇会吃进整段
+    //   标题文字 → 若按"簇左端-12"当边界, 会把整条标题切掉 (chat_title 空 → 白名单不回)。
+    //   首个字形可以在扫描区内部的任意位置开始, 但熔连巨簇必须拦住: 簇宽超上界 = 接缝
+    //   找不到 = 探测不可信 → None, 消费口落兜底常数。
+    if (right_end - left_end + 1) as i32 > TITLE_RIGHT_MAX_CLUSTER {
+        return None;
+    }
+    let cluster_left_x = (w - 3) - left_end as i32;
+    let boundary = cluster_left_x - scaled(TITLE_RIGHT_MARGIN, dpi_scale);
+    if boundary <= 0 {
+        return None;
+    }
+    Some(boundary)
+}
 
 /// ROI 检测最小窗口尺寸
 /// v5.9.40 (老板 9/27 拍板): 800x600 → **700x500** — 客户实报"已全屏仍报窗口太小":
@@ -456,6 +601,77 @@ pub fn detect_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 12-06 老板令测试床: 造标题带灰图 —— **白底** (真实亮色 UI), 标题文字块 + 右侧图标簇。
+    /// 列暗判定 = |v-bg|≥36 且列内占比≥0.08; 带高 (60-2)-(15+2)=41, 采样行 ~21,
+    /// 图标列画 8 行暗 (占比 0.38) 稳过 GLYPH_FRAC。
+    /// ⚠ 必须铺白 255 底 (探针教训: GrayImage::new 默认黑底 0)。
+    /// title_cols 语义 = 标题**文字字形列** (周期 3 列: 2 暗 1 白, 贴合真实文字形态);
+    /// 实心大块物理上不存在 ( rendering 也是笔画列), 连片场景按字形列造, 探针两连教训。
+    fn title_band_gray(w: i32, title_cols: (i32, i32), icon_cols: &[(i32, i32)]) -> image::GrayImage {
+        let mut img = image::GrayImage::new(w as u32, 100);
+        for px in img.as_mut() { *px = 255; }
+        for y in (CHAT_TITLE_Y_TOP + 2)..(CHAT_TITLE_Y_BOTTOM - 2) {
+            // 标题: 周期 3 列 (2 暗 1 白) 的字形条纹
+            for x in title_cols.0..title_cols.1 {
+                if x % 3 != 2 {
+                    img.put_pixel(x as u32, y as u32, image::Luma([60]));
+                }
+            }
+            for (a, b) in icon_cols {
+                for x in *a..*b {
+                    img.put_pixel(x as u32, y as u32, image::Luma([60]));
+                }
+            }
+        }
+        img
+    }
+
+    /// 12-06 老板令 ("快速会议目"): 右侧图标簇必须被实测边界挡在标题外, 且窗口拖大拖小都跟手。
+    #[test]
+    fn title_right_tracks_icon_cluster_across_window_widths() {
+        // 窄窗 900: 标题 200..420, 图标 800..858 (簇宽 58) → 边界 = 800-12 = 788
+        let g = title_band_gray(900, (200, 420), &[(800, 858)]);
+        let bx = detect_title_right_bound(&g, 1.0).expect("窄窗应探到图标簇");
+        assert!((770..=800).contains(&bx), "边界应落在图标簇左端-余量附近, got {}", bx);
+        assert!(bx > 420, "绝不能切进标题文字 (标题右端 420)");
+        // 拖大 1300: 同布局右移 → 边界跟手 (1198 附近), 不再是固定 190/240 偏移
+        let g2 = title_band_gray(1300, (200, 420), &[(1200, 1258)]);
+        let bx2 = detect_title_right_bound(&g2, 1.0).expect("宽窗应探到图标簇");
+        assert!((1180..=1210).contains(&bx2), "宽窗边界应跟到 1200 附近, got {}", bx2);
+    }
+
+    #[test]
+    fn title_right_none_on_empty_band_or_chained_title() {
+        // 全白带 (无图标) → None → 消费口落兜底常数
+        let g = title_band_gray(900, (0, 0), &[]);
+        assert!(detect_title_right_bound(&g, 1.0).is_none(), "无图标应返回 None");
+        // 标题与图标连成一片 (无 ≥26px 间隙) → 探测不可信 → None (绝不误切标题)
+        let g2 = title_band_gray(900, (200, 858), &[]);
+        let r = detect_title_right_bound(&g2, 1.0);
+        if let Some(bx) = r {
+            panic!("连片应返回 None, got boundary={bx}");
+        }
+    }
+
+    #[test]
+    fn title_right_consumer_falls_back_when_unset_or_stale() {
+        set_current_dpi_scale(1.0);
+        clear_title_right_for(crate::target::Target::Weixin);
+        // 未探测 → 兜底 w - 240
+        assert_eq!(title_right_cur_for(crate::target::Target::Weixin, 1000), 1000 - CHAT_TITLE_X_RIGHT_OFFSET);
+        // 探测值存在且不越界 → 用实测
+        set_title_right_cur_for(crate::target::Target::Weixin, 788);
+        assert_eq!(title_right_cur_for(crate::target::Target::Weixin, 1000), 788);
+        // 窗口缩到 900: 上帧 870 距右缘仅 30px (<40) = 越界 → 必须落兜底, 不可切进标题
+        set_title_right_cur_for(crate::target::Target::Weixin, 870);
+        assert_eq!(
+            title_right_cur_for(crate::target::Target::Weixin, 900),
+            900 - CHAT_TITLE_X_RIGHT_OFFSET,
+            "实测值距右缘 <40px = 越界, 必须落兜底"
+        );
+        clear_title_right_for(crate::target::Target::Weixin);
+    }
 
     #[test]
     fn constants_are_correct() {
