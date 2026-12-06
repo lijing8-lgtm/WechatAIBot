@@ -59,12 +59,29 @@ const TIER_QUOTAS_WECOM = {
   unl:     { monthly: 100000,  daily: 10000, tier_name: '畅享版' },
   none:    { monthly: Infinity, daily: 20,     tier_name: '免费版' },
 };
-const TIER_QUOTAS_BY_LINE = { weike: TIER_QUOTAS, wecom: TIER_QUOTAS_WECOM };
+// ============================================================================
+// 2026-12-06 千牛版上市 (老板定价终令): 第三线额度表。
+//   标准版 ¥239 = 6,000 条/月; 畅享版 ¥599 = 20,000 条/月;
+//   日闸 5,000 防脚本刷量 (对齐千牛客户端 limits.rs UNL_DAILY, 客户端本地先拦,
+//   云端是权威账本)。档位词表与客户端 Tier::{Trial,Std,Unl} 对齐: qn_* 证只发
+//   std/unl 两档 (trial 证不进千牛线, 兜底保留仅为容错)。
+//   账本键: `qn:<uid>` 全新账本, weike 裸 uid / wecom `wecom:<uid>` 均零迁移。
+// ============================================================================
+const TIER_QUOTAS_QIANNIU = {
+  free:    { monthly: Infinity, daily: 20,    tier_name: '免费版' },
+  trial:   { monthly: 100,     daily: 100,  tier_name: '体验版' },
+  std:     { monthly: 6000,    daily: null,  tier_name: '标准版' },
+  unl:     { monthly: 20000,   daily: 5000,  tier_name: '畅享版' },
+  none:    { monthly: Infinity, daily: 20,    tier_name: '免费版' },
+};
+const TIER_QUOTAS_BY_LINE = { weike: TIER_QUOTAS, wecom: TIER_QUOTAS_WECOM, qianniu: TIER_QUOTAS_QIANNIU };
 // 未知线一律落 weike —— 拼错的线绝不能拿到另一条线的额度表
-const tierTableOf = (line) => TIER_QUOTAS_BY_LINE[line === 'wecom' ? 'wecom' : 'weike'] || TIER_QUOTAS_BY_LINE.weike;
-// 账本键: wecom 独立前缀 (全新账本), weike 保持裸 uid (存量 quota_state.json 零迁移)
+const tierTableOf = (line) => TIER_QUOTAS_BY_LINE[line === 'wecom' || line === 'qianniu' ? line : 'weike'] || TIER_QUOTAS_BY_LINE.weike;
+// 账本键: wecom/qianniu 独立前缀 (全新账本), weike 保持裸 uid (存量 quota_state.json 零迁移)
 const ledgerKey = (userId, productLine) =>
-  (productLine === 'wecom' ? `wecom:${String(userId)}` : String(userId));
+  (productLine === 'wecom' ? `wecom:${String(userId)}`
+    : productLine === 'qianniu' ? `qn:${String(userId)}`
+    : String(userId));
 
 // v3: unl 日闸自助解封的档位白名单 (只有畅享版有这条通道; free 的 20 条/天
 //   是免费层的地板, 不解封 — 要更多走付费)。
@@ -402,7 +419,7 @@ function quotaInfo(tier, entry, tierKey) {
 //   reason=null=放行; 'quota_monthly'/'quota_daily'=撞墙
 //   anchorMs (v5.8.17): 购买/激活时刻 (来自 License.ActivatedAt), 决定月池账期边界
 function consume(userId, plan, active, anchorMs, productLine = 'weike') {
-  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const line = productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike';
   const tierTable = tierTableOf(line);
   const uid = ledgerKey(userId, line); // wecom: `wecom:<uid>` 独立账本; weike: 存量裸 uid
   const effectivePlan = (active === false) ? 'none' : normalize(plan);
@@ -453,7 +470,7 @@ function consume(userId, plan, active, anchorMs, productLine = 'weike') {
 //   永久性资产**: month_used > 0 就退回月池 (月池本来每账期重置, 退多一条零成本),
 //   只有 month_used 已是 0 时才回补加油包。宁可客户少拿一条永久额度, 也不能凭白多给。
 function refund(userId, productLine = 'weike') {
-  const uid = ledgerKey(userId, productLine === 'wecom' ? 'wecom' : 'weike');
+  const uid = ledgerKey(userId, productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike');
   const entry = state.get(uid);
   if (!entry) return false;
   const hadMonth = Number.isFinite(entry.month_used) && entry.month_used > 0;
@@ -475,7 +492,7 @@ function refund(userId, productLine = 'weike') {
 function addBonus(userId, amount, productLine = 'weike') {
   const n = Math.floor(Number(amount));
   if (userId === undefined || userId === null || !Number.isFinite(n) || n <= 0) return 0;
-  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const line = productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike';
   const uid = ledgerKey(userId, line); // 条数入对应产品线账本 (绝不互用)
   const now = new Date();
   let entry = state.get(uid);
@@ -504,7 +521,7 @@ function deduct(userId, plan, active, anchorMs, amount, productLine = 'weike') {
   if (userId === undefined || userId === null || !Number.isFinite(n) || n <= 0) {
     return { ok: false, reason: 'bad_amount', deducted: 0 };
   }
-  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const line = productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike';
   const tierTable = tierTableOf(line);
   const uid = ledgerKey(userId, line);
   const effectivePlan = (active === false) ? 'none' : normalize(plan);
@@ -544,7 +561,7 @@ function deduct(userId, plan, active, anchorMs, amount, productLine = 'weike') {
 //   month_anchor(是否按购买日锚定), 客户端据此显示"本月额度刷新" —— 权威值来自服务端,
 //   客户端不再自己按自然月推算 (两边口径不一致会出现"显示 10/1 实际 9/26 刷新")。
 function peek(userId, plan, active, anchorMs, productLine = 'weike') {
-  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const line = productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike';
   const tierTable = tierTableOf(line);
   const effectivePlan = (active === false) ? 'none' : normalize(plan);
   const tier = tierTable[effectivePlan] || tierTable.none;
@@ -603,7 +620,7 @@ function peek(userId, plan, active, anchorMs, productLine = 'weike') {
 //   返回 {ok, reason?, daily_left_hint}
 // ============================================================================
 function unsealDaily(userId, plan, productLine = 'weike') {
-  const line = productLine === 'wecom' ? 'wecom' : 'weike';
+  const line = productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike';
   const uid = ledgerKey(userId, line);
   const effectivePlan = normalize(plan);
   if (!DAILY_UNSEAL_TIERS.has(effectivePlan)) {

@@ -531,10 +531,11 @@ const AUTH_URL = process.env.AUTH_URL || 'http://127.0.0.1:4460';
 // 2026-11-28 企微版上市: 双产品线 (weike=微客AI助手/个人微信, wecom=微客企微AI助手)。
 //   · 所有未带 X-Product-Line / product_line 的请求一律按 weike —— 存量客户端 100% 零回退;
 //   · 档位查询/额度账本/日限频键全按线隔离: wecom 账本键走 quota.ledgerKey('wecom:<uid>'),
-//     60s 缓存键 wecom 加前缀 (绝不把个人微信的档位缓存喂给企微客户);
+//     60s 缓存键 wecom/qianniu 加前缀 (绝不把一条线的档位缓存喂给另一条线的客户);
 //   · 未知值一律落 weike —— 拼错标头绝不能把客户落到另一条线的账上。
+// 2026-12-06 千牛版上市: 第三线 qianniu (微客AI助手·千牛版, 独立仓独立身份)。
 // ============================================================================
-const PRODUCT_LINES = new Set(["weike", "wecom"]);
+const PRODUCT_LINES = new Set(["weike", "wecom", "qianniu"]);
 function productLineOf(req) {
   const raw = String(
     (req && req.headers && req.headers["x-product-line"]) ||
@@ -552,9 +553,9 @@ function productLineOf(req) {
 //      而 auth 在查库失败时也返回 active:false → 一次 DB 抖动会把所有付费客户降级);
 //   ③ 优先沿用"上一次确实查到过"的档位 → 付费客户不会因为一次网络抖动被限流。
 async function getUserPlanActive(userId, token, productLine = 'weike') {
-  const line = productLine === 'wecom' ? 'wecom' : 'weike';
-  // 2026-11-28 双产品线: 缓存键按线隔离 (wecom 加前缀) —— 绝不把个人微信的档位缓存喂给企微客户
-  const cacheKey = line === 'wecom' ? `wecom:${userId}` : String(userId);
+  const line = productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike';
+  // 2026-11-28 双产品线: 缓存键按线隔离 (wecom/qianniu 加前缀) —— 绝不把一条线的档位缓存喂给另一条线
+  const cacheKey = line === 'weike' ? String(userId) : `${line}:${userId}`;
   const now = Date.now();
   const cached = _userCache.get(cacheKey);
   if (cached && now - cached.cachedAt < 60000) return cached;
@@ -925,7 +926,7 @@ const _kdDaily = new Map(); // userId -> { day: "YYYY-MM-DD", count: n }
 
 function kdDailyTake(userId, productLine = 'weike') {
   // 2026-11-28 双产品线: 日限频键按线隔离 (wecom 加前缀), weike 保持裸 uid
-  const key = productLine === 'wecom' ? `wecom:${String(userId)}` : String(userId);
+  const key = productLine === 'weike' ? String(userId) : `${productLine}:${String(userId)}`;
   const day = new Date().toISOString().slice(0, 10); // UTC 日切, 与 quota.js 口径一致
   const cur = _kdDaily.get(key);
   if (!cur || cur.day !== day) {
@@ -1129,7 +1130,7 @@ const TTS_PRESET_LEGACY = { Cherry: "longanlingxin", Nofish: "longanlingxin", Je
 const _ttsDaily = new Map(); // uid -> { day, enroll, synth }  (进程内计数, 重启归零可接受)
 function ttsDailyBump(uid, field, cap, productLine = 'weike') {
   // 2026-11-28 双产品线: 日限频键按线隔离 (wecom 加前缀), weike 保持裸 uid
-  const key = productLine === 'wecom' ? `wecom:${String(uid)}` : String(uid);
+  const key = productLine === 'weike' ? String(uid) : `${productLine}:${String(uid)}`;
   const day = new Date().toISOString().slice(0, 10);
   let b = _ttsDaily.get(key);
   if (!b || b.day !== day) { b = { day, enroll: 0, synth: 0 }; _ttsDaily.set(key, b); }
@@ -1744,9 +1745,9 @@ app.post("/internal/chat", async (req, res) => {
 //   auth 查不出来 (reason=query_failed / status=unknown / 非2xx / 网络失败) 一律
 //   good=false 降级, 不硬拦也不凭空造付费档位。
 async function getUserPlanActiveByUid(uid, productLine = 'weike') {
-  const line = productLine === 'wecom' ? 'wecom' : 'weike';
-  // 2026-11-28 双产品线: 缓存键按线隔离; wecom 走 auth 的 ?product_line=wecom 查证
-  const cacheKey = (line === 'wecom' ? "u:wecom:" : "u:") + String(uid);
+  const line = productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike';
+  // 2026-11-28 双产品线: 缓存键按线隔离; wecom/qianniu 走 auth 的 ?product_line= 查证
+  const cacheKey = (line === 'weike' ? "u:" : `u:${line}:`) + String(uid);
   const now = Date.now();
   const cached = _userCache.get(cacheKey);
   if (cached && now - cached.cachedAt < 60000) return cached;
@@ -1812,7 +1813,7 @@ function gzhTokenIssue(uid, productLine = 'weike') {
   }
   const token = crypto.randomBytes(8).toString("hex"); // 16 hex 字符, 契约 "<hex16>"
   // 2026-11-28: 票里存产品线 — 补退必须退回消费时那条线的账本
-  _gzhTokens.set(token, { uid: String(uid), productLine: productLine === 'wecom' ? 'wecom' : 'weike', ts: now, used: false });
+  _gzhTokens.set(token, { uid: String(uid), productLine: productLine === 'wecom' || productLine === 'qianniu' ? productLine : 'weike', ts: now, used: false });
   return token;
 }
 
@@ -1952,7 +1953,7 @@ app.post("/api/gzh/refund", (req, res) => {
   rec.used = true; // 先作废再退: 即便 refund 抛错/返回 false, 这张票也绝不二次放行
   let didRefund = false;
   // 2026-11-28: 票里存了消费时的产品线 — 补退退回同一条线账本 (绝不退到另一条线)
-  const recLine = rec.productLine === 'wecom' ? 'wecom' : 'weike';
+  const recLine = rec.productLine === 'wecom' || rec.productLine === 'qianniu' ? rec.productLine : 'weike';
   try { didRefund = quota.refund(rec.uid, recLine) === true; } catch (e) { console.warn(`[GZH-REFUND] quota.refund FAIL: ${e.message}`); }
   console.log(`[GZH-REFUND] uid=${rec.uid} line=${recLine} token=${token.slice(0, 4)}.. refunded=${didRefund} age=${now - rec.ts}ms`);
   res.json({ success: true, refunded: didRefund });

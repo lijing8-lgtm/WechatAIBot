@@ -150,8 +150,8 @@ function generateNonceStr(n) {
 }
 
 async function hupijiaoCreateOrder(plan, tradeNo, productLine) {
-  // 支付页标题按产品线切换 (客户微信支付页可见): wecom=智能办公助手(11/29中性名) / 缺省=微客AI助手
-  const APP_TITLE = productLine === "wecom" ? "智能办公助手" : "微客AI助手";
+  // 支付页标题按产品线切换 (客户微信支付页可见): wecom=智能办公助手(11/29中性名) / qianniu=微客AI助手·千牛版(12-06) / 缺省=微客AI助手
+  const APP_TITLE = productLine === "wecom" ? "智能办公助手" : productLine === "qianniu" ? "微客AI助手·千牛版" : "微客AI助手";
   const params = {
     version: "1.1",
     appid: HUPIJIAO_APP_ID,
@@ -221,7 +221,7 @@ async function creditPackToCloud(userId, amount, tradeNo, productLine) {
     console.error(`[NOTIFY] INTERNAL_TOKEN 未配置 → 加油包未计入云端账本 tradeNo=${tradeNo} userId=${userId} 需人工补 ${amount} 条`);
     return false;
   }
-  const line = productLine === "wecom" ? "wecom" : "weike"; // 条数入对应产品线账本 (绝不互用)
+  const line = productLine === "wecom" || productLine === "qianniu" ? productLine : "weike"; // 条数入对应产品线账本 (绝不互用)
   try {
     const r = await axios.post(
       `${AI_INTERNAL_URL}/internal/quota-bonus`,
@@ -394,7 +394,7 @@ async function redeemOrphanSweep() {
       continue;
     }
     try {
-      const activated = await activateLicense(userId, r.Plan, `REDEEM-${r.Code}`, r.OrderId, r.ProductLine === "wecom" ? "wecom" : "weike");
+      const activated = await activateLicense(userId, r.Plan, `REDEEM-${r.Code}`, r.OrderId, r.ProductLine === "wecom" || r.ProductLine === "qianniu" ? r.ProductLine : "weike");
       if (activated && activated.rejected) {
         // 降级被拒: 退码 + 单子标 FAILED-VOID (与主链 releaseCode 同款, 后缀用主键 Id 绝对唯一)
         await pool.query("UPDATE ActivationCodes SET Status='UNUSED', UsedByUserId=NULL, UsedAt=NULL WHERE Code=? AND UsedByUserId=?", [r.Code, userId]);
@@ -447,7 +447,8 @@ reconcileIntervalTimer.unref();
 
 async function activateLicense(userId, planId, tradeNo, orderId, productLine = "weike") {
   // 产品线分账 (2026-11-28 企微版): 套餐表按线取, 旧证撤销只限同线 —— wecom 激活绝不碰 weike 证。
-  const line = productLine === "wecom" ? "wecom" : "weike";
+  // 2026-12-06 千牛版: productLineOf 已在白名单层收口 (未知→weike), 这里直通即可。
+  const line = productLine === "wecom" || productLine === "qianniu" ? productLine : "weike";
   const linePlans = linePlansOf(line);
   const plan = linePlans[planId];
   if (!plan) throw new Error(`unknown plan: ${planId} (line=${line})`);
@@ -556,7 +557,7 @@ function computeUpgradeQuote(current, targetPlan, linePlans) {
 // 读用户当前未过期最高 License (含已付本金回溯); 无有效订阅 → null
 //   productLine (2026-11-28 企微版): 按 (UserId, ProductLine) 分账, 缺省 weike = 存量零回退
 async function getCurrentLicenseInfo(conn, userId, productLine = "weike") {
-  const line = productLine === "wecom" ? "wecom" : "weike";
+  const line = productLine === "wecom" || productLine === "qianniu" ? productLine : "weike";
   const [rows] = await conn.query(
     "SELECT Id, LicenseKey, Plan, ExpiresAt FROM Licenses WHERE UserId = ? AND ProductLine = ? AND Revoked = 0 AND ExpiresAt > NOW(6) ORDER BY ExpiresAt DESC LIMIT 1",
     [userId, line]
@@ -759,7 +760,9 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
     const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
     const ts = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
-    const tradeNo = `${productLine === "wecom" ? "WCOM" : "WAI"}-${ts}-${crypto.randomBytes(3).toString("hex")}`;
+    // 千牛线 QNB- 前缀 (12-06): 与 WAI/WCOM 隔离; 对账按 LocalTradeNo 前缀即可分线
+    const tradePrefix = productLine === "wecom" ? "WCOM" : productLine === "qianniu" ? "QNB" : "WAI";
+    const tradeNo = `${tradePrefix}-${ts}-${crypto.randomBytes(3).toString("hex")}`;
 
     // 2) 订单落库 (v3 老板 2026-11-25: 现金返佣取消, 佣金抵扣闸**永久关死**; 表与余额账保留审计),
     //    FOR UPDATE 锁该用户佣金行防并发双花; 抵扣记 Orders.CommissionUsed;
@@ -884,8 +887,8 @@ app.post("/api/payment/notify", async (req, res) => {
       return res.send("fail");
     }
     const order = orderRows[0];
-    // 存量行 DEFAULT 'weike' — 非明确 wecom 一律按个人微信线 (零回退)
-    const line = order.ProductLine === "wecom" ? "wecom" : "weike";
+    // 存量行 DEFAULT 'weike' — 非明确 wecom/qianniu 一律按个人微信线 (零回退)
+    const line = order.ProductLine === "wecom" || order.ProductLine === "qianniu" ? order.ProductLine : "weike";
     if (order.Status === "PAID") {
       console.log(`[NOTIFY] 订单已处理 tradeNo=${tradeNo}`);
       return res.send("success");
@@ -1313,9 +1316,12 @@ app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
       if (locked[0].Status === "USED") throw reject400("这个激活码已被使用");
       if (locked[0].Status !== "UNUSED") throw reject400("这个激活码已作废, 请联系客服");
       // 2026-11-28 双线隔离: 微客(个人微信)码与企微码绝不互兑 — 存量码 DEFAULT 'weike'
+      //   2026-12-06 千牛版: 激活码按 ProductLine 隔离第三线
       if ((locked[0].ProductLine || "weike") !== productLine) {
         throw reject400(productLine === "wecom"
           ? "这是微客AI助手(个人微信)的激活码, 请在微客AI助手中兑换"
+          : productLine === "qianniu"
+          ? "这是智能办公助手的激活码, 请在微客AI助手·千牛版中兑换"
           : "这是智能办公助手的激活码, 请在智能办公助手中兑换");
       }
       orderPlan = locked[0].Plan;

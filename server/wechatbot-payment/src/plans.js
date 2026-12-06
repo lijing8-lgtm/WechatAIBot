@@ -13,7 +13,8 @@
 
 // 产品线解析: header 优先, body/query 兜底 (Express 路由内 req.body 已解析)。
 // 未知值一律落 weike —— 拼错标头绝不能把客户落到另一条线的账上。
-const PRODUCT_LINES = new Set(["weike", "wecom"]);
+// 2026-12-06 千牛版上市 (老板定价终令): 第三线 qianniu (微客AI助手·千牛版, 独立仓独立身份)。
+const PRODUCT_LINES = new Set(["weike", "wecom", "qianniu"]);
 function productLineOf(req) {
   const raw = String(
     (req && req.headers && req.headers["x-product-line"]) ||
@@ -79,7 +80,21 @@ const PLANS_WECOM = {
   pack25000_unl:   { id: "pack25000_unl",   tier: "加油包", price: 168,  days: 0,   quota: "+25,000 条 永久", label: "畅享加油包 · ¥168/25,000条 (永久有效)" },
 };
 
-const PLANS_BY_LINE = { weike: PLANS_WEIKE, wecom: PLANS_WECOM };
+// ============================== qianniu (微客AI助手·千牛版, 2026-12-06 老板定价终令) ==============================
+//   只卖两档: 标准版 ¥239/月 (6,000条/月) / 畅享版 ¥599/月 (20,000条/月);
+//   年付 = 月价×10 (充10送2): ¥2,390 / ¥5,990。两档都含个微+企微+千牛三端自动回复、额度共享。
+//   加油包沿用单一 ¥19.9/500 (与 weike 线同 SKU 名 pack500_std, 各线账本隔离)。
+//   季卡不发 (两档制, 老板令"千牛版只需要2个挡位"); 高级功能 (快递/语音/天气) 归畅享专属。
+//   ⚠ qn_* 前缀是千牛线独占 id 空间: 客户端套餐表按 qn_* 取价, weike/wecom 的 std_*/unl_* 不受影响。
+const PLANS_QIANNIU = {
+  qn_std_monthly: { id: "qn_std_monthly", tier: "标准版", price: 239,  days: 30,  quota: "6,000 条/月",  label: "标准版 · ¥239/月" },
+  qn_std_yearly:  { id: "qn_std_yearly",  tier: "标准版", price: 2390, days: 365, quota: "6,000 条/月",  label: "标准版 · ¥2,390/年 (充10送2)" },
+  qn_unl_monthly: { id: "qn_unl_monthly", tier: "畅享版", price: 599,  days: 30,  quota: "2万条/月",     label: "畅享版 · ¥599/月" },
+  qn_unl_yearly:  { id: "qn_unl_yearly",  tier: "畅享版", price: 5990, days: 365, quota: "2万条/月",     label: "畅享版 · ¥5,990/年 (充10送2)" },
+  pack500_std:    { id: "pack500_std",    tier: "加油包", price: 19.9, days: 0,   quota: "+500 条 永久", label: "加油包 · ¥19.9/500条 (永久有效, 可购1-99包)" },
+};
+
+const PLANS_BY_LINE = { weike: PLANS_WEIKE, wecom: PLANS_WECOM, qianniu: PLANS_QIANNIU };
 // 兼容别名: 渠道/对账等既有代码引用 PLANS 即个人微信线 (weike)
 const PLANS = PLANS_WEIKE;
 
@@ -100,7 +115,7 @@ const PACK_FAMILY_WECOM = {
   pack5000_pro:  { bonus: 5000,  min_tier: "pro" },
   pack25000_unl: { bonus: 25000, min_tier: "unl" },
 };
-const PACK_FAMILY_BY_LINE = { weike: PACK_FAMILY_WEIKE, wecom: PACK_FAMILY_WECOM };
+const PACK_FAMILY_BY_LINE = { weike: PACK_FAMILY_WEIKE, wecom: PACK_FAMILY_WECOM, qianniu: PACK_FAMILY_WEIKE };
 // 兼容别名 (notify/reconcile 存量补账路径用)
 const PACK_FAMILY = PACK_FAMILY_WEIKE;
 
@@ -136,6 +151,7 @@ module.exports = {
   tierRank,
   PLANS_WEIKE,
   PLANS_WECOM,
+  PLANS_QIANNIU,
   PLANS_BY_LINE,
   PLANS,
   PACK_FAMILY_WEIKE,

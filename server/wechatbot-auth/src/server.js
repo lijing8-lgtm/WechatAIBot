@@ -126,6 +126,43 @@ async function sendSms(phone, code) {
 }
 
 // ========================================================================
+// v3 推荐奖励 (老板 2026-11-25): 注册绑定成功 -> 新号与推荐人各 +700 条永久额度。
+//   通道 = ai /internal/quota-bonus (环回 + Bearer INTERNAL_TOKEN, 与 payment 同口径);
+//   失败重试一次, 再失败只 [ALERT] 留痕 (条数可人工补, 注册绝不回滚)。
+//   现金返佣/提现已取消 (payment 侧计佣/抵扣闸全关; 提现路由下方显式拒绝)。
+// ========================================================================
+const AI_INTERNAL_URL = process.env.AI_INTERNAL_URL || "http://127.0.0.1:6000";
+const REFERRAL_BONUS_MSGS = parseInt(process.env.REFERRAL_BONUS_MSGS || "700", 10);
+async function aiQuotaBonus(userIds, amount, productLine) {
+  const token = process.env.INTERNAL_TOKEN || "";
+  if (!token) throw new Error("INTERNAL_TOKEN 未配置 -> 推荐条数未入账");
+  const line = productLine === "wecom" ? "wecom" : "weike"; // 产品线分账: wecom 条数入 wecom 账本
+  const r = await axios.post(
+    AI_INTERNAL_URL + "/internal/quota-bonus",
+    { user_ids: userIds, amount, product_line: line },
+    { headers: { Authorization: "Bearer " + token }, timeout: 8000, validateStatus: () => true }
+  );
+  if (!(r.status >= 200 && r.status < 300) || !r.data || r.data.success !== true) {
+    throw new Error("quota-bonus HTTP " + r.status);
+  }
+  return r.data;
+}
+async function grantReferralBonus(newUserId, referrerId, productLine) {
+  const ids = [newUserId, referrerId];
+  try {
+    await aiQuotaBonus(ids, REFERRAL_BONUS_MSGS, productLine);
+    console.log("[REFERRAL-BONUS] 双方各 +" + REFERRAL_BONUS_MSGS + " 条 uid=" + newUserId + "/" + referrerId + " line=" + (productLine === "wecom" ? "wecom" : "weike"));
+  } catch (e1) {
+    try {
+      await aiQuotaBonus(ids, REFERRAL_BONUS_MSGS, productLine);
+      console.log("[REFERRAL-BONUS] 重试成功 uid=" + newUserId + "/" + referrerId);
+    } catch (e2) {
+      console.error("[ALERT][REFERRAL-BONUS] uid=" + newUserId + "/" + referrerId + " 条数未入账, 需人工补 " + REFERRAL_BONUS_MSGS + " 条: " + e2.message);
+    }
+  }
+}
+
+// ========================================================================
 // MySQL 池
 // ========================================================================
 const pool = mysql.createPool({
@@ -168,20 +205,57 @@ function authMiddleware(req, res, next) {
 }
 
 // ========================================================================
-// 套餐状态查询（复用 Licenses 表）
+// 产品线 (2026-11-28 企微版上市, 老板拍板叮当小宝 v3 定价):
+//   weike = 微客AI助手 (个人微信, 存量全部) / wecom = 微客企微AI助手。
+//   2026-12-06 千牛版上市 (老板定价终令): 第三线 qianniu = 微客AI助手·千牛版 (独立仓独立身份,
+//   qn_* SKU; 千牛版不自动发免费证 — 首登无证落 no_license, 客户端走体验版态)。
+// 铁律 (向后兼容 100%): 所有未带 X-Product-Line / product_line 的请求一律按 weike ——
+//   存量个人微信客户端与服务零感知; 同一手机号跨产品线绝不互用套餐与额度。
 // ========================================================================
-async function getActiveSubscription(userId) {
+const PRODUCT_LINES = new Set(["weike", "wecom", "qianniu"]);
+function productLineOf(req) {
+  const raw = String(
+    req.headers["x-product-line"] ||
+    (req.body && req.body.product_line) ||
+    (req.query && req.query.product_line) ||
+    ""
+  ).trim().toLowerCase();
+  return PRODUCT_LINES.has(raw) ? raw : "weike";
+}
+
+// ========================================================================
+// 套餐状态查询（复用 Licenses 表, 按 (UserId, ProductLine) 严格分账）
+// wecom 特例: 老用户 (含个人微信终身卡) 首次登企微版且名下无 wecom 证 → 自动补发一张
+//   Plan='free' 永久免费证, 绝不继承 weike 付费档位 (跨线零串权的根)。
+// ========================================================================
+async function getActiveSubscription(userId, productLine = "weike") {
+  const line = PRODUCT_LINES.has(productLine) ? productLine : "weike";
   try {
-    const [rows] = await pool.query(
+    let [rows] = await pool.query(
       `SELECT Id, LicenseKey, UserId, Plan, ActivatedAt, ExpiresAt, Revoked
        FROM Licenses
-       WHERE UserId = ? AND Revoked = 0
+       WHERE UserId = ? AND ProductLine = ? AND Revoked = 0
        ORDER BY ExpiresAt DESC
        LIMIT 1`,
-      [userId]
+      [userId, line]
     );
+    if (line === "wecom" && (!rows || rows.length === 0)) {
+      // 并发首登可能各插一张 free 证: 均为 0 元免费档, 危害为零 (取 ExpiresAt 最新一条), 不加锁
+      try {
+        const freeKey = require("crypto").randomUUID();
+        const [ins] = await pool.query(
+          `INSERT INTO Licenses (LicenseKey, UserId, Plan, ProductLine, ActivatedAt, ExpiresAt, Hwid, Revoked)
+           VALUES (?, ?, 'free', 'wecom', NOW(6), DATE_ADD(NOW(6), INTERVAL 10 YEAR), NULL, 0)`,
+          [freeKey, userId]
+        );
+        console.log(`[WECOM-FREE] userId=${userId} 首次登企微版自动开通免费层 licenseId=${ins.insertId}`);
+        [rows] = await pool.query("SELECT Id, LicenseKey, UserId, Plan, ActivatedAt, ExpiresAt, Revoked FROM Licenses WHERE Id = ?", [ins.insertId]);
+      } catch (e) {
+        console.error("[WECOM-FREE] 自动开通免费层 FAIL userId=" + userId + ":", e.message);
+      }
+    }
     if (!rows || rows.length === 0) {
-      return { active: false, status: "none", reason: "no_license" };
+      return { active: false, status: "none", reason: "no_license", product_line: line, wecom_entitled: line === "wecom" };
     }
     const row = rows[0];
     const now = new Date();
@@ -199,6 +273,8 @@ async function getActiveSubscription(userId) {
       expires_at: row.ExpiresAt,
       status: active ? "active" : "expired",
       days_left,
+      product_line: line,
+      wecom_entitled: line === "wecom",
       ...(expired && { reason: "expired", expired_at: row.ExpiresAt }),
     };
   } catch (e) {
@@ -305,7 +381,8 @@ app.use(express.json({ limit: "4mb" }));
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+  // 2026-11-28 企微版: 追加 X-Product-Line (客户端/网页按产品线带标头, 缺省视为 weike)
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Product-Line");
   if (req.method === "OPTIONS") {
     res.writeHead(200);
     return res.end();
@@ -441,6 +518,7 @@ app.post("/api/auth/send-sms", async (req, res) => {
 app.post("/api/auth/register", async (req, res) => {
   try {
     const { phone, smsCode, password } = req.body || {};
+    const productLine = productLineOf(req); // 缺省 weike (存量客户端零感知); 企微端带 X-Product-Line: wecom
     // v5.9.27 (9/23 审计): 客户端 v5.9.25 及以前发的参数名是 referralCode (auth.rs register),
     //   服务端只读 ref → 推荐关系从上线起就没绑上过 (生产 Users.ReferrerId 全 NULL 实锤)。
     //   两个参数名都收, 推荐链接 ?ref= 与客户端字段都不断。
@@ -496,25 +574,36 @@ app.post("/api/auth/register", async (req, res) => {
     // 注册成功才登记 24h 冷静期 (唯一写入口)
     markPhoneRegistered(phone);
 
-    // M2(9/4): 体验版自动开通 — 注册即发 1 天/500 条试用 license (Plan='trial')
+    // v3 (老板 2026-11-25 付费体系定版, 替代 M2/9-4 的「1 天试用证」): 注册发**永久免费层证**
+    //   (Plan='free')。闸门在 ai 侧 quota.js: free=20 条/天、0 点(北京)重置、不限月总量。
+    //   ExpiresAt=+10 年只让 auth 的 ExpiresAt>NOW 永真; 对外口径「注册即可享受免费试用」,
+    //   不出现天数。存量 13 张 trial 证自然到期 → 到期瞬间 ai 降级 free (licenseBlocked v3),
+    //   回复永不断; 期间试用额度 (100 条/天) 原样保留, 不追溯改动。
     try {
-      const trialKey = require("crypto").randomUUID();
+      const freeKey = require("crypto").randomUUID();
       await pool.query(
-        `INSERT INTO Licenses (LicenseKey, UserId, Plan, ActivatedAt, ExpiresAt, Hwid, Revoked)
-         VALUES (?, ?, 'trial', NOW(6), DATE_ADD(NOW(6), INTERVAL 1 DAY), NULL, 0)`,
-        [trialKey, userId]
+        `INSERT INTO Licenses (LicenseKey, UserId, Plan, ProductLine, ActivatedAt, ExpiresAt, Hwid, Revoked)
+         VALUES (?, ?, 'free', ?, NOW(6), DATE_ADD(NOW(6), INTERVAL 10 YEAR), NULL, 0)`,
+        [freeKey, userId, productLine]
       );
-      console.log(`[REGISTER] 体验版已开通 userId=${userId} trialKey=${trialKey}`);
+      console.log(`[REGISTER] 免费层已开通 userId=${userId} line=${productLine}`);
     } catch (e) {
-      console.error("[REGISTER] 体验版开通 FAIL:", e.message);
+      console.error("[REGISTER] 免费层开通 FAIL:", e.message);
     }
 
-    // 推荐码绑定 (老板 9/18): 注册请求带 ref=推荐码 → 先到先得绑 ReferrerId (失败不影响注册本身)
+    // 推荐码绑定 (v3 改版 老板 2026-11-25: 现金返佣取消, 改「注册成功双方各 +700 条」):
+    //   带 ref → 绑 ReferrerId → 新号与推荐人各走 ai /internal/quota-bonus 发 700 条
+    //   (bonus_left 永久额度, 跨账期用到完为止; 免费层同样收得到, 月池 Infinity 只吃日闸)。
+    //   发放失败只告警不回滚注册; 重试一次。
     if (ref) {
       try {
         const b = await bindReferrer(pool, userId, ref);
         if (!b.ok) console.log(`[REGISTER] userId=${userId} 推荐码未绑定: ${b.message}`);
-        else console.log(`[REGISTER] userId=${userId} 已绑定推荐人 userId=${b.referrerId}`);
+        else {
+          console.log(`[REGISTER] userId=${userId} 已绑定推荐人 userId=${b.referrerId}`);
+          grantReferralBonus(userId, b.referrerId, productLine).catch((e) =>
+            console.error("[REFERRAL-BONUS] FAIL:", e.message));
+        }
       } catch (e) {
         console.warn("[REGISTER] 推荐码绑定异常(不影响注册):", e.message);
       }
@@ -532,13 +621,14 @@ app.post("/api/auth/register", async (req, res) => {
       { expiresIn: JWT_EXPIRES_IN }
     );
 
-    console.log(`[REGISTER] phone=${maskPhone(phone)} userId=${userId} 注册成功`);
+    console.log(`[REGISTER] phone=${maskPhone(phone)} userId=${userId} 注册成功 line=${productLine}`);
     res.json({
       code: 0,
       message: "注册成功",
       token,
       user: { id: userId, phone },
-      account: await getActiveSubscription(userId),
+      product_line: productLine,
+      account: await getActiveSubscription(userId, productLine),
     });
   } catch (e) {
     console.error("[REGISTER] ERROR", e);
@@ -634,15 +724,17 @@ app.post("/api/auth/login", async (req, res) => {
       { expiresIn: JWT_EXPIRES_IN }
     );
 
-    // 套餐状态
-    const account = await getActiveSubscription(row.Id);
+    // 套餐状态 (按产品线分账: wecom 首登自动补 free 证, 绝不继承 weike 付费档)
+    const productLine = productLineOf(req);
+    const account = await getActiveSubscription(row.Id, productLine);
 
-    console.log(`[LOGIN] phone=${maskPhone(phone)} userId=${row.Id} 登录成功, plan=${account.plan || "none"}, days_left=${account.days_left}`);
+    console.log(`[LOGIN] phone=${maskPhone(phone)} userId=${row.Id} 登录成功 line=${productLine}, plan=${account.plan || "none"}, days_left=${account.days_left}`);
     res.json({
       code: 0,
       message: "ok",
       token,
       user: { id: row.Id, phone: row.PhoneOrEmail },
+      product_line: productLine,
       account,
     });
   } catch (e) {
@@ -744,8 +836,9 @@ app.get("/api/auth/me", authMiddleware, async (req, res) => {
     );
     if (!rows || rows.length === 0) return res.status(404).json(err(404, "用户不存在"));
     const user = rows[0];
-    const account = await getActiveSubscription(userId);
-    res.json(ok({ user, account }));
+    const productLine = productLineOf(req);
+    const account = await getActiveSubscription(userId, productLine);
+    res.json(ok({ user, account, product_line: productLine }));
   } catch (e) {
     console.error("[ME] ERROR", e);
     res.status(500).json(err(500, "服务异常: " + e.message));
@@ -758,8 +851,10 @@ app.get("/api/auth/me", authMiddleware, async (req, res) => {
 app.get("/api/auth/verify", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
-    const account = await getActiveSubscription(userId);
-    res.json(ok({ user_id: userId, account }));
+    // ai 服务按产品线带 X-Product-Line 查 (同一手机号在两条线各自独立套餐)
+    const productLine = productLineOf(req);
+    const account = await getActiveSubscription(userId, productLine);
+    res.json(ok({ user_id: userId, product_line: productLine, account }));
   } catch (e) {
     console.error("[VERIFY] ERROR", e);
     res.status(500).json(err(500, "服务异常: " + e.message));
@@ -821,7 +916,13 @@ app.post("/api/referral/bind", authMiddleware, async (req, res) => {
   }
 });
 
-// 申请提现: 默认全额, 须 ≥¥50 且无进行中的申请; 到账=老板微信手动转账后在后台标记
+// v3 永久关闭 (老板 2026-11-25): 现金返佣取消, 推荐奖励改「注册成功双方各 +700 条」(grantReferralBonus)。
+//   先插 410 路由拦下一切提现请求; 下方旧实现整段保留作审计参考, 永不可达。
+//   (存量 Commissions 实跑为 0 条 ¥0, 无需折发; 表与历史账保留。)
+app.post("/api/referral/withdraw", authMiddleware, (req, res) =>
+  res.status(410).json(err(410, "推荐返现已停止, 推荐奖励为双方各 700 条永久额度")));
+
+// [v3 停用] 申请提现 (旧实现保留备查): 默认全额, 须 ≥¥50 且无进行中的申请; 到账=老板微信手动转账后在后台标记
 // ⚠ mysql2 的 conn.release() 不会自动回滚开放事务 —— 带锁的事务回池会锁死后续请求
 //   (9/18 HTTP 测试实锤: 余额不足的早退路径曾把佣金表间隙锁到 50s 超时)。
 //   所以事务内一律"校验失败就 throw", 由 catch 统一 rollback, 不允许 begin 之后裸 return。
@@ -1669,12 +1770,17 @@ app.get("/internal/gzh/license/:user_id", async (req, res) => {
   try {
     const uid = Number(req.params.user_id);
     if (!Number.isInteger(uid) || uid <= 0) return gzhErr(res, 400, "user_id 非法");
-    const account = await getActiveSubscription(uid);
+    // 2026-11-28 企微版: ai 侧可带 ?product_line=wecom / X-Product-Line 按线查证 (缺省 weike = 存量桥零变化)
+    //   2026-12-06 千牛版: 第三线 qianniu 同通道查证 (白名单在 getActiveSubscription 内收口)
+    const rawLine = String(req.query.product_line || req.headers["x-product-line"] || "").trim().toLowerCase();
+    const productLine = rawLine === "wecom" || rawLine === "qianniu" ? rawLine : "weike";
+    const account = await getActiveSubscription(uid, productLine);
     res.json({
       plan: account.plan || null,
       active: !!account.active,
       activated_at: account.activated_at || null,
       reason: account.reason || null,
+      product_line: productLine,
     });
   } catch (e) {
     console.error("[GZH-LICENSE] ERROR", e);
