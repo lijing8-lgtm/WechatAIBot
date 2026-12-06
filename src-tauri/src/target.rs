@@ -376,10 +376,18 @@ impl std::str::FromStr for Target {
 //   3) 未设置 (0) → 一律按个微: 单目标发布 / 手动「立即回复」路径行为逐像素不变。
 static ROUND_TARGET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// 12-06 老板令: 本轮归属钉**是否仍然有效**。
+///   ROUND_TARGET 用 0/1 编码, 0 既表示"钉了个微"也表示"已清钉", 两者无法区分。
+///   而轮末顺序是「先清归属钉 → 再放 PROCESS_LOCK」—— 清钉后、锁仍被本轮持有,
+///   这时若还去激活本线窗口 (企微), 跨线串行闸会把默认的个微当成"另一条线"而误拦。
+///   显式标志让跨线闸只在**钉线有效**的轮内生效, 轮尾清钉后不再拦。
+static ROUND_PINNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 钉本轮归属 (main_loop 按 fire 事件 pid 分类后调用)。返回钉之前的旧值 (调试用)。
 pub fn set_round_target(t: Target) -> Target {
     let prev = round_target();
     ROUND_TARGET.store(if t == Target::WeCom { 1 } else { 0 }, std::sync::atomic::Ordering::Release);
+    ROUND_PINNED.store(true, std::sync::atomic::Ordering::Release);
     prev
 }
 
@@ -391,9 +399,15 @@ pub fn round_target() -> Target {
     }
 }
 
+/// 本轮归属钉是否仍然有效 (跨线串行闸用: 只有钉线有效的轮内才拦跨线激活)。
+pub fn round_pinned() -> bool {
+    ROUND_PINNED.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// 清钉 → 恢复默认个微 (防下一轮读到上一轮残留)。
 pub fn clear_round_target() {
     ROUND_TARGET.store(0, std::sync::atomic::Ordering::Release);
+    ROUND_PINNED.store(false, std::sync::atomic::Ordering::Release);
 }
 
 // ===== 12-04 盘查 P1-5 (老板令): 会话记忆键加线 =====

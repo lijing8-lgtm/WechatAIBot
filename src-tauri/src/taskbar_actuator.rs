@@ -731,6 +731,26 @@ pub fn prepare_wechat_foreground(hwnd: HWND) -> Result<(), String> {
             verify_ready(hwnd, FOREGROUND_VERIFY_MS)
         }
         Err(kind) => {
+            // 12-06 老板令 (事故: 「企微还没有回复成功, 就被个微来信息切走了」):
+            //   个微侧改造的音频触发会在消息到达 1 秒内把个微窗口自己激活到前台 (外部行为)。
+            //   这里是最早的激活入口 —— 常规激活因「本窗口 10s 冷却 / 没抢到前台」失败时,
+            //   旧版直接放弃本轮 = 企微必漏回。现在先只读排队等待, 再限流恢复激活。
+            //   最小化/托盘/挂起/跨线一律不走恢复 (老板 12-01 令: 不自动还原、不抢另一条线)。
+            let recoverable = matches!(
+                kind,
+                crate::foreground::FgFail::Cooldown | crate::foreground::FgFail::NoFocus
+            );
+            let recovered = recoverable
+                && (crate::foreground::wait_for_foreground(
+                    hwnd,
+                    crate::foreground::FG_QUEUE_WAIT_MS,
+                ) || crate::foreground::ensure_in_foreground_recover(hwnd).is_ok());
+            if recovered {
+                runtime_log::warn(&format!(
+                    "[taskbar] 门卫: {label}前台被外部抢走 → 排队等待/限流恢复激活成功, 继续本轮"
+                ));
+                return verify_ready(hwnd, FOREGROUND_VERIFY_MS);
+            }
             // 登录态分流 (保留 v5.9.59 语义): 登录窗/托盘/最小化各有其话, 不再喊错方向
             let on_login = matches!(
                 crate::watcher::login_state_for(target),

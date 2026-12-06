@@ -2442,11 +2442,11 @@ fn process_one_round(hwnd: HWND) -> Result<(String, String), String> {
     let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
     // 12-06 老板令: 标题右边界每帧实测 (自适应窗口宽/DPI), 探不到落兜底 240
     let x_right = crate::roi_detector::chat_title_right_cur(w);
-    let nav_blocks: Vec<OcrLine> = blocks
-        .iter()
-        .filter(|b| b.y >= nav_top && b.y < nav_bot && b.x >= x_left && b.x < x_right)
-        .cloned()
-        .collect();
+    let nav_blocks: Vec<OcrLine> =
+        filter_title_blocks(&blocks, nav_top, nav_bot, x_left, x_right)
+            .into_iter()
+            .cloned()
+            .collect();
     crate::runtime_log::info(&format!(
         "[watcher] 步骤4.7 OK: 标题区域过滤 (y∈[{},{}], x∈[{},{}]) = {} blocks (v5.4.4 纯过滤, 无二次OCR)",
         nav_top, nav_bot, x_left, x_right, nav_blocks.len()
@@ -4285,6 +4285,53 @@ fn cap_to_jpeg_bytes(cap: &crate::capture::WindowCapture) -> Result<Vec<u8>, Str
 ///   旧实现依赖 ROI 内 blocks (ROI left=280 把 '李' 字裁掉), 现在 nav bar 单独整宽 OCR, '张先生' 完整
 /// v5.4.3 (老板 8/28 17:58+ 拍板 B): 子图 OCR 范围裁到标题区 (y∈[15,60], x∈[w*0.30, w*0.70])
 ///   跳过左侧搜索框 + 右侧按钮, filter 防御性兜底
+/// 12-06 老板令 (事故: 「标题截取有问题…高度太高, 截取到了非标题区域的字」):
+/// 标题块 Y/X 判据 (纯函数, 可单测)。
+///
+/// 根因: 旧判据只看**框顶** `b.y >= top && b.y < bot`。企微的消息区紧贴标题栏下沿
+///   (老板截图实测: 标题墨迹 y∈[31,44], 首条消息「在吗」墨迹 y∈[64,71], 两者 x 还重叠),
+///   OCR det 框顶只要向上扩几像素, 消息块就落进标题带 [15,60) → 被当成标题拼进去。
+/// 判据演进 (5.9.86 真机实测修正):
+///   ① 先改「整框在带内」→ 真机 22 条全灭 (runtime.log 实锤): det 框比墨迹大一圈,
+///      标题自己的框底也常超 60, 严格判据对标题都过严 → 主路径失效、兜底刷屏。
+///   ② 定稿「**框中心在带内**」: 对 det 框大小不敏感, 只要框大致对称包住墨迹就稳
+///      (标题中心 ~37 ∈ 带; 消息中心 ~67 ∉ 带, 天然分开), 与拼接的同行护栏同口径。
+/// 兜底 (老板红线: 标题读空 = 白名单查不到 = 漏回, 宁多字不漏回):
+///   中心判据全灭时退回旧框顶判据, 绝不因收紧而把标题整个丢掉。
+fn filter_title_blocks<'a>(
+    blocks: &'a [OcrLine],
+    top: i32,
+    bot: i32,
+    x_left: i32,
+    x_right: i32,
+) -> Vec<&'a OcrLine> {
+    let strict: Vec<&OcrLine> = blocks
+        .iter()
+        .filter(|b| {
+            let cy = b.y + b.h / 2;
+            cy >= top && cy < bot && b.x >= x_left && b.x < x_right
+        })
+        .collect();
+    if !strict.is_empty() {
+        return strict;
+    }
+    let loose: Vec<&OcrLine> = blocks
+        .iter()
+        .filter(|b| b.y >= top && b.y < bot && b.x >= x_left && b.x < x_right)
+        .collect();
+    if !loose.is_empty() {
+        crate::runtime_log::warn(&format!(
+            "[title] 中心判据全灭 → 退回框顶判据 {} 块 (防标题读空漏回)",
+            loose.len()
+        ));
+    }
+    loose
+}
+
+/// 12-06 老板令: 标题块拼接的**同行**护栏 (100% DPI 像素, 调用点按 DPI 缩放)。
+///   相邻块的垂直中心差超过此值 = 不在同一行 = 标题已结束, 后面是消息/图标, 不并入。
+pub const TITLE_BLOCK_SAME_ROW_PX: i32 = 14;
+
 fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
     // 老板 8/28 17:58+ 拍板 B: 防御性 Y/X filter, 子图已按 Y+X 范围裁过, 这里再过滤一次
     // v5.6.4 (老板 9/7 拍板): 必传 w 加 X 过滤 — 之前只过滤 Y 范围, 右侧 [×][□][─] 三图标
@@ -4298,10 +4345,8 @@ fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
     //   新版微信会话列可拖动, 固定 285 在拖宽后会落进列表区读出杂讯)
     let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
     let x_right = crate::roi_detector::chat_title_right_cur(w);
-    let mut title_blocks: Vec<&OcrLine> = nav_blocks
-        .iter()
-        .filter(|b| b.y >= top && b.y < bot && b.x >= x_left && b.x < x_right)
-        .collect();
+    // 12-06 老板令: 整框须在标题带内 + 空结果兜底 (见 filter_title_blocks 注释)
+    let mut title_blocks: Vec<&OcrLine> = filter_title_blocks(nav_blocks, top, bot, x_left, x_right);
     title_blocks.sort_by(|a, b| a.x.cmp(&b.x));
 
     if title_blocks.is_empty() {
@@ -4314,16 +4359,27 @@ fn extract_chat_title(nav_blocks: &[OcrLine], _roi_top: i32, w: i32) -> String {
     //   X 过滤的块, OCR 把图标读成「目」「、」拼在标题尾部 (runtime.log 实锤 '张女士目、…')。
     //   阈值 60px 远小于图标间距, 又远大于标题内字间距, 对窗口缩放/DPI 变化都稳。
     const TITLE_BLOCK_MAX_GAP: i32 = 60;
+    // 12-06 老板令: 追加**同行**护栏 —— 纵向中心差超阈值即停, 挡住任何"擦边进带"的下一行文字
+    //   (企微首条消息与标题 x 重叠、间距为负, 单靠 gap 判据拦不住)。
+    let same_row_px = crate::roi_detector::scaled_cur(TITLE_BLOCK_SAME_ROW_PX);
     let mut sb = String::new();
     let mut prev_right: Option<i32> = None;
+    let mut prev_center_y: Option<i32> = None;
     for b in &title_blocks {
+        let center_y = b.y + b.h / 2;
         if let Some(pr) = prev_right {
             if b.x - pr > TITLE_BLOCK_MAX_GAP {
                 break; // 大间距 = 标题已结束, 后面是图标/其他区域, 不并入
             }
+            if let Some(pcy) = prev_center_y {
+                if (center_y - pcy).abs() > same_row_px {
+                    break; // 不在同一行 = 标题已结束 (下一行是消息), 不并入
+                }
+            }
         }
         sb.push_str(&b.text);
         prev_right = Some(b.x + b.w);
+        prev_center_y = Some(center_y);
     }
     sb.trim().to_string()
 }
@@ -4686,7 +4742,7 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
     let x_left = crate::roi_detector::chat_list_left_cur() + crate::roi_detector::scaled_cur(5);
     // 12-06 老板令: 标题右边界每帧实测 (探不到落兜底)
     let x_right = crate::roi_detector::chat_title_right_cur(w);
-    let nav: Vec<OcrLine> = blocks
+    let mapped: Vec<OcrLine> = blocks
         .iter()
         .map(|b| {
             // 放大档: OCR 坐标在 2× 图上, 除回 2 再平移回窗口坐标
@@ -4704,13 +4760,18 @@ pub(crate) fn reidentify_chat_title_band(hwnd: HWND, roi_left: i32, roi_right: i
                 h: bh2,
             }
         })
-        .filter(|b| {
-            b.y >= crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP)
-                && b.y < crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_BOTTOM)
-                && b.x >= x_left
-                && b.x < x_right
-        })
         .collect();
+    // 12-06 老板令: 整框须在标题带内 + 空结果兜底 (与主链同一判据, 见 filter_title_blocks)
+    let nav: Vec<OcrLine> = filter_title_blocks(
+        &mapped,
+        crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_TOP),
+        crate::roi_detector::scaled_cur(crate::roi_detector::CHAT_TITLE_Y_BOTTOM),
+        x_left,
+        x_right,
+    )
+    .into_iter()
+    .cloned()
+    .collect();
     // P1-7: 归一基准按本轮归属线 (本函数只在轮内被调用 — 被动链 process_one_round /
     //   定时链 proactive_send 均已持 PROCESS_LOCK + 钉线; 探针链读到默认个微 = 旧行为)
     crate::whitelist::canonical_chat_title_for(
@@ -5249,12 +5310,29 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
         input_x, input_y, target.key(), win_w, win_h
     ));
 
-    // 3) 真实鼠标点击 input box (SendInput)
-    //    v5.4.4 (老板 8/29 15:30+ 最优方案): 点击前最后防线 — 必须前台, 否则中止 (宁可不回复, 不乱点)
+    // 3) 点击 input box 前的最后防线 —— 12-06 老板令改造:
+    //    旧版「前台不是本线窗口 → 立即中止」在个微侧音频触发抢焦点时 = 企微必漏回
+    //    (老板 12-06 报「企微还没有回复成功, 就被个微来信息切走了」)。
+    //    现在: 先只读排队等待 (不动任何窗口) → 超时则限流恢复激活 → 抢回成功照常发送;
+    //    抢不回才中止 (宁可不回复, 绝不乱点/灌错窗口)。
     if unsafe { GetForegroundWindow() } != hwnd {
-        let msg = "发送前微信窗口已不在前台, 中止回复 (防乱点)".to_string();
-        crate::runtime_log::warn(&format!("[send] {}", msg));
-        return Err(msg);
+        if crate::foreground::wait_for_foreground(hwnd, crate::foreground::FG_QUEUE_WAIT_MS) {
+            crate::runtime_log::warn("[send] 前台被外部抢走 → 排队等待后已回到本线窗口, 继续发送");
+        } else {
+            match crate::foreground::ensure_in_foreground_recover(hwnd) {
+                Ok(()) => {
+                    crate::runtime_log::warn("[send] 前台被外部抢走 → 限流恢复激活成功, 继续发送");
+                }
+                Err(kind) => {
+                    let msg = format!(
+                        "发送前窗口已不在前台且无法恢复 ({:?}), 中止回复 (防乱点)",
+                        kind
+                    );
+                    crate::runtime_log::warn(&format!("[send] {}", msg));
+                    return Err(msg);
+                }
+            }
+        }
     }
     // v5.38.9 P0 (老板 9/10 真机: 发文字过程中 ZCode + 千牛同时卡死):
     //   从这一行往下, 整段发送 (click_at → TSF/剪贴板 → Ctrl+V → **无条件全局 Enter**) 都登记在
@@ -5262,6 +5340,9 @@ pub(crate) fn send_reply_to_wechat(hwnd: HWND, content: &str) -> Result<(), Stri
     //   而旧的宽松闸对未登记一律放行 = 老板 Alt+Tab 之后, Enter 就交给了 ZCode/千牛。
     //   现在: 中途切窗 → Ctrl+V/Enter 被严格闸拒绝 (这一轮回复失败但绝不灌错窗口)。
     let _fg = crate::input::ForegroundScope::arm(hwnd);
+    // 12-06 老板令: 本段注入期间若前台被外部抢走又抢回, 原语闸恢复后顺带重新聚焦聊天输入框
+    //   (窗口回来 ≠ 光标还在输入框, 不重聚焦则 Ctrl+V/Enter 落空 = 这条还是发不出去)。
+    let _refocus = crate::input::RefocusOnRecoverGuard::enter();
     // v0.3.1 老板 11-30 明令: 发送链输入框聚焦点击显式豁免同位置点击禁令 (每次发送都点同一输入框 = 正常人行为)
     // v0.3.5 零注入改造 (老板 2026-12-01 C24 拍板 A): 真实鼠标点击 → PostMessage 直投。
     //   注入鼠标 (SendInput → LLMHF_INJECTED) 是 12-01 企微「设备环境异常」确证触发源,
@@ -6971,6 +7052,50 @@ mod tests {
         ];
         let title = extract_chat_title(&nav_blocks, 15, 1180);
         assert_eq!(title, "正确标题");
+    }
+
+    /// 12-06 老板令回归 (事故: 「标题截取有问题…高度太高, 截取到了非标题区域的字」):
+    /// 企微消息区紧贴标题栏下沿, 首条消息的 det 框顶**擦边**落进标题带 [15,60),
+    /// 旧判据只看框顶 → 消息文字被当成标题拼进去。框中心判据必须挡掉。
+    #[test]
+    fn title_center_band_blocks_message_block_whose_top_sneaks_in() {
+        // 老板截图实测: 标题墨迹 y∈[31,44] x∈[321,485]; 首条消息「在吗」墨迹 y∈[64,71] x∈[331,356]
+        let blocks = vec![
+            line("crocodile tears", 320, 29, 120, 16), // 中心 37 ∈ 带 → 标题
+            line("在吗", 331, 57, 26, 15),              // 框顶 57 擦边进带, 中心 64 ∉ 带 → 消息
+        ];
+        let got = filter_title_blocks(&blocks, 15, 60, 300, 930);
+        assert_eq!(got.len(), 1, "框顶擦边进带但中心在带外的消息块必须挡掉 (旧框顶判据会放进)");
+        assert_eq!(got[0].text, "crocodile tears");
+    }
+
+    /// 12-06: det 框比墨迹大一圈是常态 (真机 5.9.86 实锤, 旧「整框在带内」判据 22 条全灭) ——
+    /// 标题框底超出带底但中心在带内, 中心判据必须直接命中, 绝不落到兜底路径。
+    #[test]
+    fn title_center_band_accepts_tall_det_box_of_real_title() {
+        let blocks = vec![line("crocodile tears @微信", 320, 24, 160, 44)]; // 中心 46 ∈ 带, 框底 68 > 60
+        let got = filter_title_blocks(&blocks, 15, 60, 300, 930);
+        assert_eq!(got.len(), 1, "真实 det 框 (比墨迹大一圈) 必须走主判据, 不靠兜底");
+    }
+
+    /// 12-06: 中心判据全灭时必须退回框顶判据 —— 老板红线: 标题读空 = 白名单查不到 = 漏回。
+    #[test]
+    fn title_falls_back_to_loose_when_center_is_empty() {
+        let blocks = vec![line("偏低标题", 320, 55, 80, 20)]; // 中心 65 ∉ 带, 框顶 55 < 60 → 只能靠兜底
+        let got = filter_title_blocks(&blocks, 15, 60, 300, 930);
+        assert_eq!(got.len(), 1, "中心判据全灭必须兜底, 绝不把标题整个丢掉");
+        assert_eq!(got[0].text, "偏低标题");
+    }
+
+    /// 12-06: 同行护栏 —— 纵向中心差超阈值的块不并入标题 (挡"擦边进带"的下一行文字)。
+    #[test]
+    fn title_same_row_guard_drops_lower_line_block() {
+        let nav_blocks = vec![
+            line("标题", 300, 30, 60, 16),   // 中心 38
+            line("下一行", 340, 46, 60, 14), // 中心 53 ∈ 带, 但与上一块中心差 15 > 14 → 不并入
+        ];
+        let title = extract_chat_title(&nav_blocks, 15, 1200);
+        assert_eq!(title, "标题", "不在同一行的块不得拼进标题");
     }
 
     /// v5.6.4 测试: filter 跳过窗口右侧 [×][□][─] 三图标 OCR 误识别

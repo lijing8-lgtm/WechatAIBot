@@ -12,7 +12,7 @@ Unicode True
 
 ; ==== 配置 ====
 !define APP_NAME "微客AI助手"
-!define APP_VERSION "5.9.85"
+!define APP_VERSION "5.9.86"
 !define APP_PUBLISHER "Mavis"
 !define APP_EXE "wechat-ai-bot.exe"
 
@@ -460,7 +460,19 @@ Section "Uninstall"
   ; 兼容清理旧版遗留的第三方工具 (现不随包)
   Delete "$INSTDIR\chatlog.exe"
   ; v5.5.5: 先注销输入法再删 DLL (顺序不可换)
-  ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\WechatAIBotIme64.dll"'
+  ; 12-06 老板令 (千牛版同机共存): 拟人输入组件 (TSF, CLSID 固定) 与千牛版**共用同一个注册点** ——
+  ;   注册表里若指向的不是本安装目录 (同机千牛版在用), 绝不能 regsvr32 /u,
+  ;   否则会把千牛版的输入法注册一并注销 (对方退化成粘贴打字)。只在"注册点属于本目录"时注销。
+  ReadRegStr $0 HKCU "Software\Classes\CLSID\${IME_CLSID}\InprocServer32" ""
+  ${If} $0 == ""
+    ReadRegStr $0 HKLM "Software\Classes\CLSID\${IME_CLSID}\InprocServer32" ""
+  ${EndIf}
+  ${If} $0 == "$INSTDIR\WechatAIBotIme64.dll"
+  ${OrIf} $0 == "$\"$INSTDIR\WechatAIBotIme64.dll$\""
+    ExecWait '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\WechatAIBotIme64.dll"'
+  ${Else}
+    DetailPrint "[uninstall] 拟人输入注册点不属于本安装目录 ($0), 跳过注销 (不碰同机其他产品)"
+  ${EndIf}
   Delete "$INSTDIR\WechatAIBotIme64.dll"
   ; v5.9.11: 删随包 VB-CABLE 驱动文件目录 (只删我们放进去的文件, 不动已注册的内核驱动)
   RMDir /r "$INSTDIR\vbcable"

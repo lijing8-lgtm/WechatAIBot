@@ -271,6 +271,40 @@ fn guard_expected_foreground() -> Result<(), String> {
 ///   → 步骤6 **无条件全局 Enter**。这一段之间没有任何前台复核, 老板 Alt+Tab 的瞬间,
 ///   按键就灌进了当时的前台窗口(编译器/千牛这类 CEF 程序被灌粘贴 = 卡死)。
 ///   现在: Ctrl+V / Enter 必须"本轮已登记、且登记的就是当前前台", 否则一律拒绝, 并记名拒绝对象。
+/// 12-06 老板令: 前台被抢后恢复成功时, 是否顺带重新聚焦**聊天输入框**。
+///   只在文字发送链开启 —— guard 是共享原语, 搜索框粘贴链也会经过它, 那里"输入框"是搜索框,
+///   无条件 focus_edit 会把焦点抢到聊天输入框, 搜索词就粘错地方。
+thread_local! {
+    static REFOCUS_ON_RECOVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 发送链作用域: 恢复前台后自动重聚焦聊天输入框 (RAII, 仅本线程本区间)。
+pub struct RefocusOnRecoverGuard;
+impl RefocusOnRecoverGuard {
+    pub fn enter() -> Self {
+        REFOCUS_ON_RECOVER.with(|c| c.set(true));
+        RefocusOnRecoverGuard
+    }
+}
+impl Drop for RefocusOnRecoverGuard {
+    fn drop(&mut self) {
+        REFOCUS_ON_RECOVER.with(|c| c.set(false));
+    }
+}
+
+/// 恢复前台后重聚焦聊天输入框 (仅发送链作用域内生效; 失败只记日志不拒发)。
+fn refocus_input_after_recover(hwnd: HWND) {
+    if !REFOCUS_ON_RECOVER.with(|c| c.get()) {
+        return;
+    }
+    if crate::uia_nav::focus_edit(hwnd).unwrap_or(false) {
+        crate::runtime_log::warn("[input] 前台恢复后已重新聚焦输入框 (防 Ctrl+V/Enter 落空)");
+    } else {
+        crate::runtime_log::warn("[input] 前台恢复后重聚焦输入框失败 (本条可能落空, 由上层校验兜底)");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+}
+
 fn guard_expected_foreground_strict() -> Result<(), String> {
     let want = EXPECTED_HWND.load(std::sync::atomic::Ordering::Relaxed);
     if want == 0 {
@@ -283,12 +317,46 @@ fn guard_expected_foreground_strict() -> Result<(), String> {
     if !fg.is_invalid() && fg.0 as usize == want {
         return Ok(());
     }
+    // 12-06 老板令 (事故: 「企微还没有回复成功, 就被个微来信息切走了」):
+    //   个微侧改造过的音频触发会在消息到达 **1 秒内自己把个微窗口激活到前台** ——
+    //   这是外部进程行为, 本进程拦不住。企微轮此刻正处在
+    //   「已激活 → 点输入框 → TSF/剪贴板 → Enter」这段注入窗口里, 旧实现一律
+    //   fail-closed 立即拒发 → 企微这条消息直接漏回; 而想抢回前台又会被按 hwnd 的
+    //   10s 激活冷却拒掉 (企微刚激活过), 于是"被切走 = 必漏回"。
+    //   新机制: ① 只读排队等待 (不动任何窗口) → ② 仍不是本线则限流恢复激活
+    //   → ③ 抢回成功照常发送; 抢不回才保留 fail-closed (绝不把按键灌进别的程序)。
+    let want_hwnd = HWND(want as *mut core::ffi::c_void);
+    if crate::foreground::wait_for_foreground(want_hwnd, FG_GUARD_QUEUE_WAIT_MS) {
+        crate::runtime_log::warn("[input] 前台被外部抢走 → 排队等待后已回到本线窗口, 继续发送");
+        // 窗口回来 ≠ 光标还在输入框: 发送链内重新聚焦, 否则 Ctrl+V/Enter 落空
+        crate::foreground::mark_recovered();
+        refocus_input_after_recover(want_hwnd);
+        return Ok(());
+    }
+    match crate::foreground::ensure_in_foreground_recover(want_hwnd) {
+        Ok(()) => {
+            crate::runtime_log::warn("[input] 前台被外部抢走 → 限流恢复激活成功, 继续发送");
+            refocus_input_after_recover(want_hwnd);
+            return Ok(());
+        }
+        Err(kind) => {
+            crate::runtime_log::warn(&format!(
+                "[input] 前台被外部抢走 → 恢复激活未果 ({:?}), 保留 fail-closed 拒发",
+                kind
+            ));
+        }
+    }
     Err(format!(
         "全局按键被拒: 前台已切走 → 拒绝把按键灌进 {} (期望 hwnd=0x{:x})",
         foreground_desc(fg),
         want
     ))
 }
+
+/// 12-06 老板令: 原语级被抢焦点后的排队等待上限 (毫秒)。
+///   刻意短于发送入口的排队等待 —— Ctrl+V 与 Enter 之间隔的是毫秒级动作,
+///   等太久反而让已聚焦的输入框失焦; 抢不回交给限流恢复激活, 再不行才拒发。
+const FG_GUARD_QUEUE_WAIT_MS: u64 = 1200;
 
 /// 前台窗口的可读描述 (进程名 + pid + 标题头) — 出事故时要能一眼看出"键差点灌给了谁"
 fn foreground_desc(hwnd: HWND) -> String {
