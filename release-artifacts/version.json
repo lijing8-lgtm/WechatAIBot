@@ -1,7 +1,7 @@
 {
-    "version": "5.9.84",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.84-setup.zip",
-    "sha256": "81206049f00ede5a702ab6b6b09518909309f7dcc6bea045ab7d02f0b3e318b1",
-    "sig": "EepczgtfGHcNQ9Er5fsm2KfKpSnLbzseyqZzE2sUqkrcYb3URy9RzQc1Vp8/KN3S37TJD1jMBilxFe+PMxlLAA==",
-    "changelog": "v5.9.84 更新：设置页新增三档接待模式（全托管 / 人机协作 / 人工草稿），并优化拟人拆条对较长回复的分段表现，长句也能自然分多条发送且更贴近换行断句。"
+    "version": "5.9.86",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.86-setup.zip",
+    "sha256": "787916db2fd2755fa1ccbb9b99592e88fcd5760ab5e0bbddcc5d45121f22f70d",
+    "sig": "C5m7akfyP0CvG+xP8kenYmyPX1dDmqj1QkJPpAm1/ua5twE8OOM3hNh/dH22qwAGd55Xaho40LKifr+TFqx3CA==",
+    "changelog": "v5.9.86 更新：修复企业微信会话标题误拼消息文字导致部分联系人不回复；微信与企业微信同时来消息时回复严格排队，不再互相打断；套餐价格调整为标准版¥68/月、专业版¥178/月、畅享版¥488/月（专业版/畅享版支持微信+企业微信双端），加油包统一¥19.9/500条，已购套餐到期前不受影响。"
 }
