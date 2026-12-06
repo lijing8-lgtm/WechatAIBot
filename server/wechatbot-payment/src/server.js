@@ -52,22 +52,29 @@ const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || "";
 const PACK700_BONUS = parseInt(process.env.PACK700_BONUS || "700", 10);
 
 // ========================================================================
-// 三档套餐 (老板 8/25 拍板 A)
+// 三档套餐 (老板 8/25 拍板 A → 9/4 定价封版 → **v3 改版 老板 2026-11-25 定版, 对标叮当小宝CS**):
+//   月价 28/88/168 (旧 68/238/488, 全线腰斩甩卖); 年卡=月×10 (充10送2, 替代「只付半年钱」);
+//   季卡保留 (68/218/418); 额度数字一档不减 (畅享「不限量→3万/月」的闸门改动在 ai 侧,
+//   本表只管钱与对外文案); 周额度体系取消 (付费即整月到账; 云端闸门从来只有月池+日闸,
+//   周桶只活在老客户端 limits.rs 本地显示, 随 5.9.61 出包删除);
+//   加油包家族 (包=本档池 1/4, 单价高于本档月池防倒挂, 全部永久有效用到完为止):
+//     标准 ¥9.9/700 / 专业 ¥28/3,000 / 畅享 ¥48/7,500;
+//     免费版首单包 ¥9.9/700 终身限购 1 次 (发放与限购账都在 auth 注册链, 不经本服务下单);
+//   旧 pack700 (¥19.8/700) **停售**: 移出本表 → /plans 与 create-order 都不再认它;
+//     存量 PENDING 单补账与推荐奖励仍走 PACK_FAMILY 特判 (见 notify/reconcile)。
+//   推荐体系 v3: 「注册成功双方各 +700 条」, 现金返佣/提现取消 (见 referral 闸)。
 // ========================================================================
-// M2 (老板 9/4 定价封版): 三档×三周期 + 加油包; Plan 值写进 Licenses, 客户端按前缀解析档位
-const PLANS = {
-  std_monthly:   { id: "std_monthly",   tier: "标准版", price: 68,   days: 30,  quota: "2,800 条/月",  label: "标准版 · ¥68/月" },
-  std_quarterly: { id: "std_quarterly", tier: "标准版", price: 168,  days: 90,  quota: "2,800 条/月",  label: "标准版 · ¥168/季 (省¥36)" },
-  std_yearly:    { id: "std_yearly",    tier: "标准版", price: 408,  days: 365, quota: "2,800 条/月",  label: "标准版 · ¥408/年 (只付半年钱)" },
-  pro_monthly:   { id: "pro_monthly",   tier: "专业版", price: 238,  days: 30,  quota: "12,000 条/月", label: "专业版 · ¥238/月" },
-  pro_quarterly: { id: "pro_quarterly", tier: "专业版", price: 588,  days: 90,  quota: "12,000 条/月", label: "专业版 · ¥588/季 (省¥126)" },
-  pro_yearly:    { id: "pro_yearly",    tier: "专业版", price: 1428, days: 365, quota: "12,000 条/月", label: "专业版 · ¥1,428/年 (只付半年钱)" },
-  unl_monthly:   { id: "unl_monthly",   tier: "畅享版", price: 488,  days: 30,  quota: "不限量",       label: "畅享版 · ¥488/月" },
-  unl_quarterly: { id: "unl_quarterly", tier: "畅享版", price: 1180, days: 90,  quota: "不限量",       label: "畅享版 · ¥1,180/季 (省¥284)" },
-  unl_yearly:    { id: "unl_yearly",    tier: "畅享版", price: 2980, days: 365, quota: "不限量",       label: "畅享版 · ¥2,980/年 (只付半年钱)" },
-  pack700:       { id: "pack700",       tier: "加油包", price: 19.8, days: 30,  quota: "+700 条",      label: "加油包 · ¥19.8/700条 (当月有效, 标准版一周用量)" },
-  access_fee:    { id: "access_fee",    tier: "接入费", price: 99,   days: 0,  quota: "一次性",       label: "接入费 ¥99（一次性）" },
-};
+// 2026-11-28 企微版上市 (老板拍板叮当 v3 68/198/498): 双产品线定价拆到 plans.js (纯数据可单测)。
+//   PLANS / PACK_FAMILY 保持 = weike 线 (存量个人微信 100% 零回退, 渠道价目表口径不变);
+//   wecom 线套餐与额度严格隔离走 PLANS_BY_LINE.wecom / PACK_FAMILY_BY_LINE.wecom。
+const {
+  productLineOf, PLANS, PLANS_BY_LINE, PACK_FAMILY, PACK_FAMILY_BY_LINE,
+  isPackPlanIn, normalizeTierKey, tierRank, wecomFreePackDecision, WECOM_FREE_PACK_PLAN,
+} = require("./plans");
+const isPackPlan = (p) => isPackPlanIn(PACK_FAMILY, p); // 存量口径 (weike 包家族, 兼容既有引用)
+const linePlansOf = (line) => PLANS_BY_LINE[line] || PLANS_BY_LINE.weike;
+const linePacksOf = (line) => PACK_FAMILY_BY_LINE[line] || PACK_FAMILY_BY_LINE.weike;
+const isLinePackPlan = (line, p) => isPackPlanIn(linePacksOf(line), p);
 
 // 渠道拿货价与 PLANS 的一致性闸 (PLANS 改名/删档时启动即炸, 不然回调会发不存在的套餐)
 AGENT.assertPricesConsistent(PLANS);
@@ -142,7 +149,9 @@ function generateNonceStr(n) {
   return crypto.randomBytes(n).toString("hex").slice(0, n);
 }
 
-async function hupijiaoCreateOrder(plan, tradeNo) {
+async function hupijiaoCreateOrder(plan, tradeNo, productLine) {
+  // 支付页标题按产品线切换 (客户微信支付页可见): wecom=智能办公助手(11/29中性名) / 缺省=微客AI助手
+  const APP_TITLE = productLine === "wecom" ? "智能办公助手" : "微客AI助手";
   const params = {
     version: "1.1",
     appid: HUPIJIAO_APP_ID,
@@ -150,7 +159,7 @@ async function hupijiaoCreateOrder(plan, tradeNo) {
     total_fee: plan.price.toFixed(2),
     // PLANS 里只有 tier/label, **没有 name** → 旧码下单标题是"微客AI助手 - undefined",
     //   这行字会直接出现在客户的微信支付页面上。
-    title: `微客AI助手 - ${plan.tier || plan.label || plan.id}`,
+    title: `${APP_TITLE} - ${plan.tier || plan.label || plan.id}`,
     time: Math.floor(Date.now() / 1000).toString(),
     notify_url: NOTIFY_URL,
     nonce_str: generateNonceStr(24),
@@ -207,15 +216,16 @@ async function hupijiaoQuery(tradeNo) {  const params = {
 //   ai 服务才是做硬闸的那一方 (客户端本地 bonus 只影响本地显示)。
 //   旧码只把订单标 PAID, 注释写"客户端轮询自行入账" → 客户端本地 +700, 云端仍在 2800 处砍断,
 //   客户花了 ¥19.8 却依旧被限流 = 付了钱没拿到东西。
-async function creditPackToCloud(userId, amount, tradeNo) {
+async function creditPackToCloud(userId, amount, tradeNo, productLine) {
   if (!INTERNAL_TOKEN) {
     console.error(`[NOTIFY] INTERNAL_TOKEN 未配置 → 加油包未计入云端账本 tradeNo=${tradeNo} userId=${userId} 需人工补 ${amount} 条`);
     return false;
   }
+  const line = productLine === "wecom" ? "wecom" : "weike"; // 条数入对应产品线账本 (绝不互用)
   try {
     const r = await axios.post(
       `${AI_INTERNAL_URL}/internal/quota-bonus`,
-      { user_ids: [userId], amount },
+      { user_ids: [userId], amount, product_line: line },
       {
         headers: { Authorization: `Bearer ${INTERNAL_TOKEN}`, "Content-Type": "application/json" },
         timeout: 8000,
@@ -302,6 +312,7 @@ async function reconcileOneRetailOrder(o) {
     console.error(`[RECONCILE] 网关=已支付但订单 uid 解析失败, 需人工处理 tradeNo=${o.HupijiaoTradeNo} hwid=${o.Hwid}`);
     return "unknown";
   }
+  const line = o.ProductLine === "wecom" ? "wecom" : "weike"; // 按单落库时产品线补账 (存量行=weike)
   if (o.Plan === "access_fee") {
     const [updF] = await pool.query(
       "UPDATE Orders SET Status = 'PAID', PaidAt = NOW(6) WHERE HupijiaoTradeNo = ? AND Status = 'PENDING'",
@@ -310,24 +321,24 @@ async function reconcileOneRetailOrder(o) {
     if (updF.affectedRows > 0) console.log("[RECONCILE] 接入费补单 tradeNo=" + o.HupijiaoTradeNo + " userId=" + userId);
     return "paid";
   }
-  if (o.Plan === "pack700") {
+  if (linePacksOf(line)[o.Plan]) {
     const [upd] = await pool.query(
       "UPDATE Orders SET Status = 'PAID', PaidAt = NOW(6) WHERE HupijiaoTradeNo = ? AND Status = 'PENDING'",
       [o.HupijiaoTradeNo]
     );
-    if (upd.affectedRows > 0) await creditPackToCloud(userId, PACK700_BONUS, o.HupijiaoTradeNo);
-    console.log(`[RECONCILE] 加油包补账 tradeNo=${o.HupijiaoTradeNo} userId=${userId}`);
+    if (upd.affectedRows > 0) await creditPackToCloud(userId, linePacksOf(line)[o.Plan].bonus, o.HupijiaoTradeNo, line);
+    console.log(`[RECONCILE] 加油包补账 tradeNo=${o.HupijiaoTradeNo} userId=${userId} line=${line}`);
     return "paid";
   }
-  await activateLicense(userId, o.Plan, o.HupijiaoTradeNo, o.Id);
-  console.log(`[RECONCILE] 零售单补激活 tradeNo=${o.HupijiaoTradeNo} userId=${userId} plan=${o.Plan} (回调丢失, 网关确认已付)`);
+  await activateLicense(userId, o.Plan, o.HupijiaoTradeNo, o.Id, line);
+  console.log(`[RECONCILE] 零售单补激活 tradeNo=${o.HupijiaoTradeNo} userId=${userId} plan=${o.Plan} line=${line} (回调丢失, 网关确认已付)`);
   return "paid";
 }
 
 async function reconcilePendingOrders() {
   try {
     const [retail] = await pool.query(
-      "SELECT Id, HupijiaoTradeNo, Plan, Hwid FROM Orders WHERE Status = 'PENDING' AND HupijiaoTradeNo NOT LIKE 'REDEEM-%' AND CreatedAt < NOW(6) - INTERVAL ? MINUTE ORDER BY Id LIMIT ?",
+      "SELECT Id, HupijiaoTradeNo, Plan, Hwid, ProductLine FROM Orders WHERE Status = 'PENDING' AND HupijiaoTradeNo NOT LIKE 'REDEEM-%' AND CreatedAt < NOW(6) - INTERVAL ? MINUTE ORDER BY Id LIMIT ?",
       [RECONCILE_MIN_AGE_MIN, RECONCILE_BATCH]
     );
     let nPaid = 0;
@@ -368,7 +379,7 @@ async function redeemOrphanSweep() {
   let rows;
   try {
     [rows] = await pool.query(
-      `SELECT c.Code, c.Plan, c.UsedByUserId, o.Id AS OrderId, o.Hwid
+      `SELECT c.Code, c.Plan, c.ProductLine, c.UsedByUserId, o.Id AS OrderId, o.Hwid
          FROM ActivationCodes c JOIN Orders o ON o.HupijiaoTradeNo = CONCAT('REDEEM-', c.Code)
         WHERE c.Status = 'USED' AND o.Status = 'PENDING' LIMIT 20`
     );
@@ -383,7 +394,7 @@ async function redeemOrphanSweep() {
       continue;
     }
     try {
-      const activated = await activateLicense(userId, r.Plan, `REDEEM-${r.Code}`, r.OrderId);
+      const activated = await activateLicense(userId, r.Plan, `REDEEM-${r.Code}`, r.OrderId, r.ProductLine === "wecom" ? "wecom" : "weike");
       if (activated && activated.rejected) {
         // 降级被拒: 退码 + 单子标 FAILED-VOID (与主链 releaseCode 同款, 后缀用主键 Id 绝对唯一)
         await pool.query("UPDATE ActivationCodes SET Status='UNUSED', UsedByUserId=NULL, UsedAt=NULL WHERE Code=? AND UsedByUserId=?", [r.Code, userId]);
@@ -420,7 +431,7 @@ async function maybeTriggerReconcileTradeNo(kind, tradeNo, createdAt, status) {
       }).catch((e) => console.error(`[RECONCILE] 触发式补账异常 tradeNo=${tradeNo}: ${e.message}`));
     } else {
       const [rows] = await pool.query(
-        "SELECT Id, HupijiaoTradeNo, Plan, Hwid FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1", [tradeNo]);
+        "SELECT Id, HupijiaoTradeNo, Plan, Hwid, ProductLine FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1", [tradeNo]);
       if (rows.length) reconcileOneRetailOrder(rows[0]).catch((e) =>
         console.error(`[RECONCILE] 触发式补账异常 tradeNo=${tradeNo}: ${e.message}`));
     }
@@ -434,9 +445,12 @@ reconcileInitialTimer.unref();
 const reconcileIntervalTimer = setInterval(reconcilePendingOrders, RECONCILE_INTERVAL_MS);
 reconcileIntervalTimer.unref();
 
-async function activateLicense(userId, planId, tradeNo, orderId) {
-  const plan = PLANS[planId];
-  if (!plan) throw new Error(`unknown plan: ${planId}`);
+async function activateLicense(userId, planId, tradeNo, orderId, productLine = "weike") {
+  // 产品线分账 (2026-11-28 企微版): 套餐表按线取, 旧证撤销只限同线 —— wecom 激活绝不碰 weike 证。
+  const line = productLine === "wecom" ? "wecom" : "weike";
+  const linePlans = linePlansOf(line);
+  const plan = linePlans[planId];
+  if (!plan) throw new Error(`unknown plan: ${planId} (line=${line})`);
 
   const conn = await pool.getConnection();
   try {
@@ -455,13 +469,13 @@ async function activateLicense(userId, planId, tradeNo, orderId) {
 
     // 1.5) 推荐佣金入账 (老板 9/18 拍板): 与激活同事务, 激活回滚则佣金一并回滚。
     //   走到这里的单必然完成了 PENDING→PAID (真金白银已收), 即使下面报价被拒也已收款 → 照常计佣。
-    await accrueReferralCommission(conn, userId, orderId);
+    // v3: 现金返佣取消 (老板 2026-11-25) —— 不再计佣, 推荐奖励走注册链发条数
 
-    // 2) 读当前未过期订阅 (auth getActiveSubscription 同口径: Revoked=0, 取 ExpiresAt 最大, 且未过期)
-    const current = await getCurrentLicenseInfo(conn, userId);
+    // 2) 读当前未过期订阅 (auth getActiveSubscription 同口径: Revoked=0, 同产品线, 取 ExpiresAt 最大, 且未过期)
+    const current = await getCurrentLicenseInfo(conn, userId, line);
 
-    // 3) 纯函数算动作
-    const q = computeUpgradeQuote(current, plan);
+    // 3) 纯函数算动作 (报价按线套餐表注入)
+    const q = computeUpgradeQuote(current, plan, linePlans);
     if (q.rejected) {
       // 理论上 create-order 已拦截; 走到这 = 报价后又买了别的 → 退回, 旧 License 原样不动 (钱已收未换档, 日志留痕)
       await conn.commit();
@@ -492,18 +506,19 @@ async function activateLicense(userId, planId, tradeNo, orderId) {
     }
 
     // 3b) new / upgrade / buyup: 撤销旧 License + 插新 (buyup 从当前到期日顺延, 其余立即生效)
+    //   ⚠ 撤销必须带 ProductLine 过滤: wecom 激活绝不碰 weike 证 (跨线零串权的核心闸)
     const expiresAt = new Date(Q.activationExpiryMs(q, plan, nowMs));
-    await conn.query("UPDATE Licenses SET Revoked = 1 WHERE UserId = ?", [userId]);
+    await conn.query("UPDATE Licenses SET Revoked = 1 WHERE UserId = ? AND ProductLine = ?", [userId, line]);
     const licenseKey = uuidv4();
     const [result] = await conn.query(
-      `INSERT INTO Licenses (LicenseKey, UserId, Plan, ActivatedAt, ExpiresAt, Hwid, Revoked)
-       VALUES (?, ?, ?, NOW(6), ?, NULL, 0)`,
-      [licenseKey, userId, planId, expiresAt]
+      `INSERT INTO Licenses (LicenseKey, UserId, Plan, ProductLine, ActivatedAt, ExpiresAt, Hwid, Revoked)
+       VALUES (?, ?, ?, ?, NOW(6), ?, NULL, 0)`,
+      [licenseKey, userId, planId, line, expiresAt]
     );
     await conn.query("UPDATE Orders SET LicenseId = ? WHERE HupijiaoTradeNo = ?", [result.insertId, tradeNo]);
 
     await conn.commit();
-    console.log(`[ACTIVATE] userId=${userId} plan=${planId} tradeNo=${tradeNo} action=${q.action} expiresAt=${expiresAt.toISOString()}`);
+    console.log(`[ACTIVATE] userId=${userId} plan=${planId} line=${line} tradeNo=${tradeNo} action=${q.action} expiresAt=${expiresAt.toISOString()}`);
     return { licenseKey, licenseId: result.insertId, action: q.action, expiresAt: expiresAt.toISOString() };
   } catch (e) {
     await conn.rollback();
@@ -514,17 +529,37 @@ async function activateLicense(userId, planId, tradeNo, orderId) {
 }
 
 // ========================================================================
+// 首月特惠 (老板 2026-11-29 令: 实际扣款对齐官网 48/138/328, 新客首月 28)
+//   资格 = 该用户 weike 线从未有过实付 > 0 的 PAID 订单 (0 元 REDEEM 单不算付费);
+//   只作用于 std_monthly; 次月起按原价 48。查库失败按"不享受"处理 (宁可原价, 不误发).
+// ========================================================================
+async function weikeFirstMonthEligible(userId) {
+  try {
+    const [rows] = await pool.query(
+      "SELECT COUNT(*) AS n FROM Orders WHERE Hwid = ? AND ProductLine = 'weike' AND Status = 'PAID' AND Amount > 0",
+      [`uid:${userId}`]
+    );
+    return ((rows[0] && rows[0].n) || 0) === 0;
+  } catch (e) {
+    console.error("[FIRST-MONTH] 资格查询失败, 按原价处理", e.message);
+    return false;
+  }
+}
+
+// ========================================================================
 // M3 升级/续费报价 + 有效期: 纯函数在 quote.js (与单测同一事实源), 此处只做 PLANS 注入
 // ========================================================================
-function computeUpgradeQuote(current, targetPlan) {
-  return Q.computeUpgradeQuote(current, targetPlan, PLANS);
+function computeUpgradeQuote(current, targetPlan, linePlans) {
+  return Q.computeUpgradeQuote(current, targetPlan, linePlans || PLANS);
 }
 
 // 读用户当前未过期最高 License (含已付本金回溯); 无有效订阅 → null
-async function getCurrentLicenseInfo(conn, userId) {
+//   productLine (2026-11-28 企微版): 按 (UserId, ProductLine) 分账, 缺省 weike = 存量零回退
+async function getCurrentLicenseInfo(conn, userId, productLine = "weike") {
+  const line = productLine === "wecom" ? "wecom" : "weike";
   const [rows] = await conn.query(
-    "SELECT Id, LicenseKey, Plan, ExpiresAt FROM Licenses WHERE UserId = ? AND Revoked = 0 AND ExpiresAt > NOW(6) ORDER BY ExpiresAt DESC LIMIT 1",
-    [userId]
+    "SELECT Id, LicenseKey, Plan, ExpiresAt FROM Licenses WHERE UserId = ? AND ProductLine = ? AND Revoked = 0 AND ExpiresAt > NOW(6) ORDER BY ExpiresAt DESC LIMIT 1",
+    [userId, line]
   );
   if (!rows || rows.length === 0) return null;
   const lic = rows[0];
@@ -539,12 +574,12 @@ async function getCurrentLicenseInfo(conn, userId) {
   } catch (e) {
     console.warn("[getCurrentLicenseInfo] 回溯已付本金失败 (按 0 处理, 顺延不受影响):", e.message);
   }
-  // 无 LicenseId 回溯 (老数据): 按 plan id 查最近一笔 PAID
+  // 无 LicenseId 回溯 (老数据): 按 plan id 查最近一笔 PAID (限同产品线, 防 wecom 借 weike 本金)
   if (pricePaid == null) {
     try {
       const [ors] = await conn.query(
-        "SELECT Amount FROM Orders WHERE Plan = ? AND Status = 'PAID' ORDER BY Id DESC LIMIT 1",
-        [lic.Plan]
+        "SELECT Amount FROM Orders WHERE Plan = ? AND ProductLine = ? AND Status = 'PAID' ORDER BY Id DESC LIMIT 1",
+        [lic.Plan, line]
       );
       if (ors && ors.length > 0) pricePaid = parseFloat(ors[0].Amount) || null;
     } catch (_) {}
@@ -563,7 +598,8 @@ app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+  // 2026-11-28 企微版: 追加 X-Product-Line (双产品线客户端共用本服务, 按线分账)
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Product-Line");
   if (req.method === "OPTIONS") {
     res.writeHead(200);
     return res.end();
@@ -576,10 +612,15 @@ app.get("/health", (req, res) => {
   res.json(ok({ service: "wechatbot-payment", version: "1.0.0", uptime: process.uptime() }));
 });
 
-// 套餐 (无需鉴权, 公开)
+// 套餐 (无需鉴权, 公开) — 按产品线出表: 缺省 weike (存量客户端零感知), wecom 客户端带 X-Product-Line
 app.get("/api/payment/plans", (req, res) => {
+  const productLine = productLineOf(req);
+  const linePlans = linePlansOf(productLine);
   // 10/13 access_fee 是授权门槛费，只从门禁弹窗路径下单，不在订阅列表出现
-  res.json(ok({ plans: Object.values(PLANS).filter((p) => p.id !== "access_fee") }));
+  res.json(ok({
+    product_line: productLine,
+    plans: Object.values(linePlans).filter((p) => p.id !== "access_fee" && !p.hidden),
+  }));
 });
 
 // ===========================================================================
@@ -592,25 +633,35 @@ app.get("/api/payment/plans", (req, res) => {
 app.get("/api/payment/quote", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
+    const productLine = productLineOf(req);
+    const linePlans = linePlansOf(productLine);
     let plan = String(req.query.plan || "");
     // 遗留 id 兼容 (v5.4.x 客户端缓存里存的是裸 monthly)
     if (["monthly", "quarterly", "yearly"].includes(plan)) plan = "std_" + plan;
-    const planObj = PLANS[plan];
+    const planObj = linePlans[plan];
     if (!planObj) {
-      return res.status(400).json(err(400, `未知套餐: ${req.query.plan || "(空)"} (可选: ${Object.keys(PLANS).join(" / ")})`));
+      return res.status(400).json(err(400, `未知套餐: ${req.query.plan || "(空)"} (可选: ${Object.keys(linePlans).join(" / ")})`));
     }
     const conn = await pool.getConnection();
     let current;
     try {
-      current = await getCurrentLicenseInfo(conn, userId);
+      current = await getCurrentLicenseInfo(conn, userId, productLine);
     } finally {
       conn.release();
     }
-    // 加油包 = 加量包, 不参与升级/顺延计算: 原价直购, 有效期线不动
-    const q = plan === "pack700" || plan === "access_fee"
-      ? { action: "fee", pay: planObj.price, credit: 0, extendDays: 0, message: `加油包 +700 条 · 原价直购 ¥${planObj.price}，不动套餐到期时间` }
-      : computeUpgradeQuote(current, planObj);
+    // 加油包 = 加量包, 不参与升级/顺延计算: 原价直购, 有效期线不动 (条数文案按包动态拼, 不再硬编码 +700)
+    const pack = isLinePackPlan(productLine, plan);
+    let q = pack || plan === "access_fee"
+      ? { action: "fee", pay: planObj.price, credit: 0, extendDays: 0, message: `加油包 +${(pack ? pack.bonus : 0).toLocaleString("en-US")} 条 · 原价直购 ¥${planObj.price}，不动套餐到期时间` }
+      : computeUpgradeQuote(current, planObj, linePlans);
+    // 首月特惠: 新客买标准版月卡付 ¥28, 次月起 ¥48
+    if (!pack && productLine === "weike" && plan === "std_monthly" && !q.rejected && planObj.firstMonthPrice) {
+      if (await weikeFirstMonthEligible(userId)) {
+        q = { ...q, pay: planObj.firstMonthPrice, message: `新客首月特惠 ¥${planObj.firstMonthPrice}（次月起 ¥${planObj.price}/月）` };
+      }
+    }
     res.json(ok({
+      product_line: productLine,
       quote: q.rejected
         ? { action: "reject", pay: 0, credit: 0, message: q.message }
         : { action: q.action, pay: q.pay, credit: q.credit, extendDays: q.extendDays, message: q.message },
@@ -630,40 +681,87 @@ app.get("/api/payment/quote", authMiddleware, async (req, res) => {
 app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
+    const productLine = productLineOf(req); // 缺省 weike (存量客户端零感知)
+    const linePlans = linePlansOf(productLine);
     let { plan } = req.body || {};
     plan = String(plan || "");
     // 遗留 id 兼容 (v5.4.x 客户端存的裸 monthly)
     if (["monthly", "quarterly", "yearly"].includes(plan)) plan = "std_" + plan;
-    if (!plan || !PLANS[plan]) {
-      return res.status(400).json(err(400, `plan 必须是套餐 id (如 std_monthly / std_yearly / pro_yearly / unl_monthly / pack700), 收到: ${plan || "(空)"}`));
-    }
-    const planObj = PLANS[plan];
 
-    // M3: 报价 (加油包不动订阅, 原价直购)
+    // v3 加油包档位门禁 (老板 2026-11-25): 包只能本档及以上购买 (同叮当 v3 买包错档拒)。
+    //   wecom 特例 (老板 2026-11-28 拍板): 免费层可购体验包 pack1000_std 终身限购 1 次
+    //   (PAID 历史 ≥1 拒单; 24h 内待支付单拒单防双开双付) —— 这是「免费→付费」的入口。
+    if (isLinePackPlan(productLine, plan)) {
+      const packDef = linePacksOf(productLine)[plan];
+      const need = tierRank(packDef.min_tier);
+      let curRank = 0;
+      try {
+        const connT = await pool.getConnection();
+        try { const cur0 = await getCurrentLicenseInfo(connT, userId, productLine);
+          curRank = tierRank(normalizeTierKey(cur0 && cur0.plan));
+        } finally { connT.release(); }
+      } catch (_) { curRank = 0; }
+      if (curRank < need) {
+        // wecom 免费层体验包限购闸 (档位不够但属体验包 → 走限购判定; 其余错档一律拒)
+        if (productLine === "wecom" && plan === WECOM_FREE_PACK_PLAN) {
+          let paidN = 0, pendN = 0;
+          try {
+            const [paidRows] = await pool.query(
+              "SELECT COUNT(*) AS n FROM Orders WHERE Hwid = ? AND ProductLine = 'wecom' AND Plan = ? AND Status = 'PAID'",
+              [`uid:${userId}`, WECOM_FREE_PACK_PLAN]);
+            paidN = (paidRows[0] && paidRows[0].n) || 0;
+            const [pendRows] = await pool.query(
+              "SELECT COUNT(*) AS n FROM Orders WHERE Hwid = ? AND ProductLine = 'wecom' AND Plan = ? AND Status = 'PENDING' AND CreatedAt > DATE_SUB(NOW(6), INTERVAL 24 HOUR)",
+              [`uid:${userId}`, WECOM_FREE_PACK_PLAN]);
+            pendN = (pendRows[0] && pendRows[0].n) || 0;
+          } catch (_) {}
+          const blockedMsg = wecomFreePackDecision({ plan, curTierKey: "free", paidCount: paidN, pendingYoungCount: pendN });
+          if (blockedMsg) {
+            console.log(`[CREATE-ORDER] wecom 体验包限购拒单 userId=${userId} paid=${paidN} pending24h=${pendN}`);
+            return res.status(400).json(err(400, blockedMsg));
+          }
+        } else {
+          const tierNameCn = packDef.min_tier === "pro" ? "专业版" : packDef.min_tier === "unl" ? "畅享版" : "标准版";
+          return res.status(400).json(err(400, `该加油包仅限${tierNameCn}及以上用户购买`));
+        }
+      }
+    }
+    if (!plan || !linePlans[plan]) {
+      return res.status(400).json(err(400, `plan 必须是套餐 id (如 std_monthly / std_yearly / pro_yearly / unl_monthly / 加油包), 收到: ${plan || "(空)"}`));
+    }
+    const planObj = linePlans[plan];
+
+    // M3: 报价 (加油包不动订阅, 原价直购) — 按线套餐表报价
     let quote = null;
     let finalAmount = planObj.price;
-    if (plan !== "pack700" && plan !== "access_fee") {
+    if (!isLinePackPlan(productLine, plan) && plan !== "access_fee") {
       const conn0 = await pool.getConnection();
       let current = null;
       try {
-        current = await getCurrentLicenseInfo(conn0, userId);
+        current = await getCurrentLicenseInfo(conn0, userId, productLine);
       } finally {
         conn0.release();
       }
-      quote = computeUpgradeQuote(current, planObj);
+      quote = computeUpgradeQuote(current, planObj, linePlans);
       if (quote.rejected) {
         return res.status(400).json(err(400, quote.message));
       }
       finalAmount = quote.pay;
+      // 首月特惠 (老板 2026-11-29 令): 新客首月按 ¥28 下单, 与 quote 同口径
+      if (productLine === "weike" && plan === "std_monthly" && planObj.firstMonthPrice
+          && await weikeFirstMonthEligible(userId)) {
+        finalAmount = planObj.firstMonthPrice;
+        quote = { ...quote, pay: finalAmount, message: `新客首月特惠 ¥${finalAmount}（次月起 ¥${planObj.price}/月）` };
+      }
     }
 
-    // 1) 生成本地订单号 (WAI-YYYYMMDDHHMMSS-6位随机)
+    // 1) 生成本地订单号 (WAI/WCOM-YYYYMMDDHHMMSS-6位随机; 企微线 WCOM- 前缀与个人微信隔离)
     const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
     const ts = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
-    const tradeNo = `WAI-${ts}-${crypto.randomBytes(3).toString("hex")}`;
+    const tradeNo = `${productLine === "wecom" ? "WCOM" : "WAI"}-${ts}-${crypto.randomBytes(3).toString("hex")}`;
 
-    // 2) 佣金抵扣 + 订单落库 同一事务 (老板 9/18 拍板"佣金可抵扣续费"):
+    // 2) 订单落库 (v3 老板 2026-11-25: 现金返佣取消, 佣金抵扣闸**永久关死**; 表与余额账保留审计),
     //    FOR UPDATE 锁该用户佣金行防并发双花; 抵扣记 Orders.CommissionUsed;
     //    FAILED / 超24h未支付的订单不占余额 (余额派生口径自动释放, 无需显式回滚)。
     //    至少留 ¥0.01 走虎皮椒 (避免 0 元单)。
@@ -672,13 +770,11 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
       const connC = await pool.getConnection();
       try {
         await connC.beginTransaction();
-        await connC.query("SELECT Id FROM Commissions WHERE UserId = ? AND Status IN ('FROZEN','AVAILABLE') FOR UPDATE", [userId]);
-        const avail = await referralAvailableBalance(connC, userId);
-        commissionUsed = (plan === "access_fee") ? 0 : round2(Math.min(Math.max(avail, 0), Math.max(0, finalAmount - 0.01)));
-        if (commissionUsed > 0) finalAmount = round2(finalAmount - commissionUsed);
+        // v3: 不再计佣/不再抵扣 —— 推荐奖励改「注册双方各 +700 条」(auth 注册链发放)
+        // 2026-11-28: 落库带 ProductLine (回调/对账/限购闸全按行取线)
         await connC.query(
-          "INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, LicenseId, Plan, Amount, Status, CreatedAt, Hwid, CommissionUsed) VALUES (?, ?, NULL, ?, ?, 'PENDING', NOW(6), ?, ?)",
-          [tradeNo, tradeNo, plan, finalAmount, `uid:${userId}`, commissionUsed > 0 ? commissionUsed : null]
+          "INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, LicenseId, Plan, ProductLine, Amount, Status, CreatedAt, Hwid, CommissionUsed) VALUES (?, ?, NULL, ?, ?, ?, 'PENDING', NOW(6), ?, ?)",
+          [tradeNo, tradeNo, plan, productLine, finalAmount, `uid:${userId}`, commissionUsed > 0 ? commissionUsed : null]
         );
         await connC.commit();
       } catch (e) {
@@ -689,10 +785,10 @@ app.post("/api/payment/create-order", authMiddleware, async (req, res) => {
       }
     }
 
-    // 3) 调虎皮椒下单 (M3: 金额用实付, 构造浅拷贝不动 PLANS)
+    // 3) 调虎皮椒下单 (M3: 金额用实付, 构造浅拷贝不动 PLANS; 标题按产品线)
     let result;
     try {
-      result = await hupijiaoCreateOrder({ ...planObj, price: finalAmount }, tradeNo);
+      result = await hupijiaoCreateOrder({ ...planObj, price: finalAmount }, tradeNo, productLine);
     } catch (e) {
       console.error("[CREATE-ORDER] 虎皮椒请求失败", e.message);
       await pool.query("UPDATE Orders SET Status = 'FAILED' WHERE HupijiaoTradeNo = ?", [tradeNo]);
@@ -778,9 +874,9 @@ app.post("/api/payment/notify", async (req, res) => {
       }
     }
 
-    // 3) 查订单
+    // 3) 查订单 (ProductLine 随行取线: 激活/充包全走下单时刻那条线, 2026-11-28)
     const [orderRows] = await pool.query(
-      "SELECT Id, Plan, Status FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1",
+      "SELECT Id, Plan, ProductLine, Status FROM Orders WHERE HupijiaoTradeNo = ? LIMIT 1",
       [tradeNo]
     );
     if (!orderRows || orderRows.length === 0) {
@@ -788,6 +884,8 @@ app.post("/api/payment/notify", async (req, res) => {
       return res.send("fail");
     }
     const order = orderRows[0];
+    // 存量行 DEFAULT 'weike' — 非明确 wecom 一律按个人微信线 (零回退)
+    const line = order.ProductLine === "wecom" ? "wecom" : "weike";
     if (order.Status === "PAID") {
       console.log(`[NOTIFY] 订单已处理 tradeNo=${tradeNo}`);
       return res.send("success");
@@ -844,9 +942,11 @@ app.post("/api/payment/notify", async (req, res) => {
       console.log("[NOTIFY] 接入费已收 tradeNo=" + tradeNo + " userId=" + userId);
       return res.send("success");
     }
-    if (order.Plan === "pack700") {
+    if (linePacksOf(line)[order.Plan]) {
       // 条件更新 + affectedRows 判断 = 幂等闸: 虎皮椒会重试回调, 只有把订单从 PENDING 改成 PAID
-      // 的那一次才去加额度, 所以 +700 只会发生一次 (否则重试会把额度加多次)。
+      // 的那一次才去加额度, 所以 bonus 只会发生一次 (否则重试会把额度加多次)。
+      // 2026-11-28: 包家族按订单自己的产品线取 (wecom 单认 PACK_FAMILY_BY_LINE.wecom,
+      // wecom 的 pack1000_std 在 weike 家族里不存在 — 不按线取会漏识别落进订阅激活)。
       const [upd] = await pool.query(
         "UPDATE Orders SET Status = 'PAID', PaidAt = NOW(6) WHERE HupijiaoTradeNo = ? AND Status = 'PENDING'",
         [tradeNo]
@@ -855,14 +955,14 @@ app.post("/api/payment/notify", async (req, res) => {
         console.log(`[NOTIFY] 加油包幂等跳过 (订单非 PENDING) tradeNo=${tradeNo}`);
         return res.send("success");
       }
-      // 真正把 +700 记进云端账本 (唯一做硬闸的地方)。
-      await creditPackToCloud(userId, PACK700_BONUS, tradeNo);
+      // 真正把 bonus 记进云端账本 (唯一做硬闸的地方; wecom 充 wecom 账本, weike 账本零迁移)。
+      await creditPackToCloud(userId, linePacksOf(line)[order.Plan].bonus, tradeNo, line);
       // 推荐佣金: 加油包不计佣 (老板 9/18 拍板"加油包不计入佣金范围"), 故不调 accrueReferralCommission。
       //   首单判定同样排除 pack700 (见 referral-common), 先买加油包再买套餐仍算首单 20%。
       return res.send("success");
     }
-    const r = await activateLicense(userId, order.Plan, tradeNo, order.Id);
-    console.log(`[NOTIFY] 激活成功 tradeNo=${tradeNo} userId=${userId} plan=${order.Plan} licenseId=${r.licenseId}`);
+    const r = await activateLicense(userId, order.Plan, tradeNo, order.Id, line);
+    console.log(`[NOTIFY] 激活成功 tradeNo=${tradeNo} userId=${userId} plan=${order.Plan} line=${line} licenseId=${r.licenseId}`);
     res.send("success");
   } catch (e) {
     console.error("[NOTIFY] ERROR", e);
@@ -876,9 +976,10 @@ app.post("/api/payment/notify", async (req, res) => {
 app.get("/api/payment/orders", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
+    const productLine = productLineOf(req); // 缺省 weike
     const [rows] = await pool.query(
-      "SELECT Id, HupijiaoTradeNo, Plan, Amount, Status, CreatedAt, PaidAt FROM Orders WHERE Hwid = ? ORDER BY Id DESC LIMIT 50",
-      [`uid:${userId}`]
+      "SELECT Id, HupijiaoTradeNo, Plan, Amount, Status, CreatedAt, PaidAt FROM Orders WHERE Hwid = ? AND ProductLine = ? ORDER BY Id DESC LIMIT 50",
+      [`uid:${userId}`, productLine]
     );
     // 触发式对账 (R3-P0-1): 客户端订单列表/支付弹窗轮询时, 对 24h 内 PENDING>30min 的单顺手查网关补激活
     for (const o of rows) maybeTriggerReconcileTradeNo("retail", o.HupijiaoTradeNo, o.CreatedAt, o.Status);
@@ -894,9 +995,10 @@ app.get("/api/payment/orders", authMiddleware, async (req, res) => {
 //   (零售单落库时写入的用户指针), 防跨用户枚举。回调若丢, 轮询即顺手向网关查证补激活。
 app.get("/api/payment/order/:tradeNo", authMiddleware, async (req, res) => {
   try {
+    const productLine = productLineOf(req); // 缺省 weike
     const [rows] = await pool.query(
-      "SELECT Id, HupijiaoTradeNo, Plan, Amount, Status, CreatedAt, PaidAt, CommissionUsed FROM Orders WHERE HupijiaoTradeNo = ? AND Hwid = ? LIMIT 1",
-      [String(req.params.tradeNo || ""), `uid:${req.user.user_id}`]
+      "SELECT Id, HupijiaoTradeNo, Plan, Amount, Status, CreatedAt, PaidAt, CommissionUsed FROM Orders WHERE HupijiaoTradeNo = ? AND Hwid = ? AND ProductLine = ? LIMIT 1",
+      [String(req.params.tradeNo || ""), `uid:${req.user.user_id}`, productLine]
     );
     if (!rows.length) return res.status(404).json(err(404, "订单不存在"));
     maybeTriggerReconcileTradeNo("retail", rows[0].HupijiaoTradeNo, rows[0].CreatedAt, rows[0].Status);
@@ -913,9 +1015,10 @@ app.get("/api/payment/order/:tradeNo", authMiddleware, async (req, res) => {
 app.get("/api/payment/license", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.user_id;
+    const productLine = productLineOf(req); // 缺省 weike (存量客户端零感知)
     const [rows] = await pool.query(
-      "SELECT LicenseKey, Plan, ActivatedAt, ExpiresAt FROM Licenses WHERE UserId = ? AND Revoked = 0 ORDER BY ExpiresAt DESC LIMIT 1",
-      [userId]
+      "SELECT LicenseKey, Plan, ActivatedAt, ExpiresAt FROM Licenses WHERE UserId = ? AND ProductLine = ? AND Revoked = 0 ORDER BY ExpiresAt DESC LIMIT 1",
+      [userId, productLine]
     );
     if (!rows || rows.length === 0) {
       return res.json(ok({ license: null }));
@@ -1116,9 +1219,11 @@ async function agentOrderFulfill(tradeNo, data) {
         return "success";
       }
       const codes = AGENT.mintCodes(o.Qty);
+      // 2026-11-28: 渠道采购只对个人微信线 (weike) 生效 — 发码显式落 ProductLine='weike',
+      // 兑换时 redeem 会强校验码与请求产品线同线, 防 wecom 客户端误兑渠道码。
       await conn.query(
-        "INSERT INTO ActivationCodes (Code, Plan, Status, BatchNote, SourceOrderNo, CreatedAt) VALUES ?",
-        [codes.map((c) => [c, o.Plan, "UNUSED", `agent:${o.AgentTag}`, tradeNo, new Date()])]
+        "INSERT INTO ActivationCodes (Code, Plan, ProductLine, Status, BatchNote, SourceOrderNo, CreatedAt) VALUES ?",
+        [codes.map((c) => [c, o.Plan, "weike", "UNUSED", `agent:${o.AgentTag}`, tradeNo, new Date()])]
       );
       const [upd] = await conn.query(
         "UPDATE AgentOrders SET Status = 'PAID', PaidAt = NOW(6) WHERE Id = ? AND Status = 'PENDING'",
@@ -1173,6 +1278,7 @@ app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
   const reject400 = (m) => { const e = new Error(m); e.userMessage = m; e.httpStatus = 400; return e; };
   try {
     const userId = req.user.user_id;
+    const productLine = productLineOf(req); // 缺省 weike (2026-11-28 双线隔离: 码与请求必须同线)
     if (redeemRateLimited(userId)) {
       return res.status(429).json(err(429, "操作太频繁, 请 10 分钟后再试"));
     }
@@ -1202,19 +1308,25 @@ app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
     try {
       await conn.beginTransaction();
       const [locked] = await conn.query(
-        "SELECT Id, Plan, Status FROM ActivationCodes WHERE Code = ? LIMIT 1 FOR UPDATE", [code]);
+        "SELECT Id, Plan, ProductLine, Status FROM ActivationCodes WHERE Code = ? LIMIT 1 FOR UPDATE", [code]);
       if (locked.length === 0) throw reject400("激活码不存在, 请检查后重试");
       if (locked[0].Status === "USED") throw reject400("这个激活码已被使用");
       if (locked[0].Status !== "UNUSED") throw reject400("这个激活码已作废, 请联系客服");
+      // 2026-11-28 双线隔离: 微客(个人微信)码与企微码绝不互兑 — 存量码 DEFAULT 'weike'
+      if ((locked[0].ProductLine || "weike") !== productLine) {
+        throw reject400(productLine === "wecom"
+          ? "这是微客AI助手(个人微信)的激活码, 请在微客AI助手中兑换"
+          : "这是智能办公助手的激活码, 请在智能办公助手中兑换");
+      }
       orderPlan = locked[0].Plan;
       const [take] = await conn.query(
         "UPDATE ActivationCodes SET Status='USED', UsedByUserId=?, UsedAt=NOW(6) WHERE Id=? AND Status='UNUSED'",
         [userId, locked[0].Id]);
       if (take.affectedRows === 0) throw reject400("这个激活码已被使用");
       const [ins] = await conn.query(
-        `INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, Plan, Amount, Status, CreatedAt, Hwid)
-         VALUES (?, ?, ?, 0.00, 'PENDING', NOW(6), ?)`,
-        [`REDEEM-${code}`, `REDEEM-${code}`, orderPlan, `uid:${userId}`]);
+        `INSERT INTO Orders (HupijiaoTradeNo, LocalTradeNo, Plan, ProductLine, Amount, Status, CreatedAt, Hwid)
+         VALUES (?, ?, ?, ?, 0.00, 'PENDING', NOW(6), ?)`,
+        [`REDEEM-${code}`, `REDEEM-${code}`, orderPlan, productLine, `uid:${userId}`]);
       orderId = ins.insertId;
       await conn.commit();
     } catch (e0) {
@@ -1225,10 +1337,10 @@ app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
     }
     conn.release();
 
-    // 激活 (activateLicense 自带事务, 与付款同一条链)
+    // 激活 (activateLicense 自带事务, 与付款同一条链; 按请求产品线落证)
     let activated;
     try {
-      activated = await activateLicense(userId, orderPlan, `REDEEM-${code}`, orderId);
+      activated = await activateLicense(userId, orderPlan, `REDEEM-${code}`, orderId, productLine);
     } catch (eAct) {
       console.error(`[REDEEM] 激活异常退码 code=${code} userId=${userId}: ${eAct.message}`);
       await releaseCode();
@@ -1241,8 +1353,8 @@ app.post("/api/payment/redeem", authMiddleware, async (req, res) => {
     }
 
     const [lic] = await pool.query(
-      "SELECT Plan, ExpiresAt FROM Licenses WHERE UserId = ? AND Revoked = 0 ORDER BY ExpiresAt DESC LIMIT 1", [userId]);
-    console.log(`[REDEEM] 兑换成功 code=${code} userId=${userId} plan=${orderPlan} → ${lic[0] ? lic[0].ExpiresAt : "?"}`);
+      "SELECT Plan, ExpiresAt FROM Licenses WHERE UserId = ? AND ProductLine = ? AND Revoked = 0 ORDER BY ExpiresAt DESC LIMIT 1", [userId, productLine]);
+    console.log(`[REDEEM] 兑换成功 code=${code} userId=${userId} plan=${orderPlan} line=${productLine} → ${lic[0] ? lic[0].ExpiresAt : "?"}`);
     res.json(ok({ plan: orderPlan, expires_at: lic[0] ? lic[0].ExpiresAt : null }, "兑换成功"));
   } catch (e) {
     if (e.userMessage) return res.status(e.httpStatus || 400).json(err(e.httpStatus || 400, e.userMessage));

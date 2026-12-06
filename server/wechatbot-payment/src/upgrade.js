@@ -13,8 +13,8 @@
 // ¥1 底价: 虎皮椒收不了 0 元单; 抵扣超出目标价部分不返现 (旧订阅剩余价值 > 目标总价, 本来就不该买短的)。
 // 加油包 pack700 不走此逻辑 (只加条数不动 License, server.js notify 特例)。
 
-const TIER_LEVEL = { trial: 0, std: 1, pro: 2, unl: 3 };
-const TIER_NAMES = { trial: "体验版", std: "标准版", pro: "专业版", unl: "畅享版" }; // 客户可见文案用 (禁漏内部代号)
+const TIER_LEVEL = { trial: 0, free: 0, std: 1, pro: 2, unl: 3 };
+const TIER_NAMES = { trial: "试用版", free: "免费版", std: "标准版", pro: "专业版", unl: "畅享版" }; // 客户可见文案用 (禁漏内部代号; 11-25 v3: 新注册一律发 free「免费版」永久证, trial 只给存量 13 张兜底)
 const CYCLE_DAYS = { monthly: 30, quarterly: 90, yearly: 365 };
 // 套餐 id → 客户可见名 ("pro_yearly" → "专业版年付")。所有 message 里禁止直接插 id。
 function planDisplayName(id) {
@@ -30,11 +30,13 @@ function round2(x) {
   return Math.round(x * 100) / 100;
 }
 
-// plan id → 档位前缀 ('std_yearly'→'std', 'trial'→'trial'); 未知按 std (与 quota.js normalize 兜底一致)
+// plan id → 档位前缀 ('std_yearly'→'std', 'trial'→'trial', 'free'→'free'); 未知按 std (与 quota.js normalize 兜底一致)
+// 2026-11-28: 补 free 档 — 免费层是真实落库的证 (Plan='free'), 不认它会被当 std 档算出天价抵扣
 function planToTier(plan) {
   const p = String(plan || "").toLowerCase();
   if (p.includes("unl")) return "unl";
   if (p.includes("pro")) return "pro";
+  if (p === "free" || p.includes("free")) return "free";
   if (p.includes("trial")) return "trial";
   return "std";
 }
@@ -83,15 +85,17 @@ function computeSubscriptionAction(current, target, nowMs = Date.now()) {
         action: "reject",
         reason: "downgrade",
         // 2026-10-01 visual-judge 实锤: 旧文案漏内部代号 ("当前unl订阅原样保留") 客户看不懂 → 一律中文档位名
-        message: `不可降级到${tgtTier === "trial" ? "体验版" : "更低档位"} — 当前${TIER_NAMES[curTier] || curTier}订阅原样保留, 到期后可再购`,
+        // 2026-11-28: 补 free 档名 (降级到免费版要有准确文案, 不能漏"更低档位"这种内部话)
+        message: `不可降级到${tgtTier === "trial" ? "试用版" : tgtTier === "free" ? "免费版" : "更低档位"} — 当前${TIER_NAMES[curTier] || curTier}订阅原样保留, 到期后可再购`,
       };
     }
     // 升级: 剩余价值抵扣 (旧订阅立即失效, 价值折进抵扣, 不作废)
-    // 体验版是白送的, 折算抵扣 = ¥0 (老板定价口径: 体验升级直接付正价)
+    // 试用版(trial)/免费版(free)都是白送的, 折算抵扣 = ¥0 (老板定价口径: 免费层升级直接付正价;
+    //   free 证没有本金, 若走"缺价按1元/天估值"兜底会给免费客户凭空算出抵扣)
     const paidDays = current.paidDays > 0 ? current.paidDays : CYCLE_DAYS[planToCycle(current.plan)] || 30;
     const paidPrice = current.paidPrice != null ? current.paidPrice : paidDays; // 缺价兜底: 按 1元/天 估值
     const daysLeft = remainingDays(current.expiresAtMs, nowMs);
-    const credit = curTier === "trial" ? 0 : round2((paidPrice / paidDays) * daysLeft);
+    const credit = (curTier === "trial" || curTier === "free") ? 0 : round2((paidPrice / paidDays) * daysLeft);
     // 抵扣已盖过目标套餐总价 → 客户换短卡必亏 (时间价值凭空蒸发) → 拒, 与同档缩周期口径统一
     if (credit >= target.price) {
       return {
