@@ -152,7 +152,8 @@ fn sanitize_label(s: &str) -> String {
 }
 
 /// 问答草稿 → 待核对 FactCard (核对向导零改动复用: topic=问, attr=分类, value=答, aliases=关键词)
-fn qa_to_card(draft: &QaDraft, id: String, session_label: &str, source_ref: &str) -> FactCard {
+/// dialog = 该卡蒸馏时所喂的原始对话块 (供核对时查看整段原文, 老板 12-07 令「改时看到原文直接改」)
+fn qa_to_card(draft: &QaDraft, id: String, session_label: &str, source_ref: &str, dialog: &str) -> FactCard {
     FactCard {
         id,
         topic: draft.q.clone(),
@@ -164,6 +165,7 @@ fn qa_to_card(draft: &QaDraft, id: String, session_label: &str, source_ref: &str
         num_ok: true, // 调用方逐卡 verify_numbers 覆盖 (回比对象=该会话原文)
         status: "pending".into(),
         source_ref: source_ref.into(),
+        dialog: dialog.to_string(),
         confirmed_at: 0,
     }
 }
@@ -283,7 +285,8 @@ pub fn run_distill(
                         // id 必须带会话身份 (source_ref 已含会话): 跨会话同块同序号才会撞 id,
                         // 撞了核对向导按 id 寻卡会指到别人的卡
                         let id = format!("{}@{}#{}", source_ref, ci + 1, session_cards.len() + 1);
-                        session_cards.push(qa_to_card(&draft, id, &session_label, &source_ref));
+                        // dialog = 本卡蒸馏所喂的对话块原文 (供核对向导展示整段对话, 老板 12-07 令)
+                        session_cards.push(qa_to_card(&draft, id, &session_label, &source_ref, chunk));
                     }
                 }
                 Err(e) => {
@@ -404,7 +407,7 @@ mod tests {
             category: "价格".into(),
             priority: 2,
         };
-        let c = qa_to_card(&d, "t@1#1".into(), "王记早餐", "csv:f:王记早餐");
+        let c = qa_to_card(&d, "t@1#1".into(), "王记早餐", "csv:f:王记早餐", "客: 能便宜点吗\n我: 老客户 100");
         assert_eq!(c.topic, "能便宜点吗");
         assert_eq!(c.attr, "价格");
         assert_eq!(c.value, "老客户 100");
@@ -413,9 +416,10 @@ mod tests {
         assert_eq!(c.source_ref, "csv:f:王记早餐");
         assert_eq!(c.status, "pending");
         assert_eq!(c.conf, 0.8);
+        assert_eq!(c.dialog, "客: 能便宜点吗\n我: 老客户 100", "dialog 存蒸馏所喂原文, 核对时可见");
         // category 缺省补「其他」
         let d2 = QaDraft { q: "q".into(), a: "a".into(), keywords: vec![], category: String::new(), priority: 3 };
-        assert_eq!(qa_to_card(&d2, "i".into(), "s", "r").attr, "其他");
+        assert_eq!(qa_to_card(&d2, "i".into(), "s", "r", "").attr, "其他");
     }
 
     #[test]

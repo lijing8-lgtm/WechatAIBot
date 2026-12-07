@@ -45,6 +45,10 @@ pub struct FactCard {
     /// 来源文件引用 ("doc:data/media/files/x.pdf"), 删除素材时联动清卡
     #[serde(default)]
     pub source_ref: String,
+    /// 原始对话片段 (CSV 蒸馏卡专用, 供核对时查看整段原文; PDF/图片卡为空)
+    /// 内容 = 该卡蒸馏时所喂的对话块 ("客: ..." / "我: ..." 逐行), 仅 pending 期展示, 不进 kb_auto
+    #[serde(default)]
+    pub dialog: String,
     /// 入库时间 (pending 期间为 0)
     #[serde(default)]
     pub confirmed_at: i64,
@@ -253,6 +257,7 @@ fn parse_cards(reply: &str, id_prefix: &str, source_ref: &str) -> Vec<FactCard> 
             num_ok: true, // 调用方逐卡 verify 覆盖
             status: "pending".into(),
             source_ref: source_ref.into(),
+            dialog: String::new(), // 资料/图片卡无对话原文, 仅 CSV 蒸馏卡填
             confirmed_at: 0,
         });
     }
@@ -488,7 +493,8 @@ mod tests {
         FactCard {
             id: "t#1".into(), topic: "白色PRO款".into(), attr: "价格".into(),
             value: value.into(), aliases: vec![], source: "".into(), conf: 1.0,
-            num_ok: true, status: "pending".into(), source_ref: "doc:x".into(), confirmed_at: 0,
+            num_ok: true, status: "pending".into(), source_ref: "doc:x".into(),
+            dialog: String::new(), confirmed_at: 0,
         }
     }
 

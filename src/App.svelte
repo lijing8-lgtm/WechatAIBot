@@ -3902,9 +3902,11 @@
       csvBusy = true;
       csvNote = "正在扫描聊天导出文件...";
       csvSessions = await invoke("chat_csv_scan", { srcPath: sel, selfNames: names, fromDialog: true });
-      csvSelected = csvSessions.filter((s) => s.has_self && s.qa_pairs > 0).map((s) => s.name);
+      // 老板 12-07 令「默认不选择」: 300+ 会话默认全勾会误烧几千条额度, 改默认不勾,
+      //   让用户针对性勾选要导入的会话 (需要全导时点「全选」)。
+      csvSelected = [];
       csvBusy = false;
-      csvNote = csvSessions.length ? "" : "这个 CSV 里没有可蒸馏的文字会话";
+      csvNote = csvSessions.length ? "扫描完成 — 勾选要导入的会话 (默认都不选, 避免误烧额度)" : "这个 CSV 里没有可蒸馏的文字会话";
     } catch (e) {
       csvBusy = false;
       csvNote = "扫描失败: " + errText(e);
@@ -3914,6 +3916,11 @@
   function toggleCsvSession(name) {
     csvSelected = csvSelected.includes(name) ? csvSelected.filter((n) => n !== name) : [...csvSelected, name];
   }
+  // 老板 12-07: 默认不勾后, 给批量入口 — 全选只选「含你发言且能蒸出问答」的会话, 空会话勾了也白烧额度
+  function selectAllCsvSessions() {
+    csvSelected = csvSessions.filter((s) => s.has_self && s.qa_pairs > 0).map((s) => s.name);
+  }
+  function clearCsvSessions() { csvSelected = []; }
 
   async function startCsvDistill() {
     if (csvSelected.length === 0) {
@@ -5931,13 +5938,23 @@
               {#each factVisible(ref, cards) as c}
                 <div class="list-item" style="flex-direction: column; align-items: stretch;">
                   {#if factEditing && factEditing.id === c.id}
-                    <div class="row" style="gap: 6px; flex-wrap: wrap;">
-                      <input class="rule-input" bind:value={factEditing.topic} placeholder="主题" style="width: 130px;" />
-                      <input class="rule-input" bind:value={factEditing.attr} placeholder="属性" style="width: 90px;" />
-                      <input class="rule-input" bind:value={factEditing.value} placeholder="值" style="flex: 1; min-width: 160px;" />
-                      <button class="btn btn-primary btn-sm" onclick={saveEdit} disabled={factBusyId === c.id}>保存</button>
-                      <button class="btn btn-sm" onclick={() => factEditing = null}>取消</button>
+                    <!-- 编辑态 (老板 12-07 令「改时看到整段原文直接改, 不要变3个框」):
+                         卡片结构不变; 原文对话只读展示作上下文; 答案用 textarea 直接改, 保存即落盘 -->
+                    <div class="row" style="justify-content: space-between; align-items: center; gap: 8px;">
+                      <div style="flex: 1;">
+                        <strong>{c.topic}</strong> · {c.attr}
+                      </div>
+                      <div class="row" style="gap: 6px;">
+                        <button class="btn btn-primary btn-sm" onclick={saveEdit} disabled={factBusyId === c.id}>保存</button>
+                        <button class="btn btn-sm" onclick={() => factEditing = null}>取消</button>
+                      </div>
                     </div>
+                    {#if c.dialog}
+                      <div class="hint" style="margin: 8px 0 2px;">原文对话 (只读, 作核对上下文):</div>
+                      <div class="fact-dialog">{c.dialog}</div>
+                    {/if}
+                    <div class="hint" style="margin: 8px 0 2px;">答案 (直接改):</div>
+                    <textarea class="rule-input" bind:value={factEditing.value} style="width: 100%; min-height: 56px; resize: vertical; line-height: 1.6;" placeholder="修改这条答案"></textarea>
                   {:else}
                     <div class="row" style="justify-content: space-between; align-items: center; gap: 8px;">
                       <div style="flex: 1;">
@@ -5952,6 +5969,10 @@
                         <button class="btn btn-danger btn-sm" onclick={() => discardCard(c.id)} disabled={factBusyId === c.id}>删</button>
                       </div>
                     </div>
+                    {#if c.dialog}
+                      <div class="hint" style="margin: 6px 0 2px;">原文对话:</div>
+                      <div class="fact-dialog">{c.dialog}</div>
+                    {/if}
                   {/if}
                 </div>
               {/each}
@@ -7277,6 +7298,10 @@
             {/each}
           </div>
           <div class="row" style="justify-content: space-between; margin-top: 8px;">
+            <div class="row" style="gap: 6px;">
+              <button class="btn btn-sm" onclick={selectAllCsvSessions} disabled={csvBusy}>全选</button>
+              <button class="btn btn-sm" onclick={clearCsvSessions} disabled={csvBusy || csvSelected.length === 0}>清空</button>
+            </div>
             <span class="hint" style="margin: 0;">已选 {csvSelected.length} 个会话 · 预计消耗 {csvCostEstimate} 条额度</span>
             <button class="btn btn-primary btn-sm" onclick={startCsvDistill} disabled={csvBusy || csvSelected.length === 0}>
               {csvBusy ? "蒸馏中..." : "开始蒸馏"}
@@ -9139,6 +9164,16 @@
   .list-item {
     display: flex; justify-content: space-between; align-items: center;
     background: var(--card); padding: 10px 14px; border-radius: var(--radius-sm); margin-bottom: 8px;
+  }
+
+  /* 12-07 老板令「改时看到整段原文直接改」: CSV 蒸馏卡的原文对话只读上下文块 */
+  .fact-dialog {
+    white-space: pre-wrap; word-break: break-word;
+    background: var(--bg-subtle, #f7f8fa);
+    border-left: 3px solid var(--border-accent, var(--accent, #3b82f6));
+    padding: 8px 12px; border-radius: 0 var(--radius-sm, 6px) var(--radius-sm, 6px) 0;
+    font-size: 12px; line-height: 1.7; color: var(--fg-mute, #6b7280);
+    max-height: 260px; overflow-y: auto;
   }
 
   /* 设置 */
