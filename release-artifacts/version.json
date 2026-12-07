@@ -1,7 +1,7 @@
 {
-    "version": "5.9.87",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.87-setup.zip",
-    "sha256": "c3c80722bff29271c580dba7eedbcddcefa51aca022521337caa8950a2a70db9",
-    "sig": "kk8wNfm2b9LV9ZdKvpp0JebTq4AoY56Pn8WshLJX1aifWnnS2vF8dPX9RBIfbXVh1gFEaRYxlZzbbuoTRbayBQ==",
-    "changelog": "v5.9.87 更新：新增「导入聊天记录」功能，把导出的历史聊天记录一键蒸馏成知识库问答对，客户常问的问题答案直接进知识库（学习页内使用，按条计费）；待核对知识卡列表新增来源筛选与分页加载，大量卡片核对不再卡顿；修复企业微信窗口标题识别的一处稳定性问题。"
+    "version": "5.9.88",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.88-setup.zip",
+    "sha256": "42181859a886bb888cb89e03082d6e8b5b55bae5c974496ad65eb8ec19abccc6",
+    "sig": "sRns87N8N2cwpUgnd/9HstFoRcapxy4sZsW0gDstr0WBjUvZWzd6qfKu3vzxHP5DoXeYjW2FHUydccl+XPUkCg==",
+    "changelog": "v5.9.88 更新：聊天记录导入蒸馏更稳定，蒸馏期间窗口不再卡住，并实时显示进度，中途关闭窗口也不会打断后台处理；待核对知识卡点「改」时直接显示当时的对话原文，核对修改答案更省心；导入会话默认不勾选，新增全选/清空按钮，避免误扣额度。"
 }
