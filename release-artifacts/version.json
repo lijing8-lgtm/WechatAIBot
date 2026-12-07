@@ -1,7 +1,7 @@
 {
-    "version": "5.9.88",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.88-setup.zip",
-    "sha256": "42181859a886bb888cb89e03082d6e8b5b55bae5c974496ad65eb8ec19abccc6",
-    "sig": "sRns87N8N2cwpUgnd/9HstFoRcapxy4sZsW0gDstr0WBjUvZWzd6qfKu3vzxHP5DoXeYjW2FHUydccl+XPUkCg==",
-    "changelog": "v5.9.88 更新：聊天记录导入蒸馏更稳定，蒸馏期间窗口不再卡住，并实时显示进度，中途关闭窗口也不会打断后台处理；待核对知识卡点「改」时直接显示当时的对话原文，核对修改答案更省心；导入会话默认不勾选，新增全选/清空按钮，避免误扣额度。"
+    "version": "5.9.89",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.89-setup.zip",
+    "sha256": "bf4edac186f06ccc37e73b5e65d712b4f9956e1d253dea9ecd5e359972c3a4f6",
+    "sig": "HA968C0s/RDXzVW5Uiii6HBJ2jpS8Da0EXs5ZnirLcDNJ2sT3C5o/0hutJFZjy2ri5dATZ2Lz0yorhAkoCkcCw==",
+    "changelog": "v5.9.89 更新：修复群聊「消息免打扰」实心小红点被误识别的问题——设置了免打扰的群不再被自动点开，群里的未读红点留给您人工处理；单聊自动接待不受影响。"
 }
