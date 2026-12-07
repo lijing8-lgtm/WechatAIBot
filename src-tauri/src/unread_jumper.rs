@@ -535,6 +535,19 @@ const BADGE_MIN_H: i32 = 8;
 const BADGE_MAX_H: i32 = 28;
 const BADGE_MIN_PIXELS: i32 = 40;
 
+// 12-07 免打扰实心点排除双闸 (老板截图实锤: 免打扰群头像右上仍挂**实心小红点**,
+//   与未读数字角标同色同位, is_badge_red 纯颜色判据分不开 → AI 会跳进群把人工的红点
+//   消掉 = 人机都看不好群; 但两者形态天然两分, 同截图量化):
+//   数字角标 = 红底白字 (真机 100%DPI 红「1」16x16 white=31 / 客户机红「3」16x12 white=30)
+//     且红块恒 16px 宽; 免打扰实心点 = 纯实心无字 (10x10, white=0)。
+//   双闸 AND 才排除 (防误杀优先, 任一像数字角标就保留):
+//     块内白像素 < min_white **且** 红块宽 < max_solid_w → 免打扰实心点, 丢弃。
+/// 块内白像素闸 (100%DPI 实测字芯 30+/实心点 0, 6 = 5 倍余量; 白像素是面积量,
+///   高 DPI 下只增不减, 不随 DPI 缩放 — 保守取小防误杀)。
+pub const BADGE_MIN_WHITE: i32 = 6;
+/// 红块宽度闸 (数字角标 16px / 实心点 10px, 13 = 16 的 80%; 长度量须过 scaled_cur)。
+pub const BADGE_MAX_SOLID_W: i32 = 13;
+
 /// 角标中心 → 会话行中心的垂直偏移 (实测: 角标中心 y=139, 所在行中心 y=155 → +16)。
 ///   点行中心最稳 (落在文字区, 触发老板 C18「点联系人行即聚焦发送框」)。
 pub const BADGE_TO_ROW_DY: i32 = 16;
@@ -582,8 +595,11 @@ pub fn red_runs_in_strip(
 }
 
 /// 纯函数 (可单测, 真机裁条直接喂): 扫描一条 x 固定的 BGR 竖条, 返回每个够格角标的
-///   **中心 y (相对条顶, 升序)**。grid 判据 = is_badge_red; 连续 run 过滤走 red_runs_in_strip。
-///   min_h/max_h/min_count 传**已 scaled** 值 (调用方按 DPI 缩放后传入, 本函数不再读全局)。
+///   **中心 y (相对条顶, 升序)**。grid 判据 = is_badge_red; 连续 run 过滤走 red_runs_in_strip;
+///   12-07 免打扰实心点排除: run 红块宽 < max_solid_w **且** 块内白像素 < min_white
+///   → 纯实心无字 = 免打扰点, 丢弃 (数字角标红底白字两条件都过, 防误杀取 AND)。
+///   min_h/max_h/min_count/max_solid_w 传**已 scaled** 值 (调用方按 DPI 缩放后传入,
+///   本函数不再读全局); min_white 是面积量不缩放。
 pub fn scan_badge_strip(
     bgr: &[u8],
     strip_w: usize,
@@ -591,6 +607,8 @@ pub fn scan_badge_strip(
     min_h: i32,
     max_h: i32,
     min_count: i32,
+    min_white: i32,
+    max_solid_w: i32,
 ) -> Vec<i32> {
     let mut grid = vec![false; strip_w * strip_h];
     for yy in 0..strip_h {
@@ -606,6 +624,46 @@ pub fn scan_badge_strip(
     }
     red_runs_in_strip(&grid, strip_w, strip_h, min_h, max_h, min_count)
         .into_iter()
+        .filter(|&(ys, ye, _)| {
+            // run 的红块 x 范围 (逐行红像素 min/max x)
+            let mut x_min = strip_w as i32;
+            let mut x_max: i32 = -1;
+            for yy in ys..=ye {
+                let row = yy as usize * strip_w;
+                for xx in 0..strip_w {
+                    if grid[row + xx] {
+                        if (xx as i32) < x_min {
+                            x_min = xx as i32;
+                        }
+                        if (xx as i32) > x_max {
+                            x_max = xx as i32;
+                        }
+                    }
+                }
+            }
+            if x_max < x_min {
+                return true; // 无红像素 (不应发生) → 不拦截
+            }
+            let w = x_max - x_min + 1;
+            if w >= max_solid_w {
+                return true; // 宽度已像数字角标 → 保留, 不用查白
+            }
+            // 窄块: 查 bbox 内白像素 (白字芯) — 有字 = 数字角标保留, 无字 = 免打扰实心点丢弃
+            let mut white = 0i32;
+            for yy in ys..=ye {
+                let row_base = yy as usize * strip_w * 3;
+                for xx in x_min..=x_max {
+                    let o = row_base + xx as usize * 3;
+                    if o + 2 < bgr.len() {
+                        let (b8, g8, r8) = (bgr[o], bgr[o + 1], bgr[o + 2]);
+                        if r8 > 230 && g8 > 230 && b8 > 230 {
+                            white += 1;
+                        }
+                    }
+                }
+            }
+            white >= min_white
+        })
         .map(|(ys, ye, _)| (ys + ye) / 2)
         .collect()
 }
@@ -643,6 +701,8 @@ pub fn find_unread_badge_centers(cap: &crate::capture::WindowCapture, target: Ta
         crate::roi_detector::scaled_cur(BADGE_MIN_H),
         crate::roi_detector::scaled_cur(BADGE_MAX_H),
         crate::roi_detector::scaled_cur(BADGE_MIN_PIXELS),
+        BADGE_MIN_WHITE,
+        crate::roi_detector::scaled_cur(BADGE_MAX_SOLID_W),
     )
     .into_iter()
     .map(|rel| y0 + rel)
@@ -1016,7 +1076,7 @@ mod tests {
     const STRIP_H: usize = 746;
     fn scan_fixture(b: &[u8]) -> Vec<i32> {
         assert_eq!(b.len(), STRIP_W * STRIP_H * 3, "fixture 尺寸不符");
-        scan_badge_strip(b, STRIP_W, STRIP_H, 8, 28, 40)
+        scan_badge_strip(b, STRIP_W, STRIP_H, 8, 28, 40, BADGE_MIN_WHITE, BADGE_MAX_SOLID_W)
     }
 
     #[test]
@@ -1032,6 +1092,60 @@ mod tests {
         // 负样本 ×2: 全列表无未读 → 0 命中 (当年宽松判据 R-G>60 会误伤红衬衫 18px, 严格判据 0)
         assert_eq!(scan_fixture(include_bytes!("../tests/fixtures/badge/wecom_strip_clean.bin")).len(), 0);
         assert_eq!(scan_fixture(include_bytes!("../tests/fixtures/badge/wecom_strip_clean2.bin")).len(), 0);
+    }
+
+    // 12-07 免打扰实心点排除 (老板截图实锤: 免打扰群挂 10x10 实心红点无白字,
+    //   数字角标红底白字 16px 宽 white≥30 — 同色同位纯颜色分不开, 靠「无白字+窄」双闸排除)。
+    //   素材: 老板转的客户机截图 badge.png 量化: 实心点 10x10 white=0; 红「3」16x12 white=30;
+    //   真机红「1」16x16 white=31 (wecom-probe-20261202)。
+    #[test]
+    fn scan_badge_strip_excludes_solid_muted_dot() {
+        // 28px 宽条, 60 行: 行 20..30 造 10px 宽纯实心红块 (免打扰点, 无白字)
+        //   → 双闸命中 (w=10<13 且 white=0<6) 必须排除 → 0 命中
+        let mut b = vec![20u8; STRIP_W * 60 * 3]; // 灰底 BGR=(20,20,20)
+        for y in 20..30 {
+            for x in 10..20 {
+                let o = (y * STRIP_W + x) * 3;
+                b[o] = 78; b[o + 1] = 90; b[o + 2] = 252; // BGR 角标红 (252,90,78)
+            }
+        }
+        let hits = scan_badge_strip(&b, STRIP_W, 60, 8, 28, 40, BADGE_MIN_WHITE, BADGE_MAX_SOLID_W);
+        assert_eq!(hits.len(), 0, "免打扰实心点必须被排除: {hits:?}");
+
+        // 同条行 40..56 造 16px 宽红块+白字芯 (数字角标形态) → 必须保留
+        for y in 40..56 {
+            for x in 5..21 {
+                let o = (y * STRIP_W + x) * 3;
+                b[o] = 78; b[o + 1] = 90; b[o + 2] = 252;
+            }
+        }
+        // 白字芯: 中心 6x6 全白 (模拟数字区域, white=36 ≥ 6)
+        for y in 45..51 {
+            for x in 10..16 {
+                let o = (y * STRIP_W + x) * 3;
+                b[o] = 240; b[o + 1] = 240; b[o + 2] = 240;
+            }
+        }
+        let hits2 = scan_badge_strip(&b, STRIP_W, 60, 8, 28, 40, BADGE_MIN_WHITE, BADGE_MAX_SOLID_W);
+        assert_eq!(hits2.len(), 1, "数字角标形态必须保留: {hits2:?}");
+        assert!((hits2[0] - 47).abs() <= 1, "角标中心 y 应为 (40+55)/2≈47: {}", hits2[0]);
+
+        // 窄块但有白字 (宽 10 white 多) → 保留 (AND 闸: 单条不像就不排除)
+        let mut b2 = vec![20u8; STRIP_W * 30 * 3];
+        for y in 8..18 {
+            for x in 10..20 {
+                let o = (y * STRIP_W + x) * 3;
+                b2[o] = 78; b2[o + 1] = 90; b2[o + 2] = 252;
+            }
+        }
+        for y in 11..15 {
+            for x in 12..18 {
+                let o = (y * STRIP_W + x) * 3;
+                b2[o] = 240; b2[o + 1] = 240; b2[o + 2] = 240;
+            }
+        }
+        let hits3 = scan_badge_strip(&b2, STRIP_W, 30, 8, 28, 40, BADGE_MIN_WHITE, BADGE_MAX_SOLID_W);
+        assert_eq!(hits3.len(), 1, "窄块但有白字芯必须保留 (防误杀): {hits3:?}");
     }
 
     #[test]
