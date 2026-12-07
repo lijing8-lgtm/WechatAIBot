@@ -19,6 +19,15 @@ const CHUNK_CHARS: usize = 6000;
 /// 单次蒸馏块数硬顶 (防手滑全选大文件烧穿额度; 历史 MAX_CHUNKS_PER_RUN 同值)
 const MAX_CHUNKS_PER_RUN: usize = 2000;
 
+/// 蒸馏块级进度 (12-07 假死修复): 命令层每完成一块 emit "qa-distill-progress" 给前端画进度条。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct DistillProgress {
+    pub done: usize,
+    pub total: usize,
+    pub failed: usize,
+    pub staged: usize,
+}
+
 /// 蒸馏运行结果 (给前端)
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct DistillOutcome {
@@ -178,6 +187,7 @@ pub fn run_distill(
     sessions: &[ChatSession],
     selected: &[String],
     file_stem: &str,
+    on_progress: &(dyn Fn(DistillProgress) + Send + Sync),
 ) -> Result<DistillOutcome, String> {
     // 0) 选中会话就位 + 字数统计 (计费口径 = 保留原文)
     let mut chosen: Vec<&ChatSession> = Vec::new();
@@ -242,6 +252,8 @@ pub fn run_distill(
     let mut done = 0usize;
     let mut failed = 0usize;
     let mut staged = 0usize;
+    // 进度上报 (12-07 假死修复): 先报总数, 前端立刻能画出 0/N
+    on_progress(DistillProgress { done, total: total_chunks, failed, staged });
     'outer: for (si, chunks, raw) in all_chunks.iter() {
         let s = chosen[*si];
         let session_label: String = s.name.chars().take(24).collect();
@@ -265,6 +277,7 @@ pub fn run_distill(
                 Err(e) => {
                     failed += 1;
                     done += 1;
+                    on_progress(DistillProgress { done, total: total_chunks, failed, staged });
                     crate::runtime_log::warn(&format!(
                         "[qa_distill] 会话#{} 块{} LLM 失败(跳过): {}",
                         si + 1,
@@ -300,6 +313,7 @@ pub fn run_distill(
                 }
             }
             done += 1;
+            on_progress(DistillProgress { done, total: total_chunks, failed, staged });
         }
         // 数字回比: 答案里的每个数字必须在该会话原文逐字出现 (防 LLM 抄错/换算)
         for c in session_cards.iter_mut() {

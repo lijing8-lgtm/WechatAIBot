@@ -1444,13 +1444,19 @@ fn chat_csv_scan(
 
 /// 前端契约: chat_csv_distill(srcPath, selfNames, selectedSessions, fromDialog) → DistillOutcome
 ///   选中会话 → LLM 蒸馏问答对 → 待核对卡进向导 (kb_pending.json); 重新导入同文件 = 替换旧候选。
+/// 12-07 假死修复 (老板现场反馈「蒸馏84会话时窗口未响应」): 原为同步 fn, Tauri 把同步命令
+///   跑在主线程 → 逐块 LLM 串行期间 Win32 消息泵停摆, Windows 标「未响应」(逻辑其实活着)。
+///   改 async + spawn_blocking 挪到阻塞线程池, 每块 emit "qa-distill-progress" {done,total,failed,staged}
+///   给前端画进度条 (同 updater-progress 先例); 数据与计费语义零改动。
 #[tauri::command]
-fn chat_csv_distill(
+async fn chat_csv_distill(
+    app: tauri::AppHandle,
     src_path: String,
     self_names: Vec<String>,
     selected_sessions: Vec<String>,
     from_dialog: Option<bool>,
 ) -> Result<qa_distill::DistillOutcome, String> {
+    use tauri::Emitter;
     let abs = guard_chat_csv_path(&src_path, from_dialog.unwrap_or(false))?;
     let text = read_chat_csv_text(&abs)?;
     let outcome = chat_csv::parse_chat_csv(&text, &self_names)?;
@@ -1458,7 +1464,14 @@ fn chat_csv_distill(
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "chat".into());
-    qa_distill::run_distill(&outcome.sessions, &selected_sessions, &stem)
+    tauri::async_runtime::spawn_blocking(move || {
+        let on_progress = |p: qa_distill::DistillProgress| {
+            let _ = app.emit("qa-distill-progress", &p);
+        };
+        qa_distill::run_distill(&outcome.sessions, &selected_sessions, &stem, &on_progress)
+    })
+    .await
+    .map_err(|e| format!("蒸馏线程异常: {e}"))?
 }
 
 // A30-D12(老板 9/3 拍板): 语义缓存 UI 命令 — 概况/清空 (商家改价保底)

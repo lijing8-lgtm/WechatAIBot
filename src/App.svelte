@@ -609,6 +609,8 @@
   let csvSelfNames = $state(""); // 逗号/、分隔, 可填多个 (个人微信名+企微名)
   let csvSessions = $state([]); // SessionStat[] (只含统计, 不含消息原文)
   let csvSelected = $state([]); // 已勾选的会话名
+  // 12-07 假死修复: 蒸馏块级进度 (后端 "qa-distill-progress" 事件), {done,total,failed,staged}
+  let csvProgress = $state(null);
   // v5.6.0 (老板 9/6 拍板): 资料页三 tab (知识库/学习资料/发送素材); 旧 mediaTab 保留兼容
   let kbTab = $state("library");
   // v5.6.0 (老板 9/6 拍板): 名单页三 tab (白名单/黑名单/群聊@), tab 顺序老板定
@@ -2093,6 +2095,9 @@
     setInterval(() => { refreshManualPending(); }, 30000);
     // v5.8.16: 下载进度事件 (老板 9/14 客户反馈"一直下载中" —— 让进度实时可见)
     await listenTracked("updater-progress", (e) => onUpdaterProgress(e.payload));
+    // 12-07 假死修复: CSV 蒸馏块级进度 (蒸馏挪到后端阻塞线程后, 窗口不再"未响应",
+    //   弹窗实时显示"已处理 X/Y 块", 同 updater-progress 先例)
+    await listenTracked("qa-distill-progress", (e) => { csvProgress = e.payload || null; });
     // v5.6.0 (9/6 老板拍板): 关于页用真实版本号 (不再硬编码 v5.4.0)
     try { appVersion = await getVersion(); } catch (_) { /* keep fallback */ }
     // A42: 真人老板介入通道 — Toast 之外, 首页红标 + 待人工名单 (点开软件一眼看到谁在等)
@@ -3928,6 +3933,7 @@
       return;
     }
     csvBusy = true;
+    csvProgress = null;
     csvNote = `正在蒸馏 ${csvSelected.length} 个会话 (预计 ${csvCostEstimate} 条额度, 逐块提炼中, 期间可正常使用软件)...`;
     try {
       const out = await invoke("chat_csv_distill", {
@@ -3947,6 +3953,7 @@
       csvNote = "蒸馏失败: " + errText(e);
     }
     csvBusy = false;
+    csvProgress = null;
   }
 
   function openSendConfirm(items) {
@@ -7256,7 +7263,7 @@
   <!-- v5.6.1 (老板 9/7 ②): 发送素材场景说明 — AI 按资料内容总结, 用户弹窗核实修改确认 -->
   <!-- 聊天 CSV 导入蒸馏 (两段式②): 填本人名字 → 选文件扫描 → 勾会话 → 蒸馏进核对向导 -->
   {#if csvDialog}
-    <div class="close-overlay" onclick={() => { if (!csvBusy) csvDialog = false; }}>
+    <div class="close-overlay" onclick={() => { csvDialog = false; }}>
       <div class="close-dialog" onclick={(e) => e.stopPropagation()} style="width: min(640px, 92vw); max-height: 86vh; display: flex; flex-direction: column;">
         <div class="close-title">导入聊天记录 CSV (蒸馏成问答对)</div>
         <div class="hint" style="margin-bottom: 10px;">
@@ -7307,10 +7314,22 @@
               {csvBusy ? "蒸馏中..." : "开始蒸馏"}
             </button>
           </div>
+          <!-- 12-07 假死修复: 蒸馏进度条 (后端逐块 emit, 关窗不打断蒸馏, 重开弹窗进度仍在) -->
+          {#if csvBusy && csvProgress && csvProgress.total > 0}
+            <div class="learn-progress">
+              <div class="learn-progress-text">
+                正在蒸馏: 已处理 {csvProgress.done}/{csvProgress.total} 块
+                {#if csvProgress.failed}(跳过失败 {csvProgress.failed} 块){/if}
+                · 已提取 {csvProgress.staged} 组问答对
+              </div>
+              <div class="learn-bar"><i style="width:{Math.round((csvProgress.done / csvProgress.total) * 100)}%"></i></div>
+              <div class="hint" style="margin: 6px 0 0;">窗口没有卡住 — 蒸馏跑在后台, 关掉本窗口不打断它, 期间可正常使用软件</div>
+            </div>
+          {/if}
         {/if}
         {#if csvNote}<div class="note" style="margin-top: 8px;">{csvNote}</div>{/if}
         <div class="row" style="justify-content: flex-end; margin-top: 8px;">
-          <button class="btn btn-secondary btn-sm" onclick={() => (csvDialog = false)} disabled={csvBusy}>关闭</button>
+          <button class="btn btn-secondary btn-sm" onclick={() => (csvDialog = false)}>关闭</button>
         </div>
       </div>
     </div>
