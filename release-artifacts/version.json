@@ -1,7 +1,7 @@
 {
-    "version": "5.9.90",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.90-setup.zip",
-    "sha256": "d70b4d0c0214c24704f5c030d2a933c0a3c2a6de5974e3075cfcbbdf64357fa7",
-    "sig": "R8WKWew8Eo2oY2mv43RsjtTXt2l+pr/sByq71JFhdO+7TRMZuKjmwaRByJjuIlxlLiNivOrIsgCHGqnrUgGvCw==",
-    "changelog": "v5.9.90 更新：软件内「帮助」内容已全面更新到最新版本，新增聊天记录导入、接待模式（全托管/人机协作/人工草稿）、群聊免打扰设置等说明，套餐与额度口径同步为最新，遇到问题查帮助更快更准。"
+    "version": "5.9.91",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.91-setup.zip",
+    "sha256": "9a432e06e139c2c975098dc8d28f4a702951189c45c82d12c6b3028b4709e40a",
+    "sig": "oLiuOn633+pfzqK0Eu9MFwsB0hIiEc1vAT7es+eiKEeuMH/qAQeOo1ITAxEVhzPaIrfjd9wonOr9sjF9LFCFBg==",
+    "changelog": "v5.9.91 更新：新增软件运行数据自动上报，运行状态实时同步云端，问题反馈与客服排查更快更准；同时提升长时间运行稳定性。本功能不影响聊天内容，不上报任何对话信息。"
 }
