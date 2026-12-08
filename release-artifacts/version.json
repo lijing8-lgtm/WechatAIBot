@@ -1,7 +1,7 @@
 {
-    "version": "5.9.89",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.89-setup.zip",
-    "sha256": "bf4edac186f06ccc37e73b5e65d712b4f9956e1d253dea9ecd5e359972c3a4f6",
-    "sig": "HA968C0s/RDXzVW5Uiii6HBJ2jpS8Da0EXs5ZnirLcDNJ2sT3C5o/0hutJFZjy2ri5dATZ2Lz0yorhAkoCkcCw==",
-    "changelog": "v5.9.89 更新：修复群聊「消息免打扰」实心小红点被误识别的问题——设置了免打扰的群不再被自动点开，群里的未读红点留给您人工处理；单聊自动接待不受影响。"
+    "version": "5.9.90",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.90-setup.zip",
+    "sha256": "d70b4d0c0214c24704f5c030d2a933c0a3c2a6de5974e3075cfcbbdf64357fa7",
+    "sig": "R8WKWew8Eo2oY2mv43RsjtTXt2l+pr/sByq71JFhdO+7TRMZuKjmwaRByJjuIlxlLiNivOrIsgCHGqnrUgGvCw==",
+    "changelog": "v5.9.90 更新：软件内「帮助」内容已全面更新到最新版本，新增聊天记录导入、接待模式（全托管/人机协作/人工草稿）、群聊免打扰设置等说明，套餐与额度口径同步为最新，遇到问题查帮助更快更准。"
 }

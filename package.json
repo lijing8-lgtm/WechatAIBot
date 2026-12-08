@@ -1,6 +1,6 @@
 {
   "name": "wechat-ai-bot-frontend",
-  "version": "5.9.89",
+  "version": "5.9.90",
   "type": "module",
   "scripts": {
     "dev": "vite",
