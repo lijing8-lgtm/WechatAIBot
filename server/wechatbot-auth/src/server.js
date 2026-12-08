@@ -862,6 +862,50 @@ app.get("/api/auth/verify", authMiddleware, async (req, res) => {
 });
 
 // ===========================================================================
+// 6.5 客户行为统计心跳 (老板 12-08 拍板: 修 Heartbeats 表自建成以来 0 行)
+//   客户端 heartbeat.rs 每 30 分钟 POST 当日 fires/replies/kb_hits + hwid。
+//   落库口径: 单 App 双端并发 → stats 是两线合并数, 故按 user 取「当前生效执照」
+//   (Revoked=0, ExpiresAt 最新, 跨产品线) 的 LicenseId 落, 与 verify 同源取最新证。
+//   无生效执照 (未付费/全吊销) → 仍返回 code 0 但不落库 (accepted:false), 避免客户端 warn 刷屏。
+// ===========================================================================
+app.post("/api/heartbeat", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.user_id;
+    const b = req.body || {};
+    // 计数强制非负整 (客户端已保证, 这里二次护栏防脏数据/越界)
+    const clampInt = (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0) return 0;
+      return Math.min(Math.floor(n), 2147483647);
+    };
+    const trigger = clampInt(b.trigger_count);
+    const reply = clampInt(b.reply_count);
+    const kbHit = clampInt(b.kb_hit_count);
+    const hwid = typeof b.hwid === "string" ? b.hwid.slice(0, 64) : null;
+    // 取当前生效执照 (跨产品线, 最新到期; 与 getActiveSubscription 的 ORDER BY 同口径)
+    const [lic] = await pool.query(
+      `SELECT Id FROM Licenses
+       WHERE UserId = ? AND Revoked = 0
+       ORDER BY ExpiresAt DESC LIMIT 1`,
+      [userId]
+    );
+    if (!lic || lic.length === 0) {
+      // 无生效执照: 接受请求但不落库 (客户端不关心, 也不该刷 warn)
+      return res.json(ok({ accepted: false, reason: "no_active_license" }));
+    }
+    await pool.query(
+      `INSERT INTO Heartbeats (LicenseId, Hwid, WechatVersion, LlmProvider, TriggerCount, ReplyCount, KbHitCount, RecordedAt)
+       VALUES (?, ?, NULL, NULL, ?, ?, ?, NOW(6))`,
+      [lic[0].Id, hwid, trigger, reply, kbHit]
+    );
+    res.json(ok({ accepted: true, license_id: lic[0].Id }));
+  } catch (e) {
+    console.error("[HEARTBEAT] ERROR", e);
+    res.status(500).json(err(500, "服务异常: " + e.message));
+  }
+});
+
+// ===========================================================================
 // 7. 推荐返佣 (老板 9/18 拍板): 首单20%/续费10%, 冻结7天, 满50提现
 // ===========================================================================
 

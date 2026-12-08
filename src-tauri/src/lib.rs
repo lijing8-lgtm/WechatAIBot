@@ -24,6 +24,7 @@ mod cropper;          // v5.2 Phase 1
 mod dedup;            // v5.2 Phase 1
 mod foreground;       // v0.3.5 (2026-12-01 零注入): 温和窗口 API 激活阶梯, 不走任务栏点击
 mod history_store;    // v5.2 Phase 2 (老板 8/25 08:58 批准)
+mod heartbeat;        // v5.9.91 (老板 12-08 拍板): 客户行为统计心跳上报 — 修 Heartbeats 表全空 (回复量/触发量/KB命中落云端)
 mod net;              // 11/29: 云端客户端统一入口 — 系统代理僵尸检测 (代理工具关了但设置没清 → 直连)
 mod gzh;              // P2 (9/30 老板令「打包装机」): 公众号模块云代理 — 租户绑定/知识库发布, 契约 docs/gzh-p1-contract-20260930.md
 mod input;
@@ -3981,6 +3982,9 @@ pub fn run() {
                 // v5.5.4: 额度结算降级为 30 分钟后台 tick (回复链路零锁, 老板令: 多发几十条无所谓)
                 crate::limits::quota_tick_once();
                 crate::limits::start_quota_tick();
+                // v5.9.91 (老板 12-08 拍板): 行为统计心跳上报 — 当日 fires/replies/kb_hits 每 30 分钟
+                //   POST /api/heartbeat 落 Heartbeats 表 (修该表自建成以来 0 行、运营看不到客户用量)
+                crate::heartbeat::start_heartbeat_tick();
                 // v5.9.42 定时主动发送: 任务装载 + 错过标记 (老板拍板: 不补发) + 30s 扫描线程
                 crate::scheduled::boot();
                 // v5.5.5: 客户机首启自注册「微客 AI 输入」(幂等, 后台线程不阻塞)
