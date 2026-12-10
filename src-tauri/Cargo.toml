@@ -1,6 +1,6 @@
 [package]
 name = "wechat-ai-bot"
-version = "5.9.91"
+version = "5.9.92"
 description = "Wechat AI Bot - 24h Rust + Tauri 2.0 + Svelte 5"
 authors = ["Mavis"]
 edition = "2021"
@@ -16,7 +16,11 @@ tauri-build = { version = "2.0", features = [] }
 sha2 = "0.10"
 
 [dependencies]
-tauri = { version = "2.0", features = ["tray-icon"] }
+# v5.9.92 (老板 12-10 铁令「开软件必须禁止devtools, 防破解」): 加 devtools feature 打开
+#   tauri-runtime-wry 里 #[cfg(any(debug_assertions, feature = "devtools"))] 门控的
+#   with_devtools() 调用, conf 的 devtools:false 才能显式落到 WebView2 SetAreDevToolsEnabled(false)。
+#   (12-10 源码实锤: release 无此 feature 时该行被裁掉, conf 字段变死信)
+tauri = { version = "2.0", features = ["tray-icon", "devtools"] }
 tauri-plugin-shell = "2.0"
 tauri-plugin-single-instance = "2.4"
 tauri-plugin-dialog = "2.0"

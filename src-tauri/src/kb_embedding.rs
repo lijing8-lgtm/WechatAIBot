@@ -480,14 +480,29 @@ pub fn upsert(source_ref: &str, q: &str, a: &str) {
     }
 }
 
-/// 删除 KB 条目向量 (删除时调用)
-#[allow(dead_code)] // 9/16 发布体检: 遗留未引用代码, 发布后专项清理
+/// 删除 KB 条目向量 (删除时调用; v5.9.92 业务 KB 删除入口)
 pub fn remove(source_ref: &str) {
     if let Some(conn) = open_conn() {
         let _ = conn.execute(
             &format!("DELETE FROM {EMBED_TABLE} WHERE source_ref = ?"),
             params![source_ref],
         );
+    }
+}
+
+/// v5.9.92: 清指定套包的全部业务 KB 向量行 (套包切走/卸载时由 kb_pack 调用, 防跨包漏答)。
+///   LIKE 'packbusiness:{industry}::%' 精确到行业前缀, 不误伤 pack: 行业话术向量。
+pub fn purge_business_vectors(industry: &str) {
+    if let Some(conn) = open_conn() {
+        match conn.execute(
+            &format!("DELETE FROM {EMBED_TABLE} WHERE source_ref LIKE ?"),
+            params![format!("packbusiness:{}::%", industry)],
+        ) {
+            Ok(n) if n > 0 => crate::runtime_log::info(&format!(
+                "[kb_embed] 业务KB向量已清: {} 行 (industry={})", n, industry
+            )),
+            _ => {}
+        }
     }
 }
 
@@ -541,6 +556,14 @@ pub fn search(query_text: &str) -> Vec<EmbedMatch> {
             a: a.clone(),
         })
         .filter(|m| m.score >= COSINE_THRESHOLD)
+        // v5.9.92: 业务 KB 隔层 — packbusiness:{industry}::* 的行仅当该套包**当前激活**才可见;
+        //   否则切 A→B 后 A 的旧向量会作为"无主知识"漏进 B 的回答 (向量库是全量索引)
+        .filter(|m| match m.source_ref.strip_prefix("packbusiness:") {
+            Some(rest) => crate::kb_pack::active_industry()
+                .map(|a| rest.starts_with(&format!("{}::", a)))
+                .unwrap_or(false),
+            None => true,
+        })
         .collect();
     // 老板钉: 取 top-K
     scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));

@@ -1,7 +1,7 @@
 {
-    "version": "5.9.91",
-    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.91-setup.zip",
-    "sha256": "9a432e06e139c2c975098dc8d28f4a702951189c45c82d12c6b3028b4709e40a",
-    "sig": "oLiuOn633+pfzqK0Eu9MFwsB0hIiEc1vAT7es+eiKEeuMH/qAQeOo1ITAxEVhzPaIrfjd9wonOr9sjF9LFCFBg==",
-    "changelog": "v5.9.91 更新：新增软件运行数据自动上报，运行状态实时同步云端，问题反馈与客服排查更快更准；同时提升长时间运行稳定性。本功能不影响聊天内容，不上报任何对话信息。"
+    "version": "5.9.92",
+    "url": "https://dingdang.asia/microai/downloads/WeikeAI-v5.9.92-setup.zip",
+    "sha256": "50325707b1efd8b20a2f43c86c5fc1f23482cbe21f59fddec06b9117c195b1c2",
+    "sig": "fRh6Bd8DBzBvO//jLETF6SLFCACB+P5jWExGWEP7Y/UZDE+KOxjf5dPMpCxdHPCZV6DT/XUNmRKXmKEeolbgCg==",
+    "changelog": "v5.9.92 更新：每个行业方案现在都自带一份专属「业务知识库」——给方案补充您这行的价格、规格、发货等专属问答后，启用该方案时 AI 只答这套业务知识，切换方案时自动切换知识，互不串扰；「教 AI 一条知识」在启用方案时会自动存入当前方案。业务知识库支持导入/导出 JSON 文件，方便备份和跨机迁移。同时修复了运行状态上报中设备标识缺失的小问题。"
 }

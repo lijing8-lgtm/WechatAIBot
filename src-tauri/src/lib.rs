@@ -1296,9 +1296,93 @@ fn kb_list() -> Vec<kb::KbEntry> {
 
 // 资料页手动 KB (老板 8/27 17:14+ 拍板: 资料 = 知识库, 保存结构化文字 KB)
 // 12-01 双端: scope 可选 "shared"(通用, 默认) / "weixin"(仅个微) / "wecom"(仅企微)
+// v5.9.92 (老板 12-10 拍板): 激活了行业套包时默认存入该套包的业务知识库
+//   (A 套包 = A 人设 + A 业务知识库); 未激活 = 旧行为存通用库, 零回归
+/// 向量 upsert 走后台线程 (embed 是 3s 超时的网络调用 — 同步 command 里跑会占主线程
+///   冻结 UI, v5.9.88 蒸馏假死同型坑; 失败静默, 启动 backfill 兜底)
+fn spawn_biz_embed(key: String, q: String, a: String) {
+    std::thread::Builder::new()
+        .name("biz-kb-embed".into())
+        .spawn(move || {
+            kb_embedding::upsert(&key, &q, &a);
+        })
+        .ok();
+}
+
 #[tauri::command]
 fn kb_manual_add(q: String, a: String, scope: Option<String>) -> Result<kb::KbEntry, String> {
+    if let Some(ind) = kb_pack::active_industry() {
+        let (entry, key) = kb::business_add(ind, q, a, scope)?;
+        spawn_biz_embed(key, entry.q.clone(), entry.a.clone());
+        return Ok(entry);
+    }
     kb::kb_general_add_scoped(q, a, scope)
+}
+
+// v5.9.92: 行业套包挂载业务知识库 (老板 12-10 拍板: 每个行业套包挂一个独立业务知识库)
+// 前端契约: list(industry)→KbEntry[]; add(industry,q,a,scope)→KbEntry; update/remove→usize;
+//   import(industry,json)→usize; export(industry)→String
+#[tauri::command]
+fn kb_business_list(industry: String) -> Vec<kb::KbEntry> {
+    kb::business_list(&industry)
+}
+
+#[tauri::command]
+fn kb_business_add(industry: String, q: String, a: String, scope: Option<String>) -> Result<kb::KbEntry, String> {
+    let (entry, key) = kb::business_add(industry, q, a, scope)?;
+    spawn_biz_embed(key, entry.q.clone(), entry.a.clone());
+    Ok(entry)
+}
+
+#[tauri::command]
+fn kb_business_update(industry: String, q: String, a: String) -> Result<usize, String> {
+    let n = kb::business_update(&industry, &q, &a)?;
+    if n > 0 {
+        // 答案变了 → 向量后台刷 (upsert 文本没变自跳过, 失败静默 backfill 兜底)
+        if let Some(e) = kb::business_list(&industry).into_iter().find(|e| e.q == q) {
+            spawn_biz_embed(e.source_ref.clone(), e.q.clone(), e.a.clone());
+        }
+    }
+    Ok(n)
+}
+
+#[tauri::command]
+fn kb_business_remove(industry: String, q: String) -> Result<usize, String> {
+    let (n, key) = kb::business_remove(&industry, &q)?;
+    if !key.is_empty() {
+        kb_embedding::remove(&key);
+    }
+    Ok(n)
+}
+
+/// 从 JSON 文件导入 (替换该套包业务库)。路径来自 dialog open (from_dialog 守卫同 csv 先例)
+#[tauri::command]
+fn kb_business_import_file(industry: String, path: String, from_dialog: bool) -> Result<usize, String> {
+    let abs = guard_kb_json_path(&path, from_dialog)?;
+    let json = std::fs::read_to_string(&abs)
+        .map_err(|e| format!("读文件失败: {}", e))?;
+    let (n, _keys) = kb::business_import(&industry, &json)?;
+    // 激活中的套包: 内存已刷新, 向量逐条后台补 (整库替换场景, 启动 backfill 兜底)
+    let entries = kb::business_list(&industry);
+    std::thread::Builder::new()
+        .name("biz-kb-embed-import".into())
+        .spawn(move || {
+            for e in &entries {
+                kb_embedding::upsert(&e.source_ref, &e.q, &e.a);
+            }
+        })
+        .ok();
+    crate::runtime_log::info(&format!("[pack] 业务KB导入: {} ← {} 条 (path 不回显)", industry, n));
+    Ok(n)
+}
+
+/// 导出到指定路径 (dialog save 选中), 原子写
+#[tauri::command]
+fn kb_business_export_to(industry: String, path: String, from_dialog: bool) -> Result<(), String> {
+    let abs = guard_kb_json_path(&path, from_dialog)?;
+    let json = kb::business_export(&industry)?;
+    crate::atomic_write::write_atomic(&abs, json.as_bytes())
+        .map_err(|e| format!("写文件失败: {}", e))
 }
 
 #[tauri::command]
@@ -1377,6 +1461,39 @@ fn fact_discard_doc(source_ref: String) -> Result<usize, String> { fact_card::di
 
 // ══ 聊天 CSV 导入蒸馏 (老板 12-05 拍板两段式: 独立导出 exe 只出原始 CSV,
 //    本客户端蒸馏成问答对 → 现成核对向导入库; 计费 500 字=1 条, 全失败退还) ══
+
+/// v5.9.92 业务 KB JSON 路径守卫: 只收 .json + 拒 `..` + 拒符号链接 (仿 guard_chat_csv_path)
+fn guard_kb_json_path(src_path: &str, from_dialog: bool) -> Result<std::path::PathBuf, String> {
+    if !from_dialog {
+        let abs = guard_local_path(src_path).map_err(|_| {
+            "出于安全考虑, 只能导入/导出软件安装目录内 (data 文件夹) 的知识库文件, 请先把文件放进来".to_string()
+        })?;
+        return guard_kb_json_ext_and_link(&abs);
+    }
+    // 对话框来源: 用户在系统选择框亲手挑的文件。仍拒 `..` 与符号链接。
+    if src_path.contains("..") {
+        return Err("路径不允许包含 '..'".into());
+    }
+    let abs = std::path::PathBuf::from(src_path);
+    guard_kb_json_ext_and_link(&abs)
+}
+
+fn guard_kb_json_ext_and_link(abs: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let ext = abs
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if ext != "json" {
+        let shown = if ext.is_empty() { "(无扩展名)".to_string() } else { format!(".{ext}") };
+        return Err(format!("只支持导入 JSON 知识库文件, 当前是 {}", shown));
+    }
+    if let Ok(md) = std::fs::symlink_metadata(abs) {
+        if md.file_type().is_symlink() {
+            return Err("这个文件是快捷方式/链接, 请直接选择原文件".into());
+        }
+    }
+    Ok(abs.to_path_buf())
+}
 
 /// csv 路径守卫: 扩展名白名单只有 csv + 拒 `..` + 拒符号链接 (仿 guard_media_upload_path)
 fn guard_chat_csv_path(src_path: &str, from_dialog: bool) -> Result<std::path::PathBuf, String> {
@@ -3358,6 +3475,11 @@ fn early_single_instance_or_exit() {
 }
 
 pub fn run() {
+    // v5.9.92 (老板 12-10 铁令「开软件必须禁止devtools, 防破解」): WebView2 子进程会继承本进程
+    //   环境变量, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 可注入 --remote-debugging-port /
+    //   --auto-open-devtools-for-tabs, 绕过 conf 的 devtools:false 从 CDP 摸前端逻辑。
+    //   启动第一毫秒清掉, 物理上早于任何 WebView2 子进程 spawn (此刻无线程无窗口)。
+    std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
     // v5.9.7: 提权子进程模式 (见上) —— 最早拦截, 写完成即退出
     maybe_run_ime_elevated_mode();
     // v5.9.11: VB-CABLE 提权子进程模式 —— 同款最早拦截
@@ -3538,6 +3660,12 @@ pub fn run() {
             kb_manual_add,
             kb_manual_remove,
             kb_manual_update,
+            kb_business_list,
+            kb_business_add,
+            kb_business_update,
+            kb_business_remove,
+            kb_business_import_file,
+            kb_business_export_to,
             kb_auto_entry_remove,
             kb_auto_entry_update,
             kb_pack_apply,

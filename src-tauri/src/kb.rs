@@ -17,6 +17,9 @@ use std::sync::Arc;
 pub struct KbEntry {
     pub q: String,
     pub a: String,
+    /// v5.9.92: 手导/他机拷来的 JSON 漏写 keywords 不再整库拒 (与 priority 12-02 容错同口径);
+    ///   匹配降级为 q/a 关键词扫描, 行为与 ai.rs 兜底一致
+    #[serde(default)]
     pub keywords: Vec<String>,
     #[serde(default)]
     pub category: String,
@@ -698,9 +701,228 @@ fn remove_entry_by_qa(store: &str, q: &str, a: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ====== v5.9.92 行业套包挂载业务知识库 (老板 12-10 拍板: A 套包=A 人设+A 知识库) ======
+//   每个行业套包挂一个独立业务知识库文件 data/packs/kb_industry_{industry}.json,
+//   激活套包时才进检索 (id 段 60000+, 与 general/auto/pack_industry/pack_base 正交);
+//   切走/卸载后其条目不再命中。文件只经 kb_pack apply/unload 与业务 KB 命令读写,
+//   条目 q 在业务库内唯一 (同 q 覆盖, 与 manual 库同语义)。
+
+/// 业务 KB 文件 (与 KbGeneralFile 同形状, 独立类型防误当通用库导入)
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
+pub struct KbBusinessFile {
+    pub entries: Vec<KbEntry>,
+    #[serde(default)]
+    pub last_updated: i64,
+}
+
+/// 当前激活套包的业务 KB 条目 (apply/unload 时整体装载/清空, 启动 apply_inner 同路径)
+static KB_BUSINESS: once_cell::sync::Lazy<RwLock<Vec<KbEntry>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(Vec::new()));
+
+/// 业务 KB 文件路径: data/packs/kb_industry_{industry}.json (与 industry_x.json 同目录)
+pub fn business_kb_path(industry: &str) -> std::path::PathBuf {
+    crate::kb_pack::packs_dir().join(format!("kb_industry_{}.json", industry))
+}
+
+/// 业务 KB 条目的向量索引键 — 问题在业务库内是稳定身份 (同 q 覆盖, 库内唯一),
+///   键 = packbusiness:{industry}::{q}。天然按行业隔离: 切 A→B 后 A 的行不会被
+///   回填误刷, 且与既有 kb:/suggest:/pack: 键段不撞车。
+pub fn business_emb_key(industry: &str, q: &str) -> String {
+    format!("packbusiness:{}::{}", industry, q)
+}
+
+/// 加载某套包业务 KB 进内存 (文件不存在 = 空库, 不是错误 — 套包可以没有业务知识)
+pub fn business_load(industry: &str) -> usize {
+    let path = business_kb_path(industry);
+    let mut loaded = Vec::new();
+    if let Ok(data) = std::fs::read_to_string(&path) {
+        match serde_json::from_str::<KbBusinessFile>(&data) {
+            Ok(f) => loaded = f.entries,
+            Err(e) => {
+                // 脏文件不丢: 备份 .kbcorrupt-<ts> 后按空库继续 (与 kb_pack read_pack_recover 同思路)
+                crate::runtime_log::warn(&format!("[kb] 业务KB {} parse 失败, 备份后按空库: {}", path.display(), e));
+                let bak = path.with_extension(format!("json.kbcorrupt-{}", now()));
+                let _ = std::fs::rename(&path, &bak);
+            }
+        }
+    }
+    let n = loaded.len();
+    *KB_BUSINESS.write() = loaded;
+    n
+}
+
+/// 清空当前业务 KB 内存 (套包切走/卸载时)
+pub fn business_clear() {
+    KB_BUSINESS.write().clear();
+}
+
+/// 当前激活套包的业务 KB 条目快照 (kb_entries_snapshot 挂载用)
+pub fn business_entries_active() -> Vec<KbEntry> {
+    KB_BUSINESS.read().clone()
+}
+
+/// 某套包业务 KB 条目数 (前端方案卡/条目管理用, 直接读文件不依赖激活态)
+pub fn business_count(industry: &str) -> usize {
+    let path = business_kb_path(industry);
+    match std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<KbBusinessFile>(&s).ok()) {
+        Some(f) => f.entries.len(),
+        None => 0,
+    }
+}
+
+/// 某套包业务 KB 全量条目 (条目管理弹窗用)
+pub fn business_list(industry: &str) -> Vec<KbEntry> {
+    let path = business_kb_path(industry);
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<KbBusinessFile>(&s).ok())
+        .map(|f| f.entries)
+        .unwrap_or_default()
+}
+
+/// 写入业务 KB 文件 (原子写, 与 kb_general_save 同口径); entries 为空也写 (允许清空)
+pub fn business_save(industry: &str, entries: &[KbEntry]) -> Result<(), String> {
+    if !crate::kb_pack::industry_valid(industry) {
+        return Err("非法套包代号".into());
+    }
+    let file = KbBusinessFile { entries: entries.to_vec(), last_updated: now() };
+    let json = serde_json::to_string_pretty(&file).map_err(|e| format!("serialize: {}", e))?;
+    let path = business_kb_path(industry);
+    crate::atomic_write::write_atomic(&path, json.as_bytes())
+        .map_err(|e| format!("write {}: {}", path.display(), e))?;
+    // 激活中的套包 → 内存同步刷新 (立即生效, 不依赖重新 apply)
+    if crate::kb_pack::active_industry().as_deref() == Some(industry) {
+        *KB_BUSINESS.write() = entries.to_vec();
+    }
+    Ok(())
+}
+
+/// 添加/覆盖一条业务知识 (同 q 覆盖, 与 kb_general_add_scoped 同语义)。
+///   scope 与手教通用库同口径: 默认 shared (两端共用), 业务条目也可以标 weixin/wecom。
+///   返回条目向量键 — 调用方据此 upsert 向量。
+pub fn business_add(industry: String, q: String, a: String, scope: Option<String>) -> Result<(KbEntry, String), String> {
+    if q.trim().is_empty() || a.trim().is_empty() {
+        return Err("问题和答案都不能为空".into());
+    }
+    if !crate::kb_pack::industry_valid(&industry) {
+        return Err("非法套包代号".into());
+    }
+    let scope = scope.map(|s| normalize_scope(&s)).unwrap_or_else(default_scope);
+    let q_trim = q.trim().to_string();
+    // 条目的 source_ref 标 packbusiness:{industry}::{q} — 与向量键同源,
+    // scope_for_source_ref 据此反查条目归属 (kb_matcher 向量命中复核用)
+    let key = business_emb_key(&industry, &q_trim);
+    let mut entries = business_list(&industry);
+    let entry = KbEntry {
+        q: q_trim,
+        a: a.trim().to_string(),
+        keywords: Vec::new(),
+        category: String::new(),
+        priority: 0,
+        source: "bizpack".into(),
+        created_at: crate::auth::now_unix_pub(),
+        checked_at: 0,
+        source_ref: key.clone(),
+        scope,
+    };
+    if let Some(old) = entries.iter_mut().find(|e| e.q == entry.q) {
+        old.a = entry.a.clone();
+        old.scope = entry.scope.clone();
+        old.source_ref = key.clone();
+        old.checked_at = 0;
+    } else {
+        entries.push(entry.clone());
+    }
+    business_save(&industry, &entries)?;
+    Ok((entry, key))
+}
+
+/// 修改一条业务知识的答案 (按 q 定位; 改完刷新 checked_at = 视为刚核对过)
+pub fn business_update(industry: &str, q: &str, new_a: &str) -> Result<usize, String> {
+    let new_a = new_a.trim();
+    if new_a.is_empty() {
+        return Err("答案不能为空".into());
+    }
+    let mut entries = business_list(industry);
+    let mut changed = 0;
+    for e in entries.iter_mut() {
+        if e.q == q {
+            e.a = new_a.to_string();
+            e.checked_at = now();
+            changed = 1;
+            break;
+        }
+    }
+    if changed > 0 {
+        business_save(industry, &entries)?;
+    }
+    Ok(changed)
+}
+
+/// 删除一条业务知识 (按 q 定位), 返回向量键供调用方删向量 (空串 = 删了旧无键条目)
+pub fn business_remove(industry: &str, q: &str) -> Result<(usize, String), String> {
+    let mut entries = business_list(industry);
+    let before = entries.len();
+    let key = entries.iter().find(|e| e.q == q).map(|e| e.source_ref.clone()).unwrap_or_default();
+    entries.retain(|e| e.q != q);
+    let removed = before - entries.len();
+    if removed > 0 {
+        business_save(industry, &entries)?;
+    }
+    Ok((removed, key))
+}
+
+/// 导入业务 KB 的纯解析层 (单测友好, 不碰磁盘): 接受 {entries:[...]} 或裸 [...] 两种格式
+///   (与 kb_import_json 同宽容度 — 老板会从别的机器/别的套包拷 JSON 过来)。
+///   同 q 去重 (后出现的赢) + source_ref 一律重写为当前套包键 (跨库拷贝防串键)。
+pub fn business_parse_import(industry: &str, json_str: &str) -> Result<Vec<KbEntry>, String> {
+    if !crate::kb_pack::industry_valid(industry) {
+        return Err("非法套包代号".into());
+    }
+    let parsed: Vec<KbEntry> = if let Ok(f) = serde_json::from_str::<KbBusinessFile>(json_str) {
+        f.entries
+    } else if let Ok(arr) = serde_json::from_str::<Vec<KbEntry>>(json_str) {
+        arr
+    } else {
+        return Err("JSON 需为 {\"entries\":[...]} 或 [...]".into());
+    };
+    // 同 q 后出现的赢（覆盖），与 manual 库同语义；idx 记 q→out 位置
+    let mut idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for mut e in parsed {
+        e.q = e.q.trim().to_string();
+        if e.q.is_empty() { continue; }
+        e.source_ref = business_emb_key(industry, &e.q);
+        e.source = "bizpack".into();
+        match idx.get(&e.q).copied() {
+            Some(i) => out[i] = e,
+            None => { idx.insert(e.q.clone(), out.len()); out.push(e); }
+        }
+    }
+    Ok(out)
+}
+
+/// 导入业务 KB (整库替换, 文件层)
+pub fn business_import(industry: &str, json_str: &str) -> Result<(usize, Vec<String>), String> {
+    let entries = business_parse_import(industry, json_str)?;
+    business_save(industry, &entries)?;
+    let keys: Vec<String> = entries.iter().map(|e| e.source_ref.clone()).collect();
+    Ok((entries.len(), keys))
+}
+
+/// 导出业务 KB (整库 JSON 字符串, 供拷走/分享/备份)
+pub fn business_export(industry: &str) -> Result<String, String> {
+    if !crate::kb_pack::industry_valid(industry) {
+        return Err("非法套包代号".into());
+    }
+    let entries = business_list(industry);
+    serde_json::to_string_pretty(&KbBusinessFile { last_updated: 0, entries })
+        .map_err(|e| format!("serialize: {}", e))
+}
+
 // ====== 统一检索 (Phase A 新) ======
 
-/// Phase 3: 全部 KB 条目快照 (通用 + 自动 + 行业套包), 供 reply_pipeline 的 KbMatcher 使用
+/// Phase 3: 全部 KB 条目快照 (通用 + 自动 + 行业套包 + 业务KB), 供 reply_pipeline 的 KbMatcher 使用
 /// 转换: kb.rs KbEntry (q/a/keywords: Vec<String>) → kb_matcher::KbEntry (question/answer/keywords: String)
 /// 对标 alpha9 KbStore.List() — pipeline 转换层, 不替代 kb.rs 现有 API
 /// A16(老板 9/3): goutoujunshi (id 20000+) 和 business_builtin (id 30000+) 两个内置源已移除
@@ -747,6 +969,14 @@ pub fn kb_entries_snapshot_for(target: Option<crate::target::Target>) -> Vec<cra
           if !allow(e) { continue; }
           out.push(to_matcher_entry(50000 + i as i64 + 1, e, "pack_base"));
       } }
+    // v5.9.92: 当前激活套包的业务知识库 (老板 12-10 拍板 A 套包=A 人设+A 知识库)。
+    //   id 段 60000+ (在 base 之后: 业务手教知识不应压 base 通用话术 — 但业务问题特异性
+    //   高, 关键词分通常自然胜出); 未激活套包时内存为空 = 不进快照 = 不命中, 天然隔离。
+    { let k = business_entries_active();
+      for (i, e) in k.iter().enumerate() {
+          if !allow(e) { continue; }
+          out.push(to_matcher_entry(60000 + i as i64 + 1, e, "business"));
+      } }
     out
 }
 
@@ -791,6 +1021,14 @@ pub fn scope_for_source_ref(sr: &str) -> String {
             let k = KB_AUTO.read();
             if let Some(e) = k.entries.iter().find(|e| e.source_ref == sr) {
                 return normalize_scope(&e.scope);
+            }
+        }
+        // v5.9.92: 业务 KB 条目 (key = packbusiness:{industry}::{q}, 与向量键同源)
+        if let Some(rest) = sr.strip_prefix("packbusiness:") {
+            if let Some(ind) = rest.split("::").next() {
+                if let Some(e) = business_list(ind).iter().find(|e| e.source_ref == sr) {
+                    return normalize_scope(&e.scope);
+                }
             }
         }
     }
@@ -1018,6 +1256,72 @@ mod tests {
         assert!(wc.iter().any(|e| e.question == "通用问"));
         assert!(wc.iter().any(|e| e.question == "企微问"));
         assert!(!wc.iter().any(|e| e.question == "个微问"));
+    }
+
+    // ===== v5.9.92 行业套包挂载业务知识库 =====
+
+    /// 向量键格式钉死: packbusiness:{industry}::{q} — 行业间不撞车, 与 kb:/suggest:/pack: 键段正交
+    #[test]
+    fn business_emb_key_is_industry_scoped() {
+        assert_eq!(business_emb_key("b2b", "价格"), "packbusiness:b2b::价格");
+        assert_ne!(business_emb_key("b2b", "价格"), business_emb_key("hr", "价格"), "不同行业同题必须不同键");
+    }
+
+    /// 导入解析: {entries:[...]} 与裸 [...] 都收; 同 q 去重; 空 q 丢弃; 跨库拷贝的旧 source_ref 一律重写
+    #[test]
+    fn business_parse_import_both_formats_dedup_and_rewrite_keys() {
+        let wrapped = r#"{"entries":[{"q":"价格","a":"199元"},{"q":"发货","a":"48小时"}]}"#;
+        let v1 = business_parse_import("b2b", wrapped).unwrap();
+        assert_eq!(v1.len(), 2);
+        assert!(v1.iter().all(|e| e.source_ref.starts_with("packbusiness:b2b::")), "键必须重写为目标行业");
+
+        // 跨库拷贝: 条目里带 hr 行业的旧键 → 必须重写 (防 A 库拷进 B 后串键)
+        let foreign = r#"[{"q":"价格","a":"199元","source_ref":"packbusiness:hr::价格","source":"bizpack"},{"q":"价格","a":"299元"},{"q":"  ","a":"空q丢弃"},{"q":"发货","a":"48小时"}]"#;
+        let v2 = business_parse_import("b2b", foreign).unwrap();
+        assert_eq!(v2.len(), 2, "同 q 去重 + 空 q 丢弃");
+        let price = v2.iter().find(|e| e.q == "价格").unwrap();
+        assert_eq!(price.a, "299元", "同 q 后出现的赢");
+        assert_eq!(price.source_ref, "packbusiness:b2b::价格", "旧行业键必须重写");
+
+        // 非法 industry 拒
+        assert!(business_parse_import("UPPER!!", wrapped).is_err());
+        // 垃圾 JSON 拒
+        assert!(business_parse_import("b2b", "not json").is_err());
+        // v5.9.92: 手导 JSON 漏写 keywords 不得整库拒 (脏数据容错, 与 priority 同口径)
+        let v3 = business_parse_import("b2b", r#"[{"q":"无kw","a":"x"}]"#).unwrap();
+        assert_eq!(v3.len(), 1);
+        assert!(v3[0].keywords.is_empty(), "缺 keywords 落空列表, 匹配降级 q/a 扫描");
+    }
+
+    /// 快照挂载: 激活业务库进检索 (id 段 60000+); 未激活 (内存空) 不进快照 = 不命中
+    #[test]
+    fn business_entries_mount_into_snapshot_only_when_active() {
+        let _kb_guard = KB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        KB_BUSINESS.write().clear();
+        // 未激活: 快照里没有业务条目
+        let before = kb_entries_snapshot();
+        assert!(!before.iter().any(|e| e.question == "业务问"), "未激活业务库不得进检索");
+        // 激活 (测试直接灌内存, 不碰文件)
+        let biz = KbEntry {
+            q: "业务问".into(),
+            a: "业务答".into(),
+            keywords: vec!["业务".into()],
+            category: String::new(),
+            priority: 0,
+            source: "bizpack".into(),
+            created_at: 0,
+            checked_at: 0,
+            source_ref: business_emb_key("b2b", "业务问"),
+            scope: "wecom".into(), // 企微专属: 个微轮不得命中
+        };
+        KB_BUSINESS.write().push(biz);
+        let all = kb_entries_snapshot_for(None);
+        assert!(all.iter().any(|e| e.question == "业务问"));
+        let wc = kb_entries_snapshot_for(Some(crate::target::Target::WeCom));
+        assert!(wc.iter().any(|e| e.question == "业务问"), "企微轮应命中企微专属业务条目");
+        let wx = kb_entries_snapshot_for(Some(crate::target::Target::Weixin));
+        assert!(!wx.iter().any(|e| e.question == "业务问"), "个微轮不得命中企微专属业务条目");
+        KB_BUSINESS.write().clear();
     }
 
     /// 新增条目: 不传 scope = shared; 传 wecom 就只给企微; 同 q 覆盖会连同适用线一起更新。

@@ -53,6 +53,9 @@ pub struct PackMeta {
     pub name: String,
     pub description: String,
     pub entry_count: usize,
+    /// v5.9.92: 该套包挂载的业务知识库条目数 (老板 12-10 拍板 A 套包 = A 人设 + A 业务知识库)
+    #[serde(default)]
+    pub business_entry_count: usize,
     pub has_persona: bool,
     pub persona_id: Option<String>,   // A19: 包内置人设 id (无则 None)
     pub persona_name: Option<String>, // A19: 包内置人设名
@@ -192,7 +195,7 @@ pub(crate) fn write_pack_text(path: &std::path::Path, plain: &str) -> Result<(),
 ///   旧规则 [a-z_] 从上线起就判它非法: 云端语料落盘被拒 (runtime.log 实锤
 ///   "语料包 industry_b2b 落盘失败: 非法语料包 key"), 且 metas_from_dir/boot 同闸
 ///   把该包整只屏蔽 (6/7 包生效)。数字不构成路径穿越 (无 ./\\), 放开是安全的。
-fn industry_valid(s: &str) -> bool {
+pub(crate) fn industry_valid(s: &str) -> bool {
     (2..=20).contains(&s.chars().count())
         && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
@@ -231,6 +234,7 @@ fn meta_of(pack: &IndustryPackFile, active: Option<&str>) -> PackMeta {
         name: pack.name.clone(),
         description: pack.description.clone(),
         entry_count: pack.entries.len(),
+        business_entry_count: crate::kb::business_count(&pack.industry),
         has_persona: pack.persona.is_some(),
         persona_id: pack.persona.as_ref().map(|p| p.id.clone()),
         persona_name: pack.persona.as_ref().map(|p| p.name.clone()),
@@ -394,10 +398,21 @@ fn apply_inner(industry: String, persona_sync: bool) -> Result<usize, String> {
     if !pack_file_exists(&path) {
         return Err(format!("套包不存在: {}", path.display()));
     }
+    // v5.9.92: A→B 切换时先清 A 的业务 KB 向量 (防旧行业问答漏进新行业回答);
+    //   同包重复 apply (boot 恢复/误点) 不清, 保留已嵌向量
+    if let Some(old) = ACTIVE_PACK_INDUSTRY.read().clone() {
+        if old != industry {
+            crate::kb::business_clear();
+            crate::kb_embedding::purge_business_vectors(&old);
+        }
+    }
     let pack = read_pack_recover(&industry)?;
     let n = pack.entries.len();
     *KB_PACK_ACTIVE.write() = pack.entries;
     *ACTIVE_PACK_INDUSTRY.write() = Some(industry.clone());
+    // v5.9.92: 业务知识库随套包装载 (老板 12-10 拍板 A 套包 = A 人设 + A 业务知识库)。
+    //   文件不存在 = 空库不算错; parse 失败由 kb::business_load 自行备份降级。
+    let biz_n = crate::kb::business_load(&industry);
     if persona_sync {
         // A19 方案卡模型: 启用方案 = 话术 + 人设一体。人设来源优先级: 用户覆盖 > 包内置
         let ov = read_state().persona_overrides.get(&industry).cloned();
@@ -432,7 +447,7 @@ fn apply_inner(industry: String, persona_sync: bool) -> Result<usize, String> {
         }
     }
     save_state();
-    crate::runtime_log::info(&format!("[pack] apply {}: {} 条", industry, n));
+    crate::runtime_log::info(&format!("[pack] apply {}: 话术 {} 条 + 业务知识库 {} 条", industry, n, biz_n));
     Ok(n)
 }
 
@@ -461,10 +476,17 @@ fn sync_persona(p: &PersonaPreset) -> Result<(), String> {
 
 /// 切换到通用基础方案 (原"卸载"): 话术退回 base, 人设切到通用方案人设 (A19 方案卡模型)
 pub fn unload() -> Result<(), String> {
+    // v5.9.92: 清业务 KB 前先记下旧 industry — 其向量行 (packbusiness:{industry}::*)
+    //   留在索引里会被 kb_matcher 向量路命中后反查落空成"无主知识"答出, 必须清
+    let old = ACTIVE_PACK_INDUSTRY.read().clone();
     KB_PACK_ACTIVE.write().clear();
+    crate::kb::business_clear();
     *ACTIVE_PACK_INDUSTRY.write() = None;
     save_state();
     activate_generic_persona();
+    if let Some(ind) = old {
+        crate::kb_embedding::purge_business_vectors(&ind);
+    }
     crate::runtime_log::info("[pack] unload: 已切换到通用基础方案");
     Ok(())
 }

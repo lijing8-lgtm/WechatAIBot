@@ -3546,8 +3546,12 @@
   // ── A16(老板 9/3 拍板): 套包条目编辑 (写回 industry_x.json, .kwbak 自动备份) ──
   async function openPackEditor(p) {
     try {
-      const entries = await invoke("kb_pack_entries", { industry: p.industry });
-      packEditor = { industry: p.industry, name: p.name, entries, note: "" };
+      // v5.9.92: 方案话术 + 该方案挂载的业务知识库 (老板 12-10 拍板 A 方案 = A 人设 + A 知识库)
+      const [entries, biz] = await Promise.all([
+        invoke("kb_pack_entries", { industry: p.industry }),
+        invoke("kb_business_list", { industry: p.industry }),
+      ]);
+      packEditor = { industry: p.industry, name: p.name, entries, businessEntries: biz, note: "" };
     } catch (e) {
       kbPackNote = "读取条目失败: " + errText(e);
     }
@@ -3556,11 +3560,92 @@
   async function reloadPackEditor() {
     if (!packEditor) return;
     try {
-      packEditor.entries = await invoke("kb_pack_entries", { industry: packEditor.industry });
+      const [entries, biz] = await Promise.all([
+        invoke("kb_pack_entries", { industry: packEditor.industry }),
+        invoke("kb_business_list", { industry: packEditor.industry }),
+      ]);
+      packEditor.entries = entries;
+      packEditor.businessEntries = biz;
       await loadKbPacks();                       // 卡片上的条目数同步
       await refreshKb();                          // 激活包改动影响命中, KB 计数同步
     } catch (e) {
       if (packEditor) packEditor.note = "刷新失败: " + errText(e);
+    }
+  }
+
+  // v5.9.92: 方案挂载的业务知识库 (激活该方案时才生效; "教 AI 一条知识"也默认存这里)
+  async function addBizEntry() {
+    if (!packEditor) return;
+    const q = prompt("业务知识问题 (客户会怎么问)");
+    if (q == null || !q.trim()) return;
+    const a = prompt("业务知识答案");
+    if (a == null || !a.trim()) return;
+    try {
+      await invoke("kb_business_add", { industry: packEditor.industry, q: q.trim(), a: a.trim(), scope: null });
+      if (packEditor) packEditor.note = "业务知识已添加并生效";
+      await reloadPackEditor();
+    } catch (err) {
+      if (packEditor) packEditor.note = "添加失败: " + err;
+    }
+  }
+
+  async function editBizEntry(e) {
+    if (!packEditor) return;
+    const newA = prompt(`编辑业务知识答案\n问题: ${e.q}`, e.a);
+    if (newA == null || !newA.trim()) return;
+    try {
+      await invoke("kb_business_update", { industry: packEditor.industry, q: e.q, a: newA.trim() });
+      if (packEditor) packEditor.note = "业务知识已保存";
+      await reloadPackEditor();
+    } catch (err) {
+      if (packEditor) packEditor.note = "保存失败: " + err;
+    }
+  }
+
+  async function deleteBizEntry(q) {
+    if (!packEditor) return;
+    if (!confirm(`从「${packEditor.name}」删除业务知识 "${q}"?`)) return;
+    try {
+      await invoke("kb_business_remove", { industry: packEditor.industry, q });
+      if (packEditor) packEditor.note = "已删除";
+      await reloadPackEditor();
+    } catch (err) {
+      if (packEditor) packEditor.note = "删除失败: " + err;
+    }
+  }
+
+  async function importBizKb() {
+    if (!packEditor) return;
+    if (!confirm(`导入会替换「${packEditor.name}」的整个业务知识库 (当前 ${packEditor.businessEntries.length} 条会被清掉), 继续?`)) return;
+    try {
+      const sel = await open({ multiple: false, filters: [{ name: "知识库 JSON", extensions: ["json"] }] });
+      if (!sel) return;
+      const n = await invoke("kb_business_import_file", { industry: packEditor.industry, path: sel, fromDialog: true });
+      if (packEditor) packEditor.note = `已导入 ${n} 条 (整库替换)`;
+      await reloadPackEditor();
+    } catch (err) {
+      if (packEditor) packEditor.note = "导入失败: " + err;
+    }
+  }
+
+  async function exportBizKb() {
+    if (!packEditor) return;
+    if (packEditor.businessEntries.length === 0) {
+      if (packEditor) packEditor.note = "没有可导出的业务知识";
+      return;
+    }
+    try {
+      const sel = await open({
+        multiple: false,
+        save: true,
+        defaultPath: `kb_industry_${packEditor.industry}.json`,
+        filters: [{ name: "知识库 JSON", extensions: ["json"] }],
+      });
+      if (!sel) return;
+      await invoke("kb_business_export_to", { industry: packEditor.industry, path: sel, fromDialog: true });
+      if (packEditor) packEditor.note = "已导出";
+    } catch (err) {
+      if (packEditor) packEditor.note = "导出失败: " + err;
     }
   }
 
@@ -5723,7 +5808,7 @@
             <div class="card card-select {p.active ? 'active' : ''}" style="cursor: default;">
               <div class="card-title">{p.name}</div>
               <div class="card-desc">{p.description}</div>
-              <div class="card-meta">{p.entry_count} 条 · 人设: {personaName(kbPackOverrides[p.industry] || p.persona_id) || p.persona_name || "包内置"}</div>
+              <div class="card-meta">{p.entry_count} 条话术 · {p.business_entry_count || 0} 条业务知识 · 人设: {personaName(kbPackOverrides[p.industry] || p.persona_id) || p.persona_name || "包内置"}</div>
               <div class="card-actions">
                 {#if p.active}
                   <button class="btn btn-secondary btn-sm" disabled>● 使用中</button>
@@ -5810,7 +5895,7 @@
 
       <!-- 老板 8/27 17:14+ 拍板: 资料 = 知识库, 手动添加结构化文字 KB; A20 统一叙事 -->
       <div class="kb-add-card">
-        <div class="sub-title">教 AI 一条知识（问题 + 答案）</div>
+        <div class="sub-title">教 AI 一条知识（问题 + 答案）{#if kbPacks.some((p) => p.active)}<span class="hint" style="margin-left: 8px;">→ 存入当前方案「{kbPacks.find((p) => p.active).name}」的业务知识库</span>{/if}</div>
         <input bind:value={kbQInput} placeholder="问题, 如: 你们的退货政策是什么" />
         <textarea bind:value={kbAInput} rows="3" placeholder="答案, 如: 支持7天无理由退货, 请在收到商品后联系客服"></textarea>
         <div class="row">
@@ -5823,7 +5908,7 @@
           <button class="btn btn-secondary" onclick={loadKb}>刷新</button>
           {#if kbNote}<span class="hint">{kbNote}</span>{/if}
         </div>
-        <p class="hint" style="margin: 8px 0 0;">保存后进入知识库 (来源: 你手写的, 优先级最高)。学习资料 tab 上传图片/PDF、AI 建议点采纳, 也会进入同一个知识库。</p>
+        <p class="hint" style="margin: 8px 0 0;">{#if kbPacks.some((p) => p.active)}启用行业方案时, 这里教的会存入该方案的业务知识库 (只在用这个方案时生效, 换方案自动换知识); 没用方案时存入通用知识库 (两边都生效)。{:else}保存后进入通用知识库 (来源: 你手写的, 优先级最高, 两条线都生效)。{/if}学习资料 tab 上传图片/PDF、AI 建议点采纳, 仍进入通用知识库。</p>
       </div>
 
       <!-- A16(老板 9/3): 内置方法论/内置业务兜底两组已整体移除 (63 条不再加载, 见 kb.rs A16 注释) -->
@@ -7405,9 +7490,37 @@
               </div>
             </div>
           {/each}
+
+          <!-- v5.9.92: 方案挂载的业务知识库 (老板 12-10 拍板: 每个方案 = 人设 + 行业话术 + 业务知识库) -->
+          <div style="margin-top: 14px; border-top: 1px solid var(--border, rgba(128,128,128,.2)); padding-top: 10px;">
+            <div class="row" style="margin-bottom: 8px;">
+              <strong style="font-size: 13px;">业务知识库（{packEditor.businessEntries.length} 条）</strong>
+              <button class="btn btn-secondary btn-sm" onclick={addBizEntry}>添加</button>
+              <button class="btn btn-secondary btn-sm" onclick={importBizKb}>导入 JSON</button>
+              <button class="btn btn-secondary btn-sm" onclick={exportBizKb}>导出 JSON</button>
+              <span class="hint" style="margin: 0;">启用该方案时生效；资料页"教 AI 一条知识"也默认存到这里</span>
+            </div>
+            {#if packEditor.businessEntries.length === 0}
+              <div class="empty-sm" style="padding: 8px 0;">还没有业务知识 —— 客户问"{packEditor.name}相关的价格/规格/发货"之类专属问题时, 在这里加一条, AI 答得才专业</div>
+            {:else}
+              {#each packEditor.businessEntries as e (e.q)}
+                <div style="background: var(--card); border-radius: var(--radius-sm, 8px); padding: 10px 12px; margin-bottom: 8px;">
+                  <div style="font-weight: 500; font-size: 13px;">
+                    {e.q}
+                    {#if e.scope && e.scope !== "shared"}<span class="hint" style="margin-left: 6px;">[{e.scope === "weixin" ? "仅个微" : "仅企微"}]</span>{/if}
+                  </div>
+                  <div style="font-size: 13px; color: var(--text-2); margin-top: 4px; white-space: pre-wrap;">{e.a}</div>
+                  <div class="row" style="margin-top: 6px; margin-bottom: 0;">
+                    <button class="btn btn-secondary btn-sm" onclick={() => editBizEntry(e)}>编辑</button>
+                    <button class="btn btn-danger btn-sm" onclick={() => deleteBizEntry(e.q)}>删除</button>
+                  </div>
+                </div>
+              {/each}
+            {/if}
+          </div>
         </div>
         <p class="hint" style="margin: 10px 0 0;">
-          这些是方案预装话术（知识库来源之一）。修改写回方案文件并立即生效（启用中的方案改完无需重新启用）；每次写回前自动备份 .kwbak。你手写的知识库内容优先级更高。
+          上方是方案预装话术（方案文件自带, 修改前自动备份 .kwbak）；下方业务知识库是你为这个方案积累的本行专属问答（单独文件存放, 可导入导出, 换方案不影响其他方案的知识）。你手写的通用知识库优先级更高。
         </p>
       </div>
     </div>
