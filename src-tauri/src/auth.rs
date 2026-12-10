@@ -518,6 +518,21 @@ impl AuthClient {
             .ok_or_else(|| "auth config missing (config.json ai 段)".to_string())
     }
 
+    /// v5.9.92 (12-10 心跳 hwid 恒空修复): 取内存 hwid (CPU+hostname 指纹)。
+    ///   A38 起 hwid 不落盘 (写盘泄露设备指纹), 只能从 AUTH_CLIENT 内存配置取;
+    ///   heartbeat 旧实现读磁盘 config.json → 恒空串 → 云端 Hwid 列全 NULL。
+    ///   未加载时先 ensure_config_loaded 重读, 仍无则现场 ensure_hwid 生成 (不落盘)。
+    pub fn auth_hwid(&self) -> String {
+        self.ensure_config_loaded();
+        let mut g = self.config.lock();
+        g.as_mut()
+            .map(|c| {
+                AuthConfig::ensure_hwid(c);
+                c.hwid.clone()
+            })
+            .unwrap_or_default()
+    }
+
     /// 用 phone + password 登录 wechatbot-auth 拿 HS256 JWT
     /// v5.8.16: 外面包一层失败退避 (见 login_inner)
     pub fn login(&self) -> Result<String, String> {

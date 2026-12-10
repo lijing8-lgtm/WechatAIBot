@@ -27,11 +27,11 @@ pub fn build_body(hwid: &str, fires: u32, replies: u32, kb_hits: u32) -> serde_j
     })
 }
 
-/// 从本机 config 读 hwid (30 分钟一次读盘, 成本可忽略)
+/// v5.9.92 (12-10): 从 AUTH_CLIENT 内存配置取 hwid。
+///   旧实现读磁盘 config.json —— 但 A38 起 hwid 是启动时内存生成、刻意不落盘
+///   (设备指纹写盘会泄露), 磁盘恒无 hwid → 上报恒空串 → 云端 Hwid 列全 NULL。
 fn local_hwid() -> String {
-    crate::auth::AuthConfig::from_config_json()
-        .map(|c| c.hwid)
-        .unwrap_or_default()
+    crate::auth::AUTH_CLIENT.auth_hwid()
 }
 
 /// 单次上报: 采集 → JWT POST → 失败只 warn。返回 Err 供单测/手动触发观察。
